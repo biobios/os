@@ -1,3 +1,4 @@
+#define OZ_TESTING_KERNEL_CNODE 1
 #include "syscall.hpp"
 #include "core/CNode.hpp"
 #include <new>

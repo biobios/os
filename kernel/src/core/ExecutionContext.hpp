@@ -96,6 +96,15 @@ inline ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cp
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
     }
     if (packed_cptr == CPTR_ROOT) {
+        if (!ctx->root_cslot.is_null()) {
+            return {nullptr, &ctx->root_cslot, CapRights::ALL, 0};
+        }
+        if (ctx->cspace) {
+            Capability* slot = ctx->cspace->getSlot(CAP_SELF_CSPACE);
+            if (slot && !slot->is_null()) {
+                return {nullptr, slot, CapRights::ALL, 0};
+            }
+        }
         return {nullptr, &ctx->root_cslot, CapRights::ALL, 0};
     }
     if (ctx->root_cslot.type() == CapType::CNode) {

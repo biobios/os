@@ -1,4 +1,5 @@
 #pragma once
+#define OZ_KERNEL_CNODE_DEFINED 1
 
 #include <oz/CapabilityTypes.hpp>
 #include <oz/ErrorCodes.hpp>

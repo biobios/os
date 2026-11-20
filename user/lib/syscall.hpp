@@ -107,16 +107,23 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
 int sys_tcb_resume(std::uint32_t tcb_cap);
 int sys_tcb_suspend(std::uint32_t tcb_cap);
 int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap);
+int sys_tcb_set_fault_ep(std::uint32_t tcb_cap, std::uint32_t ep_cap);
 int sys_tcb_set_exit_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_tcb_bind_exit_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap);
 int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles);
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id);
 int sys_tcb_set_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap);
 inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
     return sys_tcb_bind_baton(tcb_cap, 0);
 }
+int sys_tcb_set_channel_mode(std::uint32_t tcb_cap, std::uint32_t ep_cap, ChannelMode mode);
+int sys_tcb_bind_channel_notification(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_tcb_set_ipc_windows(std::uint32_t tcb_cap, std::uint64_t send_cnode_cptr, std::uint64_t recv_cnode_cptr, std::uint32_t flags = TCB_SET_SEND_WINDOW | TCB_SET_RECV_WINDOW);
 int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us = 0);
@@ -136,7 +143,9 @@ int sys_baton_create_irq(std::uint32_t irq_control_cap, std::uint32_t untyped_ca
 int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_irq_wait(std::uint32_t irq_handler_cap, std::uint32_t irq_baton_cap);
 int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_irq_ack(std::uint32_t irq_handler_cap);
+int sys_irq_acknowledge(std::uint32_t irq_handler_cap);
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights);
@@ -423,6 +432,7 @@ public:
 template <typename Tag = void>
 using ScopedCap = LinearCap<Tag>;
 
-
-
 } // namespace oz
+
+#include "cap_handle.hpp"
+

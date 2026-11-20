@@ -15,11 +15,11 @@
 namespace oz {
 
 SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::CNode) {
+    if (!resolved.slot || (resolved.slot->type() != CapType::CNode && resolved.slot->type() != CapType::CSpaceCap)) {
         return SyscallResult(SYS_ERR_INVALID_TYPE, 0);
     }
-    auto* cnode = reinterpret_cast<CNode*>(resolved.slot->data[0]);
-    if (!cnode) return SyscallResult(SYS_ERR_INVALID, 0);
+    auto* cnode = (resolved.slot->type() == CapType::CNode) ? reinterpret_cast<CNode*>(resolved.slot->data[0]) : nullptr;
+    if (!cnode && resolved.slot->type() == CapType::CNode) return SyscallResult(SYS_ERR_INVALID, 0);
 
     auto op = static_cast<CNodeOp>(args.op);
     switch (op) {
@@ -147,6 +147,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
         }
 
         case CNodeOp::SetGuard: {
+            if (!cnode) return SyscallResult(SYS_ERR_INVALID, 0);
             // payload[0] = target_cptr, payload[1] = guard_val, payload[2] = guard_size
             auto res = resolve_cslot(ctx, args.payload[0]);
             if (res.error != 0) return SyscallResult(res.error, 0);
@@ -295,21 +296,7 @@ SyscallResult dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot&
 
         case TCBOp::CancelIPC: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
-            if (!target_thread->is_blocked) return SyscallResult(SYS_ERR_INVALID_STATE, 0);
-            if (target_thread->pending_server) {
-                if (target_thread->pending_server->reply_target == target_thread) {
-                    target_thread->pending_server->reply_target = nullptr;
-                }
-                target_thread->pending_server = nullptr;
-            }
-            if (target_thread->reply_target) {
-                if (target_thread->reply_target->pending_server == target_thread) {
-                    target_thread->reply_target->pending_server = nullptr;
-                }
-                target_thread->reply_target = nullptr;
-            }
-            target_thread->is_blocked = false;
-            target_thread->state = ThreadState::Ready;
+            if (!target_thread->cancel_ipc()) return SyscallResult(SYS_ERR_INVALID_STATE, 0);
             return SyscallResult(0, 0);
         }
 
@@ -1398,6 +1385,7 @@ SyscallResult handleSyscallInvoke(
         case CapType::ChannelEndpoint:
             return dispatch_endpoint_invocation(cur, resolved, args);
         case CapType::CNode:
+        case CapType::CSpaceCap:
             return dispatch_cnode_invocation(cur, resolved, args);
         case CapType::TCB:
             return dispatch_tcb_invocation(cur, resolved, args);
