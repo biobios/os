@@ -103,7 +103,15 @@ inline CapResult<T> resolve_cap(CSpace* cspace, CapID id, CapRights required = C
     if (id >= CSpace::MAX_CAPS) return {nullptr, SYS_ERR_INVALID};
     Capability* slot = cspace->getSlot(id);
     if (!slot || slot->is_null() || !slot->object()) return {nullptr, SYS_ERR_INVALID};
-    if (slot->type() != CapTraits<T>::type) return {nullptr, SYS_ERR_INVALID};
+    if (slot->type() != CapTraits<T>::type) {
+        if constexpr (std::is_same_v<T, PageTableObject>) {
+            if (slot->type() != CapType::VSpace && slot->type() != CapType::PageTable) {
+                return {nullptr, SYS_ERR_INVALID};
+            }
+        } else {
+            return {nullptr, SYS_ERR_INVALID};
+        }
+    }
     if (!slot->has_rights(required)) return {nullptr, SYS_ERR_PERM};
     return {static_cast<T*>(slot->object()), 0};
 }

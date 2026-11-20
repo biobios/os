@@ -1,4 +1,5 @@
 #include "core/syscall/SyscallHandlers.hpp"
+#include "core/syscall/SyscallDispatch.hpp"
 
 namespace oz {
 
@@ -32,41 +33,20 @@ static SyscallResult sys_exit_handler(const SyscallArgs& args) {
     return 0;
 }
 
-static SyscallResult sys_tcb_configure_handler(const SyscallArgs& args) {
-    // tcb_configure(tcb_cap, cspace_cap, vspace_cap, rip, user_rsp)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-
-    ExecutionContext* target = get_cap_execution_context(
-        cspace, static_cast<CapID>(args.rdi), CapRights::WRITE);
-    if (!target) return -1;
-
-    CSpaceCap* target_cspace = get_cap_typed<CSpaceCap>(
-        cspace, static_cast<CapID>(args.rsi), ObjectType::CSpaceCap, CapRights::READ);
-    if (!target_cspace) return -1;
-
-    VSpace* target_vspace = get_cap_typed<VSpace>(
-        cspace, static_cast<CapID>(args.rdx), ObjectType::VSpace, CapRights::READ);
-    if (!target_vspace) return -1;
-
-    if (!is_user_address(args.r10)) return -1; // rip
-    if (!is_user_address(args.r8)) return -1;  // user_rsp
-
-    if (!configure_execution_context(target, target_cspace->getCSpace(), target_vspace, args.r10, args.r8)) {
+static SyscallResult sys_tcb_configure(
+    ExecutionContext* target,
+    CapRef<CSpaceCap, CapRights::READ> target_cspace,
+    CapRef<VSpace, CapRights::READ> target_vspace,
+    UserAddress rip,
+    UserAddress user_rsp
+) {
+    if (!configure_execution_context(target, target_cspace->getCSpace(), target_vspace.get(), rip, user_rsp)) {
         return -1;
     }
     return 0;
 }
 
-static SyscallResult sys_tcb_resume_handler(const SyscallArgs& args) {
-    // tcb_resume
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-
-    ExecutionContext* target = get_cap_execution_context(
-        cspace, static_cast<CapID>(args.rdi), CapRights::WRITE);
-    if (!target) return -1;
-
+static SyscallResult sys_tcb_resume(ExecutionContext* target) {
     target->is_blocked = false;
     target->state = ThreadState::Ready;
 
@@ -82,44 +62,21 @@ static SyscallResult sys_tcb_resume_handler(const SyscallArgs& args) {
     return 0;
 }
 
-static SyscallResult sys_tcb_suspend_handler(const SyscallArgs& args) {
-    // tcb_suspend
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-
-    ExecutionContext* target = get_cap_execution_context(
-        cspace, static_cast<CapID>(args.rdi), CapRights::WRITE);
-    if (!target) return -1;
-
+static SyscallResult sys_tcb_suspend(ExecutionContext* target) {
     target->is_blocked = true;
     return 0;
 }
 
-static SyscallResult sys_tcb_set_fault_endpoint_handler(const SyscallArgs& args) {
-    // sys_tcb_set_fault_endpoint(tcb_cap, ep_cap)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-
-    TCB* tcb = get_cap_typed<TCB>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::TCB, CapRights::WRITE);
-    if (!tcb) return -1;
-
-    ChannelEndpoint* ep = get_cap_typed<ChannelEndpoint>(
-        cspace, static_cast<CapID>(args.rsi), ObjectType::ChannelEndpoint, CapRights::WRITE | CapRights::READ);
-    if (!ep) return -1;
-
-    tcb->setFaultEndpoint(ep);
+static SyscallResult sys_tcb_set_fault_endpoint(
+    TCB* tcb,
+    CapRef<ChannelEndpoint, CapRights::READ | CapRights::WRITE> ep
+) {
+    tcb->setFaultEndpoint(ep.get());
     return 0;
 }
 
-static SyscallResult sys_notification_signal_handler(const SyscallArgs& args) {
-    // notification_signal(notif_cap, badge)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-    Notification* notif = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Notification, CapRights::WRITE);
-    if (!notif) return -1;
-    notif->signal(args.rsi);
+static SyscallResult sys_notification_signal(Notification* notif, std::uint64_t badge) {
+    notif->signal(badge);
     return 0;
 }
 
@@ -174,70 +131,48 @@ static SyscallResult sys_notification_wait_handler(const SyscallArgs& args) {
     }
 }
 
-static SyscallResult sys_notification_poll_handler(const SyscallArgs& args) {
-    // notification_poll(notif_cap, out_badge_ptr)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-    if (!is_user_buffer(args.rsi, sizeof(std::uint64_t))) return -1;
-    Notification* notif = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Notification, CapRights::READ);
-    if (!notif) return -1;
+static SyscallResult sys_notification_poll(
+    CapRef<Notification, CapRights::READ> notif,
+    UserPtr<std::uint64_t> out_badge
+) {
     std::uint64_t val = notif->poll();
-    *reinterpret_cast<std::uint64_t*>(args.rsi) = val;
+    *out_badge = val;
     return (val != 0) ? 0 : 1;
 }
 
-static SyscallResult sys_tcb_set_exit_notification_handler(const SyscallArgs& args) {
-    // sys_tcb_set_exit_notification(tcb_cap, notif_cap, badge)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-
-    TCB* tcb = get_cap_typed<TCB>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::TCB, CapRights::WRITE);
-    if (!tcb) return -1;
-
-    if (args.rsi == INVALID_CAP_ID) {
+static SyscallResult sys_tcb_set_exit_notification(
+    TCB* tcb,
+    CapID notif_id,
+    std::uint64_t badge
+) {
+    if (notif_id == INVALID_CAP_ID) {
         tcb->setExitNotification(nullptr, 0);
         return 0;
     }
 
+    CSpace* cspace = get_cspace();
     Notification* notif = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rsi), ObjectType::Notification, CapRights::WRITE);
+        cspace, notif_id, ObjectType::Notification, CapRights::WRITE);
     if (!notif) return -1;
 
-    tcb->setExitNotification(notif, args.rdx);
+    tcb->setExitNotification(notif, badge);
     return 0;
 }
 
-static SyscallResult sys_tcb_cancel_ipc_handler(const SyscallArgs& args) {
-    // sys_tcb_cancel_ipc(tcb_cap)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-
-    TCB* tcb = get_cap_typed<TCB>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::TCB, CapRights::WRITE);
-    if (!tcb) return -1;
-
+static SyscallResult sys_tcb_cancel_ipc(TCB* tcb) {
     if (!tcb->cancel_ipc()) return -1;
     return 0;
 }
 
-static SyscallResult sys_tcb_get_cpu_time_handler(const SyscallArgs& args) {
-    // sys_tcb_get_cpu_time(tcb_cap, out_cycles_ptr)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-    if (!is_user_buffer(args.rsi, sizeof(std::uint64_t))) return -1;
-    if (args.rsi % alignof(std::uint64_t) != 0) return -1;
-
-    ExecutionContext* target = get_cap_execution_context(
-        cspace, static_cast<CapID>(args.rdi), CapRights::READ);
-    if (!target) return -1;
-
+static SyscallResult sys_tcb_get_cpu_time(
+    const ExecutionContext* target,
+    UserPtr<std::uint64_t> out_cycles
+) {
     std::uint64_t cycles = target->total_cpu_cycles;
     if (target == get_current_context() && target->last_switched_in != 0) {
         cycles += (oz::x86_64::rdtsc() - target->last_switched_in);
     }
-    *reinterpret_cast<std::uint64_t*>(args.rsi) = cycles;
+    *out_cycles = cycles;
     return 0;
 }
 
@@ -798,29 +733,31 @@ static SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
 }
 
 SyscallResult handleSyscallProcess(const SyscallArgs& args) {
+    CSpace* cspace = get_cspace();
+
     switch (args.number) {
         case Syscall::Exit:
             return sys_exit_handler(args);
         case Syscall::TcbConfigure:
-            return sys_tcb_configure_handler(args);
+            return dispatch_syscall(&sys_tcb_configure, cspace, args);
         case Syscall::TcbResume:
-            return sys_tcb_resume_handler(args);
+            return dispatch_syscall(&sys_tcb_resume, cspace, args);
         case Syscall::TcbSuspend:
-            return sys_tcb_suspend_handler(args);
+            return dispatch_syscall(&sys_tcb_suspend, cspace, args);
         case Syscall::TcbSetFaultEndpoint:
-            return sys_tcb_set_fault_endpoint_handler(args);
+            return dispatch_syscall(&sys_tcb_set_fault_endpoint, cspace, args);
         case Syscall::NotificationSignal:
-            return sys_notification_signal_handler(args);
+            return dispatch_syscall(&sys_notification_signal, cspace, args);
         case Syscall::NotificationWait:
             return sys_notification_wait_handler(args);
         case Syscall::NotificationPoll:
-            return sys_notification_poll_handler(args);
+            return dispatch_syscall(&sys_notification_poll, cspace, args);
         case Syscall::TcbBindNotification:
-            return sys_tcb_set_exit_notification_handler(args);
+            return dispatch_syscall(&sys_tcb_set_exit_notification, cspace, args);
         case Syscall::TcbGetBudget: // syscall 40: cancel_ipc
-            return sys_tcb_cancel_ipc_handler(args);
+            return dispatch_syscall(&sys_tcb_cancel_ipc, cspace, args);
         case Syscall::TcbGetConsumption: // syscall 41: get_cpu_time
-            return sys_tcb_get_cpu_time_handler(args);
+            return dispatch_syscall(&sys_tcb_get_cpu_time, cspace, args);
         case Syscall::BatonSwitch:
             return sys_baton_switch_handler(args);
         case Syscall::BatonInject:
