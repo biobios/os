@@ -79,15 +79,18 @@ int sys_yield() {
 }
 
 int sys_untyped_retype_bulk(std::uint32_t untyped_cap, ObjectType target_type, std::uint64_t size_or_arg, std::uint32_t target_cspace, std::uint32_t start_slot, std::size_t count) {
-    return static_cast<int>(syscall(Syscall::UntypedRetypeBulk, untyped_cap, static_cast<std::uint64_t>(target_type), size_or_arg, target_cspace, start_slot, count));
+    std::uint64_t dest = (static_cast<std::uint64_t>(target_cspace) << 32) | static_cast<std::uint32_t>(start_slot);
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(target_type), size_or_arg, dest, count));
 }
 
 int sys_channel_create(std::uint32_t untyped_cap,
                        std::uint32_t target_cs0, std::uint32_t slot0,
                        std::uint32_t target_cs1, std::uint32_t slot1,
                        ChannelMode mode0, ChannelMode mode1) {
+    std::uint64_t cs0_slot0 = (static_cast<std::uint64_t>(target_cs0) << 32) | static_cast<std::uint32_t>(slot0);
+    std::uint64_t cs1_slot1 = (static_cast<std::uint64_t>(target_cs1) << 32) | static_cast<std::uint32_t>(slot1);
     std::uint64_t modes = static_cast<std::uint32_t>(mode0) | (static_cast<std::uint64_t>(mode1) << 32);
-    return static_cast<int>(syscall(Syscall::ChannelCreate, untyped_cap, target_cs0, slot0, target_cs1, slot1, modes));
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateChannel), cs0_slot0, cs1_slot1, modes));
 }
 
 bool sys_call(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t recv_slot) {
@@ -119,24 +122,78 @@ bool sys_call_recv_cap(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMess
 
 int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t flags, std::uint32_t recv_slot) {
     std::uint32_t effective_slot = (recv_slot == IPC_RECV_SLOT_NONE) ? 0 : recv_slot;
+    std::uint16_t send_cptr16 = (send_msg && send_msg->has_cap && send_msg->transferred_cap != 0)
+        ? encode_compact_cptr(static_cast<std::uint16_t>(send_msg->transferred_cap), 12)
+        : 0;
+    std::uint16_t recv_cptr16 = (effective_slot != 0)
+        ? encode_compact_cptr(static_cast<std::uint16_t>(effective_slot), 12)
+        : 0;
 
-    return static_cast<int>(syscall(Syscall::Call, cap_id,
-                                    reinterpret_cast<std::uint64_t>(send_msg),
-                                    reinterpret_cast<std::uint64_t>(recv_msg),
-                                    flags,
-                                    effective_slot,
-                                    0));
+    std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, recv_cptr16, static_cast<std::uint64_t>(Syscall::Invoke));
+    std::uint64_t op_and_flags = pack_ipc_rsi(EndpointOp::Call, 4, (flags & IPC_FLAG_BLOCK) ? IPC_INVOKE_FLAG_BLOCK : 0);
+
+    std::uint64_t d0 = send_msg ? send_msg->data[0] : 0;
+    std::uint64_t d1 = send_msg ? send_msg->data[1] : 0;
+    std::uint64_t d2 = send_msg ? send_msg->data[2] : 0;
+    std::uint64_t d3 = send_msg ? send_msg->data[3] : 0;
+
+    SysInvokeResult res = sys_invoke_ipc(packed_rax, cap_id, op_and_flags, d0, d1, d2, d3);
+    if (res.code == 0) {
+        if (recv_msg) {
+            recv_msg->data[0] = res.rdx;
+            recv_msg->data[1] = res.r10;
+            recv_msg->data[2] = res.r8;
+            recv_msg->data[3] = res.r9;
+            recv_msg->badge = (res.rsi >> IPC_BADGE_SHIFT);
+            recv_msg->has_cap = (res.rsi & IPC_FLAG_ATTACH_CAP) != 0;
+            recv_msg->transferred_cap = recv_msg->has_cap ? effective_slot : 0;
+        }
+        return 0;
+    }
+    return static_cast<int>(res.code);
 }
 
 int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t flags, std::uint32_t recv_slot) {
     std::uint32_t effective_slot = (recv_slot == IPC_RECV_SLOT_NONE) ? 0 : recv_slot;
+    std::uint16_t send_cptr16 = (reply_msg && reply_msg->has_cap && reply_msg->transferred_cap != 0)
+        ? encode_compact_cptr(static_cast<std::uint16_t>(reply_msg->transferred_cap), 12)
+        : 0;
+    std::uint16_t recv_cptr16 = (effective_slot != 0)
+        ? encode_compact_cptr(static_cast<std::uint16_t>(effective_slot), 12)
+        : 0;
 
-    return static_cast<int>(syscall(Syscall::ReplyAndRecv, ep_cap,
-                                    reinterpret_cast<std::uint64_t>(reply_msg),
-                                    reinterpret_cast<std::uint64_t>(recv_msg),
-                                    flags,
-                                    effective_slot,
-                                    0));
+    std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, recv_cptr16, static_cast<std::uint64_t>(Syscall::Invoke));
+
+    EndpointOp op;
+    if (reply_msg != nullptr && recv_msg != nullptr) {
+        op = EndpointOp::ReplyRecv;
+    } else if (reply_msg != nullptr) {
+        op = EndpointOp::Reply;
+    } else {
+        op = EndpointOp::Recv;
+    }
+
+    std::uint64_t op_and_flags = pack_ipc_rsi(op, 4, (flags & IPC_FLAG_BLOCK) ? IPC_INVOKE_FLAG_BLOCK : 0);
+
+    std::uint64_t d0 = reply_msg ? reply_msg->data[0] : 0;
+    std::uint64_t d1 = reply_msg ? reply_msg->data[1] : 0;
+    std::uint64_t d2 = reply_msg ? reply_msg->data[2] : 0;
+    std::uint64_t d3 = reply_msg ? reply_msg->data[3] : 0;
+
+    SysInvokeResult res = sys_invoke_ipc(packed_rax, ep_cap, op_and_flags, d0, d1, d2, d3);
+    if (res.code == 0) {
+        if (recv_msg) {
+            recv_msg->data[0] = res.rdx;
+            recv_msg->data[1] = res.r10;
+            recv_msg->data[2] = res.r8;
+            recv_msg->data[3] = res.r9;
+            recv_msg->badge = (res.rsi >> IPC_BADGE_SHIFT);
+            recv_msg->has_cap = (res.rsi & IPC_FLAG_ATTACH_CAP) != 0;
+            recv_msg->transferred_cap = recv_msg->has_cap ? effective_slot : 0;
+        }
+        return 0;
+    }
+    return static_cast<int>(res.code);
 }
 
 ReplyToken sys_reply_recv(ReplyToken reply_token, std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t recv_slot) {
@@ -202,7 +259,7 @@ static void cache_insert(std::uint32_t vspace_cap, std::uint8_t level, std::uint
 }
 
 int sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(syscall(Syscall::PageTableCreate, untyped_cap, frame_cap, level, target_cspace, target_slot, 0));
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreatePageTable), frame_cap, level, target_cspace, target_slot));
 }
 
 int sys_pagetable_map(std::uint32_t parent_pt_cap, std::uint32_t index, std::uint32_t child_pt_cap) {
@@ -224,7 +281,7 @@ int sys_cap_unmap(std::uint32_t mapped_cap) {
 }
 
 int sys_cap_identify(std::uint32_t cap_id, CapInfo* info) {
-    return static_cast<int>(syscall(Syscall::CapIdentify, cap_id, reinterpret_cast<std::uint64_t>(info), 0, 0, 0, 0));
+    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Identify), cap_id, reinterpret_cast<std::uint64_t>(info)));
 }
 
 std::uint32_t sys_pagetable_alloc(std::uint32_t untyped_cap, std::uint32_t level) {
@@ -398,15 +455,16 @@ int sys_vspace_unmap(std::uint32_t vspace_cap, std::uint64_t virt_addr_or_cap) {
 }
 
 std::uint64_t sys_frame_phys_addr(std::uint32_t frame_cap) {
-    return syscall(Syscall::FrameGetPhys, frame_cap, 0, 0, 0, 0, 0);
+    return static_cast<std::uint64_t>(sys_invoke(frame_cap, static_cast<std::uint64_t>(FrameOp::GetPhys)));
 }
 
 std::uint64_t sys_frame_size(std::uint32_t frame_cap) {
-    return syscall(Syscall::FrameGetSize, frame_cap, 0, 0, 0, 0, 0);
+    return static_cast<std::uint64_t>(sys_invoke(frame_cap, static_cast<std::uint64_t>(FrameOp::GetSize)));
 }
 
 void sys_debug_print(const char* str) {
-    syscall(Syscall::Write, reinterpret_cast<std::uint64_t>(str), 0, 0, 0, 0, 0);
+    if (!str) return;
+    sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Write), reinterpret_cast<std::uint64_t>(str));
 }
 
 int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge) {
@@ -478,10 +536,8 @@ int sys_tcb_set_ipc_windows(std::uint32_t tcb_cap, std::uint64_t send_cnode_cptr
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights) {
-    if (cspace_cap != 0 && cspace_cap != CAP_SELF_CSPACE) {
-        return static_cast<int>(syscall(Syscall::CapCopy, cspace_cap, target_slot, src_cap, rights, 0, 0));
-    }
-    return sys_cap_copy(target_slot, src_cap, rights);
+    std::uint64_t cnode = (cspace_cap == 0 || cspace_cap == CAP_SELF_CSPACE) ? CPTR_ROOT : cspace_cap;
+    return static_cast<int>(sys_invoke(cnode, static_cast<std::uint64_t>(CNodeOp::Copy), target_slot, src_cap, rights));
 }
 
 std::uint32_t sys_vspace_create(std::uint32_t untyped_cap) {
@@ -489,7 +545,7 @@ std::uint32_t sys_vspace_create(std::uint32_t untyped_cap) {
 }
 
 int sys_irq_handler_create(std::uint32_t untyped_cap, std::uint8_t vector, std::uint32_t notification_ep_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(syscall(Syscall::IrqHandlerCreate, untyped_cap, vector, notification_ep_cap, target_cspace, target_slot, 0));
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQHandler), vector, notification_ep_cap, target_cspace, target_slot));
 }
 
 int sys_irq_ack(std::uint32_t irq_handler_cap) {
@@ -501,19 +557,19 @@ int sys_irq_acknowledge(std::uint32_t irq_handler_cap) {
 }
 
 int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, std::uint32_t port_count, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(syscall(Syscall::IOPortCreate, parent_ioport_cap, base_port, port_count, target_cspace, target_slot, 0));
+    return static_cast<int>(sys_invoke(parent_ioport_cap, static_cast<std::uint64_t>(IOPortOp::Create), base_port, port_count, target_cspace, target_slot));
 }
 
 std::uint64_t sys_ioport_read(std::uint32_t ioport_cap, std::uint16_t port, std::uint32_t width) {
-    return syscall(Syscall::IOPortIn, ioport_cap, port, width, 0, 0, 0);
+    return static_cast<std::uint64_t>(sys_invoke(ioport_cap, static_cast<std::uint64_t>(IOPortOp::In), port, width));
 }
 
 int sys_ioport_write(std::uint32_t ioport_cap, std::uint16_t port, std::uint64_t value, std::uint32_t width) {
-    return static_cast<int>(syscall(Syscall::IOPortOut, ioport_cap, port, value, width, 0, 0));
+    return static_cast<int>(sys_invoke(ioport_cap, static_cast<std::uint64_t>(IOPortOp::Out), port, value, width));
 }
 
 int sys_untyped_revoke(std::uint32_t untyped_cap) {
-    return static_cast<int>(syscall(Syscall::UntypedRetype, untyped_cap, 0, 0, 0, 0, 0));
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::Revoke)));
 }
 
 int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot) {
@@ -521,10 +577,8 @@ int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot) {
 }
 
 int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot) {
-    if (target_cspace_cap != 0 && target_cspace_cap != CAP_SELF_CSPACE) {
-        return static_cast<int>(syscall(Syscall::CapMoveRemote, target_cspace_cap, target_slot, src_slot, 0, 0, 0));
-    }
-    return sys_cap_move(target_slot, src_slot);
+    std::uint64_t cnode = (target_cspace_cap == 0 || target_cspace_cap == CAP_SELF_CSPACE) ? CPTR_ROOT : target_cspace_cap;
+    return static_cast<int>(sys_invoke(cnode, static_cast<std::uint64_t>(CNodeOp::Move), target_slot, src_slot));
 }
 
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights) {
@@ -540,7 +594,7 @@ int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge) {
 }
 
 int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return static_cast<int>(syscall(Syscall::ChannelBindNotification, ep_cap, notif_cap, badge, 0, 0, 0));
+    return static_cast<int>(sys_invoke(ep_cap, static_cast<std::uint64_t>(EndpointOp::BindNotification), notif_cap, badge));
 }
 
 int sys_notification_poll(std::uint32_t notif_cap, std::uint64_t* out_badge) {
@@ -552,7 +606,7 @@ int sys_notification_bind_parent(std::uint32_t child_notif_cap, std::uint32_t pa
 }
 
 int sys_notification_unbind_parent(std::uint32_t child_notif_cap) {
-    return static_cast<int>(syscall(Syscall::NotificationUndelegate, child_notif_cap, 0, 0, 0, 0, 0));
+    return static_cast<int>(sys_invoke(child_notif_cap, static_cast<std::uint64_t>(NotifOp::UnbindParent)));
 }
 
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap) {
@@ -564,7 +618,7 @@ int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles) {
 }
 
 int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap) {
-    return static_cast<int>(syscall(Syscall::TcbBindBaton, tcb_cap, baton_cap, 0, 0, 0, 0));
+    return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::BindBaton), baton_cap));
 }
 
 int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge) {
@@ -619,7 +673,7 @@ int sys_baton_set_budget(std::uint32_t baton_cap, std::uint64_t budget_us) {
 }
 
 int sys_baton_create_irq(std::uint32_t irq_control_cap, std::uint32_t untyped_cap, std::uint64_t initial_budget_us, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(syscall(Syscall::BatonCreateIrq, irq_control_cap, untyped_cap, initial_budget_us, target_cspace, target_slot, 0));
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQBaton), irq_control_cap, initial_budget_us, target_cspace, target_slot));
 }
 
 int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge) {
@@ -627,7 +681,7 @@ int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_ca
 }
 
 int sys_irq_wait(std::uint32_t irq_handler_cap, std::uint32_t irq_baton_cap) {
-    return static_cast<int>(syscall(Syscall::IrqWait, irq_handler_cap, irq_baton_cap, 0, 0, 0, 0));
+    return static_cast<int>(sys_invoke(irq_handler_cap, static_cast<std::uint64_t>(IRQOp::Wait), irq_baton_cap));
 }
 
 int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge) {
@@ -639,7 +693,7 @@ int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_
 }
 
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id) {
-    return static_cast<int>(syscall(Syscall::TcbGetId, tcb_cap, reinterpret_cast<std::uint64_t>(out_id), 0, 0, 0, 0));
+    return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::GetId), reinterpret_cast<std::uint64_t>(out_id)));
 }
 
 } // extern "C"

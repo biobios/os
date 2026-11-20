@@ -297,7 +297,7 @@ static void test_safety_guard_worker() {
     oz::IPCMessage rep{};
     int res = oz::sys_reply_and_recv(g_safety_srv_ep, nullptr, &req, oz::IPC_FLAG_BLOCK);
     if (res == 0) {
-        std::int64_t exit_ret = oz::syscall(60, 0, 0, 0, 0, 0, 0);
+        std::int64_t exit_ret = oz::syscall(static_cast<std::uint64_t>(oz::Syscall::Exit), 0, 0, 0, 0, 0, 0);
         g_safety_guard_exit_res = static_cast<int>(exit_ret);
         rep.data[0] = 0x7777;
         oz::sys_reply_and_recv(g_safety_srv_ep, &rep, nullptr, 0);
@@ -2319,7 +2319,7 @@ void run_invocation_pipeline_tests() {
 // ===========================================================================
 
 static void clear_slot(std::uint32_t slot) {
-    oz::syscall(oz::Syscall::CapDelete, slot, 0, 0, 0, 0, 0);
+    oz::sys_cap_delete(slot);
 }
 
 static volatile bool g_step3_server_got_data = false;

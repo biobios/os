@@ -3,7 +3,7 @@
 
 namespace oz {
 
-static SyscallResult sys_exit_handler(const SyscallArgs& args) {
+SyscallResult sys_exit_handler(const SyscallArgs& args) {
     // exit
     Thread* cur = get_current_thread();
     if (cur) {
@@ -33,148 +33,7 @@ static SyscallResult sys_exit_handler(const SyscallArgs& args) {
     return 0;
 }
 
-static SyscallResult sys_tcb_configure(
-    ExecutionContext* target,
-    CapRef<CSpaceCap, CapRights::READ> target_cspace,
-    CapRef<VSpace, CapRights::READ> target_vspace,
-    UserAddress rip,
-    UserAddress user_rsp
-) {
-    if (!configure_execution_context(target, target_cspace->getCSpace(), target_vspace.get(), rip, user_rsp)) {
-        return -1;
-    }
-    return 0;
-}
 
-static SyscallResult sys_tcb_resume(ExecutionContext* target) {
-    target->is_blocked = false;
-    target->state = ThreadState::Ready;
-
-    Thread* t = static_cast<Thread*>(target);
-    if (t->sched_notif && t->sched_badge != 0) {
-        t->sched_notif->signal(t->sched_badge);
-        return 0;
-    }
-
-    if (target->baton) {
-        target->baton->notify_if_runnable();
-    }
-    return 0;
-}
-
-static SyscallResult sys_tcb_suspend(ExecutionContext* target) {
-    target->is_blocked = true;
-    return 0;
-}
-
-static SyscallResult sys_tcb_set_fault_endpoint(
-    TCB* tcb,
-    CapRef<ChannelEndpoint, CapRights::READ | CapRights::WRITE> ep
-) {
-    tcb->setFaultEndpoint(ep.get());
-    return 0;
-}
-
-static SyscallResult sys_notification_signal(Notification* notif, std::uint64_t badge) {
-    notif->signal(badge);
-    return 0;
-}
-
-static SyscallResult sys_notification_wait_handler(const SyscallArgs& args) {
-    // notification_wait(notif_cap, out_badge_ptr)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return -1;
-    if (!is_user_buffer(args.rsi, sizeof(std::uint64_t))) return -1;
-    Notification* notif = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Notification, CapRights::READ);
-    if (!notif) return -1;
-
-    Thread* current = get_current_thread();
-    if (!current) return -1;
-    if (current->is_irq_handling()) {
-        return static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE);
-    }
-
-    while (true) {
-        __asm__ volatile("cli");
-        if (notif->has_signals()) {
-            __asm__ volatile("sti");
-            current->is_blocked = false;
-            *reinterpret_cast<std::uint64_t*>(args.rsi) = notif->get_and_clear_value();
-            return 0;
-        }
-
-        current->state = ThreadState::Blocked;
-        current->is_blocked = true;
-        notif->add_waiter(current);
-
-        std::uint64_t now = oz::x86_64::rdtsc();
-        Baton* baton = current->get_active_baton();
-        if (baton && !baton->is_infinite) {
-            std::uint64_t slice = (now >= current->last_switched_in) ? (now - current->last_switched_in) : 0;
-            std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-            std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-            if (baton->remaining > consumed_us) {
-                baton->remaining -= consumed_us;
-            } else {
-                baton->remaining = 0;
-            }
-            cartesianPushDown(baton);
-        }
-        __asm__ volatile("sti");
-        if (baton && (baton->caller_context || baton->caller_baton)) {
-            Kernel::instance().getScheduler().yieldToSchedulerBlocked(static_cast<Thread*>(current), now, baton);
-        } else {
-            current->sched_reason = SchedReason::BLOCKED;
-            block_current_thread();
-        }
-    }
-}
-
-static SyscallResult sys_notification_poll(
-    CapRef<Notification, CapRights::READ> notif,
-    UserPtr<std::uint64_t> out_badge
-) {
-    std::uint64_t val = notif->poll();
-    *out_badge = val;
-    return (val != 0) ? 0 : 1;
-}
-
-static SyscallResult sys_tcb_set_exit_notification(
-    TCB* tcb,
-    CapID notif_id,
-    std::uint64_t badge
-) {
-    if (notif_id == INVALID_CAP_ID) {
-        tcb->setExitNotification(nullptr, 0);
-        return 0;
-    }
-
-    CSpace* cspace = get_cspace();
-    Notification* notif = get_cap_typed<Notification>(
-        cspace, notif_id, ObjectType::Notification, CapRights::WRITE);
-    if (!notif) return -1;
-
-    tcb->setExitNotification(notif, badge);
-    return 0;
-}
-
-static SyscallResult sys_tcb_cancel_ipc(TCB* tcb) {
-    if (!tcb->cancel_ipc()) return -1;
-    return 0;
-}
-
-static SyscallResult sys_tcb_get_cpu_time(
-    const ExecutionContext* target,
-    UserPtr<std::uint64_t> out_cycles
-) {
-    std::uint64_t cycles = target->total_cpu_cycles;
-    if (target == get_current_context() && target->last_switched_in != 0) {
-        cycles += (oz::x86_64::rdtsc() - target->last_switched_in);
-    }
-    *out_cycles = cycles;
-    return 0;
-}
 
 SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
     // sys_baton_switch(target_baton_cap, quantum_us)
@@ -389,7 +248,7 @@ SyscallResult sys_baton_inject_handler(const SyscallArgs& args) {
     return SyscallResult(0, 0);
 }
 
-static SyscallResult sys_yield_handler(const SyscallArgs& args) {
+SyscallResult sys_yield_handler(const SyscallArgs& args) {
     (void)args;
     // sys_yield()
     Thread* current = get_current_thread();
@@ -447,21 +306,6 @@ static SyscallResult sys_yield_handler(const SyscallArgs& args) {
     return SyscallResult(0, 0);
 }
 
-static SyscallResult sys_tcb_get_id_handler(const SyscallArgs& args) {
-    // sys_tcb_get_id(tcb_cap, out_id_ptr)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(-1, 0);
-    if (!is_user_buffer(args.rsi, sizeof(std::uint64_t))) return SyscallResult(-1, 0);
-    if (args.rsi % alignof(std::uint64_t) != 0) return SyscallResult(-1, 0);
-
-    ExecutionContext* target = get_cap_execution_context(
-        cspace, static_cast<CapID>(args.rdi), CapRights::READ);
-    if (!target) return SyscallResult(-1, 0);
-
-    *reinterpret_cast<std::uint64_t*>(args.rsi) = target->id;
-    return SyscallResult(0, 0);
-}
-
 SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args) {
     // sys_baton_bind_notification(baton_cap, notif_cap, badge)
     CSpace* cspace = get_cspace();
@@ -493,195 +337,6 @@ SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args) {
     }
 
     return SyscallResult(-1, 0);
-}
-
-static SyscallResult sys_tcb_bind_baton_handler(const SyscallArgs& args) {
-    // sys_tcb_bind_baton(tcb_cap, baton_cap)
-    // rdi: tcb_cap, rsi: baton_cap
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    ExecutionContext* target = get_cap_execution_context(
-        cspace, static_cast<CapID>(args.rdi), CapRights::WRITE);
-    if (!target) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    ExecutionContext* current = get_current_context();
-    Thread* cur_t = current ? static_cast<Thread*>(current) : nullptr;
-    if (cur_t && cur_t->is_irq_handling()) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE), 0);
-    }
-
-    // Unbind case
-    if (static_cast<CapID>(args.rsi) == INVALID_CAP_ID || args.rsi == 0) {
-        Thread* t = static_cast<Thread*>(target);
-        Baton* old_b = t->own_baton ? t->own_baton : t->baton;
-        if (t->own_baton) {
-            t->own_baton->thread = nullptr;
-            t->own_baton->is_active = false;
-            t->own_baton = nullptr;
-        }
-        t->baton = t->get_active_baton();
-        if (old_b && (t->state == ThreadState::BlockedOnSend ||
-                      t->state == ThreadState::BlockedOnCall ||
-                      t->state == ThreadState::BlockedOnReply)) {
-            t->cancel_ipc();
-            t->state = ThreadState::Blocked;
-            t->is_blocked = true;
-        }
-        if (target == current) {
-            current->state = ThreadState::Blocked;
-            current->is_blocked = true;
-            std::uint64_t now = oz::x86_64::rdtsc();
-            if (old_b && !old_b->is_infinite) {
-                std::uint64_t slice = (now >= current->last_switched_in) ? (now - current->last_switched_in) : 0;
-                std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-                std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-                if (old_b->remaining > consumed_us) {
-                    old_b->remaining -= consumed_us;
-                } else {
-                    old_b->remaining = 0;
-                }
-                cartesianPushDown(old_b);
-            }
-            Kernel::instance().getScheduler().yieldToSchedulerOrphaned(static_cast<Thread*>(current), old_b, now);
-        }
-        return SyscallResult(0, 0);
-    }
-
-    // Bind case
-    Baton* new_baton = get_cap_typed<Baton>(
-        cspace, static_cast<CapID>(args.rsi), ObjectType::Baton, CapRights::WRITE);
-    if (!new_baton) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    // 不変条件 1（IRQバトンの非所有不変条件）: irq_baton を own_baton に設定することは禁止
-    if (new_baton->is_irq_baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-    }
-
-    bool current_held_baton = (current && current->baton == new_baton && new_baton->is_active);
-
-    if (new_baton->thread && new_baton->thread != target) {
-        Thread* prev_t = static_cast<Thread*>(new_baton->thread);
-        if (prev_t->own_baton == new_baton) prev_t->own_baton = nullptr;
-        if (prev_t->borrowed_baton == new_baton) prev_t->borrowed_baton = nullptr;
-        prev_t->baton = prev_t->get_active_baton();
-    }
-
-    Thread* t = static_cast<Thread*>(target);
-    if (t->own_baton && t->own_baton != new_baton) {
-        t->own_baton->thread = nullptr;
-        t->own_baton->is_active = false;
-    }
-    t->own_baton = new_baton;
-    new_baton->thread = t;
-    t->baton = t->get_active_baton();
-    if (t->state == ThreadState::BlockedOnRecv || t->state == ThreadState::BlockedOnSend ||
-        t->state == ThreadState::BlockedOnCall || t->state == ThreadState::BlockedOnReply) {
-        t->cancel_ipc();
-    }
-    target->state = ThreadState::Ready;
-    target->is_blocked = false;
-    new_baton->notify_if_runnable();
-
-    // Rebind-and-Switch: current held this baton and rebound it to another context
-    if (current_held_baton && current != target) {
-        Thread* cur_thread = static_cast<Thread*>(current);
-        if (cur_thread->own_baton == new_baton) cur_thread->own_baton = nullptr;
-        cur_thread->baton = cur_thread->get_active_baton();
-        current->is_blocked = true;
-        current->state = ThreadState::Blocked;
-        std::uint64_t now = oz::x86_64::rdtsc();
-        Kernel::instance().getScheduler().performContextSwitch(current, target, now);
-    }
-
-    return SyscallResult(0, 0);
-}
-
-static SyscallResult sys_notification_bind_parent_handler(const SyscallArgs& args) {
-    // sys_notification_bind_parent(child_notif_cap, parent_notif_cap, badge)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    Notification* child = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Notification, CapRights::WRITE);
-    if (!child) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    Notification* parent = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rsi), ObjectType::Notification, CapRights::WRITE);
-    if (!parent) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    int res = child->bind_parent(parent, args.rdx);
-    return SyscallResult(static_cast<std::uint64_t>(res), 0);
-}
-
-static SyscallResult sys_notification_unbind_parent_handler(const SyscallArgs& args) {
-    // sys_notification_unbind_parent(child_notif_cap)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    Notification* child = get_cap_typed<Notification>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Notification, CapRights::WRITE);
-    if (!child) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-
-    int res = child->unbind_parent();
-    return SyscallResult(static_cast<std::uint64_t>(res), 0);
-}
-
-static SyscallResult sys_baton_create_irq_handler(const SyscallArgs& args) {
-    // sys_baton_create_irq(irq_control_cap, untyped_cap, initial_budget_us, target_cspace, target_slot)
-    // rdi: irq_control_cap, rsi: untyped_cap, rdx: initial_budget_us, r10: target_cspace, r8: target_slot
-    CSpace* current_cs = get_cspace();
-    if (!current_cs) return SyscallResult(SYS_ERR_INVALID, 0);
-
-    CapID ctrl_cap = static_cast<CapID>(args.rdi);
-    CapID ut_cap = static_cast<CapID>(args.rsi);
-    std::uint64_t budget = args.rdx;
-    CapID target_cs_id = static_cast<CapID>(args.r10);
-    CapID target_slot = static_cast<CapID>(args.r8);
-
-    if (target_slot == 0 || target_slot >= CSpace::MAX_CAPS) return SyscallResult(SYS_ERR_INVALID, 0);
-    if (is_reserved_system_slot(target_slot)) return SyscallResult(SYS_ERR_INVALID, 0);
-
-    Capability* ctrl_slot = current_cs->getSlot(ctrl_cap);
-    if (!ctrl_slot || ctrl_slot->type() != CapType::IRQBatonControl) {
-        return SyscallResult(SYS_ERR_PERM, 0);
-    }
-
-    Capability* ut_slot = current_cs->getSlot(ut_cap);
-    if (!ut_slot || ut_slot->type() != CapType::UntypedMemory ||
-        (!ut_slot->has_rights(CapRights::WRITE) && !ut_slot->has_rights(CapRights::DERIVE))) {
-        return SyscallResult(SYS_ERR_PERM, 0);
-    }
-    if (ut_slot->untyped_is_device()) {
-        return SyscallResult(SYS_ERR_INVALID, 0);
-    }
-
-    CSpace* target_cs = resolve_target_cspace(current_cs, target_cs_id);
-    if (!target_cs) return SyscallResult(SYS_ERR_PERM, 0);
-
-    Capability* slot = target_cs->getSlot(target_slot);
-    if (!slot || !slot->is_null()) {
-        return SyscallResult(SYS_ERR_BUSY, 0);
-    }
-
-    if (!untyped_can_allocate_bulk(ut_slot, ObjectType::Baton, sizeof(Baton), 1)) {
-        return SyscallResult(SYS_ERR_NO_MEMORY, 0);
-    }
-
-    Baton* baton = untyped_allocate_object<Baton>(ut_slot, true);
-    if (!baton) {
-        return SyscallResult(SYS_ERR_NO_MEMORY, 0);
-    }
-
-    baton->is_irq_baton = true;
-    baton->remaining = budget;
-    baton->quantum = budget;
-    baton->state = BatonState::READY;
-
-    init_kernel_object_slot(slot, baton, CapRights::ALL & ~CapRights::DUPLICATE);
-    cdt_insert_child(ut_slot, slot);
-
-    return SyscallResult(0, 0);
 }
 
 SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
@@ -730,58 +385,6 @@ SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
     }
 
     return SyscallResult(0, 0);
-}
-
-SyscallResult handleSyscallProcess(const SyscallArgs& args) {
-    CSpace* cspace = get_cspace();
-
-    switch (args.number) {
-        case Syscall::Exit:
-            return sys_exit_handler(args);
-        case Syscall::TcbConfigure:
-            return dispatch_syscall(&sys_tcb_configure, cspace, args);
-        case Syscall::TcbResume:
-            return dispatch_syscall(&sys_tcb_resume, cspace, args);
-        case Syscall::TcbSuspend:
-            return dispatch_syscall(&sys_tcb_suspend, cspace, args);
-        case Syscall::TcbSetFaultEndpoint:
-            return dispatch_syscall(&sys_tcb_set_fault_endpoint, cspace, args);
-        case Syscall::NotificationSignal:
-            return dispatch_syscall(&sys_notification_signal, cspace, args);
-        case Syscall::NotificationWait:
-            return sys_notification_wait_handler(args);
-        case Syscall::NotificationPoll:
-            return dispatch_syscall(&sys_notification_poll, cspace, args);
-        case Syscall::TcbBindNotification:
-            return dispatch_syscall(&sys_tcb_set_exit_notification, cspace, args);
-        case Syscall::TcbGetBudget: // syscall 40: cancel_ipc
-            return dispatch_syscall(&sys_tcb_cancel_ipc, cspace, args);
-        case Syscall::TcbGetConsumption: // syscall 41: get_cpu_time
-            return dispatch_syscall(&sys_tcb_get_cpu_time, cspace, args);
-        case Syscall::BatonSwitch:
-            return sys_baton_switch_handler(args);
-        case Syscall::BatonInject:
-            return sys_baton_inject_handler(args);
-        case Syscall::Yield:
-            return sys_yield_handler(args);
-        case Syscall::TcbGetId:
-            return sys_tcb_get_id_handler(args);
-        case Syscall::TcbSetTimeoutNotification:
-        case Syscall::BatonSetTimeoutNotification:
-            return sys_baton_bind_notification_handler(args);
-        case Syscall::TcbBindBaton:
-            return sys_tcb_bind_baton_handler(args);
-        case Syscall::NotificationDelegate:
-            return sys_notification_bind_parent_handler(args);
-        case Syscall::NotificationUndelegate:
-            return sys_notification_unbind_parent_handler(args);
-        case Syscall::BatonCreateIrq:
-            return sys_baton_create_irq_handler(args);
-        case Syscall::BatonSetBudget:
-            return sys_baton_set_budget_handler(args);
-        default:
-            return SyscallResult(SYS_ERR_INVALID, 0);
-    }
 }
 
 } // namespace oz

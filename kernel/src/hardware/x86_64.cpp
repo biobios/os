@@ -160,10 +160,21 @@ namespace{
 
                     Thread* pager = peer->pop_recv_waiter();
                     if (pager) {
+                        pager->ipc_data[0] = msg.user_msg.data[0];
+                        pager->ipc_data[1] = msg.user_msg.data[1];
+                        pager->ipc_data[2] = msg.user_msg.data[2];
+                        pager->ipc_data[3] = msg.user_msg.data[3];
+                        pager->saved_rsi = (4ULL << 16);
+                        pager->saved_rax = 0;
+                        if (pager->syscall_frame) {
+                            pager->syscall_frame->rsi = pager->saved_rsi;
+                            pager->syscall_frame->rdx = msg.user_msg.data[0];
+                            pager->syscall_frame->r10 = msg.user_msg.data[1];
+                            pager->syscall_frame->r8  = msg.user_msg.data[2];
+                            pager->syscall_frame->r9  = msg.user_msg.data[3];
+                        }
                         if (pager->recv_msg_buf) {
                             *pager->recv_msg_buf = msg.user_msg;
-                        } else {
-                            peer->set_rendezvous_msg(msg);
                         }
                         pager->reply_target = current;
                         current->pending_server = pager;

@@ -94,8 +94,7 @@ static int vfs_open(const char* path) {
     dst[i] = '\0';
 
     oz::IPCMessage resp{};
-    std::int64_t ret = oz::syscall(27, CAP_VFS_SEND, reinterpret_cast<std::uint64_t>(&req), reinterpret_cast<std::uint64_t>(&resp), 0, 0, 0);
-    if (ret == 0 && resp.data[0] == 0) {
+    if (oz::sys_call(CAP_VFS_SEND, &req, &resp) && resp.data[0] == 0) {
         return static_cast<int>(resp.data[1]);
     }
     return -1;

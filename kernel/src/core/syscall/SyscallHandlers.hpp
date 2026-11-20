@@ -4,13 +4,9 @@
 
 namespace oz {
 
-SyscallResult handleSyscallChannel(const SyscallArgs& args);
-SyscallResult handleSyscallMemory(const SyscallArgs& args);
-SyscallResult handleSyscallProcess(const SyscallArgs& args);
-SyscallResult handleSyscallCapability(const SyscallArgs& args);
-SyscallResult handleSyscallHardware(const SyscallArgs& args);
-
-// Process / Baton Handlers
+// Process / Scheduler Syscall Handlers (for Yield, Exit, Baton)
+SyscallResult sys_exit_handler(const SyscallArgs& args);
+SyscallResult sys_yield_handler(const SyscallArgs& args);
 SyscallResult sys_baton_switch_handler(const SyscallArgs& args);
 SyscallResult sys_baton_inject_handler(const SyscallArgs& args);
 SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args);
@@ -33,5 +29,7 @@ SyscallResult dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedS
 SyscallResult dispatch_baton_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 SyscallResult dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 SyscallResult dispatch_endpoint_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+SyscallResult dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+SyscallResult dispatch_frame_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 
 } // namespace oz
