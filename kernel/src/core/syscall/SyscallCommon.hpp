@@ -22,6 +22,7 @@
 #include "core/UntypedMemory.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/IRQDispatch.hpp"
+#include "core/CNode.hpp"
 #include "core/SavedInterruptFrame.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
@@ -84,6 +85,7 @@ template <> struct CapTraits<CSpaceCap>       { static constexpr CapType type = 
 template <> struct CapTraits<Baton>           { static constexpr CapType type = CapType::Baton; };
 template <> struct CapTraits<PageTableObject> { static constexpr CapType type = CapType::PageTable; };
 template <> struct CapTraits<IRQHandler>      { static constexpr CapType type = CapType::IRQHandler; };
+template <> struct CapTraits<CNode>           { static constexpr CapType type = CapType::CNode; };
 
 template <typename T>
 struct CapResult {

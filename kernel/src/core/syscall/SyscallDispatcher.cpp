@@ -10,9 +10,14 @@ extern "C" SyscallResult handleSyscall(std::uint64_t rdi, std::uint64_t rsi, std
 #pragma GCC diagnostic pop
 
     ScopeTlbFlusher tlb_flusher;
-    SyscallArgs args{rdi, rsi, rdx, r10, r8, r9, static_cast<Syscall>(syscall_number)};
+    auto num = static_cast<Syscall>(syscall_number & 0xFFFFULL);
+    SyscallArgs args{rdi, rsi, rdx, r10, r8, r9, num};
 
     switch (args.number) {
+        // Invocation Pipeline
+        case Syscall::Invoke:
+            return handleSyscallInvoke(rdi, rsi, rdx, r10, r8, r9, syscall_number);
+
         // Channel IPC
         case Syscall::ChannelCreate:
         case Syscall::Call:

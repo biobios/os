@@ -19,6 +19,15 @@ std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t ar
     return ret;
 }
 
+std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
+                        std::uint64_t arg1, std::uint64_t arg2,
+                        std::uint64_t arg3, std::uint64_t arg4) {
+    return static_cast<std::int64_t>(
+        syscall(static_cast<std::uint64_t>(Syscall::Invoke),
+                receiver_cptr, op_and_flags, arg1, arg2, arg3, arg4)
+    );
+}
+
 void sys_exit(int status) {
     syscall(Syscall::Exit, static_cast<std::uint64_t>(status), 0, 0, 0, 0, 0);
     while (1) {

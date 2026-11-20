@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <oz/Cptr.hpp>
 #include "core/ExecutionContext.hpp"
 #include "core/Channel.hpp"
 #include "core/SavedInterruptFrame.hpp"
@@ -49,6 +50,10 @@ public:
 
     Thread* reply_target{nullptr};      // 返信先スレッド (borrowed_baton の持主)
     Thread* pending_server{nullptr};    // 自身が sys_call 待機している相手サーバー
+
+    // IPC CSpace Windows (Hybrid Cap Transfer ABI)
+    std::uint64_t send_cnode_cptr{CPTR_ROOT};
+    std::uint64_t recv_cnode_cptr{CPTR_ROOT};
 
     // 現在ディスパッチされているアクティブバトン
     Baton* get_active_baton() const {

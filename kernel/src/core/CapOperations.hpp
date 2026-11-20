@@ -30,11 +30,25 @@ inline bool cap_move(CSpace* cspace, CapID dest, CapID src) {
     return cap_move(cspace, dest, cspace, src);
 }
 
-inline bool cap_copy(CSpace* dest_cs, CapID dest, CSpace* src_cs, CapID src, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false) {
-    if (!dest_cs || !src_cs) return false;
+inline bool cdt_swap_slots(Capability* a, Capability* b) {
+    if (!a || !b || a == b) return false;
+    if (a->is_null() && b->is_null()) return true;
+    if (a->is_null()) return cdt_move_slot(a, b);
+    if (b->is_null()) return cdt_move_slot(b, a);
 
-    Capability* src_slot = src_cs->getSlot(src);
-    if (!src_slot || src_slot->is_null()) return false;
+    // 親子関係にある場合は循環防止のためスワップ拒否
+    if (a->cdt_parent == b || b->cdt_parent == a) return false;
+
+    static Capability s_scratch;
+    s_scratch.clear_without_release();
+    if (!cdt_move_slot(&s_scratch, a)) return false;
+    if (!cdt_move_slot(a, b)) return false;
+    if (!cdt_move_slot(b, &s_scratch)) return false;
+    return true;
+}
+
+inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false) {
+    if (!dest_slot || !src_slot || src_slot->is_null() || !dest_slot->is_null()) return false;
 
     // DUPLICATE 権限チェック (Linear は複製不可)
     if (!src_slot->can_duplicate()) return false;
@@ -50,9 +64,6 @@ inline bool cap_copy(CSpace* dest_cs, CapID dest, CSpace* src_cs, CapID src, Cap
     } else if ((static_cast<std::uint32_t>(requested_rights) & ~static_cast<std::uint32_t>(src_slot->rights())) != 0) {
         return false;
     }
-
-    Capability* dest_slot = dest_cs->getSlot(dest);
-    if (!dest_slot || !dest_slot->is_null()) return false;
 
     // 生データコピー
     for (int i = 0; i < 4; ++i) dest_slot->data[i] = src_slot->data[i];
@@ -85,6 +96,14 @@ inline bool cap_copy(CSpace* dest_cs, CapID dest, CSpace* src_cs, CapID src, Cap
     // CDT 派生ツリーへ挿入
     cdt_insert_child(src_slot, dest_slot);
     return true;
+}
+
+inline bool cap_copy(CSpace* dest_cs, CapID dest, CSpace* src_cs, CapID src, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false) {
+    if (!dest_cs || !src_cs) return false;
+
+    Capability* src_slot = src_cs->getSlot(src);
+    Capability* dest_slot = dest_cs->getSlot(dest);
+    return cap_copy_slot(dest_slot, src_slot, requested_rights, badge, set_badge_flag);
 }
 
 inline bool cap_copy(CSpace* cspace, CapID dest, CapID src, CapRights rights) {

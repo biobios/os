@@ -176,7 +176,7 @@ static SyscallResult sys_tcb_get_cpu_time(
     return 0;
 }
 
-static SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
+SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
     // sys_baton_switch(target_baton_cap, quantum_us)
     // rdi: target_baton_cap, rsi: quantum_us
     CSpace* cspace = get_cspace();
@@ -342,7 +342,7 @@ static SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
     return SyscallResult(static_cast<std::uint64_t>(reason), rdx_val);
 }
 
-static SyscallResult sys_baton_inject_handler(const SyscallArgs& args) {
+SyscallResult sys_baton_inject_handler(const SyscallArgs& args) {
     // sys_baton_inject(target_baton_cap, budget_us)
     // rdi: target_baton_cap, rsi: budget_us
     CSpace* cspace = get_cspace();
@@ -462,7 +462,7 @@ static SyscallResult sys_tcb_get_id_handler(const SyscallArgs& args) {
     return SyscallResult(0, 0);
 }
 
-static SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args) {
+SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args) {
     // sys_baton_bind_notification(baton_cap, notif_cap, badge)
     CSpace* cspace = get_cspace();
     if (!cspace) return SyscallResult(-1, 0);
@@ -684,7 +684,7 @@ static SyscallResult sys_baton_create_irq_handler(const SyscallArgs& args) {
     return SyscallResult(0, 0);
 }
 
-static SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
+SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
     // sys_baton_set_budget(baton_cap, budget_us)
     // rdi: baton_cap, rsi: budget_us
     CSpace* cspace = get_cspace();

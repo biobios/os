@@ -2078,6 +2078,244 @@ static void run_cnode_and_cptr_tests() {
     }
 }
 
+void run_invocation_pipeline_tests() {
+    oz::sys_debug_print("\n\r--- 8. Register-based Capability Invocation Pipeline Tests ---\n\r");
+
+    // 1. CNode Invocation (Copy, Mint, Move, Swap, Delete, Revoke) via sys_invoke
+    {
+        std::uint32_t cnode_cap = oz::sys_cnode_create(oz::CAP_UNTYPED, 4); // 16 slots
+        std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        std::uint32_t slot_dest1 = oz::g_slot_allocator.allocate_one();
+        std::uint32_t slot_dest2 = oz::g_slot_allocator.allocate_one();
+        std::uint32_t slot_dest3 = oz::g_slot_allocator.allocate_one();
+
+        // CNodeOp::Copy: notif_cap -> slot_dest1
+        std::int64_t ret_copy = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            slot_dest1,
+            notif_cap,
+            static_cast<std::uint64_t>(oz::CapRights::READ | oz::CapRights::WRITE)
+        );
+        bool copy_ok = (ret_copy == 0);
+
+        // CNodeOp::Mint: notif_cap -> slot_dest2 with badge 0xBEEF
+        std::int64_t ret_mint = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Mint),
+            slot_dest2,
+            notif_cap,
+            static_cast<std::uint64_t>(oz::CapRights::WRITE),
+            0xBEEF
+        );
+        bool mint_ok = (ret_mint == 0);
+
+        // CNodeOp::Move: slot_dest1 -> slot_dest3
+        std::int64_t ret_move = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Move),
+            slot_dest3,
+            slot_dest1
+        );
+        bool move_ok = (ret_move == 0);
+
+        // CNodeOp::Swap: swap slot_dest2 and slot_dest3
+        std::int64_t ret_swap = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Swap),
+            slot_dest2,
+            slot_dest3
+        );
+        bool swap_ok = (ret_swap == 0);
+
+        // CNodeOp::Delete: delete slot_dest2
+        std::int64_t ret_delete = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+            slot_dest2
+        );
+        bool delete_ok = (ret_delete == 0);
+
+        // CNodeOp::Revoke: revoke notif_cap (cleans up derived copies)
+        std::int64_t ret_revoke = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
+            notif_cap
+        );
+        bool revoke_ok = (ret_revoke == 0);
+
+        oz::sys_cap_delete(notif_cap);
+        oz::sys_cap_delete(cnode_cap);
+        oz::g_slot_allocator.free(slot_dest1);
+        oz::g_slot_allocator.free(slot_dest2);
+        oz::g_slot_allocator.free(slot_dest3);
+
+        TEST_REPORT("KTEST", "sys_invoke CNode lifecycle operations",
+                    copy_ok && mint_ok && move_ok && swap_ok && delete_ok && revoke_ok);
+    }
+
+    // 2. Notification Invocation (Signal & Poll) via sys_invoke
+    {
+        std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        std::int64_t ret_sig = oz::sys_invoke(
+            notif_cap,
+            static_cast<std::uint64_t>(oz::NotifOp::Signal),
+            0xCAFE
+        );
+        bool sig_ok = (ret_sig == 0);
+
+        std::uint64_t polled_val = 0;
+        std::int64_t ret_poll = oz::sys_invoke(
+            notif_cap,
+            static_cast<std::uint64_t>(oz::NotifOp::Poll),
+            reinterpret_cast<std::uint64_t>(&polled_val)
+        );
+        bool poll_ok = (ret_poll == 0 && polled_val == 0xCAFE);
+
+        oz::sys_cap_delete(notif_cap);
+        TEST_REPORT("KTEST", "sys_invoke Notification Signal and Poll", sig_ok && poll_ok);
+    }
+
+    // 3. TCB Invocation (Suspend, Resume, GetCPUTime) via sys_invoke
+    {
+        std::uint32_t tcb_cap = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        bool setup_ok = (tcb_cap != oz::INVALID_CAP_ID);
+
+        std::int64_t ret_susp = oz::sys_invoke(
+            tcb_cap,
+            static_cast<std::uint64_t>(oz::TCBOp::Suspend)
+        );
+        bool susp_ok = (ret_susp == 0);
+
+        std::int64_t ret_resume = oz::sys_invoke(
+            tcb_cap,
+            static_cast<std::uint64_t>(oz::TCBOp::Resume)
+        );
+        bool resume_ok = (ret_resume == 0);
+
+        std::uint64_t cycles = 0;
+        std::int64_t ret_time = oz::sys_invoke(
+            tcb_cap,
+            static_cast<std::uint64_t>(oz::TCBOp::GetCPUTime),
+            reinterpret_cast<std::uint64_t>(&cycles)
+        );
+        bool time_ok = (ret_time == 0);
+
+        oz::sys_cap_delete(tcb_cap);
+        TEST_REPORT("KTEST", "sys_invoke TCB operations", setup_ok && susp_ok && resume_ok && time_ok);
+    }
+
+    // 4. UntypedMemory Invocation (Retype) via sys_invoke
+    {
+        std::uint32_t target_slot = oz::g_slot_allocator.allocate_one();
+        std::int64_t ret_retype = oz::sys_invoke(
+            oz::CAP_UNTYPED,
+            static_cast<std::uint64_t>(oz::UntypedOp::Retype),
+            static_cast<std::uint64_t>(oz::ObjectType::Notification),
+            0,
+            target_slot
+        );
+        bool retype_ok = (ret_retype == 0);
+
+        // Verify the created object can be signalled
+        std::int64_t ret_sig = oz::sys_invoke(
+            target_slot,
+            static_cast<std::uint64_t>(oz::NotifOp::Signal),
+            0x1234
+        );
+        bool sig_ok = (ret_sig == 0);
+
+        oz::sys_cap_delete(target_slot);
+        oz::g_slot_allocator.free(target_slot);
+        TEST_REPORT("KTEST", "sys_invoke UntypedMemory Retype", retype_ok && sig_ok);
+    }
+
+    // 5. PageTable / VSpace Invocation (MapFrame & Unmap) via sys_invoke
+    {
+        std::uint32_t bk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        std::uint32_t pt = oz::sys_pagetable_create(oz::CAP_UNTYPED, bk, 1);
+        std::uint32_t frame = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+
+        std::int64_t ret_map = oz::sys_invoke(
+            pt,
+            static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            frame,
+            10, // index 10
+            0x03 // RW
+        );
+        bool map_ok = (ret_map == 0);
+
+        std::int64_t ret_unmap = oz::sys_invoke(
+            pt,
+            static_cast<std::uint64_t>(oz::PTOp::Unmap),
+            frame
+        );
+        bool unmap_ok = (ret_unmap == 0);
+
+        oz::sys_cap_delete(frame);
+        oz::sys_cap_delete(pt);
+        oz::sys_cap_delete(bk);
+        TEST_REPORT("KTEST", "sys_invoke PageTable MapFrame and Unmap", map_ok && unmap_ok);
+    }
+
+    // 6. Baton Invocation (SetBudget & BindNotif) via sys_invoke
+    {
+        std::uint32_t irq_baton = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, 1000);
+        bool create_ok = (irq_baton != oz::INVALID_CAP_ID);
+
+        std::int64_t ret_budget = oz::sys_invoke(
+            irq_baton,
+            static_cast<std::uint64_t>(oz::BatonOp::SetBudget),
+            5000
+        );
+        bool budget_ok = (ret_budget == 0);
+
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::int64_t ret_bind = oz::sys_invoke(
+            irq_baton,
+            static_cast<std::uint64_t>(oz::BatonOp::BindNotif),
+            notif,
+            0x777
+        );
+        bool bind_ok = (ret_bind == 0);
+
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(irq_baton);
+        oz::g_slot_allocator.free(irq_baton);
+        TEST_REPORT("KTEST", "sys_invoke Baton SetBudget and BindNotif", create_ok && budget_ok && bind_ok);
+    }
+
+    // 7. IRQHandler Invocation (SetNotification & Ack) via sys_invoke
+    {
+        std::uint32_t irq_slot = oz::g_slot_allocator.allocate_one();
+        int ret_irq = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x35, 0, oz::CAP_SELF_CSPACE, irq_slot);
+        bool irq_create_ok = (ret_irq == 0);
+
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::int64_t ret_set_notif = oz::sys_invoke(
+            irq_slot,
+            static_cast<std::uint64_t>(oz::IRQOp::SetNotification),
+            notif,
+            0x555
+        );
+        bool set_notif_ok = (ret_set_notif == 0);
+
+        std::int64_t ret_ack = oz::sys_invoke(
+            irq_slot,
+            static_cast<std::uint64_t>(oz::IRQOp::Ack)
+        );
+        bool ack_ok = (ret_ack == 0);
+
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(irq_slot);
+        oz::g_slot_allocator.free(irq_slot);
+        TEST_REPORT("KTEST", "sys_invoke IRQHandler SetNotification and Ack",
+                    irq_create_ok && set_notif_ok && ack_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -2093,6 +2331,7 @@ extern "C" void _start() {
     oz::ktest::run_capability_lifecycle_new_spec_tests();
     oz::ktest::run_hierarchical_pagetable_tests();
     oz::ktest::run_cnode_and_cptr_tests();
+    oz::ktest::run_invocation_pipeline_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
