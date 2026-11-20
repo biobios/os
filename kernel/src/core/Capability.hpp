@@ -239,6 +239,21 @@ inline void init_kernel_object_slot(Capability* slot, KernelObject* obj, CapRigh
                 | (static_cast<std::uint64_t>(rights) << 32);
 }
 
+inline void init_cnode_slot(Capability* slot, KernelObject* cnode, CapRights rights = CapRights::ALL,
+                            std::uint64_t guard_val = 0, std::uint8_t guard_size = 0) {
+    slot->clear_without_release();
+    slot->data[0] = reinterpret_cast<std::uint64_t>(cnode);
+    slot->data[1] = guard_val;
+    slot->data[2] = static_cast<std::uint64_t>(guard_size);
+    slot->data[3] = 0;
+    CapRights default_r = (rights == CapRights::ALL)
+        ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE)
+        : rights;
+    slot->flags = static_cast<std::uint8_t>(CapType::CNode)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(default_r) << 32);
+}
+
 inline void init_untyped_slot(Capability* slot, std::uintptr_t phys_base, std::size_t size_bytes, bool is_device = false) {
     slot->clear_without_release();
     slot->data[0] = phys_base;

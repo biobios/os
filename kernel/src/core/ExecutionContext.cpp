@@ -15,6 +15,9 @@ ExecutionContext::~ExecutionContext() {
         baton->thread = nullptr;
         baton = nullptr;
     }
+    if (!root_cslot.is_null()) {
+        cdt_remove_and_reparent(&root_cslot);
+    }
 }
 
 bool ExecutionContext::has_baton() const {

@@ -24,6 +24,7 @@
 #include "core/Baton.hpp"
 #include "core/CartesianTreeTest.hpp"
 #include "core/CapabilityLifecycleTest.hpp"
+#include "core/CNodeTest.hpp"
 
 namespace oz {
 
@@ -369,6 +370,15 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         } else {
             dprint("[Kernel] Capability Lifecycle self-tests FAILED at step ");
             dprint_dec(cap_test_res);
+            dprint("\n\r");
+        }
+
+        int cnode_test_res = test_cnode_and_slotref_algorithms();
+        if (cnode_test_res == 0) {
+            dprint("[Kernel] CNode & cptr addressing self-tests PASSED!\n\r");
+        } else {
+            dprint("[Kernel] CNode & cptr addressing self-tests FAILED at step ");
+            dprint_dec(cnode_test_res);
             dprint("\n\r");
         }
     }

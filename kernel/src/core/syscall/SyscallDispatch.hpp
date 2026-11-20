@@ -12,6 +12,7 @@
 #include <bits/fundamental_traits.hpp>
 
 #include "core/syscall/SyscallCommon.hpp"
+#include "core/CNode.hpp"
 
 namespace oz {
 
@@ -212,6 +213,76 @@ struct SyscallArgExtractor<CapRef<T, Rights>> {
             return ArgExtractResult<CapRef<T, Rights>>::failure(res.error != 0 ? res.error : SYS_ERR_INVALID);
         }
         return ArgExtractResult<CapRef<T, Rights>>::success(CapRef<T, Rights>{res.value});
+    }
+};
+
+// 8. SlotRef<SlotRights, ParentRights>
+template <CapRights SlotRights, CapRights ParentRights>
+struct SyscallArgExtractor<SlotRef<SlotRights, ParentRights>> {
+    static ArgExtractResult<SlotRef<SlotRights, ParentRights>> extract(Capability& root_slot, std::uint64_t raw_cptr) {
+        ResolvedSlot res = resolve_cslot(root_slot, raw_cptr);
+        if (res.error != 0) {
+            return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(res.error);
+        }
+
+        // 1. 親 CNode に対する権限チェック
+        if constexpr (ParentRights != CapRights::NONE) {
+            if (!has_rights(res.parent_rights, ParentRights)) {
+                return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_PERM);
+            }
+        }
+
+        // 2. 目的のスロット自体の権限チェック
+        if constexpr (SlotRights != CapRights::NONE) {
+            if (!res.slot || !res.slot->has_rights(SlotRights)) {
+                return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_PERM);
+            }
+        }
+
+        return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::success(
+            SlotRef<SlotRights, ParentRights>{res.parent_cnode, res.slot, res.parent_rights}
+        );
+    }
+
+    static ArgExtractResult<SlotRef<SlotRights, ParentRights>> extract(ExecutionContext* ctx, std::uint64_t raw_cptr) {
+        ResolvedSlot res = resolve_cslot(ctx, raw_cptr);
+        if (res.error != 0) {
+            return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(res.error);
+        }
+
+        if constexpr (ParentRights != CapRights::NONE) {
+            if (!has_rights(res.parent_rights, ParentRights)) {
+                return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_PERM);
+            }
+        }
+
+        if constexpr (SlotRights != CapRights::NONE) {
+            if (!res.slot || !res.slot->has_rights(SlotRights)) {
+                return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_PERM);
+            }
+        }
+
+        return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::success(
+            SlotRef<SlotRights, ParentRights>{res.parent_cnode, res.slot, res.parent_rights}
+        );
+    }
+
+    static ArgExtractResult<SlotRef<SlotRights, ParentRights>> extract(CSpace* cs, std::uint64_t raw_cptr) {
+        if (!cs) {
+            return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_INVALID);
+        }
+        Capability* slot = cs->getSlot(static_cast<CapID>(raw_cptr));
+        if (!slot) {
+            return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_INVALID_CPTR);
+        }
+        if constexpr (SlotRights != CapRights::NONE) {
+            if (!slot->has_rights(SlotRights)) {
+                return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::failure(SYS_ERR_PERM);
+            }
+        }
+        return ArgExtractResult<SlotRef<SlotRights, ParentRights>>::success(
+            SlotRef<SlotRights, ParentRights>{nullptr, slot, CapRights::ALL}
+        );
     }
 };
 

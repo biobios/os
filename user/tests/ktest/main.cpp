@@ -1,5 +1,16 @@
 #include "syscall.hpp"
+#include "core/CNode.hpp"
+#include <new>
 #include "../common/test_harness.hpp"
+
+namespace oz {
+void cdt_remove_and_reparent(Capability* target) {
+    if (target) {
+        target->clear_without_release();
+    }
+}
+}
+
 static void print_hex(std::uint64_t val) {
     char buf[17];
     for (int i = 15; i >= 0; --i) {
@@ -1863,6 +1874,210 @@ static void run_hierarchical_pagetable_tests() {
     }
 }
 
+// =============================================================================
+// 7. CNode & Self-Delimiting cptr Addressing Tests (Step 1)
+// =============================================================================
+alignas(64) static std::uint8_t s_cnode_test_buf1[sizeof(CNode) + 16 * sizeof(Capability)];
+alignas(64) static std::uint8_t s_cnode_test_buf2[sizeof(CNode) + 8 * sizeof(Capability)];
+
+static void run_cnode_and_cptr_tests() {
+    oz::sys_debug_print("\n\r--- 7. CNode & Self-Delimiting cptr Addressing Tests ---\n\r");
+
+    // 1. Self-delimiting cptr encode and decode correctness
+    {
+        bool p1 = (encode_cptr(0, 0) == CPTR_ROOT);
+        auto d_root = decode_cptr(CPTR_ROOT);
+        bool p2 = (d_root.is_valid && d_root.is_root && d_root.depth == 0 && d_root.address == 0);
+
+        auto d_null = decode_cptr(CPTR_NULL);
+        bool p3 = (!d_null.is_valid);
+
+        std::uint64_t c4 = encode_cptr(10, 4);
+        auto d4 = decode_cptr(c4);
+        bool p4 = (c4 == 0x1A && d4.is_valid && !d4.is_root && d4.depth == 4 && d4.address == 10);
+
+        std::uint64_t c12 = encode_cptr(74, 12);
+        auto d12 = decode_cptr(c12);
+        bool p5 = (c12 == 0x104A && d12.depth == 12 && d12.address == 74);
+
+        std::uint64_t c32 = encode_cptr(0x12345678ULL, 32);
+        auto d32 = decode_cptr(c32);
+        bool p6 = (d32.depth == 32 && d32.address == 0x12345678ULL);
+
+        std::uint64_t c63 = encode_cptr(0x7FFFFFFFFFFFFFFFULL, 63);
+        auto d63 = decode_cptr(c63);
+        bool p7 = (d63.depth == 63 && d63.address == 0x7FFFFFFFFFFFFFFFULL);
+
+        bool p8 = (encode_cptr(1, 64) == CPTR_NULL);
+
+        TEST_REPORT("KTEST", "Self-delimiting cptr encode and decode",
+                    p1 && p2 && p3 && p4 && p5 && p6 && p7 && p8);
+    }
+
+    // 2. CNode dynamic allocation from UntypedMemory
+    {
+        std::uint32_t cnode_cap = oz::sys_cnode_create(oz::CAP_UNTYPED, 4); // 16 slots
+        bool alloc_ok = (cnode_cap != oz::INVALID_CAP_ID);
+
+        CapInfo info{};
+        int id_res = oz::sys_cap_identify(cnode_cap, &info);
+        bool id_ok = (id_res == 0 && info.type == static_cast<std::uint8_t>(CapType::CNode));
+
+        int del_res = oz::sys_cap_delete(cnode_cap);
+        bool del_ok = (del_res == 0);
+
+        TEST_REPORT("KTEST", "CNode dynamic allocation from UntypedMemory",
+                    alloc_ok && id_ok && del_ok);
+    }
+
+    // 3. CNode object layout and slot access
+    {
+        CNode* cnode = new (s_cnode_test_buf1) CNode(4);
+
+        bool align_ok = (alignof(CNode) == 64 && sizeof(CNode) == 64);
+        bool meta_ok = (cnode->size_bits() == 4 && cnode->slot_count() == 16);
+        bool slot0_ok = (cnode->getSlot(0) != nullptr && cnode->getSlot(0)->is_null());
+        bool slot15_ok = (cnode->getSlot(15) != nullptr && cnode->getSlot(15)->is_null());
+        bool slot16_null = (cnode->getSlot(16) == nullptr);
+
+        TEST_REPORT("KTEST", "CNode object layout and slot access",
+                    align_ok && meta_ok && slot0_ok && slot15_ok && slot16_null);
+    }
+
+    // 4. resolve_cslot CPTR_ROOT bypass
+    {
+        CNode* cnode = new (s_cnode_test_buf1) CNode(4);
+
+        Capability root_slot;
+        init_cnode_slot(&root_slot, cnode, CapRights::ALL);
+
+        ResolvedSlot res = resolve_cslot(root_slot, CPTR_ROOT);
+        bool bypass_ok = (res.error == 0 && res.parent_cnode == nullptr &&
+                          res.slot == &root_slot && res.parent_rights == CapRights::ALL);
+
+        TEST_REPORT("KTEST", "resolve_cslot CPTR_ROOT bypass", bypass_ok);
+    }
+
+    // 5. resolve_cslot single-level lookup
+    {
+        CNode* cnode = new (s_cnode_test_buf1) CNode(4);
+
+        Capability root_slot;
+        init_cnode_slot(&root_slot, cnode, CapRights::ALL);
+
+        Capability* s5 = cnode->getSlot(5);
+        init_frame_slot(s5, 0x10000, CapRights::READ | CapRights::WRITE);
+
+        std::uint64_t cptr = encode_cptr(5, 4);
+        ResolvedSlot res = resolve_cslot(root_slot, cptr);
+        bool lookup_ok = (res.error == 0 && res.parent_cnode == cnode &&
+                          res.slot == s5 && res.slot->type() == CapType::Frame);
+
+        // Invalid depth (< radix)
+        ResolvedSlot res_bad_depth = resolve_cslot(root_slot, encode_cptr(5, 3));
+        bool bad_depth_ok = (res_bad_depth.error == SYS_ERR_INVALID_CPTR);
+
+        TEST_REPORT("KTEST", "resolve_cslot single-level lookup", lookup_ok && bad_depth_ok);
+    }
+
+    // 6. resolve_cslot multi-level lookup with Guard (Path compression)
+    {
+        CNode* root_cnode = new (s_cnode_test_buf1) CNode(4); // Radix 4 (16 slots)
+        CNode* child_cnode = new (s_cnode_test_buf2) CNode(3); // Radix 3 (8 slots)
+
+        Capability root_slot;
+        init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
+
+        // Put child CNode at slot 2 of root CNode with Guard: val=5 (0b101), len=3
+        Capability* s2 = root_cnode->getSlot(2);
+        init_cnode_slot(s2, child_cnode, CapRights::READ | CapRights::WRITE, 0b101, 3);
+
+        // Put Frame cap at slot 6 of child CNode
+        Capability* child_s6 = child_cnode->getSlot(6);
+        init_frame_slot(child_s6, 0x20000, CapRights::READ | CapRights::WRITE);
+
+        // Construct cptr:
+        // Root index = 2 (4 bits: 0b0010)
+        // Guard = 5 (3 bits: 0b101)
+        // Child index = 6 (3 bits: 0b110)
+        // Total depth = 4 + 3 + 3 = 10 bits
+        // Address = (2 << 6) | (5 << 3) | 6 = 128 + 40 + 6 = 174 (0xAE)
+        std::uint64_t cptr = encode_cptr(174, 10);
+        ResolvedSlot res = resolve_cslot(root_slot, cptr);
+
+        bool multi_ok = (res.error == 0 && res.parent_cnode == child_cnode &&
+                         res.slot == child_s6 && res.slot->type() == CapType::Frame &&
+                         res.parent_rights == (CapRights::READ | CapRights::WRITE));
+
+        TEST_REPORT("KTEST", "resolve_cslot multi-level guard path compression", multi_ok);
+    }
+
+    // 7. resolve_cslot guard mismatch rejection
+    {
+        CNode* root_cnode = new (s_cnode_test_buf1) CNode(4);
+        CNode* child_cnode = new (s_cnode_test_buf2) CNode(3);
+
+        Capability root_slot;
+        init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
+
+        Capability* s2 = root_cnode->getSlot(2);
+        init_cnode_slot(s2, child_cnode, CapRights::READ | CapRights::WRITE, 0b101, 3);
+
+        // Address with wrong guard 0b000 instead of 0b101
+        // (2 << 6) | (0 << 3) | 6 = 134
+        std::uint64_t bad_guard_cptr = encode_cptr(134, 10);
+        ResolvedSlot res = resolve_cslot(root_slot, bad_guard_cptr);
+
+        bool mismatch_ok = (res.error == SYS_ERR_LOOKUP_GUARD_MISMATCH);
+
+        TEST_REPORT("KTEST", "resolve_cslot guard mismatch rejection", mismatch_ok);
+    }
+
+    // 8. resolve_cslot intermediate validation & permissions
+    {
+        CNode* root_cnode = new (s_cnode_test_buf1) CNode(4);
+        CNode* child_cnode = new (s_cnode_test_buf2) CNode(3);
+
+        Capability root_slot;
+        init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
+
+        // Slot 5 is a Frame (not a CNode)
+        Capability* s5 = root_cnode->getSlot(5);
+        init_frame_slot(s5, 0x30000);
+
+        // Traversal requiring further steps through slot 5
+        std::uint64_t cptr_not_cnode = encode_cptr((5 << 3) | 1, 7);
+        ResolvedSlot res_not_cnode = resolve_cslot(root_slot, cptr_not_cnode);
+        bool not_cnode_ok = (res_not_cnode.error == SYS_ERR_LOOKUP_NOT_CNODE);
+
+        // Slot 3 is a CNode without READ right
+        Capability* s3 = root_cnode->getSlot(3);
+        init_cnode_slot(s3, child_cnode, CapRights::NONE);
+
+        std::uint64_t cptr_no_read = encode_cptr((3 << 3) | 1, 7);
+        ResolvedSlot res_no_read = resolve_cslot(root_slot, cptr_no_read);
+        bool no_read_ok = (res_no_read.error == SYS_ERR_PERM);
+
+        TEST_REPORT("KTEST", "resolve_cslot intermediate validation & permissions",
+                    not_cnode_ok && no_read_ok);
+    }
+
+    // 9. SlotRef type safety and accessors
+    {
+        CNode* cnode = new (s_cnode_test_buf1) CNode(4);
+
+        Capability* s7 = cnode->getSlot(7);
+        init_frame_slot(s7, 0x40000, CapRights::READ | CapRights::WRITE);
+
+        SlotRef<CapRights::READ, CapRights::WRITE> ref(cnode, s7, CapRights::ALL);
+        bool valid_ok = ref.is_valid() && static_cast<bool>(ref);
+        bool parent_ok = (ref.parent() == cnode && ref.parent_rights() == CapRights::ALL);
+        bool slot_ok = (ref.slot() == s7 && ref->type() == CapType::Frame && (*ref).type() == CapType::Frame);
+
+        TEST_REPORT("KTEST", "SlotRef type safety and accessors", valid_ok && parent_ok && slot_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -1877,6 +2092,7 @@ extern "C" void _start() {
     oz::ktest::run_hierarchical_cartesian_scheduling_tests();
     oz::ktest::run_capability_lifecycle_new_spec_tests();
     oz::ktest::run_hierarchical_pagetable_tests();
+    oz::ktest::run_cnode_and_cptr_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

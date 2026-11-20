@@ -1,5 +1,6 @@
 #pragma once
 #include "core/Capability.hpp"
+#include "core/CNode.hpp"
 #include "core/Thread.hpp"
 #include "core/TCB.hpp"
 #include "memory/Address.hpp"
@@ -33,8 +34,8 @@ inline TCB* construct_tcb_in_block(void* block_mem, void (*queue_thread_fn)(Thre
     std::uint8_t* base = reinterpret_cast<std::uint8_t*>(block_mem);
     void* tcb_mem = base;
     void* thread_mem = base + 64;
-    void* stack_base = base + 512;
-    std::size_t stack_size = 8192 - 512;
+    void* stack_base = base + 1024;
+    std::size_t stack_size = 8192 - 1024;
 
     Thread* thread = new (thread_mem) Thread(
         0, stack_base, stack_size, PageBlock<>{nullptr}, 0
@@ -108,6 +109,16 @@ public:
         void* block_mem = allocateBytes(8192, 4096, block_phys);
         return detail::construct_tcb_in_block(block_mem, queue_thread_fn);
     }
+
+    CNode* retypeCNode(std::uint8_t size_bits) {
+        if (size_bits > 60) return nullptr;
+        std::size_t count = 1ULL << size_bits;
+        std::size_t total_size = sizeof(CNode) + count * sizeof(Capability);
+        std::uintptr_t obj_phys = 0;
+        void* obj_mem = allocateBytes(total_size, 64, obj_phys);
+        if (!obj_mem) return nullptr;
+        return new (obj_mem) CNode(size_bits);
+    }
 };
 
 inline void* untyped_allocate_bytes(Capability* slot, std::size_t bytes, std::size_t alignment, std::uintptr_t& out_phys) {
@@ -134,6 +145,17 @@ inline TCB* untyped_retype_tcb(Capability* slot, void (*queue_thread_fn)(Thread*
     std::uintptr_t block_phys = 0;
     void* block_mem = untyped_allocate_bytes(slot, 8192, 4096, block_phys);
     return detail::construct_tcb_in_block(block_mem, queue_thread_fn);
+}
+
+inline CNode* untyped_retype_cnode(Capability* slot, std::uint8_t size_bits) {
+    if (!slot || slot->type() != CapType::UntypedMemory) return nullptr;
+    if (size_bits > 60) return nullptr;
+    std::size_t count = 1ULL << size_bits;
+    std::size_t total_size = sizeof(CNode) + count * sizeof(Capability);
+    std::uintptr_t obj_phys = 0;
+    void* obj_mem = untyped_allocate_bytes(slot, total_size, 64, obj_phys);
+    if (!obj_mem) return nullptr;
+    return new (obj_mem) CNode(size_bits);
 }
 
 } // namespace oz

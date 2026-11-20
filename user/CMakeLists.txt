@@ -111,6 +111,7 @@ oz_add_user_executable(sched SOURCES src/sched/main.cpp)
 
 # 1. ktest (Kernel Core Tests)
 oz_add_user_executable(ktest SOURCES tests/ktest/main.cpp)
+target_include_directories(ktest PRIVATE ${CMAKE_SOURCE_DIR}/kernel/src)
 add_custom_target(initrd_ktest
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ktest> ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest/init

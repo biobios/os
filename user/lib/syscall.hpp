@@ -2,6 +2,7 @@
 #include <oz/SyscallNumbers.hpp>
 #include <oz/ErrorCodes.hpp>
 #include <oz/CapabilityTypes.hpp>
+#include <oz/Cptr.hpp>
 #include <oz/IPCProtocol.hpp>
 #include <oz/SchedTypes.hpp>
 #include "cspace_allocator.hpp"
@@ -319,6 +320,22 @@ inline std::uint32_t sys_notification_create(std::uint32_t untyped_cap) {
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
     int res = sys_notification_create(untyped_cap, 0, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
+}
+
+inline int sys_cnode_create(std::uint32_t untyped_cap, std::uint8_t size_bits, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    return sys_untyped_retype_bulk(untyped_cap, ObjectType::CNode, size_bits, target_cspace, target_slot, 1);
+}
+
+inline std::uint32_t sys_cnode_create(std::uint32_t untyped_cap, std::uint8_t size_bits) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+
+    int res = sys_cnode_create(untyped_cap, size_bits, 0, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;

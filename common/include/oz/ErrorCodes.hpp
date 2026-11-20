@@ -13,6 +13,10 @@ constexpr int SYS_ERR_BUSY          = -6;
 constexpr int SYS_ERR_INVALID_STATE = -7;
 constexpr int SYS_ERR_PERM          = -8;
 constexpr int SYS_ERR_NO_MEMORY     = -9;
+constexpr int SYS_ERR_INVALID_CPTR          = -10;
+constexpr int SYS_ERR_LOOKUP_GUARD_MISMATCH = -11;
+constexpr int SYS_ERR_LOOKUP_NOT_CNODE      = -12;
+constexpr int SYS_ERR_NO_SLOTS              = -13;
 
 constexpr std::uint64_t TIMEOUT_BADGE          = 1ULL << 61;
 constexpr std::uint64_t BUDGET_EXHAUSTED_BADGE = 1ULL << 62;

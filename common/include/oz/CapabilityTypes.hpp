@@ -60,6 +60,10 @@ inline constexpr CapRights operator~(CapRights a) {
     return static_cast<CapRights>(~static_cast<std::uint32_t>(a));
 }
 
+inline constexpr bool has_rights(CapRights val, CapRights req) {
+    return (val & req) == req;
+}
+
 enum class CapType : std::uint8_t {
     Null            = 0,
     Unknown         = 0, // 互換用エイリアス
@@ -77,6 +81,7 @@ enum class CapType : std::uint8_t {
     TCB             = 10,
     CSpaceCap       = 11,
     VSpace          = 12,
+    CNode           = 13,
 };
 
 // 互換性エイリアス: ObjectType を CapType と一本化
@@ -88,7 +93,7 @@ inline constexpr CapType to_cap_type(CapType t) {
 }
 
 inline constexpr CapType to_cap_type(std::uint32_t val) {
-    if (val >= 1 && val <= 12) {
+    if (val >= 1 && val <= 13) {
         return static_cast<CapType>(val);
     }
     return CapType::Null;

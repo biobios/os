@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <oz/SchedTypes.hpp>
 #include <oz/ErrorCodes.hpp>
+#include "core/CNode.hpp"
 #include "memory/IFrameManager.hpp"
 #include "memory/PageTable.hpp"
 #include "memory/Address.hpp"
@@ -57,6 +58,7 @@ public:
 
     bool is_untyped_backed{false};
     CSpace* cspace{nullptr};
+    Capability root_cslot;
     std::uint64_t user_rip{0};
     std::uint64_t user_rsp{0};
 
@@ -88,5 +90,35 @@ public:
         sched_reason = reason;
     }
 };
+
+inline ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cptr) {
+    if (!ctx) {
+        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+    }
+    if (packed_cptr == CPTR_ROOT) {
+        return {nullptr, &ctx->root_cslot, CapRights::ALL, 0};
+    }
+    if (ctx->root_cslot.type() == CapType::CNode) {
+        auto res = resolve_cslot(ctx->root_cslot, packed_cptr);
+        if (res.error == 0) {
+            return res;
+        }
+        if (ctx->cspace && packed_cptr < CSpace::MAX_CAPS) {
+            Capability* slot = ctx->cspace->getSlot(static_cast<CapID>(packed_cptr));
+            if (slot) {
+                return {nullptr, slot, CapRights::ALL, 0};
+            }
+        }
+        return res;
+    }
+    if (ctx->cspace && packed_cptr < CSpace::MAX_CAPS) {
+        Capability* slot = ctx->cspace->getSlot(static_cast<CapID>(packed_cptr));
+        if (slot) {
+            return {nullptr, slot, CapRights::ALL, 0};
+        }
+        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+    }
+    return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+}
 
 } // namespace oz

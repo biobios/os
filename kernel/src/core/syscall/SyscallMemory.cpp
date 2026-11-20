@@ -184,7 +184,8 @@ static SyscallResult handle_untyped_retype_bulk(
         target_type != ObjectType::ChannelEndpoint &&
         target_type != ObjectType::Notification &&
         target_type != ObjectType::Baton &&
-        target_type != ObjectType::CSpaceCap) {
+        target_type != ObjectType::CSpaceCap &&
+        target_type != ObjectType::CNode) {
         return SyscallResult(SYS_ERR_INVALID, 0);
     }
 
@@ -198,6 +199,10 @@ static SyscallResult handle_untyped_retype_bulk(
         }
     } else if (target_type == ObjectType::Frame) {
         if (size_or_arg != 0 && size_or_arg != 4096) {
+            return SyscallResult(SYS_ERR_INVALID, 0);
+        }
+    } else if (target_type == ObjectType::CNode) {
+        if (size_or_arg > 60) {
             return SyscallResult(SYS_ERR_INVALID, 0);
         }
     }
@@ -290,6 +295,13 @@ static SyscallResult handle_untyped_retype_bulk(
             Baton* baton = untyped_allocate_object<Baton>(ut_slot, true);
             Capability* s = target_cs->getSlot(start_slot + i);
             init_kernel_object_slot(s, baton, CapRights::ALL);
+            cdt_insert_child(ut_slot, s);
+        }
+    } else if (target_type == ObjectType::CNode) {
+        for (std::size_t i = 0; i < count; ++i) {
+            CNode* cnode = untyped_retype_cnode(ut_slot, static_cast<std::uint8_t>(size_or_arg));
+            Capability* s = target_cs->getSlot(start_slot + i);
+            init_cnode_slot(s, cnode, CapRights::ALL);
             cdt_insert_child(ut_slot, s);
         }
     }

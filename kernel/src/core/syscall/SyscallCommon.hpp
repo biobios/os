@@ -364,6 +364,14 @@ inline bool untyped_can_allocate_bulk(
                 simulated_wm += sizeof(CSpaceCap);
                 break;
             }
+            case ObjectType::CNode: {
+                if (size_or_arg > 60) return false;
+                std::size_t sz = sizeof(CNode) + (1ULL << size_or_arg) * sizeof(Capability);
+                simulated_wm = align_up(simulated_wm, 64);
+                if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
+                simulated_wm += sz;
+                break;
+            }
             default:
                 return false;
         }

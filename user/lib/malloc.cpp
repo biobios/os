@@ -1,4 +1,5 @@
 #include "syscall.hpp"
+#include <new>
 
 namespace {
     struct alignas(16) BlockHeader {
@@ -169,8 +170,12 @@ void* operator new(std::size_t size) { return malloc(size); }
 void* operator new[](std::size_t size) { return malloc(size); }
 void operator delete(void* ptr) noexcept { free(ptr); }
 void operator delete[](void* ptr) noexcept { free(ptr); }
-void operator delete(void* ptr, std::size_t size) noexcept { free(ptr); }
-void operator delete[](void* ptr, std::size_t size) noexcept { free(ptr); }
+void operator delete(void* ptr, std::size_t size) noexcept { (void)size; free(ptr); }
+void operator delete[](void* ptr, std::size_t size) noexcept { (void)size; free(ptr); }
+void operator delete(void* ptr, std::align_val_t) noexcept { free(ptr); }
+void operator delete[](void* ptr, std::align_val_t) noexcept { free(ptr); }
+void operator delete(void* ptr, std::size_t size, std::align_val_t) noexcept { (void)size; free(ptr); }
+void operator delete[](void* ptr, std::size_t size, std::align_val_t) noexcept { (void)size; free(ptr); }
 
 extern "C" void __cxa_pure_virtual() {
     while (1);
