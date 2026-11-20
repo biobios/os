@@ -766,6 +766,9 @@ inline SyscallResult perform_hybrid_cap_and_data_transfer(
 
     out_rsi = (badge << IPC_BADGE_SHIFT) |
               (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT);
+    if (!is_reply) {
+        out_rsi |= (send_rsi & 0xFFFFULL);
+    }
     if (cap_transferred) {
         out_rsi |= IPC_FLAG_ATTACH_CAP;
     }
@@ -799,9 +802,20 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
     IpcRegisters in_regs{args.payload[0], args.payload[1], args.payload[2], args.payload[3]};
 
     // -------------------------------------------------------------
-    // EndpointOp::Call
+    // EndpointOp::Call & Transparent Interception Forwarding
     // -------------------------------------------------------------
-    if (op == EndpointOp::Call) {
+    bool is_call = false;
+    if (!resolved.slot->has_rights(CapRights::READ)) {
+        is_call = (op != EndpointOp::Send);
+    } else {
+        is_call = (op == EndpointOp::Call) ||
+                  (op != EndpointOp::Send &&
+                   op != EndpointOp::ReplyRecv &&
+                   op != EndpointOp::Recv &&
+                   op != EndpointOp::Reply);
+    }
+
+    if (is_call) {
         if (!resolved.slot->has_rights(CapRights::WRITE)) {
             return SyscallResult(SYS_ERR_PERM, 0);
         }

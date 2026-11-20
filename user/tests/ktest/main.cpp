@@ -2556,6 +2556,144 @@ void run_step3_ipc_tests() {
     }
 }
 
+// ===========================================================================
+// 10. Transparent Interception / Proxy PoC Tests (Step 5)
+// ===========================================================================
+
+static volatile bool g_proxy_zero_collision = false;
+static volatile bool g_proxy_badge_matched = false;
+static volatile bool g_proxy_payload_intact = false;
+static volatile bool g_proxy_probe_beef_delivered = false;
+static volatile bool g_proxy_probe_ffff_delivered = false;
+static volatile std::uint32_t g_proxy_srv_ep = 0;
+
+static void proxy_server_thread() {
+    // 1. Wait for initial request (TCBOp::Configure)
+    std::uint64_t rax = oz::pack_ipc_rax(0, 0);
+    std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Recv, 4);
+
+    auto req1 = oz::sys_invoke_ipc(rax, g_proxy_srv_ep, rsi);
+    if (req1.code == 0) {
+        // Verify TCBOp::Configure in rsi[15:0] (Zero Collision)
+        if ((req1.rsi & 0xFFFFULL) == static_cast<std::uint64_t>(oz::TCBOp::Configure)) {
+            g_proxy_zero_collision = true;
+        }
+        // Verify badge 0xCAFEBABE in rsi[63:32]
+        if (((req1.rsi >> oz::IPC_BADGE_SHIFT) & 0xFFFFFFFFULL) == 0xCAFEBABEULL) {
+            g_proxy_badge_matched = true;
+        }
+        // Verify payload registers intact
+        if (req1.rdx == 0x1000 && req1.r10 == 0x2000 &&
+            req1.r8 == 0x400000 && req1.r9 == 0x7ffffff0000ULL) {
+            g_proxy_payload_intact = true;
+        }
+
+        // 2. Policy inspection & Reply with status 0, and wait for probing request 1 (0xbeef)
+        std::uint64_t rep_rax = oz::pack_ipc_rax(0, 0);
+        std::uint64_t rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::ReplyRecv, 4);
+        auto req2 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, rep_rsi, 0, 0, 0, 0);
+        if (req2.code == 0) {
+            if ((req2.rsi & 0xFFFFULL) == 0xBEEFULL &&
+                ((req2.rsi >> oz::IPC_BADGE_SHIFT) & 0xFFFFFFFFULL) == 0xCAFEBABEULL) {
+                g_proxy_probe_beef_delivered = true;
+            }
+
+            // 3. Reply to 0xbeef, and wait for probing request 2 (0xffff)
+            auto req3 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, rep_rsi, 0, 0, 0, 0);
+            if (req3.code == 0) {
+                if ((req3.rsi & 0xFFFFULL) == 0xFFFFULL &&
+                    ((req3.rsi >> oz::IPC_BADGE_SHIFT) & 0xFFFFFFFFULL) == 0xCAFEBABEULL) {
+                    g_proxy_probe_ffff_delivered = true;
+                }
+
+                // 4. Final reply to 0xffff
+                std::uint64_t final_rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply, 0);
+                oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, final_rep_rsi);
+            }
+        }
+    }
+    oz::sys_exit(0);
+}
+
+void run_transparent_interception_tests() {
+    oz::sys_debug_print("\n\r--- 10. Transparent Interception / Proxy PoC Tests ---\n\r");
+
+    g_proxy_zero_collision = false;
+    g_proxy_badge_matched = false;
+    g_proxy_payload_intact = false;
+    g_proxy_probe_beef_delivered = false;
+    g_proxy_probe_ffff_delivered = false;
+
+    // a) Proxy Server & Client endpoint pair
+    std::uint32_t ep_proxy_srv = oz::g_slot_allocator.allocate_one();
+    std::uint32_t ep_raw_cli = oz::g_slot_allocator.allocate_one();
+    oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_proxy_srv,
+                           oz::CAP_SELF_CSPACE, ep_raw_cli,
+                           oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
+    g_proxy_srv_ep = ep_proxy_srv;
+
+    // b) Mint v_tcb with badge 0xCAFEBABE and CapRights::WRITE only (Send-only / Virtual TCB)
+    std::uint32_t v_tcb = oz::g_slot_allocator.allocate_one();
+    clear_slot(v_tcb);
+    oz::sys_cap_mint(oz::CAP_SELF_CSPACE, v_tcb, ep_raw_cli,
+                     static_cast<std::uint32_t>(oz::CapRights::WRITE), 0xCAFEBABEULL);
+    // Delete ep_raw_cli so client only holds v_tcb
+    oz::sys_cap_delete(ep_raw_cli);
+
+    // Spawn proxy server thread
+    std::uint32_t srv_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+    std::uint32_t srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+    constexpr std::uint64_t PROXY_STACK_VA = 0x700200000000ULL;
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_stack, PROXY_STACK_VA, 0x03, 16384);
+    oz::sys_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                          reinterpret_cast<std::uint64_t>(proxy_server_thread), PROXY_STACK_VA + 16384);
+    std::uint32_t srv_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
+
+    // Initial switch to server so it enters Recv
+    oz::sys_baton_switch(srv_baton, 50000);
+
+    // c) Client issues regular sys_invoke(v_tcb, TCBOp::Configure, ...)
+    std::int64_t invoke_res = oz::sys_invoke(
+        v_tcb,
+        static_cast<std::uint64_t>(oz::TCBOp::Configure),
+        0x1000, 0x2000, 0x400000, 0x7ffffff0000ULL
+    );
+
+    TEST_REPORT("KTEST", "Transparent Interception: Zero Collision & Badge Verification",
+                g_proxy_zero_collision && g_proxy_badge_matched);
+
+    TEST_REPORT("KTEST", "Transparent Interception: 4-word Payload Integrity & Emulation Status",
+                (invoke_res == 0) && g_proxy_payload_intact);
+
+    // g) Probing resistance test 1: undefined op 0xbeef
+    std::int64_t probe_beef_res = oz::sys_invoke(v_tcb, 0xBEEFULL, 0x11, 0x22, 0x33, 0x44);
+    bool probe_beef_ok = (probe_beef_res == 0) && g_proxy_probe_beef_delivered;
+    TEST_REPORT("KTEST", "Probing Resistance: Reserved Op 0xbeef transparently delivered", probe_beef_ok);
+
+    // g) Probing resistance test 2: undefined op 0xffff
+    std::int64_t probe_ffff_res = oz::sys_invoke(v_tcb, 0xFFFFULL, 0xAA, 0xBB, 0xCC, 0xDD);
+    bool probe_ffff_ok = (probe_ffff_res == 0) && g_proxy_probe_ffff_delivered;
+    TEST_REPORT("KTEST", "Probing Resistance: Reserved Op 0xffff transparently delivered", probe_ffff_ok);
+
+    // Comparison test: Real kernel TCB rejects undefined op with SYS_ERR_INVALID at kernel boundary
+    std::uint32_t real_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+    std::int64_t real_probe_res = oz::sys_invoke(real_tcb, 0xBEEFULL, 0x11, 0x22, 0x33, 0x44);
+    bool real_tcb_rejected = (real_probe_res == oz::SYS_ERR_INVALID);
+    TEST_REPORT("KTEST", "Probing Comparison: Real kernel TCB rejects 0xbeef at boundary", real_tcb_rejected);
+
+    // Switch to server to allow it to exit cleanly
+    oz::sys_baton_switch(srv_baton, 50000);
+
+    oz::sys_cap_unmap(srv_stack);
+    oz::sys_cap_delete(srv_stack);
+    oz::sys_cap_delete(real_tcb);
+    oz::sys_cap_delete(v_tcb);
+    oz::sys_cap_delete(ep_proxy_srv);
+    oz::sys_cap_delete(srv_baton);
+    oz::sys_cap_delete(srv_tcb);
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -2573,6 +2711,7 @@ extern "C" void _start() {
     oz::ktest::run_cnode_and_cptr_tests();
     oz::ktest::run_invocation_pipeline_tests();
     oz::ktest::run_step3_ipc_tests();
+    oz::ktest::run_transparent_interception_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
