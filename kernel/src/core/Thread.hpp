@@ -5,6 +5,7 @@
 #include "core/Channel.hpp"
 #include "core/SavedInterruptFrame.hpp"
 #include "core/Baton.hpp"
+#include "core/Syscall.hpp"
 
 namespace oz {
 
@@ -54,6 +55,16 @@ public:
     // IPC CSpace Windows (Hybrid Cap Transfer ABI)
     std::uint64_t send_cnode_cptr{CPTR_ROOT};
     std::uint64_t recv_cnode_cptr{CPTR_ROOT};
+    bool reply_grant_allowed{false};
+
+    // IPC Register State & Trapframe Update
+    SyscallFrame* syscall_frame{nullptr};
+    std::uint64_t ipc_data[4]{0, 0, 0, 0};
+    std::uint64_t saved_rax{0};
+    std::uint64_t saved_rsi{0};
+    std::uint8_t  ipc_msg_len{0};
+    std::uint64_t ipc_badge{0};
+    bool          ipc_has_grant{false};
 
     // 現在ディスパッチされているアクティブバトン
     Baton* get_active_baton() const {

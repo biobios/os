@@ -104,6 +104,15 @@ void ChannelEndpoint::add_recv_waiter(Thread* thread) {
     }
 }
 
+void ChannelEndpoint::push_front_recv_waiter(Thread* thread) {
+    if (!thread) return;
+    thread->next_waiter = recv_waiter_head;
+    recv_waiter_head = thread;
+    if (!recv_waiter_tail) {
+        recv_waiter_tail = thread;
+    }
+}
+
 Thread* ChannelEndpoint::pop_recv_waiter() {
     if (!recv_waiter_head) return nullptr;
     Thread* t = recv_waiter_head;
@@ -151,6 +160,15 @@ void ChannelEndpoint::add_send_waiter(Thread* thread) {
         send_waiter_tail = thread;
     } else {
         send_waiter_head = send_waiter_tail = thread;
+    }
+}
+
+void ChannelEndpoint::push_front_send_waiter(Thread* thread) {
+    if (!thread) return;
+    thread->next_waiter = send_waiter_head;
+    send_waiter_head = thread;
+    if (!send_waiter_tail) {
+        send_waiter_tail = thread;
     }
 }
 

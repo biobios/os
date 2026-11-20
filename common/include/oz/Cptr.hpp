@@ -7,6 +7,16 @@ namespace oz {
 constexpr std::uint64_t CPTR_NULL = 0x0ULL;
 constexpr std::uint64_t CPTR_ROOT = 0x1ULL;
 
+// 16-bit Compact cptr definitions (for Hybrid Cap Transfer)
+constexpr std::uint16_t COMPACT_CPTR_NULL = 0x0000;
+constexpr std::uint16_t COMPACT_CPTR_ROOT = 0x0001;
+
+inline constexpr std::uint16_t encode_compact_cptr(std::uint16_t address, std::uint8_t depth) {
+    if (depth == 0) return COMPACT_CPTR_ROOT;
+    if (depth > 15) return COMPACT_CPTR_NULL;
+    return static_cast<std::uint16_t>((1U << depth) | (address & ((1U << depth) - 1U)));
+}
+
 struct DecodedCptr {
     std::uint64_t address{0};
     std::uint8_t  depth{0};

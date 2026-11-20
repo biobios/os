@@ -28,9 +28,10 @@ namespace oz {
 
 struct InvocationArgs {
     std::uint64_t raw_rax;
+    std::uint64_t raw_rsi;
     std::uint64_t receiver_cptr; // rdi
     std::uint32_t op;            // rsi[15:0]
-    std::uint32_t flags;         // rsi[31:16]
+    std::uint32_t flags;         // unshifted flags (rsi & ~0xFFFFULL)
     std::uint64_t payload[4];    // rdx, r10, r8, r9
 };
 
@@ -40,9 +41,10 @@ inline InvocationArgs make_invocation_args(
     std::uint64_t raw_rax) {
     InvocationArgs args{};
     args.raw_rax = raw_rax;
+    args.raw_rsi = rsi;
     args.receiver_cptr = rdi;
     args.op = static_cast<std::uint32_t>(rsi & 0xFFFFULL);
-    args.flags = static_cast<std::uint32_t>((rsi >> 16) & 0xFFFFULL);
+    args.flags = static_cast<std::uint32_t>(rsi & ~0xFFFFULL);
     args.payload[0] = rdx;
     args.payload[1] = r10;
     args.payload[2] = r8;

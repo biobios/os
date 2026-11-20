@@ -71,6 +71,7 @@ public:
 
     // Recv waiter management
     void add_recv_waiter(Thread* thread);
+    void push_front_recv_waiter(Thread* thread);
     Thread* pop_recv_waiter();
     Thread* peek_recv_waiter() const { return recv_waiter_head; }
     bool remove_recv_waiter(Thread* thread);
@@ -78,6 +79,7 @@ public:
 
     // Send waiter management
     void add_send_waiter(Thread* thread);
+    void push_front_send_waiter(Thread* thread);
     Thread* pop_send_waiter();
     Thread* peek_send_waiter() const { return send_waiter_head; }
     bool remove_send_waiter(Thread* thread);

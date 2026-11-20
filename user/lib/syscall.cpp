@@ -2,6 +2,34 @@
 
 namespace oz {
 
+SysInvokeResult sys_invoke_ipc(std::uint64_t packed_rax, std::uint64_t ep_cptr, std::uint64_t op_and_flags,
+                               std::uint64_t data0, std::uint64_t data1,
+                               std::uint64_t data2, std::uint64_t data3) {
+    SysInvokeResult res{};
+    register std::uint64_t r_rax __asm__("rax") = packed_rax;
+    register std::uint64_t r_rdi __asm__("rdi") = ep_cptr;
+    register std::uint64_t r_rsi __asm__("rsi") = op_and_flags;
+    register std::uint64_t r_rdx __asm__("rdx") = data0;
+    register std::uint64_t r_r10 __asm__("r10") = data1;
+    register std::uint64_t r_r8  __asm__("r8")  = data2;
+    register std::uint64_t r_r9  __asm__("r9")  = data3;
+
+    __asm__ volatile (
+        "syscall"
+        : "+a"(r_rax), "+S"(r_rsi), "+d"(r_rdx), "+r"(r_r10), "+r"(r_r8), "+r"(r_r9)
+        : "D"(r_rdi)
+        : "rcx", "r11", "memory"
+    );
+
+    res.code = static_cast<std::int64_t>(r_rax);
+    res.rsi = r_rsi;
+    res.rdx = r_rdx;
+    res.r10 = r_r10;
+    res.r8  = r_r8;
+    res.r9  = r_r9;
+    return res;
+}
+
 extern "C" {
 
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6) {

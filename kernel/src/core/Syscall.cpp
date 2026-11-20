@@ -47,8 +47,8 @@ __attribute__((naked)) void syscall_entry() {
         "andq $-16, %rsp\n"
         
         "movq %r10, %rcx\n"
-        "pushq $0\n" 
-        "pushq %rax\n"
+        "pushq %rbp\n"         // 8th argument: SyscallFrame* frame
+        "pushq %rax\n"         // 7th argument: syscall_number
 
         "call handleSyscall\n"
 

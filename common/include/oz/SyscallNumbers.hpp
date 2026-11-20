@@ -130,4 +130,40 @@ enum class EndpointOp : std::uint32_t {
     Reply     = 5,
 };
 
+// rax packing constants & helpers (Hybrid Cap Transfer ABI)
+constexpr std::uint64_t SEND_SLOT_SHIFT = 16;
+constexpr std::uint64_t SEND_SLOT_MASK  = (0xFFFFULL << SEND_SLOT_SHIFT);
+constexpr std::uint64_t RECV_SLOT_SHIFT = 32;
+constexpr std::uint64_t RECV_SLOT_MASK  = (0xFFFFULL << RECV_SLOT_SHIFT);
+
+inline constexpr std::uint64_t pack_ipc_rax(std::uint16_t send_cptr16, std::uint16_t recv_cptr16, std::uint64_t sys_num = 1) {
+    return (sys_num & 0xFFFFULL) |
+           (static_cast<std::uint64_t>(send_cptr16) << SEND_SLOT_SHIFT) |
+           (static_cast<std::uint64_t>(recv_cptr16) << RECV_SLOT_SHIFT);
+}
+
+inline constexpr std::uint16_t get_send_slot(std::uint64_t rax) {
+    return static_cast<std::uint16_t>((rax >> SEND_SLOT_SHIFT) & 0xFFFFULL);
+}
+
+inline constexpr std::uint16_t get_recv_slot(std::uint64_t rax) {
+    return static_cast<std::uint16_t>((rax >> RECV_SLOT_SHIFT) & 0xFFFFULL);
+}
+
+// rsi flags / msglen
+constexpr std::uint64_t IPC_INVOKE_FLAG_BLOCK = (1ULL << 16);
+constexpr std::uint64_t IPC_FLAG_ATTACH_CAP   = (1ULL << 16); // return rsi
+constexpr std::uint64_t IPC_MSGLEN_SHIFT      = 24;
+constexpr std::uint64_t IPC_BADGE_SHIFT       = 32;
+
+inline constexpr std::uint64_t pack_ipc_rsi(EndpointOp op, std::uint8_t msg_len, std::uint64_t flags = 0) {
+    return static_cast<std::uint64_t>(op) |
+           (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT) |
+           flags;
+}
+
+inline constexpr std::uint8_t get_ipc_msglen(std::uint64_t rsi) {
+    return static_cast<std::uint8_t>((rsi >> IPC_MSGLEN_SHIFT) & 0xFULL);
+}
+
 } // namespace oz

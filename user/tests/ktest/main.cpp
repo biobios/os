@@ -2145,11 +2145,11 @@ void run_invocation_pipeline_tests() {
         );
         bool revoke_ok = (ret_revoke == 0);
 
+        oz::sys_cap_delete(slot_dest3);
         oz::sys_cap_delete(notif_cap);
         oz::sys_cap_delete(cnode_cap);
         oz::g_slot_allocator.free(slot_dest1);
         oz::g_slot_allocator.free(slot_dest2);
-        oz::g_slot_allocator.free(slot_dest3);
 
         TEST_REPORT("KTEST", "sys_invoke CNode lifecycle operations",
                     copy_ok && mint_ok && move_ok && swap_ok && delete_ok && revoke_ok);
@@ -2228,7 +2228,6 @@ void run_invocation_pipeline_tests() {
         bool sig_ok = (ret_sig == 0);
 
         oz::sys_cap_delete(target_slot);
-        oz::g_slot_allocator.free(target_slot);
         TEST_REPORT("KTEST", "sys_invoke UntypedMemory Retype", retype_ok && sig_ok);
     }
 
@@ -2283,7 +2282,6 @@ void run_invocation_pipeline_tests() {
 
         oz::sys_cap_delete(notif);
         oz::sys_cap_delete(irq_baton);
-        oz::g_slot_allocator.free(irq_baton);
         TEST_REPORT("KTEST", "sys_invoke Baton SetBudget and BindNotif", create_ok && budget_ok && bind_ok);
     }
 
@@ -2310,9 +2308,250 @@ void run_invocation_pipeline_tests() {
 
         oz::sys_cap_delete(notif);
         oz::sys_cap_delete(irq_slot);
-        oz::g_slot_allocator.free(irq_slot);
         TEST_REPORT("KTEST", "sys_invoke IRQHandler SetNotification and Ack",
                     irq_create_ok && set_notif_ok && ack_ok);
+    }
+}
+
+// ===========================================================================
+// 9. Hybrid Capability Transfer & Zero-Copy IPC Tests (Step 3)
+// ===========================================================================
+
+static void clear_slot(std::uint32_t slot) {
+    oz::syscall(oz::Syscall::CapDelete, slot, 0, 0, 0, 0, 0);
+}
+
+static volatile bool g_step3_server_got_data = false;
+static volatile bool g_step3_server_got_cap = false;
+static volatile bool g_step3_server_replied = false;
+static volatile std::uint32_t g_step3_srv_ep = 0;
+static volatile std::uint32_t g_step3_srv_dest_slot = 0;
+static volatile std::uint32_t g_step3_srv_reply_cap = 0;
+
+static void step3_ipc_server_thread() {
+    std::uint16_t recv_cptr = oz::encode_compact_cptr(g_step3_srv_dest_slot, 12);
+    std::uint64_t rax = oz::pack_ipc_rax(0, recv_cptr);
+    std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Recv, 4);
+
+    auto req = oz::sys_invoke_ipc(rax, g_step3_srv_ep, rsi);
+    if (req.code == 0) {
+        if (req.rdx == 0x1111 && req.r10 == 0x2222 && req.r8 == 0x3333 && req.r9 == 0x4444) {
+            g_step3_server_got_data = true;
+        }
+        if ((req.rsi & oz::IPC_FLAG_ATTACH_CAP) != 0) {
+            g_step3_server_got_cap = true;
+        }
+
+        // Server replies with Reply, sending g_step3_srv_reply_cap back to client
+        std::uint16_t send_cptr = oz::encode_compact_cptr(g_step3_srv_reply_cap, 12);
+        std::uint64_t rep_rax = oz::pack_ipc_rax(send_cptr, 0);
+        std::uint64_t rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply, 4);
+        auto rep_res = oz::sys_invoke_ipc(rep_rax, g_step3_srv_ep, rep_rsi, 0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD);
+        if (rep_res.code == 0) {
+            g_step3_server_replied = true;
+        }
+    }
+    oz::sys_exit(0);
+}
+
+void run_step3_ipc_tests() {
+    oz::sys_debug_print("\n\r--- 9. Hybrid Capability Transfer & Zero-Copy IPC Tests ---\n\r");
+
+    // 1. TCBOp::SetIpcWindows configure send and recv windows
+    {
+        std::uint32_t test_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t cn_send = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        std::uint32_t cn_recv = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+
+        std::int64_t ret = oz::sys_invoke(
+            test_tcb,
+            static_cast<std::uint64_t>(oz::TCBOp::SetIpcWindows) | oz::TCB_SET_SEND_WINDOW | oz::TCB_SET_RECV_WINDOW,
+            cn_send,
+            cn_recv
+        );
+        bool set_both_ok = (ret == 0);
+
+        // Reset to default root
+        std::int64_t ret_reset = oz::sys_invoke(
+            test_tcb,
+            static_cast<std::uint64_t>(oz::TCBOp::SetIpcWindows) | oz::TCB_SET_SEND_WINDOW | oz::TCB_SET_RECV_WINDOW,
+            oz::CPTR_ROOT,
+            oz::CPTR_ROOT
+        );
+        bool reset_ok = (ret_reset == 0);
+
+        oz::sys_cap_delete(cn_send);
+        oz::sys_cap_delete(cn_recv);
+        oz::sys_cap_delete(test_tcb);
+
+        TEST_REPORT("KTEST", "TCBOp::SetIpcWindows configure send and recv windows", set_both_ok && reset_ok);
+    }
+
+    // 2. Hybrid Cap Transfer & 4-word Zero-Copy Register IPC (Call & Reply)
+    {
+        g_step3_server_got_data = false;
+        g_step3_server_got_cap = false;
+        g_step3_server_replied = false;
+
+        std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
+        oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv,
+                               oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
+        g_step3_srv_ep = ep_srv;
+
+        std::uint32_t s_dest = oz::g_slot_allocator.allocate_one();
+        clear_slot(s_dest);
+        g_step3_srv_dest_slot = s_dest;
+
+        std::uint32_t reply_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_step3_srv_reply_cap = reply_notif;
+
+        std::uint32_t srv_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+        constexpr std::uint64_t SRV_STACK_VA = 0x700100000000ULL;
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_stack, SRV_STACK_VA, 0x03, 16384);
+        oz::sys_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                              reinterpret_cast<std::uint64_t>(step3_ipc_server_thread), SRV_STACK_VA + 16384);
+        std::uint32_t srv_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
+
+        // Client creates a notification cap to transfer to server
+        std::uint32_t client_send_cap = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t client_recv_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(client_recv_slot);
+
+        // Start server so it waits in Recv
+        oz::sys_baton_switch(srv_baton, 50000);
+
+        // Client issues Call: sends client_send_cap, expects reply into client_recv_slot
+        std::uint16_t send_cptr = oz::encode_compact_cptr(client_send_cap, 12);
+        std::uint16_t recv_cptr = oz::encode_compact_cptr(client_recv_slot, 12);
+        std::uint64_t rax = oz::pack_ipc_rax(send_cptr, recv_cptr);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+
+        auto call_res = oz::sys_invoke_ipc(rax, ep_cli, rsi, 0x1111, 0x2222, 0x3333, 0x4444);
+
+        // Switch back to server so it returns from Reply and exits cleanly
+        oz::sys_baton_switch(srv_baton, 50000);
+
+        bool call_ok = (call_res.code == 0);
+        bool regs_ok = (call_res.rdx == 0xAAAA && call_res.r10 == 0xBBBB &&
+                        call_res.r8 == 0xCCCC && call_res.r9 == 0xDDDD);
+        bool cap_attached = ((call_res.rsi & oz::IPC_FLAG_ATTACH_CAP) != 0);
+
+        // Test signaling the received reply cap in client_recv_slot
+        int sig_res = oz::sys_notification_signal(client_recv_slot, 0x777);
+        bool reply_cap_valid = (sig_res == 0);
+
+        // Test signaling the received cap in s_dest on server
+        int srv_sig_res = oz::sys_notification_signal(s_dest, 0x888);
+        bool srv_cap_valid = (srv_sig_res == 0);
+
+        oz::sys_cap_delete(client_recv_slot);
+        oz::sys_cap_delete(s_dest);
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_cap_delete(ep_srv);
+        oz::g_slot_allocator.free(client_send_cap);
+
+        TEST_REPORT("KTEST", "Hybrid Cap Transfer & 4-word Zero-Copy Register IPC",
+                    call_ok && regs_ok && cap_attached && reply_cap_valid && srv_cap_valid &&
+                    g_step3_server_got_data && g_step3_server_got_cap && g_step3_server_replied);
+    }
+
+    // 3. 4-Party Verification: Endpoint without GRANT rejected
+    {
+        std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
+        oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+
+        // Mint ep_cli without GRANT (WRITE only)
+        std::uint32_t ep_no_grant = oz::g_slot_allocator.allocate_one();
+        clear_slot(ep_no_grant);
+        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, static_cast<std::uint32_t>(oz::CapRights::WRITE), 0);
+
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint16_t send_cptr = oz::encode_compact_cptr(notif, 12);
+        std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+
+        auto res = oz::sys_invoke_ipc(rax, ep_no_grant, rsi, 1, 2, 3, 4);
+        bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
+
+        // Verify source cap not destroyed
+        int sig_ok = oz::sys_notification_signal(notif, 1);
+        bool src_preserved = (sig_ok == 0);
+
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(ep_no_grant);
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_cap_delete(ep_srv);
+
+        TEST_REPORT("KTEST", "4-Party Verification: Endpoint without GRANT rejected",
+                    perm_rejected && src_preserved);
+    }
+
+    // 4. 4-Party Verification: Cap without TRANSFER rejected
+    {
+        std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
+        oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t notif_no_transfer = oz::g_slot_allocator.allocate_one();
+        clear_slot(notif_no_transfer);
+        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, notif_no_transfer, notif, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE), 0);
+
+        std::uint16_t send_cptr = oz::encode_compact_cptr(notif_no_transfer, 12);
+        std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+
+        auto res = oz::sys_invoke_ipc(rax, ep_cli, rsi, 1, 2, 3, 4);
+        bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
+
+        oz::sys_cap_delete(notif_no_transfer);
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_cap_delete(ep_srv);
+
+        TEST_REPORT("KTEST", "4-Party Verification: Cap without TRANSFER rejected", perm_rejected);
+    }
+
+    // 5. SEND_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK
+    {
+        std::uint32_t ep_nb_cli = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_nb_srv = oz::g_slot_allocator.allocate_one();
+        oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_nb_cli, oz::CAP_SELF_CSPACE, ep_nb_srv,
+                               oz::ChannelMode::SEND_NONBLOCK, oz::ChannelMode::BLOCKING);
+
+        std::uint64_t rax = oz::pack_ipc_rax(0, 0);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+
+        auto res = oz::sys_invoke_ipc(rax, ep_nb_cli, rsi, 10, 20, 30, 40);
+        bool wouldblock_ok = (res.code == oz::SYS_ERR_WOULDBLOCK);
+
+        oz::sys_cap_delete(ep_nb_cli);
+        oz::sys_cap_delete(ep_nb_srv);
+
+        TEST_REPORT("KTEST", "SEND_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK", wouldblock_ok);
+    }
+
+    // 6. Compact cptr CPTR_ROOT resolution & Root CNode protection
+    {
+        std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
+        oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+
+        std::uint16_t root_cptr16 = oz::COMPACT_CPTR_ROOT; // 0x0001
+        std::uint64_t rax = oz::pack_ipc_rax(root_cptr16, 0);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+
+        auto res = oz::sys_invoke_ipc(rax, ep_cli, rsi, 1, 2, 3, 4);
+        bool root_move_rejected = (res.code == oz::SYS_ERR_PERM);
+
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_cap_delete(ep_srv);
+
+        TEST_REPORT("KTEST", "Root CNode move prevention via Compact cptr 0x0001", root_move_rejected);
     }
 }
 
@@ -2332,6 +2571,7 @@ extern "C" void _start() {
     oz::ktest::run_hierarchical_pagetable_tests();
     oz::ktest::run_cnode_and_cptr_tests();
     oz::ktest::run_invocation_pipeline_tests();
+    oz::ktest::run_step3_ipc_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

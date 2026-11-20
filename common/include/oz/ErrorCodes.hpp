@@ -18,6 +18,11 @@ constexpr int SYS_ERR_LOOKUP_GUARD_MISMATCH = -11;
 constexpr int SYS_ERR_LOOKUP_NOT_CNODE      = -12;
 constexpr int SYS_ERR_NO_SLOTS              = -13;
 
+constexpr int SYS_OK = 0;
+constexpr int SYS_ERR_CAP_PERMISSION = SYS_ERR_PERM;
+constexpr int SYS_ERR_SLOT_OCCUPIED  = SYS_ERR_BUSY;
+constexpr int SYS_ERR_CAP_NOT_FOUND  = SYS_ERR_INVALID;
+
 constexpr std::uint64_t TIMEOUT_BADGE          = 1ULL << 61;
 constexpr std::uint64_t BUDGET_EXHAUSTED_BADGE = 1ULL << 62;
 

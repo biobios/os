@@ -20,6 +20,19 @@ struct PtCacheEntry {
 };
 static constexpr std::size_t PT_CACHE_SIZE = 1024;
 
+struct SysInvokeResult {
+    std::int64_t  code{0};
+    std::uint64_t rsi{0};
+    std::uint64_t rdx{0};
+    std::uint64_t r10{0};
+    std::uint64_t r8{0};
+    std::uint64_t r9{0};
+};
+
+SysInvokeResult sys_invoke_ipc(std::uint64_t packed_rax, std::uint64_t ep_cptr, std::uint64_t op_and_flags,
+                               std::uint64_t data0 = 0, std::uint64_t data1 = 0,
+                               std::uint64_t data2 = 0, std::uint64_t data3 = 0);
+
 extern "C" {
 
 extern PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
