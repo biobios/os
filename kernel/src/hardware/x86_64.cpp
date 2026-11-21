@@ -151,37 +151,27 @@ namespace{
                 ChannelEndpoint* ep = current->fault_ep;
                 ChannelEndpoint* peer = ep->get_peer();
                 if (peer && !peer->is_peer_closed()) {
-                    InternalIPCMessage msg{};
-                    msg.user_msg.data[0] = cr2;
-                    msg.user_msg.data[1] = error_code;
-                    msg.user_msg.data[2] = rip;
-                    msg.user_msg.data[3] = rsp;
-                    msg.user_msg.has_cap = false;
-
-                    current->ipc_data[0] = msg.user_msg.data[0];
-                    current->ipc_data[1] = msg.user_msg.data[1];
-                    current->ipc_data[2] = msg.user_msg.data[2];
-                    current->ipc_data[3] = msg.user_msg.data[3];
+                    current->ipc_data[0] = cr2;
+                    current->ipc_data[1] = error_code;
+                    current->ipc_data[2] = rip;
+                    current->ipc_data[3] = rsp;
                     current->saved_rsi = (4ULL << 24);
                     current->saved_rax = 0;
 
                     Thread* pager = peer->pop_recv_waiter();
                     if (pager) {
-                        pager->ipc_data[0] = msg.user_msg.data[0];
-                        pager->ipc_data[1] = msg.user_msg.data[1];
-                        pager->ipc_data[2] = msg.user_msg.data[2];
-                        pager->ipc_data[3] = msg.user_msg.data[3];
+                        pager->ipc_data[0] = cr2;
+                        pager->ipc_data[1] = error_code;
+                        pager->ipc_data[2] = rip;
+                        pager->ipc_data[3] = rsp;
                         pager->saved_rsi = (4ULL << 24);
                         pager->saved_rax = 0;
                         if (pager->syscall_frame) {
                             pager->syscall_frame->rsi = pager->saved_rsi;
-                            pager->syscall_frame->rdx = msg.user_msg.data[0];
-                            pager->syscall_frame->r10 = msg.user_msg.data[1];
-                            pager->syscall_frame->r8  = msg.user_msg.data[2];
-                            pager->syscall_frame->r9  = msg.user_msg.data[3];
-                        }
-                        if (pager->recv_msg_buf) {
-                            *pager->recv_msg_buf = msg.user_msg;
+                            pager->syscall_frame->rdx = cr2;
+                            pager->syscall_frame->r10 = error_code;
+                            pager->syscall_frame->r8  = rip;
+                            pager->syscall_frame->r9  = rsp;
                         }
                         pager->reply_target = current;
                         current->pending_server = pager;
@@ -213,7 +203,6 @@ namespace{
                         return; // Resumed after page was mapped and reply sent!
                     } else {
                         // Pager not yet waiting on recv
-                        ep->set_rendezvous_msg(msg);
                         current->state = ThreadState::BlockedOnCall;
                         current->is_blocked = true;
                         ep->add_send_waiter(current);
@@ -769,3 +758,25 @@ void oz::x86_64::initAPICTimer(std::uint8_t interrupt_vector) {
     // Default: stopped / masked until sys_donate_time sets it
     stopLAPICTimer();
 }
+
+extern "C" __attribute__((naked)) void enter_user_mode(std::uint64_t rip, std::uint64_t user_rsp, std::uint64_t rflags) {
+    // rdi = rip, rsi = user_rsp, rdx = rflags
+    __asm__ volatile (
+        "cli\n"
+        "movw %0, %%ax\n"
+        "movw %%ax, %%ds\n"
+        "movw %%ax, %%es\n"
+        "movw %%ax, %%fs\n"
+        "movw %%ax, %%gs\n"
+        
+        "pushq %0\n"        // SS = USER_DS | 3
+        "pushq %%rsi\n"     // RSP = user_rsp
+        "pushq %%rdx\n"     // RFLAGS = rflags
+        "pushq %1\n"        // CS = USER_CS | 3
+        "pushq %%rdi\n"     // RIP = rip
+        
+        "iretq\n"
+        :: "i"(oz::x86_64::USER_DS | 3), "i"(oz::x86_64::USER_CS | 3)
+    );
+}
+

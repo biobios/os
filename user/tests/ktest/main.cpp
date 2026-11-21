@@ -366,9 +366,9 @@ static volatile std::uint32_t g_dead_client_cli_ep = 0;
 static void test_orphan_server_thread() {
     oz::IPCMessage req{};
     oz::IPCMessage rep{};
-    oz::ReplyToken tok = oz::sys_reply_recv(oz::INVALID_REPLY_TOKEN, g_dead_client_srv_ep, nullptr, &req);
-    g_server_first_recv_ok = (tok != oz::INVALID_REPLY_TOKEN);
-    oz::sys_reply_recv(0xDEADBEEF, g_dead_client_srv_ep, &rep, &req);
+    int res = oz::sys_reply_recv(g_dead_client_srv_ep, nullptr, &req);
+    g_server_first_recv_ok = (res == 0);
+    oz::sys_reply_recv(g_dead_client_srv_ep, &rep, &req);
     oz::sys_exit(0);
 }
 
@@ -390,14 +390,14 @@ static constexpr std::uint64_t FAULT_TEST_VADDR = 0x650000000000ULL;
 static void test_pf_pager_thread() {
     oz::IPCMessage req{};
     oz::IPCMessage rep{};
-    oz::ReplyToken tok = oz::sys_reply_recv(oz::INVALID_REPLY_TOKEN, g_pf_pager_ep, nullptr, &req);
+    int res = oz::sys_reply_recv(g_pf_pager_ep, nullptr, &req);
     g_pf_fault_addr = req.data[0];
 
     std::uint64_t map_vaddr = g_pf_fault_addr & ~0xFFFULL;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, g_pf_frame_cap, map_vaddr, 0x07, 4096);
     g_pf_resolved = true;
 
-    oz::sys_reply_recv(tok, g_pf_pager_ep, &rep, &req);
+    oz::sys_reply_recv(g_pf_pager_ep, &rep, &req);
     oz::sys_exit(0);
 }
 
@@ -751,7 +751,7 @@ static void run_baton_scheduling_tests() {
     g_dead_client_srv_ep = ep_s;
     g_dead_client_cli_ep = ep_c;
 
-    // Start server first with a temporary baton so it enters sys_reply_recv(INVALID_REPLY_TOKEN)
+    // Start server first with a temporary baton so it enters sys_reply_recv
     std::uint32_t srv_init_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_baton_inject(srv_init_baton, 50000);
     oz::sys_tcb_bind_baton(orphan_srv_tcb, srv_init_baton);
@@ -791,7 +791,7 @@ static void run_baton_scheduling_tests() {
     g_pf_frame_cap = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
     oz::sys_tcb_set_fault_endpoint(pf_client_tcb, ep_f);
 
-    // Initial switch to pager so it enters sys_reply_recv(INVALID_REPLY_TOKEN)
+    // Initial switch to pager so it enters sys_reply_recv
     std::uint32_t pager_init_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_baton_inject(pager_init_baton, 50000);
     oz::sys_tcb_bind_baton(pf_pager_tcb, pager_init_baton);

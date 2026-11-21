@@ -60,7 +60,7 @@ bool sys_call(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv
 bool sys_call_recv_cap(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t* out_slot = nullptr);
 int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t flags = 0, std::uint32_t recv_slot = 0);
 int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t flags = 0, std::uint32_t recv_slot = 0);
-ReplyToken sys_reply_recv(ReplyToken reply_token, std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t recv_slot = 0);
+int sys_reply_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t recv_slot = 0);
 
 // Capability-based memory management
 int sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level, std::uint32_t target_cspace, std::uint32_t target_slot);
@@ -76,8 +76,6 @@ std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t
 
 int sys_vspace_map(std::uint32_t vspace_cap, std::uint32_t frame_cap,
                    std::uint64_t virt_addr, std::uint64_t flags);
-int sys_vspace_map_pagetable(std::uint32_t vspace_cap, std::uint32_t pagetable_cap,
-                             std::uint64_t virt_addr, std::uint32_t level);
 int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
                                        std::uint64_t start_vaddr, std::uint64_t size);
 int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
@@ -127,8 +125,6 @@ int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t no
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us = 0);
-SchedResult sys_baton_split(std::uint32_t target_tcb_cap, std::uint64_t budget_us);
-SchedResult sys_donate_time(std::uint32_t target_tcb_cap, std::uint64_t time_budget_us);
 #pragma GCC diagnostic pop
 [[noreturn]] inline void sys_baton_exit(int exit_code) {
     sys_exit(exit_code);
@@ -321,7 +317,7 @@ inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uin
 }
 
 inline int sys_cspace_create(std::uint32_t untyped_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_untyped_retype_bulk(untyped_cap, ObjectType::CSpaceCap, 0, target_cspace, target_slot, 1);
+    return sys_untyped_retype_bulk(untyped_cap, ObjectType::CNode, 12, target_cspace, target_slot, 1);
 }
 
 inline std::uint32_t sys_cspace_create(std::uint32_t untyped_cap) {

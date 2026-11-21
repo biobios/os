@@ -77,12 +77,12 @@ public:
         } else {
             // Stream (Pipe / STDIN)
             IPCMessage msg{};
-            ReplyToken tok = sys_reply_recv(INVALID_REPLY_TOKEN, cap_slot_, nullptr, &msg);
-            if (tok == INVALID_REPLY_TOKEN) {
+            int r = sys_reply_recv(cap_slot_, nullptr, &msg);
+            if (r != 0) {
                 return 0; // Peer closed or error -> EOF
             }
             IPCMessage resp{};
-            sys_reply_recv(tok, 0, &resp, nullptr);
+            sys_reply(&resp);
 
             std::uint32_t len = ipc::stream_get_len(msg.data[0]);
             if (len > 0 && len <= 24) {

@@ -9,7 +9,6 @@
 
 namespace oz {
 
-class CSpace;
 class Baton;
 class Notification;
 
@@ -56,8 +55,6 @@ public:
     std::uint64_t kernel_gs_base{0};
     std::uint64_t syscall_user_rsp{0};
 
-    bool is_untyped_backed{false};
-    CSpace* cspace{nullptr};
     Capability root_cslot;
     std::uint64_t user_rip{0};
     std::uint64_t user_rsp{0};
@@ -95,38 +92,26 @@ inline ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cp
     if (!ctx) {
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
     }
+    // CPTR_ROOT (0x1) の解決: スレッドの root_cslot を直接返す
     if (packed_cptr == CPTR_ROOT) {
-        if (!ctx->root_cslot.is_null()) {
-            return {nullptr, &ctx->root_cslot, CapRights::ALL, 0};
-        }
-        if (ctx->cspace) {
-            Capability* slot = ctx->cspace->getSlot(CAP_SELF_CSPACE);
-            if (slot && !slot->is_null()) {
-                return {nullptr, slot, CapRights::ALL, 0};
-            }
-        }
         return {nullptr, &ctx->root_cslot, CapRights::ALL, 0};
     }
+    // root_cslot が CNodeCap の場合、CNode 木構造を走査
     if (ctx->root_cslot.type() == CapType::CNode) {
         auto res = resolve_cslot(ctx->root_cslot, packed_cptr);
         if (res.error == 0) {
             return res;
         }
-        if (ctx->cspace && packed_cptr < CSpace::MAX_CAPS) {
-            Capability* slot = ctx->cspace->getSlot(static_cast<CapID>(packed_cptr));
+        auto* root_cnode = reinterpret_cast<CNode*>(ctx->root_cslot.data[0]);
+        if (root_cnode && packed_cptr < root_cnode->slot_count()) {
+            Capability* slot = root_cnode->getSlot(static_cast<std::size_t>(packed_cptr));
             if (slot) {
-                return {nullptr, slot, CapRights::ALL, 0};
+                return {root_cnode, slot, ctx->root_cslot.rights(), 0};
             }
         }
         return res;
     }
-    if (ctx->cspace && packed_cptr < CSpace::MAX_CAPS) {
-        Capability* slot = ctx->cspace->getSlot(static_cast<CapID>(packed_cptr));
-        if (slot) {
-            return {nullptr, slot, CapRights::ALL, 0};
-        }
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
-    }
+    // root_cslot が未設定または CNode 以外で下位スロットを探索しようとした場合はエラー
     return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
 }
 

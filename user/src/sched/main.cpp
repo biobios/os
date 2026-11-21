@@ -184,13 +184,14 @@ static std::size_t pick_next_ready_baton() {
 }
 
 static void sched_ipc_worker() {
-    oz::ReplyToken tok = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage req{};
     oz::IPCMessage resp{};
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
     while (true) {
-        tok = oz::sys_reply_recv(tok, CAP_SCHED_RECV, (tok != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req, recv_slot);
-        if (tok == oz::INVALID_REPLY_TOKEN) {
+        int res = oz::sys_reply_recv(CAP_SCHED_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
 
@@ -282,6 +283,7 @@ static void sched_ipc_worker() {
         } else {
             resp.data[0] = 1;
         }
+        has_reply = true;
     }
 }
 
@@ -374,7 +376,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                           reinterpret_cast<std::uint64_t>(sched_ipc_worker), WORKER_STACK_TOP - 8);
     oz::sys_tcb_resume(worker_tcb);
 
-    // Initial hand-off to let worker reach sys_reply_recv(token=0) and unbind
+    // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = alloc_baton();
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
     oz::sys_baton_inject(worker_baton, 10000);
@@ -459,7 +461,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 break;
             }
             case oz::SchedReason::ORPHANED: {
-                // Target thread became passive or unlinked baton (e.g. sys_reply_recv with token=0)
+                // Target thread became passive or unlinked baton (e.g. sys_reply_recv)
                 // The thread is still alive (passive worker); baton has no current thread to run.
                 // Mark baton as unready, but do NOT free baton or destroy slot!
                 oz::sys_debug_print("[Sched] Baton unlinked/orphaned on slot=");

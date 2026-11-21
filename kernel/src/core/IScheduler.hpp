@@ -15,10 +15,5 @@ concept scheduler = requires(Scheduler sched, void (*entry)(void*), void* arg, T
     { sched.reapZombies() } -> std::same_as<void>;
 };
 
-template <typename Accessor>
-concept scheduler_accessor = requires() {
-    typename Accessor::Settings::Scheduler;
-    { Accessor::getScheduler() } -> std::same_as<typename Accessor::Settings::Scheduler&>;
-} && scheduler<typename Accessor::Settings::Scheduler>;
 
 } // namespace oz

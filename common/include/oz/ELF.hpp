@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cstdint>
 #include <cstddef>
 
@@ -55,7 +56,6 @@ struct Elf64_Shdr {
     Elf64_Xword  sh_addralign;
     Elf64_Xword  sh_entsize;
 };
-
 
 // e_ident indices
 constexpr int EI_MAG0 = 0;

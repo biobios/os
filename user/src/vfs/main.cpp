@@ -106,8 +106,8 @@ static FileSession file_sessions[MAX_FILE_SESSIONS] = {};
 
 static void handle_file_session_request(FileSession& sess) {
     oz::IPCMessage req{};
-    oz::ReplyToken tok = oz::sys_reply_recv(oz::INVALID_REPLY_TOKEN, sess.vfs_ep, nullptr, &req);
-    if (tok == oz::INVALID_REPLY_TOKEN) {
+    int res = oz::sys_reply_recv(sess.vfs_ep, nullptr, &req);
+    if (res != 0) {
         if (sess.file) {
             sess.file->close();
             delete sess.file;
@@ -178,8 +178,8 @@ static void handle_file_session_request(FileSession& sess) {
             break;
     }
 
-    if (sess.vfs_ep != 0 && tok != oz::INVALID_REPLY_TOKEN) {
-        oz::sys_reply_recv(tok, 0, &resp, nullptr);
+    if (sess.vfs_ep != 0) {
+        oz::sys_reply(&resp);
     }
 }
 
@@ -276,18 +276,21 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     static std::uint64_t g_expected_reconnect_token = 0;
 
-    oz::ReplyToken cli_tok = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage req{};
     oz::IPCMessage resp{};
 
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
 
     while (true) {
-        cli_tok = oz::sys_reply_recv(cli_tok, CAP_CLIENT_RECV, (cli_tok != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req, recv_slot);
+        int res = oz::sys_reply_recv(CAP_CLIENT_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
 
-        if (cli_tok == oz::INVALID_REPLY_TOKEN) {
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
+
+        has_reply = true;
 
         if (req.has_cap) {
             recv_slot = oz::g_slot_allocator.allocate_one();

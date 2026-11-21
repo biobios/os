@@ -197,11 +197,8 @@ int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMes
     return static_cast<int>(res.code);
 }
 
-ReplyToken sys_reply_recv(ReplyToken reply_token, std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t recv_slot) {
-    (void)reply_token;
-    int res = sys_reply_and_recv(ep_cap, reply_msg, recv_msg, IPC_FLAG_BLOCK, recv_slot);
-    if (res == 0) return 1;
-    return INVALID_REPLY_TOKEN;
+int sys_reply_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t recv_slot) {
+    return sys_reply_and_recv(ep_cap, reply_msg, recv_msg, IPC_FLAG_BLOCK, recv_slot);
 }
 
 std::size_t sys_write(const char* str) {
@@ -375,11 +372,6 @@ std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t
     return pt_cap;
 }
 
-int sys_vspace_map_pagetable(std::uint32_t vspace_cap, std::uint32_t pagetable_cap,
-                             std::uint64_t virt_addr, std::uint32_t level) {
-    (void)vspace_cap; (void)pagetable_cap; (void)virt_addr; (void)level;
-    return -1;
-}
 
 int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
                                        std::uint64_t start_vaddr, std::uint64_t size) {
@@ -448,11 +440,8 @@ int sys_vspace_map(std::uint32_t vspace_cap, std::uint32_t frame_cap,
 
 int sys_vspace_unmap(std::uint32_t vspace_cap, std::uint64_t virt_addr_or_cap) {
     (void)vspace_cap;
-    // Note: Since virtual address unmapping is deprecated, unmap is performed via Capability ID.
-    if (virt_addr_or_cap < 4096) {
-        return sys_cap_unmap(static_cast<std::uint32_t>(virt_addr_or_cap));
-    }
-    return -1;
+    if (virt_addr_or_cap >= 4096) return -1;
+    return sys_cap_unmap(static_cast<std::uint32_t>(virt_addr_or_cap));
 }
 
 std::uint64_t sys_frame_phys_addr(std::uint32_t frame_cap) {
@@ -654,15 +643,6 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
     return res;
 }
 
-SchedResult sys_baton_split(std::uint32_t target_tcb_cap, std::uint64_t budget_us) {
-    (void)target_tcb_cap; (void)budget_us;
-    return SchedResult{};
-}
-
-SchedResult sys_donate_time(std::uint32_t target_tcb_cap, std::uint64_t time_budget_us) {
-    (void)target_tcb_cap; (void)time_budget_us;
-    return SchedResult{};
-}
 #pragma GCC diagnostic pop
 
 int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us) {

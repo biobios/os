@@ -667,22 +667,25 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     oz::sys_write("[ProcMan] Process Manager ready to serve spawn/wait requests.\n\r");
 
-    oz::ReplyToken token = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage resp{};
     oz::IPCMessage req{};
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
     std::uint32_t pending_resp_cap = oz::INVALID_CAP_ID;
 
     while (true) {
-        token = oz::sys_reply_recv(token, CAP_PROCMAN_RECV, (token != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req, recv_slot);
+        int res = oz::sys_reply_recv(CAP_PROCMAN_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
         if (pending_resp_cap != oz::INVALID_CAP_ID) {
             oz::sys_cap_delete(pending_resp_cap);
             oz::g_slot_allocator.free(pending_resp_cap);
             pending_resp_cap = oz::INVALID_CAP_ID;
         }
-        if (token == oz::INVALID_REPLY_TOKEN) {
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
+
+        has_reply = true;
 
         if (req.has_cap) {
             recv_slot = oz::g_slot_allocator.allocate_one();

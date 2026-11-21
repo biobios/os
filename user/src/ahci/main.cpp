@@ -32,7 +32,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t vfs_cap = oz::LocalNamespace::get_cap(oz::CapRole::ROOT_DIR);
     std::uint32_t mmio_cap = 241;
 
-    oz::ReplyToken init_tok = oz::INVALID_REPLY_TOKEN;
+    bool has_init_reply = false;
     oz::IPCMessage init_ack{};
 
     std::uint64_t reconnect_token = 0;
@@ -79,11 +79,12 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     } else {
         // Standalone test fallback: wait for start signal from init
         oz::IPCMessage msg{};
-        init_tok = oz::sys_reply_recv(oz::INVALID_REPLY_TOKEN, 2, nullptr, &msg);
-        if (init_tok == oz::INVALID_REPLY_TOKEN) {
+        int init_res = oz::sys_reply_recv(2, nullptr, &msg);
+        if (init_res != 0) {
             oz::sys_write("AHCI: Failed to receive start signal from init!\n\r");
             oz::sys_exit(1);
         }
+        has_init_reply = true;
         oz::sys_write("Received start signal!\n\r");
     }
     
@@ -104,14 +105,18 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::AHCI::AHCIPortDevice* dev = ahci.getFirstSataDevice();
     if (!dev) {
         oz::sys_write("No SATA device found! Serving error responses.\n\r");
-        oz::ReplyToken err_tok = init_tok;
+        bool has_reply = has_init_reply;
         oz::IPCMessage err_resp{};
         err_resp.data[0] = 1; // error
         oz::IPCMessage err_req{};
         while (true) {
-            err_tok = oz::sys_reply_recv(err_tok, 3, (err_tok != oz::INVALID_REPLY_TOKEN) ? &err_resp : nullptr, &err_req);
-            if (err_tok == oz::INVALID_REPLY_TOKEN) continue;
+            int res = oz::sys_reply_recv(3, has_reply ? &err_resp : nullptr, &err_req);
+            if (res != 0) {
+                has_reply = false;
+                continue;
+            }
             err_resp.data[0] = 1; // error
+            has_reply = true;
         }
     }
     
@@ -199,8 +204,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                     if (badge & BADGE_CHANNEL) {
                         oz::IPCMessage legacy_req{};
                         oz::IPCMessage legacy_resp{};
-                        oz::ReplyToken l_tok = oz::sys_reply_recv(oz::INVALID_REPLY_TOKEN, 3, nullptr, &legacy_req);
-                        if (l_tok != oz::INVALID_REPLY_TOKEN) {
+                        int l_res = oz::sys_reply_recv(3, nullptr, &legacy_req);
+                        if (l_res == 0) {
                             auto cmd = static_cast<oz::ipc::BlockCmd>(legacy_req.data[0]);
                             if (cmd == oz::ipc::BlockCmd::READ) {
                                 void* buf = reinterpret_cast<void*>(SHARED_BUF_VIRT);
@@ -221,7 +226,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                             } else {
                                 legacy_resp.data[0] = static_cast<std::uint64_t>(-1);
                             }
-                            oz::sys_reply_recv(l_tok, 0, &legacy_resp, nullptr);
+                            oz::sys_reply(&legacy_resp);
                         }
                     }
 
@@ -262,12 +267,15 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
         } else {
             // Pure fallback loop for synchronous Channel IPC
-            oz::ReplyToken l_tok = init_tok;
+            bool has_reply = has_init_reply;
             oz::IPCMessage req{};
             oz::IPCMessage resp = init_ack;
             while (true) {
-                l_tok = oz::sys_reply_recv(l_tok, block_recv_cap, (l_tok != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req);
-                if (l_tok == oz::INVALID_REPLY_TOKEN) continue;
+                int res = oz::sys_reply_recv(block_recv_cap, has_reply ? &resp : nullptr, &req);
+                if (res != 0) {
+                    has_reply = false;
+                    continue;
+                }
                 
                 auto cmd = static_cast<oz::ipc::BlockCmd>(req.data[0]);
                 resp = oz::IPCMessage{};
@@ -302,6 +310,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                         resp.data[0] = static_cast<std::uint64_t>(-1);
                         break;
                 }
+                has_reply = true;
             }
         }
     }

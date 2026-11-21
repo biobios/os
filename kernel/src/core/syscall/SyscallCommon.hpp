@@ -18,7 +18,6 @@
 #include "core/KernelUtils.hpp"
 #include "core/PageTableObject.hpp"
 #include "core/TCB.hpp"
-#include "core/CSpaceCap.hpp"
 #include "core/Channel.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
@@ -85,7 +84,6 @@ template <> struct CapTraits<UntypedMemory>   { static constexpr CapType type = 
 template <> struct CapTraits<ChannelEndpoint> { static constexpr CapType type = CapType::ChannelEndpoint; };
 template <> struct CapTraits<Notification>    { static constexpr CapType type = CapType::Notification; };
 template <> struct CapTraits<TCB>             { static constexpr CapType type = CapType::TCB; };
-template <> struct CapTraits<CSpaceCap>       { static constexpr CapType type = CapType::CSpaceCap; };
 template <> struct CapTraits<Baton>           { static constexpr CapType type = CapType::Baton; };
 template <> struct CapTraits<PageTableObject> { static constexpr CapType type = CapType::PageTable; };
 template <> struct CapTraits<IRQHandler>      { static constexpr CapType type = CapType::IRQHandler; };
@@ -103,101 +101,20 @@ struct CapResult {
     constexpr T* get() const { return value; }
 };
 
-template <typename T>
-inline CapResult<T> resolve_cap(CSpace* cspace, CapID id, CapRights required = CapRights::NONE) {
-    if (!cspace) return {nullptr, SYS_ERR_INVALID};
-    if (id >= CSpace::MAX_CAPS) return {nullptr, SYS_ERR_INVALID};
-    Capability* slot = cspace->getSlot(id);
-    if (!slot || slot->is_null() || !slot->object()) return {nullptr, SYS_ERR_INVALID};
-    if (slot->type() != CapTraits<T>::type) {
-        if constexpr (std::is_same_v<T, PageTableObject>) {
-            if (slot->type() != CapType::VSpace && slot->type() != CapType::PageTable) {
-                return {nullptr, SYS_ERR_INVALID};
-            }
-        } else {
-            return {nullptr, SYS_ERR_INVALID};
+inline CNode* resolve_target_cnode(ExecutionContext* ctx, std::uint64_t target_cnode_cptr, CapRights rights = CapRights::WRITE) {
+    if (!ctx) return nullptr;
+    if (target_cnode_cptr == 0 || target_cnode_cptr == CPTR_ROOT || target_cnode_cptr == CAP_SELF_CNODE) {
+        if (ctx->root_cslot.type() == CapType::CNode && ctx->root_cslot.has_rights(rights)) {
+            return reinterpret_cast<CNode*>(ctx->root_cslot.data[0]);
         }
+        return nullptr;
     }
-    if (!slot->has_rights(required)) return {nullptr, SYS_ERR_PERM};
-    return {static_cast<T*>(slot->object()), 0};
-}
-
-template <typename T>
-inline T* get_cap_typed(CSpace* cspace, CapID id, CapRights required = CapRights::NONE) {
-    auto res = resolve_cap<T>(cspace, id, required);
-    return res.value;
-}
-
-template <typename T>
-inline T* get_cap_typed(CSpace* cspace, CapID id, ObjectType expected, CapRights required) {
-    if (!cspace || id >= CSpace::MAX_CAPS) return nullptr;
-    Capability* slot = cspace->getSlot(id);
-    if (!slot || slot->is_null() || !slot->object()) return nullptr;
-    if (slot->type() != expected) return nullptr;
-    if (!slot->has_rights(required)) return nullptr;
-    return static_cast<T*>(slot->object());
-}
-
-inline ExecutionContext* get_cap_execution_context(CSpace* cspace, CapID cap_id, CapRights rights) {
-    if (!cspace || cap_id >= CSpace::MAX_CAPS) return nullptr;
-    Capability* slot = cspace->getSlot(cap_id);
-    if (!slot || slot->is_null() || !slot->object()) return nullptr;
-    if (!slot->has_rights(rights)) return nullptr;
-    if (slot->type() == CapType::TCB) {
-        TCB* tcb = static_cast<TCB*>(slot->object());
-        return tcb->getThread();
+    auto res = resolve_cslot(ctx, target_cnode_cptr);
+    if (res.error != 0 || !res.slot) return nullptr;
+    if (res.slot->type() != CapType::CNode || !res.slot->has_rights(rights)) {
+        return nullptr;
     }
-    return nullptr;
-}
-
-inline CSpace* get_cspace() {
-    return get_current_cspace();
-}
-
-inline CSpace* resolve_target_cspace(CSpace* current_cs, CapID target_cs_id, CapRights rights = CapRights::WRITE) {
-    if (!current_cs) return nullptr;
-    if (target_cs_id == 0 || target_cs_id == CAP_SELF_CSPACE) {
-        return current_cs;
-    }
-    CSpaceCap* cs_cap = get_cap_typed<CSpaceCap>(current_cs, target_cs_id, ObjectType::CSpaceCap, rights);
-    if (!cs_cap) return nullptr;
-    return cs_cap->getCSpace();
-}
-
-// ===========================================================================
-// IPC Capability Transfer / Drop
-// ===========================================================================
-
-inline void transfer_or_drop_ipc_cap(
-    CSpace* dst_cs, CapID dst_slot,
-    CSpace* src_cs, CapID src_id,
-    bool& out_has_cap, CapID& out_cap_id
-) {
-    out_has_cap = false;
-    out_cap_id = 0;
-    if (!src_cs || !dst_cs) return;
-
-    if (src_id == 0 || src_id >= CSpace::MAX_CAPS || is_reserved_system_slot(src_id)) {
-        return;
-    }
-    Capability* src = src_cs->getSlot(src_id);
-    if (!src || src->is_null() || !src->has_rights(CapRights::TRANSFER)) {
-        return;
-    }
-
-    bool dst_slot_valid = (dst_slot != 0 && dst_slot < CSpace::MAX_CAPS &&
-                           !is_reserved_system_slot(dst_slot));
-    Capability* dest = dst_slot_valid ? dst_cs->getSlot(dst_slot) : nullptr;
-
-    if (dest && dest->is_null()) {
-        if (cdt_move_slot(dest, src)) {
-            out_has_cap = true;
-            out_cap_id = dst_slot;
-            return;
-        }
-    }
-
-    src_cs->remove(src_id);
+    return reinterpret_cast<CNode*>(res.slot->data[0]);
 }
 
 // ===========================================================================
@@ -295,7 +212,7 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
         return;
     }
 
-    // ケース ⑤ current->cspace == nullptr（自身の CSpaceCap のみが破棄された場合）: そのまま正常復帰
+    // ケース ⑤ 自身の Root CNode が破棄された場合（CDT 連鎖解放）: そのまま正常復帰
 }
 
 // ===========================================================================
@@ -358,16 +275,6 @@ inline bool untyped_can_allocate_bulk(
                 simulated_wm = align_up(simulated_wm, al);
                 if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
                 simulated_wm += sz;
-                break;
-            }
-            case ObjectType::CSpaceCap: {
-                simulated_wm = align_up(simulated_wm, alignof(CSpace));
-                if (simulated_wm + sizeof(CSpace) > total_size || simulated_wm + sizeof(CSpace) < simulated_wm) return false;
-                simulated_wm += sizeof(CSpace);
-
-                simulated_wm = align_up(simulated_wm, alignof(CSpaceCap));
-                if (simulated_wm + sizeof(CSpaceCap) > total_size || simulated_wm + sizeof(CSpaceCap) < simulated_wm) return false;
-                simulated_wm += sizeof(CSpaceCap);
                 break;
             }
             case ObjectType::CNode: {

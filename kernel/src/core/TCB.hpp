@@ -12,8 +12,6 @@ void dprint_dec(std::uint64_t);
 
 namespace oz {
 
-class CSpace;
-
 extern "C" void enter_user_mode(std::uint64_t rip, std::uint64_t user_rsp, std::uint64_t rflags);
 
 inline void user_thread_entry(void* arg) {
@@ -21,12 +19,11 @@ inline void user_thread_entry(void* arg) {
     enter_user_mode(t->user_rip, t->user_rsp, 0x202);
 }
 
-inline bool configure_execution_context(ExecutionContext* ctx, CSpace* cspace, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
+inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
     if (!ctx) return false;
     if (!vspace || !vspace->is_bound() || vspace->level() != 4) {
         return false;
     }
-    ctx->cspace = cspace;
     ctx->pml4_phys = vspace->getPhysicalPML4();
     ctx->user_rip = rip;
     ctx->user_rsp = user_rsp;
@@ -176,9 +173,9 @@ public:
         return true;
     }
 
-    // Configure: associate VSpace, CSpace, and execution context
-    bool configure(CSpace* cspace, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
-        return configure_execution_context(thread_, cspace, vspace, rip, user_rsp);
+    // Configure: associate VSpace and execution context
+    bool configure(VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
+        return configure_execution_context(thread_, vspace, rip, user_rsp);
     }
 
     bool configure(void* process_ptr) {

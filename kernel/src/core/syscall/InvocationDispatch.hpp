@@ -58,9 +58,8 @@ inline InvocationArgs make_invocation_args(
 
 template <typename T>
 struct InvocationArgExtractor {
-    static ArgExtractResult<T> extract(ExecutionContext* ctx, std::uint64_t raw) {
-        CSpace* cs = ctx ? ctx->cspace : nullptr;
-        return SyscallArgExtractor<T>::extract(cs, raw);
+    static ArgExtractResult<T> extract(ExecutionContext* /*ctx*/, std::uint64_t raw) {
+        return SyscallArgExtractor<T>::extract(raw);
     }
 };
 

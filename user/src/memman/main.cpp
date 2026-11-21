@@ -21,17 +21,20 @@ extern "C" void _start() {
     oz::sys_write("[MemMan] Memory Manager server started (Ring 3)!\n\r");
     oz::sys_write("[MemMan] Dedicated UntypedMemory manager active.\n\r");
 
-    oz::ReplyToken token = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage resp{};
     oz::IPCMessage req{};
 
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
 
     while (true) {
-        token = oz::sys_reply_recv(token, CAP_MEMMAN_RECV, (token != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req, recv_slot);
-        if (token == oz::INVALID_REPLY_TOKEN) {
+        int res = oz::sys_reply_recv(CAP_MEMMAN_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
+
+        has_reply = true;
 
         if (req.has_cap) {
             recv_slot = oz::g_slot_allocator.allocate_one();

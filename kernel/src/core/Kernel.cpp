@@ -10,14 +10,13 @@
 #include "core/IRQHandler.hpp"
 #include "core/Syscall.hpp"
 #include "core/TCB.hpp"
-#include "core/CSpaceCap.hpp"
 #include "core/UntypedMemory.hpp"
 #include "core/VSpace.hpp"
 #include "drivers/pci/PCIUtils.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/x86_64.hpp"
 #include "memory/paging.hpp"
-#include "utils/ELF.hpp"
+#include <oz/ELF.hpp>
 #include "utils/new_delete.hpp"
 #include "utils/utils.hpp"
 #include "core/SavedInterruptFrame.hpp"
@@ -241,12 +240,16 @@ static PageTableObject* create_shared_pd(UntypedMemory& ut, std::uintptr_t phys_
 }
 
 void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untyped, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file) {
-    CSpace* init_cspace = init_thread->cspace;
+    if (init_thread->root_cslot.type() != CapType::CNode) {
+        return;
+    }
+    CNode* init_root_cnode = reinterpret_cast<CNode*>(init_thread->root_cslot.data[0]);
+    if (!init_root_cnode) return;
 
     // 2. Setup 64MB UntypedMemory for Init (Slot 240, for backwards compatibility)
     auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
     std::uintptr_t ut_phys = fm.getPhysicalAddress(ut_block).get();
-    init_untyped_slot(init_cspace->getSlot(240), ut_phys, 16384 * 4096, false);
+    init_untyped_slot(init_root_cnode->getSlot(240), ut_phys, 16384 * 4096, false);
 
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
@@ -276,7 +279,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
     fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
         if (size < 64 * 1024) return;
         if (untyped_start_slot + untyped_count >= CAP_UNTYPED) return;
-        init_untyped_slot(init_cspace->getSlot(untyped_start_slot + untyped_count), base, size, false);
+        init_untyped_slot(init_root_cnode->getSlot(untyped_start_slot + untyped_count), base, size, false);
         untyped_count++;
     });
     dprint("[Kernel] Transferred system physical memory to Init as UntypedMemory caps.\n\r");
@@ -285,20 +288,20 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         bootinfo_virt->untyped_cap_start = untyped_start_slot;
         bootinfo_virt->untyped_cap_count = untyped_count;
 
-        init_frame_slot(init_cspace->getSlot(CAP_BOOTINFO), bootinfo_phys, 4096, CapRights::ALL);
+        init_frame_slot(init_root_cnode->getSlot(CAP_BOOTINFO), bootinfo_phys, 4096, CapRights::ALL);
         dprint("[Kernel] BootInfo capability created.\n\r");
     }
 
     // 3. AHCI MMIO Frame (Slot 241)
     if (devices.ahci_abar_phys != 0) {
-        init_frame_slot(init_cspace->getSlot(CAP_AHCI_MMIO), devices.ahci_abar_phys, 4096, CapRights::ALL, true);
+        init_frame_slot(init_root_cnode->getSlot(CAP_AHCI_MMIO), devices.ahci_abar_phys, 4096, CapRights::ALL, true);
     }
 
     // 4. xHCI MMIO PageTable (Slot 242, 64KB = 16 pages)
     if (devices.xhci_bar_phys != 0) {
         auto* xhci_pt = create_mmio_pt(boot_untyped, devices.xhci_bar_phys, 16);
         if (xhci_pt) {
-            init_pagetable_object_slot(init_cspace->getSlot(CAP_XHCI_MMIO), xhci_pt, 1, CapRights::ALL);
+            init_pagetable_object_slot(init_root_cnode->getSlot(CAP_XHCI_MMIO), xhci_pt, 1, CapRights::ALL);
             dprint("[Kernel] xHCI MMIO PageTable capability created (Slot 242).\n\r");
         }
     }
@@ -310,14 +313,14 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         std::size_t initrd_pages = (initrd_file->size + initrd_offset + 4095) / 4096;
         auto* initrd_pd = create_shared_pd(boot_untyped, initrd_aligned_phys, initrd_pages, /*writable=*/false, /*nocache=*/false);
         if (initrd_pd) {
-            init_pagetable_object_slot(init_cspace->getSlot(CAP_INITRD), initrd_pd, 2, CapRights::ALL);
+            init_pagetable_object_slot(init_root_cnode->getSlot(CAP_INITRD), initrd_pd, 2, CapRights::ALL);
             dprint("[Kernel] InitRD PD capability created (Slot 244).\n\r");
         }
     }
 
-    // 7. Setup Self CSpace capability (Slot 245)
-    auto* cs_cap_obj = boot_untyped.allocateObject<CSpaceCap>(init_cspace, false);
-    init_kernel_object_slot(init_cspace->getSlot(CAP_SELF_CSPACE), cs_cap_obj, CapRights::ALL);
+    // 7. Setup Self CNode capability (Slot 245)
+    init_cnode_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), init_root_cnode, CapRights::ALL);
+    dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
     // 8. Setup FrameBuffer Level 2 PD capability (Slot 246)
     std::uintptr_t fb_phys = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
@@ -326,13 +329,13 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         std::size_t fb_pages = (fb_size + 4095) / 4096;
         auto* fb_pd = create_shared_pd(boot_untyped, fb_phys, fb_pages, /*writable=*/true, /*nocache=*/true);
         if (fb_pd) {
-            init_pagetable_object_slot(init_cspace->getSlot(CAP_FRAMEBUFFER), fb_pd, 2, CapRights::ALL);
+            init_pagetable_object_slot(init_root_cnode->getSlot(CAP_FRAMEBUFFER), fb_pd, 2, CapRights::ALL);
             dprint("[Kernel] FrameBuffer PD capability created (Slot 246).\n\r");
         }
     }
 
     // 9. Setup Root IOPort capability (Slot 247)
-    init_ioport_slot(init_cspace->getSlot(CAP_ROOT_IOPORT), 0x0000, 0x10000);
+    init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT), 0x0000, 0x10000);
     dprint("[Kernel] Root IOPort capability created (Slot 247).\n\r");
 
     // 10. Setup Root Baton capability (Slot 248)
@@ -348,11 +351,11 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         init_thread->baton = root_baton;
         Kernel::instance().getScheduler().cartesian_root = root_baton;
         Kernel::instance().getScheduler().running_baton = root_baton;
-        init_kernel_object_slot(init_cspace->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
+        init_kernel_object_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
         dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
         // 11. Setup Root IRQBatonControl capability (Slot 249)
-        init_irq_control_slot(init_cspace->getSlot(CAP_IRQ_CONTROL));
+        init_irq_control_slot(init_root_cnode->getSlot(CAP_IRQ_CONTROL));
         dprint("[Kernel] Root IRQBatonControl capability created (Slot 249).\n\r");
 
         int test_res = test_cartesian_tree_algorithms();
@@ -508,21 +511,22 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     auto* as_obj = boot_untyped.allocateObject<ProcessAddressSpace>(std::move(user_as));
     if (!as_obj) return nullptr;
 
-    auto* init_cspace = boot_untyped.allocateObject<CSpace>();
-    if (!init_cspace) return nullptr;
-
-    // Slot 0: VSpace (Level 4 PageTableObject)
-    auto* vspace = boot_untyped.allocateObject<VSpace>(4);
-    if (!vspace) return nullptr;
-    vspace->bind_direct_phys(init_pml4_phys, 4);
-    init_pagetable_object_slot(init_cspace->getSlot(0), vspace, 4, CapRights::ALL);
+    CNode* init_root_cnode = boot_untyped.retypeCNode(12);
+    if (!init_root_cnode) return nullptr;
 
     TCB* user_tcb = boot_untyped.retypeTCB(oz::unblock_thread);
     if (!user_tcb) return nullptr;
     Thread* user_thread = user_tcb->getThread();
 
+    init_cnode_slot(&user_thread->root_cslot, init_root_cnode, CapRights::ALL);
+
+    // Slot 0: VSpace (Level 4 PageTableObject)
+    auto* vspace = boot_untyped.allocateObject<VSpace>(4);
+    if (!vspace) return nullptr;
+    vspace->bind_direct_phys(init_pml4_phys, 4);
+    init_pagetable_object_slot(init_root_cnode->getSlot(0), vspace, 4, CapRights::ALL);
+
     user_thread->pml4_phys = as_obj->getArchContext().getPhysicalPML4();
-    user_thread->cspace = init_cspace;
     user_thread->user_rip = entry_point;
     user_thread->user_rsp = 0x700000000000 - 8;
     user_thread->cleanup = nullptr;

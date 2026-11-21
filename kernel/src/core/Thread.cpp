@@ -214,7 +214,6 @@ bool Thread::cancel_ipc() {
             blocking_ep->remove_recv_waiter(this);
         } else if (state == ThreadState::BlockedOnSend || state == ThreadState::BlockedOnCall) {
             blocking_ep->remove_send_waiter(this);
-            send_msg = InternalIPCMessage{};
         }
         blocking_ep = nullptr;
     }

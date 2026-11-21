@@ -18,19 +18,8 @@ public:
     Thread* next{nullptr};              // For Scheduler ready queue
     Thread* next_waiter{nullptr};       // For Mutex wait queue / Channel wait queue
     Thread* next_zombie{nullptr};       // For Reaper cleanup queue
-    Thread* next_sleep{nullptr};        // For Scheduler sleep queue
-    std::uint64_t wake_up_tick{0};      // Tick count when thread should wake up
-
-    // For synchronous rendezvous IPC send
-    InternalIPCMessage send_msg{};
-    IPCMessage kernel_ipc_msg{};
-    bool has_kernel_ipc_msg{false};
 
     // For blocking IPC recv
-    CapID recv_cap_id{0};
-    CapID recv_slot{0};
-    IPCMessage* recv_msg_buf{nullptr};
-    bool recv_result{false};
     int ipc_error{0};
 
     ChannelEndpoint* fault_ep{nullptr};
@@ -52,7 +41,7 @@ public:
     Thread* reply_target{nullptr};      // 返信先スレッド (borrowed_baton の持主)
     Thread* pending_server{nullptr};    // 自身が sys_call 待機している相手サーバー
 
-    // IPC CSpace Windows (Hybrid Cap Transfer ABI)
+    // IPC CNode Windows (Hybrid Cap Transfer ABI)
     std::uint64_t send_cnode_cptr{CPTR_ROOT};
     std::uint64_t recv_cnode_cptr{CPTR_ROOT};
     bool reply_grant_allowed{false};
@@ -78,7 +67,6 @@ public:
     // User-space scheduling and cancellation support
     ChannelEndpoint* blocking_ep{nullptr};
     bool ipc_cancelled{false};
-    std::uint64_t current_reply_token{0};
 
     bool cancel_ipc();
 

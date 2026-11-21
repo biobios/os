@@ -597,13 +597,14 @@ static std::uint32_t g_win_w = 0;
 static std::uint32_t g_win_h = 0;
 
 static void display_console_worker() {
-    oz::ReplyToken ctok = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage req{};
     oz::IPCMessage cresp{};
 
     while (true) {
-        ctok = oz::sys_reply_recv(ctok, CAP_DISPLAY_RECV, (ctok != oz::INVALID_REPLY_TOKEN) ? &cresp : nullptr, &req);
-        if (ctok == oz::INVALID_REPLY_TOKEN) {
+        int res = oz::sys_reply_recv(CAP_DISPLAY_RECV, has_reply ? &cresp : nullptr, &req);
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
 
@@ -617,6 +618,7 @@ static void display_console_worker() {
             g_display.flush(g_win_x, g_win_y, g_win_w, g_win_h);
         }
         cresp = oz::IPCMessage{};
+        has_reply = true;
     }
 }
 
@@ -628,7 +630,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t height = 0;
     std::size_t size = 0;
 
-    oz::ReplyToken init_tok = oz::INVALID_REPLY_TOKEN;
+    bool has_init_reply = false;
     oz::IPCMessage init_ack{};
 
     std::uint32_t drivman_cap = oz::LocalNamespace::get_cap(oz::CapRole::DRIVMAN);
@@ -706,8 +708,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     } else {
         // Wait for configuration IPC message from init process on Channel 2
         oz::IPCMessage config_msg{};
-        init_tok = oz::sys_reply_recv(oz::INVALID_REPLY_TOKEN, CAP_DISPLAY_RECV, nullptr, &config_msg);
-        if (init_tok == oz::INVALID_REPLY_TOKEN) {
+        int init_res = oz::sys_reply_recv(CAP_DISPLAY_RECV, nullptr, &config_msg);
+        if (init_res != 0) {
             oz::sys_debug_print("[Display] Failed to receive config message!\n\r");
             oz::sys_exit(1);
         }
@@ -716,6 +718,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         height = static_cast<std::uint32_t>(config_msg.data[1]);
         size = static_cast<std::size_t>(config_msg.data[2]);
         oz::sys_debug_print("[Display] Received config from init.\n\r");
+        has_init_reply = true;
     }
 
     if (!g_display.init(width, height, size)) {
@@ -744,7 +747,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                           reinterpret_cast<std::uint64_t>(display_console_worker), WORKER_STACK_TOP - 8);
     oz::sys_tcb_resume(worker_tcb);
 
-    // Initial hand-off to let worker reach sys_reply_recv(token=0) and unbind
+    // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
     oz::sys_baton_inject(worker_baton, 10000);
@@ -756,15 +759,18 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     oz::sys_debug_print("[Display] Main command loop ready (Surface & Blit engine).\n\r");
 
-    oz::ReplyToken cmd_tok = init_tok;
+    bool has_reply = has_init_reply;
     oz::IPCMessage req{};
     oz::IPCMessage resp = init_ack;
 
     while (true) {
-        cmd_tok = oz::sys_reply_recv(cmd_tok, CAP_COMMAND_RECV, (cmd_tok != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req);
-        if (cmd_tok == oz::INVALID_REPLY_TOKEN) {
+        int res = oz::sys_reply_recv(CAP_COMMAND_RECV, has_reply ? &resp : nullptr, &req);
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
+
+        has_reply = true;
 
         auto cmd = static_cast<oz::ipc::DisplayCmd>(req.data[0] & 0xFFFFFFFFULL);
         resp = oz::IPCMessage{};

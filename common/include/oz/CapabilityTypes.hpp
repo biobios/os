@@ -79,7 +79,7 @@ enum class CapType : std::uint8_t {
     Notification    = 8,
     Baton           = 9,
     TCB             = 10,
-    CSpaceCap       = 11,
+    CSpaceCap       [[deprecated("Use CNode instead")]] = 11,
     VSpace          = 12,
     CNode           = 13,
 };
@@ -124,7 +124,8 @@ enum class WellKnownSlot : CapID {
     XhciMmio     = 242,
     BootInfo     = 243,
     InitRd       = 244,
-    SelfCSpace   = 245,
+    SelfCNode    = 245,
+    SelfCSpace   = SelfCNode,
     FrameBuffer  = 246,
     RootIOPort   = 247,
     RootBaton    = 248,
@@ -137,7 +138,8 @@ inline constexpr CapID CAP_AHCI_MMIO    = static_cast<CapID>(WellKnownSlot::Ahci
 inline constexpr CapID CAP_XHCI_MMIO    = static_cast<CapID>(WellKnownSlot::XhciMmio);
 inline constexpr CapID CAP_BOOTINFO     = static_cast<CapID>(WellKnownSlot::BootInfo);
 inline constexpr CapID CAP_INITRD       = static_cast<CapID>(WellKnownSlot::InitRd);
-inline constexpr CapID CAP_SELF_CSPACE  = static_cast<CapID>(WellKnownSlot::SelfCSpace);
+inline constexpr CapID CAP_SELF_CNODE   = static_cast<CapID>(WellKnownSlot::SelfCNode);
+inline constexpr CapID CAP_SELF_CSPACE  = CAP_SELF_CNODE;
 inline constexpr CapID CAP_FRAMEBUFFER  = static_cast<CapID>(WellKnownSlot::FrameBuffer);
 inline constexpr CapID CAP_ROOT_IOPORT  = static_cast<CapID>(WellKnownSlot::RootIOPort);
 inline constexpr CapID CAP_ROOT_BATON   = static_cast<CapID>(WellKnownSlot::RootBaton);

@@ -110,7 +110,6 @@ public:
         if (notification_ep_ && !notification_ep_->is_peer_closed()) {
             ChannelEndpoint* peer = notification_ep_->get_peer();
             if (peer) {
-                peer->set_notification(vector);
                 Thread* waiter = peer->pop_recv_waiter();
                 if (waiter) {
                     waiter->is_blocked = false;

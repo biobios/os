@@ -39,7 +39,6 @@ void Scheduler::initMainThread() {
     Thread* thread = new (main_thread_storage) Thread(
         next_thread_id++, main_stack, sizeof(main_stack), PageBlock<>{nullptr}, 0
     );
-    thread->is_untyped_backed = true;
     thread->state = ThreadState::Blocked;
     thread->last_switched_in = oz::x86_64::rdtsc();
     current_thread = thread;

@@ -13,8 +13,6 @@ enum class ChannelMode : std::uint8_t {
 
 constexpr std::uint32_t IPC_FLAG_BLOCK = 1;
 
-using ReplyToken = std::uint64_t;
-constexpr ReplyToken INVALID_REPLY_TOKEN = 0;
 
 struct IPCMessage {
     std::uint64_t data[4]{};

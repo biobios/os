@@ -1,7 +1,7 @@
 #pragma once
 
 #include "syscall.hpp"
-#include "elf.hpp"
+#include <oz/ELF.hpp>
 #include "../src/common/utils/utils.hpp"
 #include "../src/common/ipc/StartupInfo.hpp"
 #include <cstdint>
@@ -315,13 +315,13 @@ inline SpawnedProcess spawn_process(
         }
     }
 
-    // 5. Insert child's VSpace into its own CSpace at Slot 0 (CAP_SELF_VSPACE)
+    // 5. Insert child's VSpace into its own CNode at Slot 0 (CAP_SELF_VSPACE)
     if (sys_cspace_cap_insert(result.cspace_cap, CAP_SELF_VSPACE, result.vspace_cap,
                               static_cast<std::uint32_t>(CapRights::ALL)) != 0) {
         return fail_cleanup();
     }
-    // Insert child's CSpace into its own CSpace at Slot 245 (CAP_SELF_CSPACE)
-    if (sys_cspace_cap_insert(result.cspace_cap, CAP_SELF_CSPACE, result.cspace_cap,
+    // Insert child's CNode into its own CNode at Slot 245 (CAP_SELF_CNODE)
+    if (sys_cspace_cap_insert(result.cspace_cap, CAP_SELF_CNODE, result.cspace_cap,
                               static_cast<std::uint32_t>(CapRights::ALL)) != 0) {
         return fail_cleanup();
     }

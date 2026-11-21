@@ -656,14 +656,15 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
 }
 
 static void drivman_ipc_worker() {
-    oz::ReplyToken tok = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage req{};
     oz::IPCMessage resp{};
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
 
     while (true) {
-        tok = oz::sys_reply_recv(tok, CAP_DRIVMAN_RECV, (tok != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req, recv_slot);
-        if (tok == oz::INVALID_REPLY_TOKEN) {
+        int res = oz::sys_reply_recv(CAP_DRIVMAN_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
 
@@ -673,6 +674,7 @@ static void drivman_ipc_worker() {
 
         resp = oz::IPCMessage{};
         process_ipc_message(req, resp, g_boot_info);
+        has_reply = true;
     }
 }
 
@@ -700,7 +702,7 @@ extern "C" void _start() {
                           reinterpret_cast<std::uint64_t>(drivman_ipc_worker), WORKER_STACK_TOP - 8);
     oz::sys_tcb_resume(worker_tcb);
 
-    // Initial hand-off to let worker reach sys_reply_recv(token=INVALID_REPLY_TOKEN) and unbind
+    // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
     oz::sys_baton_inject(worker_baton, 10000);

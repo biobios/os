@@ -44,7 +44,6 @@ inline TCB* construct_tcb_in_block(void* block_mem, void (*queue_thread_fn)(Thre
     Thread* thread = new (thread_mem) Thread(
         0, stack_base, stack_size, PageBlock<>{nullptr}, 0
     );
-    thread->is_untyped_backed = true;
 
     return new (tcb_mem) TCB(thread, true, queue_thread_fn, true);
 }

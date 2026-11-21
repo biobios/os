@@ -27,11 +27,6 @@ inline Thread* get_current_thread() {
     return Kernel::instance().getScheduler().getCurrentThread();
 }
 
-inline CSpace* get_current_cspace() {
-    auto* ctx = get_current_context();
-    return ctx ? ctx->cspace : nullptr;
-}
-
 inline void block_current_thread() {
     Kernel::instance().getScheduler().schedule();
 }

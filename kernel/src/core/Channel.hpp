@@ -6,12 +6,6 @@
 
 namespace oz {
 
-// Internal message transferred between endpoints (kernel-side only)
-// Uses lazy capability transfer: slot index is preserved and moved on rendezvous
-struct InternalIPCMessage {
-    IPCMessage user_msg{};
-};
-
 // Forward declaration
 class Thread;
 class Notification;
@@ -28,14 +22,6 @@ private:
     // Waiter list for threads blocked on send on THIS endpoint
     Thread* send_waiter_head{nullptr};
     Thread* send_waiter_tail{nullptr};
-
-    // Temporary handoff buffer when receiver was already waiting
-    InternalIPCMessage rendezvous_msg{};
-    bool has_rendezvous_msg{false};
-
-    // For asynchronous interrupt notifications (IRQs)
-    bool has_pending_notification{false};
-    std::uint64_t pending_notification_data{0};
 
     // Bound notification for event multiplexing
     Notification* bound_notification_{nullptr};
@@ -84,42 +70,6 @@ public:
     Thread* peek_send_waiter() const { return send_waiter_head; }
     bool remove_send_waiter(Thread* thread);
     bool has_send_waiters() const { return send_waiter_head != nullptr; }
-
-    // Rendezvous handoff message
-    void set_rendezvous_msg(const InternalIPCMessage& msg) {
-        rendezvous_msg = msg;
-        has_rendezvous_msg = true;
-    }
-
-    bool pop_rendezvous_msg(InternalIPCMessage& out_msg) {
-        if (!has_rendezvous_msg) return false;
-        out_msg = rendezvous_msg;
-        rendezvous_msg = InternalIPCMessage{};
-        has_rendezvous_msg = false;
-        return true;
-    }
-
-    bool has_rendezvous() const {
-        return has_rendezvous_msg;
-    }
-
-    // Pending notifications (for IRQs)
-    void set_notification(std::uint64_t data) {
-        has_pending_notification = true;
-        pending_notification_data = data;
-    }
-
-    bool check_and_clear_notification(std::uint64_t& data) {
-        if (!has_pending_notification) return false;
-        data = pending_notification_data;
-        has_pending_notification = false;
-        pending_notification_data = 0;
-        return true;
-    }
-
-    bool has_notification() const {
-        return has_pending_notification;
-    }
 
     void bind_notification(Notification* notif, std::uint64_t badge);
     void unbind_notification();

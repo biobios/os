@@ -433,13 +433,14 @@ static void drain_keyboard() {
 }
 
 static void wm_cmd_worker() {
-    oz::ReplyToken tok = oz::INVALID_REPLY_TOKEN;
+    bool has_reply = false;
     oz::IPCMessage req{};
     oz::IPCMessage resp{};
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
     while (true) {
-        tok = oz::sys_reply_recv(tok, CAP_WM_RECV, (tok != oz::INVALID_REPLY_TOKEN) ? &resp : nullptr, &req, recv_slot);
-        if (tok == oz::INVALID_REPLY_TOKEN) {
+        int res = oz::sys_reply_recv(CAP_WM_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
+        if (res != 0) {
+            has_reply = false;
             continue;
         }
 
@@ -455,6 +456,7 @@ static void wm_cmd_worker() {
             handle_key_input(ascii, scancode, modifiers);
             resp = oz::IPCMessage{};
             resp.data[0] = 0;
+            has_reply = true;
             continue;
         }
 
@@ -634,6 +636,7 @@ static void wm_cmd_worker() {
                 resp.data[0] = static_cast<std::uint64_t>(-1);
                 break;
         }
+        has_reply = true;
     }
 }
 } // namespace
@@ -750,7 +753,7 @@ extern "C" void _start() {
     print_val("[WM] cfg_res: ", (std::uint64_t)cfg_res);
     print_val("[WM] res_res: ", (std::uint64_t)res_res);
 
-    // Initial hand-off to let worker reach sys_reply_recv(token=0) and unbind
+    // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     print_val("[WM] worker_baton: ", worker_baton);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);

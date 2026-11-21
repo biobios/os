@@ -17,11 +17,6 @@ namespace binary_units{
     }
 
 }
-namespace oz {
-    class Shell;
-}
-
-void setShellPtr(oz::Shell* k);
 
 void dprint(const char* str);
 
