@@ -10,3 +10,4 @@ kernel/obj/
 assets/*
 !assets/test.txt
 kernel.log
+/docs
