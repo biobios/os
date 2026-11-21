@@ -46,4 +46,21 @@ inline constexpr std::uint64_t encode_cptr(std::uint64_t address, std::uint8_t d
     return (1ULL << depth) | (address & ((1ULL << depth) - 1));
 }
 
+/**
+ * @brief Convert a raw root CNode slot index or existing cptr to an encoded root cptr.
+ *
+ * If cap_or_cptr is already CPTR_ROOT or an encoded cptr (>= 1 << root_size_bits),
+ * it is returned as-is. Raw slot indices in [0, (1 << root_size_bits) - 1] are encoded
+ * at root_size_bits depth.
+ * Note: slot 0 (e.g. CAP_SELF_VSPACE) is encoded as a valid slot 0 cptr. If 0 represents
+ * an optional / null capability, callers should guard it (e.g. cap ? to_root_cptr(cap) : 0).
+ */
+inline constexpr std::uint64_t to_root_cptr(std::uint64_t cap_or_cptr, std::uint8_t root_size_bits = 12) {
+    if (cap_or_cptr == CPTR_ROOT) return CPTR_ROOT;
+    if (cap_or_cptr < (1ULL << root_size_bits)) {
+        return encode_cptr(cap_or_cptr, root_size_bits);
+    }
+    return cap_or_cptr;
+}
+
 } // namespace oz

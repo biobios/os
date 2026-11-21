@@ -165,7 +165,7 @@ public:
     }
 
     std::int64_t configure(std::uint64_t cspace_cptr, std::uint64_t vspace_cptr, std::uint64_t rip, std::uint64_t user_rsp) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::Configure), cspace_cptr, vspace_cptr, rip, user_rsp);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::Configure), to_root_cptr(cspace_cptr), to_root_cptr(vspace_cptr), rip, user_rsp);
     }
 
     std::int64_t resume() const {
@@ -177,23 +177,23 @@ public:
     }
 
     std::int64_t set_fault_ep(std::uint64_t ep_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetFaultEp), ep_cptr);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetFaultEp), ep_cptr ? to_root_cptr(ep_cptr) : 0);
     }
 
     std::int64_t bind_exit_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindExitNotif), notif_cptr, badge);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindExitNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
 
     std::int64_t bind_sched_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindSchedNotif), notif_cptr, badge);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindSchedNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
 
     std::int64_t set_channel_mode(std::uint64_t ep_cptr, ChannelMode mode) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetChannelMode), ep_cptr, static_cast<std::uint64_t>(mode));
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetChannelMode), to_root_cptr(ep_cptr), static_cast<std::uint64_t>(mode));
     }
 
     std::int64_t bind_channel_notification(std::uint64_t ep_cptr, std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindChannelNotif), ep_cptr, notif_cptr, badge);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindChannelNotif), to_root_cptr(ep_cptr), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
 
     std::int64_t set_ipc_windows(std::uint64_t send_cnode_cptr, std::uint64_t recv_cnode_cptr, std::uint32_t flags = TCB_SET_SEND_WINDOW | TCB_SET_RECV_WINDOW) const {
@@ -241,7 +241,7 @@ public:
     }
 
     std::int64_t bind_parent(std::uint64_t parent_notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::BindParent), parent_notif_cptr, badge);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::BindParent), parent_notif_cptr ? to_root_cptr(parent_notif_cptr) : 0, badge);
     }
 
     std::int64_t unbind_parent() const {
@@ -351,7 +351,7 @@ public:
     }
 
     std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::BindNotif), notif_cptr, badge);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::BindNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
 };
 
@@ -374,11 +374,11 @@ public:
     }
 
     std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), frame_cptr, vaddr_or_index, flags);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), to_root_cptr(frame_cptr), vaddr_or_index, flags);
     }
 
     std::int64_t map_child(std::uint64_t vaddr_or_index, std::uint64_t child_pt_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapChild), child_pt_cptr, vaddr_or_index);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapChild), to_root_cptr(child_pt_cptr), vaddr_or_index);
     }
 
     std::int64_t unmap(std::uint64_t mapped_cptr) const {
@@ -401,7 +401,7 @@ public:
     }
 
     std::int64_t set_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::SetNotification), notif_cptr, badge);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::SetNotification), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
 
     std::int64_t acknowledge() const {
@@ -428,7 +428,7 @@ public:
     }
 
     std::int64_t retype(ObjectType type, std::uint64_t size_bits, std::uint64_t target_slot_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::Retype), static_cast<std::uint64_t>(type), size_bits, target_slot_cptr);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::Retype), static_cast<std::uint64_t>(type), size_bits, to_root_cptr(target_slot_cptr));
     }
 
     std::int64_t retype_bulk(ObjectType type, std::uint64_t size_or_arg, std::uint64_t dest_cnode_cptr, std::size_t count) const {

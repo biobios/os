@@ -98,18 +98,7 @@ inline ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cp
     }
     // root_cslot が CNodeCap の場合、CNode 木構造を走査
     if (ctx->root_cslot.type() == CapType::CNode) {
-        auto res = resolve_cslot(ctx->root_cslot, packed_cptr);
-        if (res.error == 0) {
-            return res;
-        }
-        auto* root_cnode = reinterpret_cast<CNode*>(ctx->root_cslot.data[0]);
-        if (root_cnode && packed_cptr < root_cnode->slot_count()) {
-            Capability* slot = root_cnode->getSlot(static_cast<std::size_t>(packed_cptr));
-            if (slot) {
-                return {root_cnode, slot, ctx->root_cslot.rights(), 0};
-            }
-        }
-        return res;
+        return resolve_cslot(ctx->root_cslot, packed_cptr);
     }
     // root_cslot が未設定または CNode 以外で下位スロットを探索しようとした場合はエラー
     return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};

@@ -26,16 +26,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
         if (args.receiver_cptr != CPTR_ROOT && args.receiver_cptr != 0) {
-            auto res = resolve_cslot(*resolved.slot, cptr);
-            if (res.error == 0 && res.slot) return res;
-            if (resolved.slot->type() == CapType::CNode) {
-                auto* cn = reinterpret_cast<CNode*>(resolved.slot->data[0]);
-                if (cn && cptr < cn->slot_count()) {
-                    Capability* slot = cn->getSlot(static_cast<std::size_t>(cptr));
-                    if (slot) return {cn, slot, resolved.slot->rights(), 0};
-                }
-            }
-            return res;
+            return resolve_cslot(*resolved.slot, cptr);
         }
         return resolve_cslot(ctx, cptr);
     };
@@ -45,15 +36,6 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
             auto res = resolve_cslot(*resolved.slot, cptr);
             if (res.error == 0 && res.slot && !res.slot->is_null()) {
                 return res;
-            }
-            if (resolved.slot->type() == CapType::CNode) {
-                auto* cn = reinterpret_cast<CNode*>(resolved.slot->data[0]);
-                if (cn && cptr < cn->slot_count()) {
-                    Capability* slot = cn->getSlot(static_cast<std::size_t>(cptr));
-                    if (slot && !slot->is_null()) {
-                        return {cn, slot, resolved.slot->rights(), 0};
-                    }
-                }
             }
         }
         return resolve_cslot(ctx, cptr);
@@ -1265,16 +1247,7 @@ inline ResolvedSlot resolve_ipc_window_cptr(Thread* thread, std::uint64_t window
             return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
         }
         if (thread->root_cslot.type() == CapType::CNode) {
-            auto res = resolve_cslot(thread->root_cslot, static_cast<std::uint64_t>(cptr16));
-            if (res.error == 0) return res;
-            auto* root_cnode = reinterpret_cast<CNode*>(thread->root_cslot.data[0]);
-            if (root_cnode && cptr16 < root_cnode->slot_count()) {
-                Capability* slot = root_cnode->getSlot(static_cast<std::size_t>(cptr16));
-                if (slot) {
-                    return {root_cnode, slot, thread->root_cslot.rights(), 0};
-                }
-            }
-            return res;
+            return resolve_cslot(thread->root_cslot, static_cast<std::uint64_t>(cptr16));
         }
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
     }

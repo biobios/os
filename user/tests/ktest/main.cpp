@@ -2236,7 +2236,7 @@ void run_invocation_pipeline_tests() {
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
             sub_slot1,
-            notif_cap,
+            oz::to_root_cptr(notif_cap),
             static_cast<std::uint64_t>(oz::CapRights::READ | oz::CapRights::WRITE)
         );
         bool copy_ok = (ret_copy == 0);
@@ -2246,7 +2246,7 @@ void run_invocation_pipeline_tests() {
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Mint),
             sub_slot2,
-            notif_cap,
+            oz::to_root_cptr(notif_cap),
             static_cast<std::uint64_t>(oz::CapRights::WRITE),
             0xBEEF
         );
@@ -2292,7 +2292,7 @@ void run_invocation_pipeline_tests() {
         std::int64_t ret_revoke = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
-            notif_cap
+            oz::to_root_cptr(notif_cap)
         );
         bool revoke_ok = (ret_revoke == 0);
 
@@ -2315,7 +2315,7 @@ void run_invocation_pipeline_tests() {
             root_cnode,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
             slot_child,
-            sub_cnode,
+            oz::to_root_cptr(sub_cnode),
             static_cast<std::uint64_t>(oz::CapRights::ALL)
         );
 
@@ -2325,7 +2325,7 @@ void run_invocation_pipeline_tests() {
             sub_cnode,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
             slot_leaf,
-            test_notif,
+            oz::to_root_cptr(test_notif),
             static_cast<std::uint64_t>(oz::CapRights::ALL)
         );
 
@@ -2427,7 +2427,7 @@ void run_invocation_pipeline_tests() {
             static_cast<std::uint64_t>(oz::UntypedOp::Retype),
             static_cast<std::uint64_t>(oz::ObjectType::Notification),
             0,
-            target_slot
+            oz::to_root_cptr(target_slot)
         );
         bool retype_ok = (ret_retype == 0);
 
@@ -2452,7 +2452,7 @@ void run_invocation_pipeline_tests() {
         std::int64_t ret_map = oz::sys_invoke(
             pt,
             static_cast<std::uint64_t>(oz::PTOp::MapFrame),
-            frame,
+            oz::to_root_cptr(frame),
             10, // index 10
             0x03 // RW
         );
@@ -2461,7 +2461,7 @@ void run_invocation_pipeline_tests() {
         std::int64_t ret_unmap = oz::sys_invoke(
             pt,
             static_cast<std::uint64_t>(oz::PTOp::Unmap),
-            frame
+            oz::to_root_cptr(frame)
         );
         bool unmap_ok = (ret_unmap == 0);
 
@@ -2487,7 +2487,7 @@ void run_invocation_pipeline_tests() {
         std::int64_t ret_bind = oz::sys_invoke(
             irq_baton,
             static_cast<std::uint64_t>(oz::BatonOp::BindNotif),
-            notif,
+            oz::to_root_cptr(notif),
             0x777
         );
         bool bind_ok = (ret_bind == 0);
@@ -2507,7 +2507,7 @@ void run_invocation_pipeline_tests() {
         std::int64_t ret_set_notif = oz::sys_invoke(
             irq_slot,
             static_cast<std::uint64_t>(oz::IRQOp::SetNotification),
-            notif,
+            oz::to_root_cptr(notif),
             0x555
         );
         bool set_notif_ok = (ret_set_notif == 0);
