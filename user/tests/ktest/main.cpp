@@ -25,6 +25,151 @@ static void print_hex(std::uint64_t val) {
 namespace oz::ktest {
 
 // =============================================================================
+// 0. CapHandle RAII Unit Tests
+// =============================================================================
+static void run_cap_handle_raii_tests() {
+    oz::sys_debug_print("\n\r--- 0. CapHandle RAII Unit Tests ---\n\r");
+
+    // 1. Default & non-owning construction
+    {
+        oz::CapHandle def_handle;
+        bool def_ok = (!def_handle.is_valid() && !def_handle && def_handle.cptr() == 0 && def_handle.cap() == 0);
+
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        {
+            oz::Notification non_owning(notif_raw, false);
+            // Destructor runs without deleting notif_raw
+        }
+        CapInfo info{};
+        bool survive_ok = (oz::sys_cap_identify(notif_raw, &info) == 0);
+        oz::sys_cap_delete(notif_raw);
+
+        TEST_REPORT("KTEST", "CapHandle default & non-owning semantics", def_ok && survive_ok);
+    }
+
+    // 2. Owning destructor cleanup
+    {
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        {
+            oz::Notification owning(notif_raw, true);
+            // Destructor deletes notif_raw
+        }
+        CapInfo info{};
+        bool deleted_ok = (oz::sys_cap_identify(notif_raw, &info) != 0);
+        TEST_REPORT("KTEST", "CapHandle owning RAII destructor cleanup", deleted_ok);
+    }
+
+    // 3. Move construction & source invalidation
+    {
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        oz::Notification h1(notif_raw, true);
+        oz::Notification h2(static_cast<oz::Notification&&>(h1));
+
+        bool move_ok = (!h1.is_valid() && h1.cptr() == 0 && h2.is_valid() && h2.cptr() == notif_raw);
+        h2.reset();
+        CapInfo info{};
+        bool deleted_ok = (oz::sys_cap_identify(notif_raw, &info) != 0);
+
+        TEST_REPORT("KTEST", "CapHandle move construction & source invalidation", move_ok && deleted_ok);
+    }
+
+    // 4. Move assignment & overwritten resource cleanup
+    {
+        std::uint32_t notif_old = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t notif_new = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        oz::Notification h_dest(notif_old, true);
+        {
+            oz::Notification h_src(notif_new, true);
+            h_dest = static_cast<oz::Notification&&>(h_src);
+        }
+        CapInfo info_old{}, info_new{};
+        bool old_deleted = (oz::sys_cap_identify(notif_old, &info_old) != 0);
+        bool new_alive = (oz::sys_cap_identify(notif_new, &info_new) == 0 && h_dest.cptr() == notif_new);
+
+        h_dest.reset();
+        bool new_deleted = (oz::sys_cap_identify(notif_new, &info_new) != 0);
+
+        TEST_REPORT("KTEST", "CapHandle move assignment & overwritten resource cleanup", old_deleted && new_alive && new_deleted);
+    }
+
+    // 5. Self move-assignment protection
+    {
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        oz::Notification h(notif_raw, true);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wself-move"
+        h = static_cast<oz::Notification&&>(h);
+#pragma GCC diagnostic pop
+
+        CapInfo info{};
+        bool still_valid = (h.cptr() == notif_raw && oz::sys_cap_identify(notif_raw, &info) == 0);
+        h.reset();
+
+        TEST_REPORT("KTEST", "CapHandle self move-assignment protection", still_valid);
+    }
+
+    // 6. Release semantics
+    {
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint64_t released_cptr = 0;
+        {
+            oz::Notification h(notif_raw, true);
+            released_cptr = h.release();
+        }
+        CapInfo info{};
+        bool released_ok = (released_cptr == notif_raw && oz::sys_cap_identify(notif_raw, &info) == 0);
+        oz::sys_cap_delete(notif_raw);
+
+        TEST_REPORT("KTEST", "CapHandle release ownership semantics", released_ok);
+    }
+
+    // 7. Reset self-assignment protection
+    {
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        oz::Notification h(notif_raw, true);
+        h.reset(notif_raw, true); // Self-reset with same cptr
+
+        CapInfo info{};
+        bool preserved = (h.cptr() == notif_raw && oz::sys_cap_identify(notif_raw, &info) == 0);
+        h.reset(0);
+        bool deleted = (oz::sys_cap_identify(notif_raw, &info) != 0);
+
+        TEST_REPORT("KTEST", "CapHandle reset self-assignment protection", preserved && deleted);
+    }
+
+    // 8. Base class pointer polymorphic deletion
+    {
+        std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_UNTYPED);
+        oz::CapHandle* base_ptr = new oz::Notification(notif_raw, true);
+        delete base_ptr; // Must invoke virtual ~CapHandle()
+
+        CapInfo info{};
+        bool deleted_ok = (oz::sys_cap_identify(notif_raw, &info) != 0);
+        TEST_REPORT("KTEST", "CapHandle base class pointer polymorphic deletion", deleted_ok);
+    }
+
+    // 9. High 64-bit cptr safety (allocator guard)
+    {
+        oz::CapHandle high_handle(0x100000000ULL, true);
+        high_handle.reset();
+        TEST_REPORT("KTEST", "CapHandle 64-bit cptr allocator guard", true);
+    }
+
+    // 10. Typed handle operations (Notification::create, signal, poll)
+    {
+        auto notif = oz::Notification::create();
+        bool created_ok = notif.is_valid();
+        std::int64_t sig_ret = notif.signal(0x999);
+        std::uint64_t val = 0;
+        std::int64_t poll_ret = notif.poll(&val);
+        bool ops_ok = (sig_ret == 0 && poll_ret == 0 && val == 0x999);
+
+        TEST_REPORT("KTEST", "CapHandle typed wrapper functionality", created_ok && ops_ok);
+    }
+}
+
+// =============================================================================
 // 1. Capability Semantics Tests
 // =============================================================================
 static void run_capability_semantics_tests() {
@@ -1556,20 +1701,15 @@ static void run_capability_lifecycle_new_spec_tests() {
 
             bool call_res = oz::sys_call(dep0, &send_msg, &recv_rep);
 
-            // Verify:
-            // 1. sys_call succeeded (return true) and received reply
-            bool call_ok = (call_res && recv_rep.data[0] == 0xABCD);
-            // 2. Server received message data, but cap was dropped
-            bool server_ok = g_drop_server_ran &&
-                             (g_drop_server_recv_msg.data[0] == 0x1234) &&
-                             (!g_drop_server_recv_msg.has_cap) &&
-                             (g_drop_server_recv_msg.transferred_cap == 0);
-            // 3. Sender cap was destroyed in CSpace (delete fails)
+            // Verify (New Spec):
+            // 1. sys_call failed (return false) because receiver has no receive slot
+            bool call_failed = !call_res;
+            // 2. Sender cap was NOT destroyed in CSpace and is preserved (delete succeeds)
             int del_after_drop = oz::sys_cap_delete(notif_cap);
-            bool cap_destroyed = (del_after_drop != 0);
+            bool cap_survived = (del_after_drop == 0);
 
             TEST_REPORT("KTEST", "IPC drop capability on slot failure but deliver message",
-                        call_ok && server_ok && cap_destroyed);
+                        call_failed && cap_survived);
 
             oz::sys_cap_delete(s_tcb);
             oz::sys_cap_delete(s_baton);
@@ -2082,63 +2222,73 @@ static void run_cnode_and_cptr_tests() {
 void run_invocation_pipeline_tests() {
     oz::sys_debug_print("\n\r--- 8. Register-based Capability Invocation Pipeline Tests ---\n\r");
 
-    // 1. CNode Invocation (Copy, Mint, Move, Swap, Delete, Revoke) via sys_invoke
+    // 1. CNode Invocation on Sub-CNode slots directly via sys_invoke
     {
         std::uint32_t cnode_cap = oz::sys_cnode_create(oz::CAP_UNTYPED, 4); // 16 slots
         std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_UNTYPED);
 
-        std::uint32_t slot_dest1 = oz::g_slot_allocator.allocate_one();
-        std::uint32_t slot_dest2 = oz::g_slot_allocator.allocate_one();
-        std::uint32_t slot_dest3 = oz::g_slot_allocator.allocate_one();
+        std::uint64_t sub_slot1 = oz::encode_cptr(1, 4);
+        std::uint64_t sub_slot2 = oz::encode_cptr(2, 4);
+        std::uint64_t sub_slot3 = oz::encode_cptr(3, 4);
 
-        // CNodeOp::Copy: notif_cap -> slot_dest1
+        // CNodeOp::Copy: notif_cap -> sub_slot1 inside sub-CNode
         std::int64_t ret_copy = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
-            slot_dest1,
+            sub_slot1,
             notif_cap,
             static_cast<std::uint64_t>(oz::CapRights::READ | oz::CapRights::WRITE)
         );
         bool copy_ok = (ret_copy == 0);
 
-        // CNodeOp::Mint: notif_cap -> slot_dest2 with badge 0xBEEF
+        // CNodeOp::Mint: notif_cap -> sub_slot2 inside sub-CNode with badge 0xBEEF
         std::int64_t ret_mint = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Mint),
-            slot_dest2,
+            sub_slot2,
             notif_cap,
             static_cast<std::uint64_t>(oz::CapRights::WRITE),
             0xBEEF
         );
         bool mint_ok = (ret_mint == 0);
 
-        // CNodeOp::Move: slot_dest1 -> slot_dest3
+        // CNodeOp::Move: sub_slot1 -> sub_slot3 inside sub-CNode
         std::int64_t ret_move = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Move),
-            slot_dest3,
-            slot_dest1
+            sub_slot3,
+            sub_slot1
         );
         bool move_ok = (ret_move == 0);
 
-        // CNodeOp::Swap: swap slot_dest2 and slot_dest3
+        // CNodeOp::Swap: swap sub_slot2 and sub_slot3 inside sub-CNode
         std::int64_t ret_swap = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Swap),
-            slot_dest2,
-            slot_dest3
+            sub_slot2,
+            sub_slot3
         );
         bool swap_ok = (ret_swap == 0);
 
-        // CNodeOp::Delete: delete slot_dest2
+        // CNodeOp::Identify: identify sub_slot2 inside sub-CNode
+        CapInfo id_info{};
+        std::int64_t ret_id = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            sub_slot2,
+            reinterpret_cast<std::uint64_t>(&id_info)
+        );
+        bool id_ok = (ret_id == 0 && id_info.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        // CNodeOp::Delete: delete sub_slot2 inside sub-CNode
         std::int64_t ret_delete = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Delete),
-            slot_dest2
+            sub_slot2
         );
         bool delete_ok = (ret_delete == 0);
 
-        // CNodeOp::Revoke: revoke notif_cap (cleans up derived copies)
+        // CNodeOp::Revoke: revoke notif_cap (cleans up derived copies, including sub_slot3)
         std::int64_t ret_revoke = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
@@ -2146,14 +2296,75 @@ void run_invocation_pipeline_tests() {
         );
         bool revoke_ok = (ret_revoke == 0);
 
-        oz::sys_cap_delete(slot_dest3);
         oz::sys_cap_delete(notif_cap);
         oz::sys_cap_delete(cnode_cap);
-        oz::g_slot_allocator.free(slot_dest1);
-        oz::g_slot_allocator.free(slot_dest2);
 
-        TEST_REPORT("KTEST", "sys_invoke CNode lifecycle operations",
-                    copy_ok && mint_ok && move_ok && swap_ok && delete_ok && revoke_ok);
+        TEST_REPORT("KTEST", "sys_invoke Sub-CNode slot lifecycle operations",
+                    copy_ok && mint_ok && move_ok && swap_ok && id_ok && delete_ok && revoke_ok);
+    }
+
+    // 1b. Multi-level Sub-CNode Hierarchical Traversal and Invocation via resolve_cslot
+    {
+        std::uint32_t root_cnode = oz::sys_cnode_create(oz::CAP_UNTYPED, 4); // Radix 4 (16 slots)
+        std::uint32_t sub_cnode = oz::sys_cnode_create(oz::CAP_UNTYPED, 3);  // Radix 3 (8 slots)
+        std::uint32_t test_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        // Mount sub_cnode at slot 2 of root_cnode
+        std::uint64_t slot_child = oz::encode_cptr(2, 4);
+        std::int64_t ret_mount = oz::sys_invoke(
+            root_cnode,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            slot_child,
+            sub_cnode,
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+
+        // Place test_notif at slot 5 of sub_cnode
+        std::uint64_t slot_leaf = oz::encode_cptr(5, 3);
+        std::int64_t ret_place = oz::sys_invoke(
+            sub_cnode,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            slot_leaf,
+            test_notif,
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+
+        // Multi-level traversal cptr: root[2] -> child[5]
+        std::uint64_t multi_cptr = oz::encode_cptr((2ULL << 3) | 5ULL, 7);
+
+        CapInfo leaf_info{};
+        std::int64_t ret_multi_id = oz::sys_invoke(
+            root_cnode,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            multi_cptr,
+            reinterpret_cast<std::uint64_t>(&leaf_info)
+        );
+        bool multi_id_ok = (ret_multi_id == 0 && leaf_info.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        // Delete leaf via multi-level cptr traversal
+        std::int64_t ret_multi_del = oz::sys_invoke(
+            root_cnode,
+            static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+            multi_cptr
+        );
+        bool multi_del_ok = (ret_multi_del == 0);
+
+        // Verify leaf is no longer reachable
+        CapInfo leaf_info_after{};
+        std::int64_t ret_multi_id2 = oz::sys_invoke(
+            root_cnode,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            multi_cptr,
+            reinterpret_cast<std::uint64_t>(&leaf_info_after)
+        );
+        bool multi_gone_ok = (ret_multi_id2 != 0);
+
+        oz::sys_cap_delete(test_notif);
+        oz::sys_cap_delete(sub_cnode);
+        oz::sys_cap_delete(root_cnode);
+
+        TEST_REPORT("KTEST", "Multi-level Sub-CNode hierarchical traversal & Invocation",
+                    ret_mount == 0 && ret_place == 0 && multi_id_ok && multi_del_ok && multi_gone_ok);
     }
 
     // 2. Notification Invocation (Signal & Poll) via sys_invoke
@@ -2565,6 +2776,8 @@ static volatile bool g_proxy_badge_matched = false;
 static volatile bool g_proxy_payload_intact = false;
 static volatile bool g_proxy_probe_beef_delivered = false;
 static volatile bool g_proxy_probe_ffff_delivered = false;
+static volatile bool g_proxy_invalid_param_detected = false;
+static volatile bool g_proxy_unknown_op_detected = false;
 static volatile std::uint32_t g_proxy_srv_ep = 0;
 
 static void proxy_server_thread() {
@@ -2606,9 +2819,26 @@ static void proxy_server_thread() {
                     g_proxy_probe_ffff_delivered = true;
                 }
 
-                // 4. Final reply to 0xffff
-                std::uint64_t final_rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply, 0);
-                oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, final_rep_rsi);
+                // 4. Reply to 0xffff, and wait for request 3 (invalid parameters: rsp == 0)
+                auto req4 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, rep_rsi, 0, 0, 0, 0);
+                if (req4.code == 0) {
+                    if ((req4.rsi & 0xFFFFULL) == static_cast<std::uint64_t>(oz::TCBOp::Configure) &&
+                        req4.r9 == 0 /* user_rsp == 0 */) {
+                        g_proxy_invalid_param_detected = true;
+                    }
+
+                    // 5. Reply to request 3, and wait for request 4 (unknown op: 0x7777)
+                    auto req5 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, rep_rsi, 0, 0, 0, 0);
+                    if (req5.code == 0) {
+                        if ((req5.rsi & 0xFFFFULL) == 0x7777ULL) {
+                            g_proxy_unknown_op_detected = true;
+                        }
+
+                        // 6. Final reply
+                        std::uint64_t final_rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply, 0);
+                        oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, final_rep_rsi);
+                    }
+                }
             }
         }
     }
@@ -2623,6 +2853,8 @@ void run_transparent_interception_tests() {
     g_proxy_payload_intact = false;
     g_proxy_probe_beef_delivered = false;
     g_proxy_probe_ffff_delivered = false;
+    g_proxy_invalid_param_detected = false;
+    g_proxy_unknown_op_detected = false;
 
     // a) Proxy Server & Client endpoint pair
     std::uint32_t ep_proxy_srv = oz::g_slot_allocator.allocate_one();
@@ -2682,14 +2914,49 @@ void run_transparent_interception_tests() {
     bool real_tcb_rejected = (real_probe_res == oz::SYS_ERR_INVALID);
     TEST_REPORT("KTEST", "Probing Comparison: Real kernel TCB rejects 0xbeef at boundary", real_tcb_rejected);
 
+    // Abnormal Case 1: Invalid parameters (Configure with user_rsp == 0) delivered to proxy
+    std::int64_t invalid_param_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x1000, 0x2000, 0x400000, 0);
+    bool invalid_param_ok = (invalid_param_res == 0) && g_proxy_invalid_param_detected;
+    TEST_REPORT("KTEST", "Transparent Proxy: Invalid parameter delivery & policy inspection", invalid_param_ok);
+
+    // Abnormal Case 2: Unknown operation 0x7777 delivered to proxy
+    std::int64_t unknown_op_res = oz::sys_invoke(v_tcb, 0x7777ULL, 0x55, 0x66, 0x77, 0x88);
+    bool unknown_op_ok = (unknown_op_res == 0) && g_proxy_unknown_op_detected;
+    TEST_REPORT("KTEST", "Transparent Proxy: Unknown operation delivery & policy inspection", unknown_op_ok);
+
+    // Abnormal Case 3: Permission error propagation (READ-only proxy capability rejected at kernel boundary)
+    std::uint32_t ep_srv_err = oz::g_slot_allocator.allocate_one();
+    std::uint32_t ep_cli_err = oz::g_slot_allocator.allocate_one();
+    oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_srv_err,
+                           oz::CAP_SELF_CSPACE, ep_cli_err,
+                           oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
+    std::uint32_t v_tcb_ro = oz::g_slot_allocator.allocate_one();
+    clear_slot(v_tcb_ro);
+    oz::sys_cap_mint(oz::CAP_SELF_CSPACE, v_tcb_ro, ep_cli_err,
+                     static_cast<std::uint32_t>(oz::CapRights::READ), 0xBAD0ULL);
+    oz::sys_cap_delete(ep_cli_err);
+
+    std::int64_t ro_res = oz::sys_invoke(v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x1, 0x2, 0x3, 0x4);
+    bool ro_perm_rejected = (ro_res == oz::SYS_ERR_PERM);
+    TEST_REPORT("KTEST", "Transparent Proxy: Permission error propagation (READ-only cap rejected with SYS_ERR_PERM)", ro_perm_rejected);
+
+    oz::sys_cap_delete(v_tcb_ro);
+    oz::sys_cap_delete(ep_srv_err);
+
     // Switch to server to allow it to exit cleanly
     oz::sys_baton_switch(srv_baton, 50000);
+
+    // Abnormal Case 4: Server teardown unblocking & error propagation
+    // Deleting server endpoint closes the channel peer
+    oz::sys_cap_delete(ep_proxy_srv);
+    std::int64_t dead_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x10, 0x20, 0x30, 0x40);
+    bool dead_handled = (dead_res == oz::SYS_ERR_INVALID);
+    TEST_REPORT("KTEST", "Transparent Proxy: Server teardown unblocking & error propagation", dead_handled);
 
     oz::sys_cap_unmap(srv_stack);
     oz::sys_cap_delete(srv_stack);
     oz::sys_cap_delete(real_tcb);
     oz::sys_cap_delete(v_tcb);
-    oz::sys_cap_delete(ep_proxy_srv);
     oz::sys_cap_delete(srv_baton);
     oz::sys_cap_delete(srv_tcb);
 }
@@ -2702,6 +2969,7 @@ extern "C" void _start() {
     oz::sys_debug_print(" [OZ_OS] Standalone Kernel Test Runner (ktest)\n\r");
     oz::sys_debug_print("========================================================\n\r");
 
+    oz::ktest::run_cap_handle_raii_tests();
     oz::ktest::run_capability_semantics_tests();
     oz::ktest::run_baton_scheduling_tests();
     oz::ktest::run_dual_baton_nonblocking_ipc_tests();

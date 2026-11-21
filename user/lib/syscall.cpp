@@ -37,11 +37,12 @@ std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t ar
     register std::uint64_t r10 __asm__("r10") = arg4;
     register std::uint64_t r8  __asm__("r8")  = arg5;
     register std::uint64_t r9  __asm__("r9")  = arg6;
+    register std::uint64_t rdx __asm__("rdx") = arg3;
     
     __asm__ volatile (
         "syscall"
-        : "=a"(ret)
-        : "a"(number), "D"(arg1), "S"(arg2), "d"(arg3), "r"(r10), "r"(r8), "r"(r9)
+        : "=a"(ret), "+d"(rdx)
+        : "a"(number), "D"(arg1), "S"(arg2), "r"(r10), "r"(r8), "r"(r9)
         : "rcx", "r11", "memory"
     );
     return ret;
@@ -60,8 +61,8 @@ std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
 
     __asm__ volatile (
         "syscall"
-        : "+a"(r_rax)
-        : "r"(r_rdi), "r"(r_rsi), "r"(r_rdx), "r"(r_r10), "r"(r_r8), "r"(r_r9)
+        : "+a"(r_rax), "+d"(r_rdx)
+        : "r"(r_rdi), "r"(r_rsi), "r"(r_r10), "r"(r_r8), "r"(r_r9)
         : "rcx", "r11", "memory"
     );
     return static_cast<std::int64_t>(r_rax);
@@ -478,7 +479,7 @@ int sys_cap_revoke(std::uint32_t cap_id) {
 
 int sys_cap_delete(std::uint32_t cap_id) {
     int res = static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Delete), cap_id));
-    if (res == 0) {
+    if (res == 0 && cap_id < CSpaceSlotAllocator::MAX_SLOTS) {
         g_slot_allocator.free(cap_id);
     }
     return res;
@@ -665,7 +666,7 @@ SchedResult sys_donate_time(std::uint32_t target_tcb_cap, std::uint64_t time_bud
 #pragma GCC diagnostic pop
 
 int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us) {
-    return static_cast<int>(sys_invoke(target_baton_cap, static_cast<std::uint64_t>(BatonOp::Inject), 0, budget_us));
+    return static_cast<int>(sys_invoke(target_baton_cap, static_cast<std::uint64_t>(BatonOp::Inject), budget_us));
 }
 
 int sys_baton_set_budget(std::uint32_t baton_cap, std::uint64_t budget_us) {

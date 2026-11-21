@@ -2,6 +2,10 @@
 
 #include <cstdint>
 #include <cstddef>
+
+#ifndef SIZE_MAX
+#define SIZE_MAX (~static_cast<std::size_t>(0))
+#endif
 #include <oz/SyscallNumbers.hpp>
 #include <oz/ErrorCodes.hpp>
 #include <oz/CapabilityTypes.hpp>
@@ -367,8 +371,10 @@ inline bool untyped_can_allocate_bulk(
                 break;
             }
             case ObjectType::CNode: {
-                if (size_or_arg > 60) return false;
-                std::size_t sz = sizeof(CNode) + (1ULL << size_or_arg) * sizeof(Capability);
+                if (size_or_arg == 0 || size_or_arg > MAX_CNODE_SIZE_BITS) return false;
+                std::size_t count = 1ULL << size_or_arg;
+                if (count > (SIZE_MAX - sizeof(CNode)) / sizeof(Capability)) return false;
+                std::size_t sz = sizeof(CNode) + count * sizeof(Capability);
                 simulated_wm = align_up(simulated_wm, 64);
                 if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
                 simulated_wm += sz;

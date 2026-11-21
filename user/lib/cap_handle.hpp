@@ -26,7 +26,7 @@ public:
     constexpr explicit CapHandle(std::uint64_t cptr, bool owning = false)
         : cptr_(cptr), owning_(owning) {}
 
-    ~CapHandle() {
+    virtual ~CapHandle() {
         reset();
     }
 
@@ -69,8 +69,16 @@ public:
     }
 
     void reset(std::uint64_t new_cptr = 0, bool owning = false) noexcept {
+        if (this->cptr_ == new_cptr) {
+            owning_ = owning;
+            return;
+        }
         if (owning_ && is_valid() && cptr_ != CPTR_ROOT) {
-            sys_cap_delete(static_cast<std::uint32_t>(cptr_));
+            if (cptr_ < CSpaceSlotAllocator::MAX_SLOTS) {
+                sys_cap_delete(static_cast<std::uint32_t>(cptr_));
+            } else {
+                sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Delete), cptr_);
+            }
         }
         cptr_ = new_cptr;
         owning_ = owning;
@@ -335,7 +343,7 @@ public:
     }
 
     std::int64_t inject(std::uint64_t budget_us) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::Inject), 0, budget_us);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::Inject), budget_us);
     }
 
     std::int64_t set_budget(std::uint64_t budget_us) const {
@@ -365,12 +373,12 @@ public:
         return PageTable(CAP_SELF_VSPACE, false);
     }
 
-    std::int64_t map_frame(std::uint32_t index, std::uint64_t frame_cptr, std::uint64_t flags) const {
-        return sys_pagetable_map_frame(cap(), index, static_cast<std::uint32_t>(frame_cptr), flags);
+    std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), frame_cptr, vaddr_or_index, flags);
     }
 
-    std::int64_t map_child(std::uint32_t index, std::uint64_t child_pt_cptr) const {
-        return sys_pagetable_map(cap(), index, static_cast<std::uint32_t>(child_pt_cptr));
+    std::int64_t map_child(std::uint64_t vaddr_or_index, std::uint64_t child_pt_cptr) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapChild), child_pt_cptr, vaddr_or_index);
     }
 
     std::int64_t unmap(std::uint64_t mapped_cptr) const {
@@ -423,8 +431,8 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::Retype), static_cast<std::uint64_t>(type), size_bits, target_slot_cptr);
     }
 
-    std::int64_t retype_bulk(ObjectType type, std::uint64_t size_bits, std::uint64_t dest_cnode_cptr, std::size_t count) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(type), size_bits, dest_cnode_cptr, count);
+    std::int64_t retype_bulk(ObjectType type, std::uint64_t size_or_arg, std::uint64_t dest_cnode_cptr, std::size_t count) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(type), size_or_arg, dest_cnode_cptr, count);
     }
 };
 

@@ -158,13 +158,20 @@ namespace{
                     msg.user_msg.data[3] = rsp;
                     msg.user_msg.has_cap = false;
 
+                    current->ipc_data[0] = msg.user_msg.data[0];
+                    current->ipc_data[1] = msg.user_msg.data[1];
+                    current->ipc_data[2] = msg.user_msg.data[2];
+                    current->ipc_data[3] = msg.user_msg.data[3];
+                    current->saved_rsi = (4ULL << 24);
+                    current->saved_rax = 0;
+
                     Thread* pager = peer->pop_recv_waiter();
                     if (pager) {
                         pager->ipc_data[0] = msg.user_msg.data[0];
                         pager->ipc_data[1] = msg.user_msg.data[1];
                         pager->ipc_data[2] = msg.user_msg.data[2];
                         pager->ipc_data[3] = msg.user_msg.data[3];
-                        pager->saved_rsi = (4ULL << 16);
+                        pager->saved_rsi = (4ULL << 24);
                         pager->saved_rax = 0;
                         if (pager->syscall_frame) {
                             pager->syscall_frame->rsi = pager->saved_rsi;

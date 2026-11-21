@@ -40,6 +40,16 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
         return resolve_cslot(ctx, cptr);
     };
 
+    auto resolve_src = [&](std::uint64_t cptr) -> ResolvedSlot {
+        if (args.receiver_cptr != CPTR_ROOT && args.receiver_cptr != 0) {
+            if (resolved.slot->type() == CapType::CNode) {
+                auto res = resolve_cslot(*resolved.slot, cptr);
+                if (res.error == 0 && res.slot) return res;
+            }
+        }
+        return resolve_cslot(ctx, cptr);
+    };
+
     auto op = static_cast<CNodeOp>(args.op);
     switch (op) {
         case CNodeOp::Copy: {
@@ -49,7 +59,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
             if (!res_dest.slot || !res_dest.slot->is_null()) return SyscallResult(SYS_ERR_BUSY, 0);
             if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
 
-            auto res_src = resolve_cslot(ctx, args.payload[1]);
+            auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return SyscallResult(res_src.error, 0);
             if (!res_src.slot || res_src.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return SyscallResult(SYS_ERR_PERM, 0);
@@ -68,13 +78,23 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
             if (!res_dest.slot || !res_dest.slot->is_null()) return SyscallResult(SYS_ERR_BUSY, 0);
             if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
 
-            auto res_src = resolve_cslot(ctx, args.payload[1]);
+            auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return SyscallResult(res_src.error, 0);
             if (!res_src.slot || res_src.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return SyscallResult(SYS_ERR_PERM, 0);
 
             CapRights new_rights = static_cast<CapRights>(args.payload[2]);
             std::uint64_t badge = args.payload[3];
+
+            if (badge != 0) {
+                if (res_src.slot->type() != CapType::ChannelEndpoint && res_src.slot->type() != CapType::Notification) {
+                    return SyscallResult(SYS_ERR_INVALID, 0);
+                }
+                if (res_src.slot->badge() != 0) {
+                    return SyscallResult(SYS_ERR_PERM, 0);
+                }
+            }
+
             if (!cap_copy_slot(res_dest.slot, res_src.slot, new_rights, badge, badge != 0)) {
                 return SyscallResult(SYS_ERR_INVALID, 0);
             }
@@ -88,7 +108,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
             if (!res_dest.slot || !res_dest.slot->is_null()) return SyscallResult(SYS_ERR_BUSY, 0);
             if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
 
-            auto res_src = resolve_cslot(ctx, args.payload[1]);
+            auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return SyscallResult(res_src.error, 0);
             if (!res_src.slot || res_src.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!res_src.slot->has_rights(CapRights::TRANSFER) && !res_src.slot->has_rights(CapRights::WRITE)) {
@@ -107,7 +127,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
             if (!res_dest.slot || !res_dest.slot->is_null()) return SyscallResult(SYS_ERR_BUSY, 0);
             if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
 
-            auto res_src = resolve_cslot(ctx, args.payload[1]);
+            auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return SyscallResult(res_src.error, 0);
             if (!res_src.slot || res_src.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!res_src.slot->has_rights(CapRights::TRANSFER) && !res_src.slot->has_rights(CapRights::WRITE)) {
@@ -115,17 +135,26 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
             }
             if (!has_rights(res_src.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
 
-            if (!cdt_move_slot(res_dest.slot, res_src.slot)) return SyscallResult(SYS_ERR_INVALID, 0);
             std::uint64_t badge = args.payload[2];
             if (badge != 0) {
-                res_dest.slot->data[1] = badge;
+                if (res_src.slot->type() != CapType::ChannelEndpoint && res_src.slot->type() != CapType::Notification) {
+                    return SyscallResult(SYS_ERR_INVALID, 0);
+                }
+                if (res_src.slot->badge() != 0) {
+                    return SyscallResult(SYS_ERR_PERM, 0);
+                }
+            }
+
+            if (!cdt_move_slot(res_dest.slot, res_src.slot)) return SyscallResult(SYS_ERR_INVALID, 0);
+            if (badge != 0) {
+                res_dest.slot->set_badge(badge);
             }
             return SyscallResult(0, 0);
         }
 
         case CNodeOp::Delete: {
             // payload[0] = target_cptr
-            auto res = resolve_cslot(ctx, args.payload[0]);
+            auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return SyscallResult(res.error, 0);
             if (!res.slot || res.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!has_rights(res.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
@@ -137,7 +166,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
 
         case CNodeOp::Revoke: {
             // payload[0] = target_cptr
-            auto res = resolve_cslot(ctx, args.payload[0]);
+            auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return SyscallResult(res.error, 0);
             if (!res.slot || res.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!res.slot->has_rights(CapRights::REVOKE)) return SyscallResult(SYS_ERR_PERM, 0);
@@ -149,15 +178,22 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
 
         case CNodeOp::Swap: {
             // payload[0] = cptr_a, payload[1] = cptr_b
-            auto res_a = resolve_cslot(ctx, args.payload[0]);
+            auto res_a = resolve_src(args.payload[0]);
             if (res_a.error != 0) return SyscallResult(res_a.error, 0);
             if (!res_a.slot) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!has_rights(res_a.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
 
-            auto res_b = resolve_cslot(ctx, args.payload[1]);
+            auto res_b = resolve_src(args.payload[1]);
             if (res_b.error != 0) return SyscallResult(res_b.error, 0);
             if (!res_b.slot) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!has_rights(res_b.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
+
+            if (!res_a.slot->is_null() && !res_a.slot->has_rights(CapRights::TRANSFER) && !res_a.slot->has_rights(CapRights::WRITE)) {
+                return SyscallResult(SYS_ERR_PERM, 0);
+            }
+            if (!res_b.slot->is_null() && !res_b.slot->has_rights(CapRights::TRANSFER) && !res_b.slot->has_rights(CapRights::WRITE)) {
+                return SyscallResult(SYS_ERR_PERM, 0);
+            }
 
             if (!cdt_swap_slots(res_a.slot, res_b.slot)) {
                 return SyscallResult(SYS_ERR_INVALID, 0);
@@ -168,7 +204,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
         case CNodeOp::SetGuard: {
             if (!cnode) return SyscallResult(SYS_ERR_INVALID, 0);
             // payload[0] = target_cptr, payload[1] = guard_val, payload[2] = guard_size
-            auto res = resolve_cslot(ctx, args.payload[0]);
+            auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return SyscallResult(res.error, 0);
             if (!res.slot || res.slot->type() != CapType::CNode) return SyscallResult(SYS_ERR_INVALID_TYPE, 0);
             if (!has_rights(res.parent_rights, CapRights::WRITE)) return SyscallResult(SYS_ERR_PERM, 0);
@@ -181,7 +217,7 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
 
         case CNodeOp::Identify: {
             // payload[0] = target_cptr, payload[1] = user_info_ptr
-            auto res = resolve_cslot(ctx, args.payload[0]);
+            auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return SyscallResult(res.error, 0);
             if (!res.slot || res.slot->is_null()) return SyscallResult(SYS_ERR_INVALID, 0);
             if (!is_user_buffer(args.payload[1], sizeof(CapInfo))) return SyscallResult(SYS_ERR_INVALID, 0);
@@ -251,7 +287,16 @@ SyscallResult dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot&
                 auto* cs_cap = reinterpret_cast<CSpaceCap*>(root_res.slot->data[0]);
                 if (cs_cap) target_cs = cs_cap->getCSpace();
             } else if (root_res.slot->type() == CapType::CNode) {
-                if (ctx) target_cs = ctx->cspace;
+                if (!target_ctx->root_cslot.is_null()) {
+                    cdt_remove_and_reparent(&target_ctx->root_cslot);
+                    target_ctx->root_cslot.clear_without_release();
+                }
+                if (!cap_copy_slot(&target_ctx->root_cslot, root_res.slot, root_res.slot->rights())) {
+                    return SyscallResult(SYS_ERR_INVALID, 0);
+                }
+                target_cs = nullptr;
+            } else {
+                return SyscallResult(SYS_ERR_INVALID_TYPE, 0);
             }
 
             auto vspace_res = resolve_cslot(ctx, args.payload[1]);
@@ -468,8 +513,8 @@ SyscallResult dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot&
         case TCBOp::GetId: {
             if (!resolved.slot->has_rights(CapRights::READ)) return SyscallResult(SYS_ERR_PERM, 0);
             std::uintptr_t out_addr = args.payload[0];
-            if (!is_user_buffer(out_addr, sizeof(std::uint64_t))) return SyscallResult(-1, 0);
-            if (out_addr % alignof(std::uint64_t) != 0) return SyscallResult(-1, 0);
+            if (!is_user_buffer(out_addr, sizeof(std::uint64_t))) return SyscallResult(SYS_ERR_INVALID, 0);
+            if (out_addr % alignof(std::uint64_t) != 0) return SyscallResult(SYS_ERR_INVALID, 0);
             std::uint64_t id = target_ctx->id;
             utils::memcpy(reinterpret_cast<void*>(out_addr), &id, sizeof(std::uint64_t));
             return SyscallResult(0, 0);
@@ -639,6 +684,12 @@ SyscallResult dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedS
             std::size_t size_or_arg = (type == ObjectType::CNode) ? size_bits : (1ULL << size_bits);
             if (type == ObjectType::Frame) size_or_arg = 4096;
 
+            if (type == ObjectType::CNode) {
+                if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) {
+                    return SyscallResult(SYS_ERR_INVALID, 0);
+                }
+            }
+
             if (!untyped_can_allocate_bulk(ut_slot, type, size_or_arg, 1)) {
                 return SyscallResult(SYS_ERR_NO_MEMORY, 0);
             }
@@ -693,6 +744,9 @@ SyscallResult dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedS
             if (target_cs_id == 0) {
                 auto dest_res = resolve_cslot(ctx, dest_packed);
                 if (dest_res.error == 0 && dest_res.slot && dest_res.slot->type() == CapType::CNode) {
+                    if (!dest_res.slot->has_rights(CapRights::WRITE)) {
+                        return SyscallResult(SYS_ERR_PERM, 0);
+                    }
                     is_cnode_target = true;
                     target_cnode = reinterpret_cast<CNode*>(dest_res.slot->data[0]);
                 }
@@ -754,7 +808,7 @@ SyscallResult dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedS
                 }
                 size_or_arg = 4096;
             } else if (type == ObjectType::CNode) {
-                if (size_or_arg > 60) {
+                if (size_or_arg == 0 || size_or_arg > MAX_CNODE_SIZE_BITS) {
                     return SyscallResult(SYS_ERR_INVALID, 0);
                 }
             }
@@ -1039,7 +1093,7 @@ SyscallResult dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedS
     }
 }
 
-SyscallResult dispatch_baton_invocation(ExecutionContext* /*ctx*/, const ResolvedSlot& resolved, const InvocationArgs& args) {
+SyscallResult dispatch_baton_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::Baton) {
         return SyscallResult(SYS_ERR_INVALID_TYPE, 0);
     }
@@ -1048,25 +1102,17 @@ SyscallResult dispatch_baton_invocation(ExecutionContext* /*ctx*/, const Resolve
 
     auto op = static_cast<BatonOp>(args.op);
     switch (op) {
-        case BatonOp::Switch: {
-            SyscallArgs sc_args{args.receiver_cptr, args.payload[0], 0, 0, 0, 0, Syscall::Invoke};
-            return sys_baton_switch_handler(sc_args);
-        }
+        case BatonOp::Switch:
+            return sys_baton_switch_handler(resolved.slot, args.payload[0]);
 
-        case BatonOp::Inject: {
-            SyscallArgs sc_args{args.receiver_cptr, args.payload[1], 0, 0, 0, 0, Syscall::Invoke};
-            return sys_baton_inject_handler(sc_args);
-        }
+        case BatonOp::Inject:
+            return sys_baton_inject_handler(resolved.slot, args.payload[0]);
 
-        case BatonOp::SetBudget: {
-            SyscallArgs sc_args{args.receiver_cptr, args.payload[0], 0, 0, 0, 0, Syscall::Invoke};
-            return sys_baton_set_budget_handler(sc_args);
-        }
+        case BatonOp::SetBudget:
+            return sys_baton_set_budget_handler(resolved.slot, args.payload[0]);
 
-        case BatonOp::BindNotif: {
-            SyscallArgs sc_args{args.receiver_cptr, args.payload[0], args.payload[1], 0, 0, 0, Syscall::Invoke};
-            return sys_baton_bind_notification_handler(sc_args);
-        }
+        case BatonOp::BindNotif:
+            return sys_baton_bind_notification_handler(ctx, resolved.slot, args.payload[0], args.payload[1]);
 
         default:
             return SyscallResult(SYS_ERR_INVALID, 0);
@@ -1365,6 +1411,9 @@ inline SyscallResult perform_hybrid_cap_and_data_transfer(
             src_res.slot->clear_without_release();
             cap_transferred = true;
         } else {
+            if (!is_reply) {
+                return SyscallResult(SYS_ERR_BUSY, 0);
+            }
             cdt_remove_and_reparent(src_res.slot);
             cap_transferred = false;
         }
@@ -2053,8 +2102,9 @@ SyscallResult dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSl
             CapID target_cs_id = static_cast<CapID>(args.payload[2]);
             CapID target_slot = static_cast<CapID>(args.payload[3]);
 
-            if (port_count == 0 || base_port < parent_base ||
-                static_cast<std::uint32_t>(base_port) + port_count > static_cast<std::uint32_t>(parent_base) + parent_count) {
+            std::uint64_t req_end = static_cast<std::uint64_t>(base_port) + static_cast<std::uint64_t>(port_count);
+            std::uint64_t parent_end = static_cast<std::uint64_t>(parent_base) + static_cast<std::uint64_t>(parent_count);
+            if (port_count == 0 || base_port < parent_base || req_end > parent_end) {
                 return SyscallResult(SYS_ERR_INVALID, 0);
             }
 
@@ -2086,7 +2136,7 @@ SyscallResult dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSl
             std::uint16_t port = static_cast<std::uint16_t>(args.payload[0]);
             std::uint64_t size = args.payload[1];
 
-            if (port < base_port || static_cast<std::uint32_t>(port) + size > static_cast<std::uint32_t>(base_port) + port_count) {
+            if (port < base_port || static_cast<std::uint64_t>(port) + size > static_cast<std::uint64_t>(base_port) + static_cast<std::uint64_t>(port_count)) {
                 return SyscallResult(SYS_ERR_INVALID, 0);
             }
 
@@ -2109,7 +2159,7 @@ SyscallResult dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSl
             std::uint64_t value = args.payload[1];
             std::uint64_t size = args.payload[2];
 
-            if (port < base_port || static_cast<std::uint32_t>(port) + size > static_cast<std::uint32_t>(base_port) + port_count) {
+            if (port < base_port || static_cast<std::uint64_t>(port) + size > static_cast<std::uint64_t>(base_port) + static_cast<std::uint64_t>(port_count)) {
                 return SyscallResult(SYS_ERR_INVALID, 0);
             }
 

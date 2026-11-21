@@ -96,6 +96,11 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
         std::uint8_t  guard_size = static_cast<std::uint8_t>(current_cap->data[2] & 0xFF);
         std::uint8_t  radix_bits = current_cnode->size_bits();
 
+        // 進行不能判定: guard_size + radix_bits == 0 の場合は即座にエラーで無限ループを防止
+        if (guard_size + radix_bits == 0) {
+            return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+        }
+
         // 1. Guard の検証 (下位詰め比較)
         if (guard_size > 0) {
             if (rem_depth < guard_size) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};

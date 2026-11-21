@@ -4,13 +4,16 @@
 
 namespace oz {
 
+struct Capability;
+class ExecutionContext;
+
 // Process / Scheduler Syscall Handlers (for Yield, Exit, Baton)
 SyscallResult sys_exit_handler(const SyscallArgs& args);
 SyscallResult sys_yield_handler(const SyscallArgs& args);
-SyscallResult sys_baton_switch_handler(const SyscallArgs& args);
-SyscallResult sys_baton_inject_handler(const SyscallArgs& args);
-SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args);
-SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args);
+SyscallResult sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us);
+SyscallResult sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us);
+SyscallResult sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability* slot, std::uint64_t notif_cptr, std::uint64_t badge);
+SyscallResult sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_us);
 
 // Capability Invocation Handlers
 struct InvocationArgs;

@@ -36,14 +36,11 @@ inline bool cdt_swap_slots(Capability* a, Capability* b) {
     if (a->is_null()) return cdt_move_slot(a, b);
     if (b->is_null()) return cdt_move_slot(b, a);
 
-    // 親子関係にある場合は循環防止のためスワップ拒否
-    if (a->cdt_parent == b || b->cdt_parent == a) return false;
-
-    static Capability s_scratch;
-    s_scratch.clear_without_release();
-    if (!cdt_move_slot(&s_scratch, a)) return false;
+    Capability scratch;
+    scratch.clear_without_release();
+    if (!cdt_move_slot(&scratch, a)) return false;
     if (!cdt_move_slot(a, b)) return false;
-    if (!cdt_move_slot(b, &s_scratch)) return false;
+    if (!cdt_move_slot(b, &scratch)) return false;
     return true;
 }
 
@@ -72,7 +69,13 @@ inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights
 
     // バッジ上書き (Mint 時)
     if (set_badge_flag) {
-        dest_slot->data[1] = badge;
+        if (dest_slot->type() != CapType::ChannelEndpoint && dest_slot->type() != CapType::Notification) {
+            return false;
+        }
+        if (src_slot->badge() != 0) {
+            return false;
+        }
+        dest_slot->set_badge(badge);
     }
 
     // KernelObject 参照型であれば add_ref

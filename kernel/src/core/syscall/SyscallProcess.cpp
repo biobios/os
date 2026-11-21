@@ -1,5 +1,6 @@
 #include "core/syscall/SyscallHandlers.hpp"
 #include "core/syscall/SyscallDispatch.hpp"
+#include "core/CNode.hpp"
 
 namespace oz {
 
@@ -35,11 +36,13 @@ SyscallResult sys_exit_handler(const SyscallArgs& args) {
 
 
 
-SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
-    // sys_baton_switch(target_baton_cap, quantum_us)
-    // rdi: target_baton_cap, rsi: quantum_us
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+SyscallResult sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) {
+    if (!slot || slot->type() != CapType::Baton) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+    }
+    if (!slot->has_rights(CapRights::WRITE)) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+    }
 
     ExecutionContext* current = get_current_context();
     if (!current) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
@@ -49,8 +52,7 @@ SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
         return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE), 0);
     }
 
-    Baton* baton = get_cap_typed<Baton>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Baton, CapRights::WRITE);
+    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
     if (!baton) {
         return SyscallResult(static_cast<std::uint64_t>(SchedReason::ORPHANED), 0);
     }
@@ -81,7 +83,6 @@ SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
     }
 
     // 2. クォンタムの明示的注入 (設計書 5.2 (2))
-    std::uint64_t quantum_us = args.rsi;
     if (quantum_us > 0) {
         baton->quantum = quantum_us;
         baton->remaining = quantum_us;
@@ -201,14 +202,15 @@ SyscallResult sys_baton_switch_handler(const SyscallArgs& args) {
     return SyscallResult(static_cast<std::uint64_t>(reason), rdx_val);
 }
 
-SyscallResult sys_baton_inject_handler(const SyscallArgs& args) {
-    // sys_baton_inject(target_baton_cap, budget_us)
-    // rdi: target_baton_cap, rsi: budget_us
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+SyscallResult sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
+    if (!slot || slot->type() != CapType::Baton) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+    }
+    if (!slot->has_rights(CapRights::WRITE)) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+    }
 
-    Baton* baton = get_cap_typed<Baton>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Baton, CapRights::WRITE);
+    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
     if (!baton) {
         return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
     }
@@ -223,11 +225,11 @@ SyscallResult sys_baton_inject_handler(const SyscallArgs& args) {
         return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
     }
 
-    baton->quantum = args.rsi;
-    baton->remaining = args.rsi;
+    baton->quantum = budget_us;
+    baton->remaining = budget_us;
     baton->lazy_delta = 0;
 
-    if (args.rsi > 0) {
+    if (budget_us > 0) {
         IRQHandler* h = baton->bound_irq_handler;
         if (!h) {
             for (int v = 0; v < 256; ++v) {
@@ -306,47 +308,46 @@ SyscallResult sys_yield_handler(const SyscallArgs& args) {
     return SyscallResult(0, 0);
 }
 
-SyscallResult sys_baton_bind_notification_handler(const SyscallArgs& args) {
-    // sys_baton_bind_notification(baton_cap, notif_cap, badge)
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(-1, 0);
+SyscallResult sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability* slot, std::uint64_t notif_cptr, std::uint64_t badge) {
+    if (!slot || slot->type() != CapType::Baton) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+    }
+    if (!slot->has_rights(CapRights::WRITE)) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+    }
+
+    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
+    if (!baton) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
 
     Notification* notif = nullptr;
-    if (static_cast<CapID>(args.rsi) != INVALID_CAP_ID && args.rsi != 0) {
-        notif = get_cap_typed<Notification>(
-            cspace, static_cast<CapID>(args.rsi), ObjectType::Notification, CapRights::WRITE);
-        if (!notif) return SyscallResult(-1, 0);
-    }
-
-    Baton* baton = get_cap_typed<Baton>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Baton, CapRights::WRITE);
-    if (baton) {
-        baton->bound_notif = notif;
-        baton->bound_badge = args.rdx;
-        if (baton->is_runnable()) {
-            baton->notify_if_runnable();
+    if (notif_cptr != 0) {
+        ResolvedSlot notif_res = resolve_cslot(ctx, notif_cptr);
+        if (notif_res.error != 0 || !notif_res.slot || notif_res.slot->type() != CapType::Notification) {
+            return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
         }
-        return SyscallResult(0, 0);
+        if (!notif_res.slot->has_rights(CapRights::WRITE)) {
+            return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+        }
+        notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
     }
 
-    TCB* tcb = get_cap_typed<TCB>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::TCB, CapRights::WRITE);
-    if (tcb && tcb->getThread()) {
-        tcb->setSchedNotification(notif, args.rdx);
-        return SyscallResult(0, 0);
+    baton->bound_notif = notif;
+    baton->bound_badge = badge;
+    if (baton->is_runnable()) {
+        baton->notify_if_runnable();
     }
-
-    return SyscallResult(-1, 0);
+    return SyscallResult(0, 0);
 }
 
-SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
-    // sys_baton_set_budget(baton_cap, budget_us)
-    // rdi: baton_cap, rsi: budget_us
-    CSpace* cspace = get_cspace();
-    if (!cspace) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+SyscallResult sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_us) {
+    if (!slot || slot->type() != CapType::Baton) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+    }
+    if (!slot->has_rights(CapRights::WRITE)) {
+        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+    }
 
-    Baton* baton = get_cap_typed<Baton>(
-        cspace, static_cast<CapID>(args.rdi), ObjectType::Baton, CapRights::WRITE);
+    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
     if (!baton) {
         return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
     }
@@ -361,12 +362,12 @@ SyscallResult sys_baton_set_budget_handler(const SyscallArgs& args) {
     }
 
     // 2. 時間代入 (加算ではなく set)
-    baton->remaining = args.rsi;
-    baton->quantum = args.rsi;
+    baton->remaining = budget_us;
+    baton->quantum = budget_us;
     baton->lazy_delta = 0;
 
     // 3. 保留割り込みの自然なディスパッチ
-    if (args.rsi > 0) {
+    if (budget_us > 0) {
         IRQHandler* h = baton->bound_irq_handler;
         if (!h) {
             for (int v = 0; v < 256; ++v) {

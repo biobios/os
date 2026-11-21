@@ -9,6 +9,10 @@
 #include <type_traits>
 #include <new>
 
+#ifndef SIZE_MAX
+#define SIZE_MAX (~static_cast<std::size_t>(0))
+#endif
+
 namespace oz {
 
 namespace detail {
@@ -111,8 +115,9 @@ public:
     }
 
     CNode* retypeCNode(std::uint8_t size_bits) {
-        if (size_bits > 60) return nullptr;
+        if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) return nullptr;
         std::size_t count = 1ULL << size_bits;
+        if (count > (SIZE_MAX - sizeof(CNode)) / sizeof(Capability)) return nullptr;
         std::size_t total_size = sizeof(CNode) + count * sizeof(Capability);
         std::uintptr_t obj_phys = 0;
         void* obj_mem = allocateBytes(total_size, 64, obj_phys);
@@ -149,8 +154,9 @@ inline TCB* untyped_retype_tcb(Capability* slot, void (*queue_thread_fn)(Thread*
 
 inline CNode* untyped_retype_cnode(Capability* slot, std::uint8_t size_bits) {
     if (!slot || slot->type() != CapType::UntypedMemory) return nullptr;
-    if (size_bits > 60) return nullptr;
+    if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) return nullptr;
     std::size_t count = 1ULL << size_bits;
+    if (count > (SIZE_MAX - sizeof(CNode)) / sizeof(Capability)) return nullptr;
     std::size_t total_size = sizeof(CNode) + count * sizeof(Capability);
     std::uintptr_t obj_phys = 0;
     void* obj_mem = untyped_allocate_bytes(slot, total_size, 64, obj_phys);
