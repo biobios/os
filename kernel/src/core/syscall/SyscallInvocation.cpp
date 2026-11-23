@@ -25,20 +25,11 @@ SyscallResult dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlo
     if (!cnode) return SyscallResult(SYS_ERR_INVALID, 0);
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
-        if (args.receiver_cptr != CPTR_ROOT && args.receiver_cptr != 0) {
-            return resolve_cslot(*resolved.slot, cptr);
-        }
-        return resolve_cslot(ctx, cptr);
+        return resolve_cslot(*resolved.slot, cptr);
     };
 
     auto resolve_src = [&](std::uint64_t cptr) -> ResolvedSlot {
-        if (args.receiver_cptr != CPTR_ROOT && args.receiver_cptr != 0) {
-            auto res = resolve_cslot(*resolved.slot, cptr);
-            if (res.error == 0 && res.slot && !res.slot->is_null()) {
-                return res;
-            }
-        }
-        return resolve_cslot(ctx, cptr);
+        return resolve_cslot(*resolved.slot, cptr);
     };
 
     auto op = static_cast<CNodeOp>(args.op);

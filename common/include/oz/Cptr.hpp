@@ -24,7 +24,7 @@ struct DecodedCptr {
     bool          is_valid{false};
 };
 
-inline DecodedCptr decode_cptr(std::uint64_t packed_cptr) {
+inline constexpr DecodedCptr decode_cptr(std::uint64_t packed_cptr) {
     if (packed_cptr == CPTR_NULL) {
         return {0, 0, false, false}; // NullCap / Invalid
     }
@@ -61,6 +61,54 @@ inline constexpr std::uint64_t to_root_cptr(std::uint64_t cap_or_cptr, std::uint
         return encode_cptr(cap_or_cptr, root_size_bits);
     }
     return cap_or_cptr;
+}
+
+/**
+ * @brief Base CNode の CPtr と下位スロット番号から多段 CPtr を合成する。
+ *
+ * @param base_cptr 基底となる CNode の CPtr (raw slot index, CPTR_ROOT, または多段 CPtr)
+ * @param slot 下位 CNode 内のスロット番号 (0 <= slot < (1 << child_size_bits))
+ * @param child_size_bits 下位 CNode の radix bits (デフォルト 12, 有効範囲 1..62)
+ * @param default_root_bits base_cptr が raw index の場合の基底 radix bits (デフォルト 12)
+ * @return 合成された CPtr。base_cptr が無効、slot 範囲外、または深度が 63 を超える場合は CPTR_NULL。
+ *
+ * @note 本関数は下位 CNode にガードが設定されていない (guard_size == 0) 通常の階層 CNode を前提とする。
+ */
+inline constexpr std::uint64_t compose_cptr(std::uint64_t base_cptr, std::uint64_t slot,
+                                            std::uint8_t child_size_bits = 12, std::uint8_t default_root_bits = 12) {
+    if (base_cptr == CPTR_NULL) {
+        return CPTR_NULL;
+    }
+    // ビットシフト未定義動作防止 (1..62)
+    if (child_size_bits == 0 || child_size_bits > 62) {
+        return CPTR_NULL;
+    }
+    if (default_root_bits == 0 || default_root_bits > 62) {
+        return CPTR_NULL;
+    }
+    // slot 番号が下位 CNode の容量を超えている場合は即座にエラー (サイレント切り詰め防止)
+    if (slot >= (1ULL << child_size_bits)) {
+        return CPTR_NULL;
+    }
+
+    // raw slot index の場合は default_root_bits 深度に正規化
+    std::uint64_t norm_base = to_root_cptr(base_cptr, default_root_bits);
+    DecodedCptr dec = decode_cptr(norm_base);
+    if (!dec.is_valid) {
+        return CPTR_NULL;
+    }
+
+    if (dec.is_root) {
+        return encode_cptr(slot, child_size_bits);
+    }
+
+    // 深度オーバーフロー防止 (Sentinel bit は最大 bit 63 まで)
+    if (dec.depth + child_size_bits > 63) {
+        return CPTR_NULL;
+    }
+
+    return encode_cptr((dec.address << child_size_bits) | slot,
+                       dec.depth + child_size_bits);
 }
 
 } // namespace oz

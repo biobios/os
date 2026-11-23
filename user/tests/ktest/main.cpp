@@ -2236,23 +2236,24 @@ void run_invocation_pipeline_tests() {
         std::uint64_t sub_slot2 = oz::encode_cptr(2, 4);
         std::uint64_t sub_slot3 = oz::encode_cptr(3, 4);
 
-        // CNodeOp::Copy: notif_cap -> sub_slot1 inside sub-CNode
+        // Populate sub_slot1 inside sub-CNode using 2-level CPtr from CPTR_ROOT
+        std::uint64_t sub_slot1_2lvl = oz::compose_cptr(cnode_cap, 1, 4);
         std::int64_t ret_copy = oz::sys_invoke(
-            cnode_cap,
+            oz::CPTR_ROOT,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
-            sub_slot1,
+            sub_slot1_2lvl,
             oz::to_root_cptr(notif_cap),
-            static_cast<std::uint64_t>(oz::CapRights::READ | oz::CapRights::WRITE)
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
         );
         bool copy_ok = (ret_copy == 0);
 
-        // CNodeOp::Mint: notif_cap -> sub_slot2 inside sub-CNode with badge 0xBEEF
+        // CNodeOp::Mint: sub_slot1 -> sub_slot2 inside sub-CNode with badge 0xBEEF (receiver is cnode_cap)
         std::int64_t ret_mint = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Mint),
             sub_slot2,
-            oz::to_root_cptr(notif_cap),
-            static_cast<std::uint64_t>(oz::CapRights::WRITE),
+            sub_slot1,
+            static_cast<std::uint64_t>(oz::CapRights::WRITE | oz::CapRights::REVOKE),
             0xBEEF
         );
         bool mint_ok = (ret_mint == 0);
@@ -2293,11 +2294,11 @@ void run_invocation_pipeline_tests() {
         );
         bool delete_ok = (ret_delete == 0);
 
-        // CNodeOp::Revoke: revoke notif_cap (cleans up derived copies, including sub_slot3)
+        // CNodeOp::Revoke: revoke sub_slot3 inside sub-CNode
         std::int64_t ret_revoke = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
-            oz::to_root_cptr(notif_cap)
+            sub_slot3
         );
         bool revoke_ok = (ret_revoke == 0);
 
@@ -2314,22 +2315,22 @@ void run_invocation_pipeline_tests() {
         std::uint32_t sub_cnode = oz::sys_cnode_create(oz::CAP_UNTYPED, 3);  // Radix 3 (8 slots)
         std::uint32_t test_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
 
-        // Mount sub_cnode at slot 2 of root_cnode
-        std::uint64_t slot_child = oz::encode_cptr(2, 4);
+        // Mount sub_cnode at slot 2 of root_cnode via 2-level CPtr
+        std::uint64_t slot_child_2lvl = oz::compose_cptr(root_cnode, 2, 4);
         std::int64_t ret_mount = oz::sys_invoke(
-            root_cnode,
+            oz::CPTR_ROOT,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
-            slot_child,
+            slot_child_2lvl,
             oz::to_root_cptr(sub_cnode),
             static_cast<std::uint64_t>(oz::CapRights::ALL)
         );
 
-        // Place test_notif at slot 5 of sub_cnode
-        std::uint64_t slot_leaf = oz::encode_cptr(5, 3);
+        // Place test_notif at slot 5 of sub_cnode via 2-level CPtr
+        std::uint64_t slot_leaf_2lvl = oz::compose_cptr(sub_cnode, 5, 3);
         std::int64_t ret_place = oz::sys_invoke(
-            sub_cnode,
+            oz::CPTR_ROOT,
             static_cast<std::uint64_t>(oz::CNodeOp::Copy),
-            slot_leaf,
+            slot_leaf_2lvl,
             oz::to_root_cptr(test_notif),
             static_cast<std::uint64_t>(oz::CapRights::ALL)
         );
@@ -3095,6 +3096,314 @@ static void run_tier0_libozipc_tests() {
     }
 }
 
+// ============================================================================
+// 14. CNode Operation Receiver Scope Strictness & Hierarchical CPtr Tests
+// ============================================================================
+
+inline void run_cnode_receiver_scope_and_hierarchy_tests() {
+    oz::sys_debug_print("\n\r--- 14. CNode Receiver Scope Strictness & Hierarchical CPtr Tests ---\n\r");
+
+    // 1. Confused Deputy prevention: empty slot in receiver does not fallback to caller CSpace
+    {
+        std::uint32_t cnode_cap = oz::sys_cnode_create(oz::CAP_UNTYPED, 4); // 16 slots
+        std::uint32_t secret_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        // Slot 1 inside cnode_cap is empty (null)
+        // Attacker invokes cnode_cap: dest=slot 2, src=slot 1
+        std::int64_t ret_copy = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            oz::encode_cptr(2, 4),
+            oz::encode_cptr(1, 4),
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+        bool copy_failed = (ret_copy != 0);
+
+        // Slot 2 inside cnode_cap must remain null (no capability copied)
+        CapInfo info2{};
+        std::int64_t ret_id2 = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            oz::encode_cptr(2, 4),
+            reinterpret_cast<std::uint64_t>(&info2)
+        );
+        bool slot2_empty = (ret_id2 != 0);
+
+        // Passing caller's root CPtr directly to cnode_cap must also fail without fallback
+        std::int64_t ret_root_src = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            oz::encode_cptr(2, 4),
+            oz::to_root_cptr(secret_notif),
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+        bool root_src_failed = (ret_root_src != 0);
+
+        oz::sys_cap_delete(secret_notif);
+        oz::sys_cap_delete(cnode_cap);
+
+        TEST_REPORT("KTEST", "Confused Deputy prevention: empty slot in receiver does not fallback to caller CSpace",
+                    copy_failed && slot2_empty && root_src_failed);
+    }
+
+    // 2. Move and Mutate receiver scope strictness: caller caps untouched
+    {
+        std::uint32_t cnode_cap = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        std::uint32_t secret_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        std::int64_t ret_move = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Move),
+            oz::encode_cptr(3, 4),
+            oz::encode_cptr(1, 4)
+        );
+        bool move_failed = (ret_move != 0);
+
+        std::int64_t ret_mutate = oz::sys_invoke(
+            cnode_cap,
+            static_cast<std::uint64_t>(oz::CNodeOp::Mutate),
+            oz::encode_cptr(3, 4),
+            oz::encode_cptr(1, 4),
+            0xCAFE
+        );
+        bool mutate_failed = (ret_mutate != 0);
+
+        // Caller capability must remain untouched and fully valid
+        CapInfo sinfo{};
+        std::int64_t ret_sinfo = oz::sys_cap_identify(secret_notif, &sinfo);
+        bool caller_cap_intact = (ret_sinfo == 0 && sinfo.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        oz::sys_cap_delete(secret_notif);
+        oz::sys_cap_delete(cnode_cap);
+
+        TEST_REPORT("KTEST", "Move and Mutate receiver scope strictness: caller caps untouched",
+                    move_failed && mutate_failed && caller_cap_intact);
+    }
+
+    // 3. Hierarchical 2-level CPtr Copy and Move from parent to child
+    {
+        std::uint32_t child_cnode = oz::sys_cspace_create(oz::CAP_UNTYPED);
+        std::uint32_t test_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        // Copy via 2-level CPtr using CPTR_ROOT
+        std::uint64_t dest_2lvl_5 = oz::compose_cptr(child_cnode, 5);
+        std::int64_t res_copy = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            dest_2lvl_5,
+            oz::to_root_cptr(test_notif),
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+        bool copy_ok = (res_copy == 0);
+
+        CapInfo cinfo5{};
+        std::int64_t res_id5 = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            dest_2lvl_5,
+            reinterpret_cast<std::uint64_t>(&cinfo5)
+        );
+        bool id5_ok = (res_id5 == 0 && cinfo5.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        // Move via sys_cspace_cap_move (which now uses 2-level CPtr under the hood)
+        int res_move = oz::sys_cspace_cap_move(child_cnode, 6, test_notif);
+        bool move_ok = (res_move == 0);
+
+        // Parent test_notif slot must now be empty
+        CapInfo orig_info{};
+        int res_orig = oz::sys_cap_identify(test_notif, &orig_info);
+        bool orig_empty = (res_orig != 0);
+
+        // Child slot 6 must now contain the capability
+        std::uint64_t dest_2lvl_6 = oz::compose_cptr(child_cnode, 6);
+        CapInfo cinfo6{};
+        std::int64_t res_id6 = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            dest_2lvl_6,
+            reinterpret_cast<std::uint64_t>(&cinfo6)
+        );
+        bool id6_ok = (res_id6 == 0 && cinfo6.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        oz::sys_cap_delete(child_cnode);
+
+        TEST_REPORT("KTEST", "Hierarchical 2-level CPtr Copy and Move from parent to child",
+                    copy_ok && id5_ok && move_ok && orig_empty && id6_ok);
+    }
+
+    // 4. Child-to-Child direct capability transfer via parent CPTR_ROOT
+    {
+        std::uint32_t child_a = oz::sys_cspace_create(oz::CAP_UNTYPED);
+        std::uint32_t child_b = oz::sys_cspace_create(oz::CAP_UNTYPED);
+        std::uint32_t temp_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        // Put temp_notif into child_a slot 3
+        oz::sys_cspace_cap_move(child_a, 3, temp_notif);
+
+        // Direct Copy: child_a[3] -> child_b[7] via parent CPTR_ROOT
+        std::uint64_t c2c_src = oz::compose_cptr(child_a, 3);
+        std::uint64_t c2c_dest_copy = oz::compose_cptr(child_b, 7);
+        std::int64_t res_c2c_copy = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            c2c_dest_copy,
+            c2c_src,
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+        bool copy_ok = (res_c2c_copy == 0);
+
+        // Direct Move: child_a[3] -> child_b[8] via parent CPTR_ROOT
+        std::uint64_t c2c_dest_move = oz::compose_cptr(child_b, 8);
+        std::int64_t res_c2c_move = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Move),
+            c2c_dest_move,
+            c2c_src
+        );
+        bool move_ok = (res_c2c_move == 0);
+
+        // child_a[3] must now be null
+        CapInfo a_info{};
+        std::int64_t res_a = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            c2c_src,
+            reinterpret_cast<std::uint64_t>(&a_info)
+        );
+        bool a_empty = (res_a != 0);
+
+        // child_b[7] and child_b[8] must both be valid notifications
+        CapInfo b_info7{}, b_info8{};
+        std::int64_t res_b7 = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            c2c_dest_copy,
+            reinterpret_cast<std::uint64_t>(&b_info7)
+        );
+        std::int64_t res_b8 = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            c2c_dest_move,
+            reinterpret_cast<std::uint64_t>(&b_info8)
+        );
+        bool b_ok = (res_b7 == 0 && b_info7.type == static_cast<std::uint8_t>(CapType::Notification) &&
+                     res_b8 == 0 && b_info8.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        // 5. Child-to-Parent capability retrieval via parent CPTR_ROOT
+        std::uint32_t ret_slot = oz::g_slot_allocator.allocate_one();
+        std::uint64_t dest_ret = oz::to_root_cptr(ret_slot);
+        std::int64_t res_ret = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Move),
+            dest_ret,
+            c2c_dest_move
+        );
+        bool ret_ok = (res_ret == 0);
+
+        CapInfo ret_info{};
+        int id_ret = oz::sys_cap_identify(ret_slot, &ret_info);
+        bool ret_valid = (id_ret == 0 && ret_info.type == static_cast<std::uint8_t>(CapType::Notification));
+
+        // child_b[8] should now be null
+        CapInfo b8_after{};
+        std::int64_t res_b8_after = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            c2c_dest_move,
+            reinterpret_cast<std::uint64_t>(&b8_after)
+        );
+        bool b8_empty = (res_b8_after != 0);
+
+        oz::sys_cap_delete(ret_slot);
+        oz::sys_cap_delete(child_a);
+        oz::sys_cap_delete(child_b);
+
+        TEST_REPORT("KTEST", "Child-to-Child direct capability transfer via parent CPTR_ROOT",
+                    copy_ok && move_ok && a_empty && b_ok);
+        TEST_REPORT("KTEST", "Child-to-Parent capability retrieval via parent CPTR_ROOT",
+                    ret_ok && ret_valid && b8_empty);
+    }
+
+    // 6. Intermediate CNode permission enforcement (READ for lookup, WRITE for dest)
+    {
+        std::uint32_t node_m = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+
+        // Mint without READ (only WRITE)
+        std::uint32_t node_no_read = oz::sys_cap_mint(node_m, static_cast<std::uint32_t>(CapRights::WRITE));
+        std::uint64_t path_no_read = oz::compose_cptr(node_no_read, 1, 4);
+        CapInfo info_perm{};
+        std::int64_t res_no_read = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            path_no_read,
+            reinterpret_cast<std::uint64_t>(&info_perm)
+        );
+        bool no_read_rejected = (res_no_read == SYS_ERR_PERM);
+
+        // Mint without WRITE (only READ)
+        std::uint32_t node_no_write = oz::sys_cap_mint(node_m, static_cast<std::uint32_t>(CapRights::READ));
+        std::uint64_t path_no_write = oz::compose_cptr(node_no_write, 2, 4);
+        std::uint32_t dummy_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::int64_t res_no_write = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            path_no_write,
+            oz::to_root_cptr(dummy_notif),
+            static_cast<std::uint64_t>(oz::CapRights::ALL)
+        );
+        bool no_write_rejected = (res_no_write == SYS_ERR_PERM);
+
+        oz::sys_cap_delete(dummy_notif);
+        oz::sys_cap_delete(node_no_read);
+        oz::sys_cap_delete(node_no_write);
+        oz::sys_cap_delete(node_m);
+
+        TEST_REPORT("KTEST", "Intermediate CNode permission enforcement (READ for lookup, WRITE for dest)",
+                    no_read_rejected && no_write_rejected);
+    }
+
+    // 7. Intermediate node non-CNode type rejection (SYS_ERR_LOOKUP_NOT_CNODE)
+    {
+        std::uint32_t frame_obj = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        std::uint64_t bad_type_cptr = oz::compose_cptr(frame_obj, 1, 4);
+        CapInfo bad_info{};
+        std::int64_t res_bad = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            bad_type_cptr,
+            reinterpret_cast<std::uint64_t>(&bad_info)
+        );
+        bool not_cnode_rejected = (res_bad == SYS_ERR_LOOKUP_NOT_CNODE);
+
+        oz::sys_cap_delete(frame_obj);
+
+        TEST_REPORT("KTEST", "Intermediate node non-CNode type rejection (SYS_ERR_LOOKUP_NOT_CNODE)",
+                    not_cnode_rejected);
+    }
+
+    // 8. Multi-level CPtr edge cases and bounds validation
+    {
+        bool b_null = (oz::compose_cptr(oz::CPTR_NULL, 1, 12) == oz::CPTR_NULL);
+        bool b_root_oob = (oz::compose_cptr(oz::CPTR_ROOT, 4096, 12) == oz::CPTR_NULL);
+        bool b_raw_oob = (oz::compose_cptr(10, 16, 4) == oz::CPTR_NULL);
+        bool b_bits_0 = (oz::compose_cptr(10, 1, 0) == oz::CPTR_NULL);
+        bool b_bits_63 = (oz::compose_cptr(10, 1, 63) == oz::CPTR_NULL);
+        std::uint64_t c60 = oz::encode_cptr(1, 60);
+        bool b_depth_overflow = (oz::compose_cptr(c60, 5, 4) == oz::CPTR_NULL);
+
+        std::int64_t res_null_invoke = oz::sys_invoke(
+            oz::CPTR_ROOT,
+            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            oz::CPTR_NULL,
+            0
+        );
+        bool null_cptr_rejected = (res_null_invoke != 0);
+
+        TEST_REPORT("KTEST", "Multi-level CPtr edge cases and bounds validation",
+                    b_null && b_root_oob && b_raw_oob && b_bits_0 && b_bits_63 && b_depth_overflow && null_cptr_rejected);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -3116,6 +3425,7 @@ extern "C" void _start() {
     oz::ktest::run_transparent_interception_tests();
     oz::ktest::run_tier0_libozrt_tests();
     oz::ktest::run_tier0_libozipc_tests();
+    oz::ktest::run_cnode_receiver_scope_and_hierarchy_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

@@ -91,11 +91,11 @@ int sys_untyped_revoke(std::uint32_t untyped_cap);
 void sys_debug_print(const char* str);
 
 // Capability management
-int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0);
+int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0, std::uint8_t child_size_bits = 12);
 int sys_cap_revoke(std::uint32_t cap_id);
 int sys_cap_delete(std::uint32_t cap_id);
 int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot);
-int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot);
+int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot, std::uint8_t child_size_bits = 12);
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights);
 
 // Process/thread management
@@ -144,7 +144,7 @@ int sys_irq_ack(std::uint32_t irq_handler_cap);
 int sys_irq_acknowledge(std::uint32_t irq_handler_cap);
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
-                          std::uint32_t src_cap, std::uint32_t rights);
+                          std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits = 12);
 std::uint32_t sys_vspace_create(std::uint32_t untyped_cap);
 
 // Hardware resource management
@@ -191,7 +191,7 @@ inline std::uint32_t sys_untyped_retype(std::uint32_t untyped_cap, std::uint32_t
         untyped_cap,
         static_cast<ObjectType>(target_type),
         arg,
-        0,       // 自 CSpace
+        CPTR_ROOT,       // 自 CSpace
         slot,
         1        // count = 1
     );
@@ -213,7 +213,7 @@ inline bool sys_channel_create(std::uint32_t untyped_cap, std::uint32_t* out_cap
         return false;
     }
 
-    int res = sys_channel_create(untyped_cap, 0, s0, 0, s1, mode0, mode1);
+    int res = sys_channel_create(untyped_cap, CPTR_ROOT, s0, CPTR_ROOT, s1, mode0, mode1);
     if (res != 0) {
         g_slot_allocator.free(s0);
         g_slot_allocator.free(s1);
@@ -240,7 +240,7 @@ inline std::uint32_t sys_frame_alloc(std::uint32_t untyped_cap, std::uint32_t st
         untyped_cap,
         ObjectType::Frame,
         0,
-        0,          // 自 CSpace
+        CPTR_ROOT,          // 自 CSpace
         target_slot,
         count
     );
@@ -259,7 +259,7 @@ inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_right
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cap_mint(0, slot, src_cap, new_rights, badge);
+    int res = sys_cap_mint(CPTR_ROOT, slot, src_cap, new_rights, badge);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -271,7 +271,7 @@ inline std::uint32_t sys_pagetable_create(std::uint32_t untyped_cap, std::uint32
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_pagetable_create(untyped_cap, frame_cap, level, 0, slot);
+    int res = sys_pagetable_create(untyped_cap, frame_cap, level, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -283,7 +283,7 @@ inline std::uint32_t sys_baton_create_irq(std::uint32_t irq_control_cap, std::ui
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_baton_create_irq(irq_control_cap, untyped_cap, initial_budget_us, 0, slot);
+    int res = sys_baton_create_irq(irq_control_cap, untyped_cap, initial_budget_us, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -295,7 +295,7 @@ inline std::uint32_t sys_irq_handler_create(std::uint32_t untyped_cap, std::uint
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_irq_handler_create(untyped_cap, vector, notification_ep_cap, 0, slot);
+    int res = sys_irq_handler_create(untyped_cap, vector, notification_ep_cap, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -308,7 +308,7 @@ inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uin
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_ioport_create(parent_ioport_cap, base_port, port_count, 0, slot);
+    int res = sys_ioport_create(parent_ioport_cap, base_port, port_count, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -324,7 +324,7 @@ inline std::uint32_t sys_cspace_create(std::uint32_t untyped_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cspace_create(untyped_cap, 0, slot);
+    int res = sys_cspace_create(untyped_cap, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -340,7 +340,7 @@ inline std::uint32_t sys_notification_create(std::uint32_t untyped_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_notification_create(untyped_cap, 0, slot);
+    int res = sys_notification_create(untyped_cap, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -356,7 +356,7 @@ inline std::uint32_t sys_cnode_create(std::uint32_t untyped_cap, std::uint8_t si
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cnode_create(untyped_cap, size_bits, 0, slot);
+    int res = sys_cnode_create(untyped_cap, size_bits, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;

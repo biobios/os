@@ -102,13 +102,7 @@ struct CapResult {
 };
 
 inline CNode* resolve_target_cnode(ExecutionContext* ctx, std::uint64_t target_cnode_cptr, CapRights rights = CapRights::WRITE) {
-    if (!ctx) return nullptr;
-    if (target_cnode_cptr == 0 || target_cnode_cptr == CPTR_ROOT || target_cnode_cptr == CAP_SELF_CNODE) {
-        if (ctx->root_cslot.type() == CapType::CNode && ctx->root_cslot.has_rights(rights)) {
-            return reinterpret_cast<CNode*>(ctx->root_cslot.data[0]);
-        }
-        return nullptr;
-    }
+    if (!ctx || target_cnode_cptr == CPTR_NULL) return nullptr;
     auto res = resolve_cslot(ctx, target_cnode_cptr);
     if (res.error != 0 || !res.slot) return nullptr;
     if (res.slot->type() != CapType::CNode || !res.slot->has_rights(rights)) {

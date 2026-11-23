@@ -84,7 +84,10 @@ int sys_yield() {
 }
 
 int sys_untyped_retype_bulk(std::uint32_t untyped_cap, ObjectType target_type, std::uint64_t size_or_arg, std::uint32_t target_cspace, std::uint32_t start_slot, std::size_t count) {
-    std::uint64_t dest = (static_cast<std::uint64_t>(target_cspace) << 32) | static_cast<std::uint32_t>(start_slot);
+    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
+                       ? CPTR_ROOT
+                       : to_root_cptr(target_cspace);
+    std::uint64_t dest = (cs << 32) | static_cast<std::uint32_t>(start_slot);
     return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(target_type), size_or_arg, dest, count));
 }
 
@@ -92,8 +95,14 @@ int sys_channel_create(std::uint32_t untyped_cap,
                        std::uint32_t target_cs0, std::uint32_t slot0,
                        std::uint32_t target_cs1, std::uint32_t slot1,
                        ChannelMode mode0, ChannelMode mode1) {
-    std::uint64_t cs0_slot0 = (static_cast<std::uint64_t>(target_cs0) << 32) | static_cast<std::uint32_t>(slot0);
-    std::uint64_t cs1_slot1 = (static_cast<std::uint64_t>(target_cs1) << 32) | static_cast<std::uint32_t>(slot1);
+    std::uint64_t cs0 = (target_cs0 == 0 || target_cs0 == CAP_SELF_CSPACE || target_cs0 == CPTR_ROOT)
+                        ? CPTR_ROOT
+                        : to_root_cptr(target_cs0);
+    std::uint64_t cs1 = (target_cs1 == 0 || target_cs1 == CAP_SELF_CSPACE || target_cs1 == CPTR_ROOT)
+                        ? CPTR_ROOT
+                        : to_root_cptr(target_cs1);
+    std::uint64_t cs0_slot0 = (cs0 << 32) | static_cast<std::uint32_t>(slot0);
+    std::uint64_t cs1_slot1 = (cs1 << 32) | static_cast<std::uint32_t>(slot1);
     std::uint64_t modes = static_cast<std::uint32_t>(mode0) | (static_cast<std::uint64_t>(mode1) << 32);
     return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateChannel), cs0_slot0, cs1_slot1, modes));
 }
@@ -261,7 +270,10 @@ static void cache_insert(std::uint32_t vspace_cap, std::uint8_t level, std::uint
 }
 
 int sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreatePageTable), to_root_cptr(frame_cap), level, target_cspace, target_slot));
+    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
+                       ? CPTR_ROOT
+                       : to_root_cptr(target_cspace);
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreatePageTable), to_root_cptr(frame_cap), level, cs, target_slot));
 }
 
 int sys_pagetable_map(std::uint32_t parent_pt_cap, std::uint32_t index, std::uint32_t child_pt_cap) {
@@ -461,9 +473,11 @@ void sys_debug_print(const char* str) {
     sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Write), reinterpret_cast<std::uint64_t>(str));
 }
 
-int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge) {
-    std::uint64_t cnode = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE) ? CPTR_ROOT : to_root_cptr(target_cspace);
-    return static_cast<int>(sys_invoke(cnode, static_cast<std::uint64_t>(CNodeOp::Mint), to_root_cptr(target_slot), to_root_cptr(src_cap), new_rights, badge));
+int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge, std::uint8_t child_size_bits) {
+    bool is_self = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT);
+    std::uint64_t dest_cptr = is_self ? to_root_cptr(target_slot) : compose_cptr(target_cspace, target_slot, child_size_bits);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Mint), dest_cptr, to_root_cptr(src_cap), new_rights, badge));
 }
 
 int sys_cap_revoke(std::uint32_t cap_id) {
@@ -530,9 +544,11 @@ int sys_tcb_set_ipc_windows(std::uint32_t tcb_cap, std::uint64_t send_cnode_cptr
 }
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
-                          std::uint32_t src_cap, std::uint32_t rights) {
-    std::uint64_t cnode = (cspace_cap == 0 || cspace_cap == CAP_SELF_CSPACE) ? CPTR_ROOT : to_root_cptr(cspace_cap);
-    return static_cast<int>(sys_invoke(cnode, static_cast<std::uint64_t>(CNodeOp::Copy), to_root_cptr(target_slot), to_root_cptr(src_cap), rights));
+                          std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits) {
+    bool is_self = (cspace_cap == 0 || cspace_cap == CAP_SELF_CSPACE || cspace_cap == CPTR_ROOT);
+    std::uint64_t dest_cptr = is_self ? to_root_cptr(target_slot) : compose_cptr(cspace_cap, target_slot, child_size_bits);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Copy), dest_cptr, to_root_cptr(src_cap), rights));
 }
 
 std::uint32_t sys_vspace_create(std::uint32_t untyped_cap) {
@@ -540,8 +556,11 @@ std::uint32_t sys_vspace_create(std::uint32_t untyped_cap) {
 }
 
 int sys_irq_handler_create(std::uint32_t untyped_cap, std::uint8_t vector, std::uint32_t notification_ep_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
+                       ? CPTR_ROOT
+                       : to_root_cptr(target_cspace);
     std::uint64_t notif_cptr = (notification_ep_cap != 0 && notification_ep_cap != INVALID_CAP_ID) ? to_root_cptr(notification_ep_cap) : notification_ep_cap;
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQHandler), vector, notif_cptr, target_cspace, target_slot));
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQHandler), vector, notif_cptr, cs, target_slot));
 }
 
 int sys_irq_ack(std::uint32_t irq_handler_cap) {
@@ -553,7 +572,10 @@ int sys_irq_acknowledge(std::uint32_t irq_handler_cap) {
 }
 
 int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, std::uint32_t port_count, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(sys_invoke(parent_ioport_cap, static_cast<std::uint64_t>(IOPortOp::Create), base_port, port_count, target_cspace, target_slot));
+    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
+                       ? CPTR_ROOT
+                       : to_root_cptr(target_cspace);
+    return static_cast<int>(sys_invoke(parent_ioport_cap, static_cast<std::uint64_t>(IOPortOp::Create), base_port, port_count, cs, target_slot));
 }
 
 std::uint64_t sys_ioport_read(std::uint32_t ioport_cap, std::uint16_t port, std::uint32_t width) {
@@ -572,9 +594,11 @@ int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot) {
     return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Move), to_root_cptr(dest_slot), to_root_cptr(src_slot)));
 }
 
-int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot) {
-    std::uint64_t cnode = (target_cspace_cap == 0 || target_cspace_cap == CAP_SELF_CSPACE) ? CPTR_ROOT : to_root_cptr(target_cspace_cap);
-    return static_cast<int>(sys_invoke(cnode, static_cast<std::uint64_t>(CNodeOp::Move), to_root_cptr(target_slot), to_root_cptr(src_slot)));
+int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot, std::uint8_t child_size_bits) {
+    bool is_self = (target_cspace_cap == 0 || target_cspace_cap == CAP_SELF_CSPACE || target_cspace_cap == CPTR_ROOT);
+    std::uint64_t dest_cptr = is_self ? to_root_cptr(target_slot) : compose_cptr(target_cspace_cap, target_slot, child_size_bits);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Move), dest_cptr, to_root_cptr(src_slot)));
 }
 
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights) {
@@ -672,7 +696,10 @@ int sys_baton_set_budget(std::uint32_t baton_cap, std::uint64_t budget_us) {
 }
 
 int sys_baton_create_irq(std::uint32_t irq_control_cap, std::uint32_t untyped_cap, std::uint64_t initial_budget_us, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQBaton), to_root_cptr(irq_control_cap), initial_budget_us, target_cspace, target_slot));
+    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
+                       ? CPTR_ROOT
+                       : to_root_cptr(target_cspace);
+    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQBaton), to_root_cptr(irq_control_cap), initial_budget_us, cs, target_slot));
 }
 
 int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge) {
