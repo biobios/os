@@ -51,7 +51,6 @@ public:
     std::uint64_t ipc_data[4]{0, 0, 0, 0};
     std::uint64_t saved_rax{0};
     std::uint64_t saved_rsi{0};
-    std::uint8_t  ipc_msg_len{0};
     std::uint64_t ipc_badge{0};
     bool          ipc_has_grant{false};
 

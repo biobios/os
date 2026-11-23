@@ -232,12 +232,24 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::Signal), badge);
     }
 
-    std::int64_t wait(std::uint64_t* out_badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::Wait), reinterpret_cast<std::uint64_t>(out_badge));
+    std::int64_t wait(std::uint64_t* out_badge = nullptr) const {
+        auto res = sys_invoke_ipc(static_cast<std::uint64_t>(Syscall::Invoke), cptr_, static_cast<std::uint64_t>(NotifOp::Wait));
+        if (res.code == 0 && out_badge) {
+            *out_badge = res.rdx;
+        } else if (out_badge) {
+            *out_badge = 0;
+        }
+        return res.code;
     }
 
-    std::int64_t poll(std::uint64_t* out_badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::Poll), reinterpret_cast<std::uint64_t>(out_badge));
+    std::int64_t poll(std::uint64_t* out_badge = nullptr) const {
+        auto res = sys_invoke_ipc(static_cast<std::uint64_t>(Syscall::Invoke), cptr_, static_cast<std::uint64_t>(NotifOp::Poll));
+        if (res.code == 0 && out_badge) {
+            *out_badge = res.rdx;
+        } else if (out_badge) {
+            *out_badge = 0;
+        }
+        return res.code;
     }
 
     std::int64_t bind_parent(std::uint64_t parent_notif_cptr, std::uint64_t badge) const {
@@ -277,23 +289,23 @@ public:
     }
 
     SysInvokeResult call(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0,
-                         std::uint16_t send_cptr16 = 0, std::uint16_t recv_cptr16 = 0, std::uint8_t msg_len = 4) const {
+                         std::uint16_t send_cptr16 = 0, std::uint16_t recv_cptr16 = 0) const {
         std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, recv_cptr16, static_cast<std::uint64_t>(Syscall::Invoke));
-        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Call) | (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT);
+        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Call);
         return sys_invoke_ipc(packed_rax, cptr_, rsi, d0, d1, d2, d3);
     }
 
     SysInvokeResult reply_recv(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0,
-                              std::uint16_t send_cptr16 = 0, std::uint16_t recv_cptr16 = 0, std::uint8_t msg_len = 4) const {
+                              std::uint16_t send_cptr16 = 0, std::uint16_t recv_cptr16 = 0) const {
         std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, recv_cptr16, static_cast<std::uint64_t>(Syscall::Invoke));
-        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::ReplyRecv) | (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT);
+        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::ReplyRecv);
         return sys_invoke_ipc(packed_rax, cptr_, rsi, d0, d1, d2, d3);
     }
 
     SysInvokeResult send(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0,
-                         std::uint16_t send_cptr16 = 0, std::uint8_t msg_len = 4) const {
+                         std::uint16_t send_cptr16 = 0) const {
         std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, 0, static_cast<std::uint64_t>(Syscall::Invoke));
-        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Send) | (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT);
+        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Send);
         return sys_invoke_ipc(packed_rax, cptr_, rsi, d0, d1, d2, d3);
     }
 
@@ -304,9 +316,9 @@ public:
     }
 
     SysInvokeResult reply(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0,
-                          std::uint16_t send_cptr16 = 0, std::uint8_t msg_len = 4) const {
+                          std::uint16_t send_cptr16 = 0) const {
         std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, 0, static_cast<std::uint64_t>(Syscall::Invoke));
-        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Reply) | (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT);
+        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Reply);
         return sys_invoke_ipc(packed_rax, cptr_, rsi, d0, d1, d2, d3);
     }
 

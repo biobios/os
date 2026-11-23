@@ -135,7 +135,7 @@ int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* r
         : 0;
 
     std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, recv_cptr16, static_cast<std::uint64_t>(Syscall::Invoke));
-    std::uint64_t op_and_flags = pack_ipc_rsi(EndpointOp::Call, 4, (flags & IPC_FLAG_BLOCK) ? IPC_INVOKE_FLAG_BLOCK : 0);
+    std::uint64_t op_and_flags = pack_ipc_rsi(EndpointOp::Call, (flags & IPC_FLAG_BLOCK) ? IPC_INVOKE_FLAG_BLOCK : 0);
 
     std::uint64_t d0 = send_msg ? send_msg->data[0] : 0;
     std::uint64_t d1 = send_msg ? send_msg->data[1] : 0;
@@ -178,7 +178,7 @@ int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMes
         op = EndpointOp::Recv;
     }
 
-    std::uint64_t op_and_flags = pack_ipc_rsi(op, 4, (flags & IPC_FLAG_BLOCK) ? IPC_INVOKE_FLAG_BLOCK : 0);
+    std::uint64_t op_and_flags = pack_ipc_rsi(op, (flags & IPC_FLAG_BLOCK) ? IPC_INVOKE_FLAG_BLOCK : 0);
 
     std::uint64_t d0 = reply_msg ? reply_msg->data[0] : 0;
     std::uint64_t d1 = reply_msg ? reply_msg->data[1] : 0;
@@ -586,7 +586,13 @@ int sys_notification_signal(std::uint32_t notif_cap, std::uint64_t badge) {
 }
 
 int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge) {
-    return static_cast<int>(sys_invoke(notif_cap, static_cast<std::uint64_t>(NotifOp::Wait), reinterpret_cast<std::uint64_t>(out_badge)));
+    auto res = sys_invoke_ipc(static_cast<std::uint64_t>(Syscall::Invoke), notif_cap, static_cast<std::uint64_t>(NotifOp::Wait));
+    if (res.code == 0 && out_badge) {
+        *out_badge = res.rdx;
+    } else if (out_badge) {
+        *out_badge = 0;
+    }
+    return static_cast<int>(res.code);
 }
 
 int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge) {
@@ -594,7 +600,13 @@ int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap,
 }
 
 int sys_notification_poll(std::uint32_t notif_cap, std::uint64_t* out_badge) {
-    return static_cast<int>(sys_invoke(notif_cap, static_cast<std::uint64_t>(NotifOp::Poll), reinterpret_cast<std::uint64_t>(out_badge)));
+    auto res = sys_invoke_ipc(static_cast<std::uint64_t>(Syscall::Invoke), notif_cap, static_cast<std::uint64_t>(NotifOp::Poll));
+    if (res.code == 0 && out_badge) {
+        *out_badge = res.rdx;
+    } else if (out_badge) {
+        *out_badge = 0;
+    }
+    return static_cast<int>(res.code);
 }
 
 int sys_notification_bind_parent(std::uint32_t child_notif_cap, std::uint32_t parent_notif_cap, std::uint64_t badge) {

@@ -128,20 +128,13 @@ inline constexpr std::uint16_t get_recv_slot(std::uint64_t rax) {
     return static_cast<std::uint16_t>((rax >> RECV_SLOT_SHIFT) & 0xFFFFULL);
 }
 
-// rsi flags / msglen
+// rsi flags / badge
 constexpr std::uint64_t IPC_INVOKE_FLAG_BLOCK = (1ULL << 16);
 constexpr std::uint64_t IPC_FLAG_ATTACH_CAP   = (1ULL << 16); // return rsi
-constexpr std::uint64_t IPC_MSGLEN_SHIFT      = 24;
 constexpr std::uint64_t IPC_BADGE_SHIFT       = 32;
 
-inline constexpr std::uint64_t pack_ipc_rsi(EndpointOp op, std::uint8_t msg_len, std::uint64_t flags = 0) {
-    return static_cast<std::uint64_t>(op) |
-           (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT) |
-           flags;
-}
-
-inline constexpr std::uint8_t get_ipc_msglen(std::uint64_t rsi) {
-    return static_cast<std::uint8_t>((rsi >> IPC_MSGLEN_SHIFT) & 0xFULL);
+inline constexpr std::uint64_t pack_ipc_rsi(EndpointOp op, std::uint64_t flags = 0) {
+    return static_cast<std::uint64_t>(op) | flags;
 }
 
 } // namespace oz

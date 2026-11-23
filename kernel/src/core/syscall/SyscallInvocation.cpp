@@ -527,8 +527,6 @@ SyscallResult dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlo
 
         case NotifOp::Wait: {
             if (!resolved.slot->has_rights(CapRights::READ)) return SyscallResult(SYS_ERR_PERM, 0);
-            std::uintptr_t out_ptr = args.payload[0];
-            if (!is_user_buffer(out_ptr, sizeof(std::uint64_t))) return SyscallResult(SYS_ERR_INVALID, 0);
 
             Thread* current = static_cast<Thread*>(ctx);
             if (current && current->is_irq_handling()) {
@@ -536,12 +534,10 @@ SyscallResult dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlo
             }
 
             while (true) {
-                __asm__ volatile("cli");
                 if (notif->has_signals()) {
-                    __asm__ volatile("sti");
                     current->is_blocked = false;
-                    *reinterpret_cast<std::uint64_t*>(out_ptr) = notif->get_and_clear_value();
-                    return SyscallResult(0, 0);
+                    std::uint64_t badge = notif->get_and_clear_value();
+                    return SyscallResult(0, badge); // rax = 0 (Success), rdx = badge
                 }
 
                 current->state = ThreadState::Blocked;
@@ -553,11 +549,11 @@ SyscallResult dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlo
 
         case NotifOp::Poll: {
             if (!resolved.slot->has_rights(CapRights::READ)) return SyscallResult(SYS_ERR_PERM, 0);
-            std::uintptr_t out_ptr = args.payload[0];
-            if (!is_user_buffer(out_ptr, sizeof(std::uint64_t))) return SyscallResult(SYS_ERR_INVALID, 0);
-            std::uint64_t val = notif->poll();
-            utils::memcpy(reinterpret_cast<void*>(out_ptr), &val, sizeof(std::uint64_t));
-            return SyscallResult((val != 0) ? 0 : 1, 0);
+            if (!notif->has_signals()) {
+                return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK), 0);
+            }
+            std::uint64_t badge = notif->get_and_clear_value();
+            return SyscallResult(0, badge); // rax = 0 (Success), rdx = badge
         }
 
         case NotifOp::BindParent: {
@@ -1297,12 +1293,6 @@ inline SyscallResult perform_hybrid_cap_and_data_transfer(
     std::uint64_t& out_rsi,
     bool sender_has_grant_override = false)
 {
-    auto min_u8 = [](std::uint8_t a, std::uint8_t b) -> std::uint8_t { return a < b ? a : b; };
-    std::uint8_t msg_len = min_u8(get_ipc_msglen(send_rsi), 4);
-    if (msg_len == 0 && (in_regs.rdx || in_regs.r10 || in_regs.r8 || in_regs.r9)) {
-        msg_len = 4;
-    }
-
     bool cap_transferred = false;
 
     if (send_cptr16 != COMPACT_CPTR_NULL) {
@@ -1357,13 +1347,8 @@ inline SyscallResult perform_hybrid_cap_and_data_transfer(
     }
 
     out_regs = in_regs;
-    if (msg_len < 4) out_regs.r9 = 0;
-    if (msg_len < 3) out_regs.r8 = 0;
-    if (msg_len < 2) out_regs.r10 = 0;
-    if (msg_len < 1) out_regs.rdx = 0;
 
-    out_rsi = (badge << IPC_BADGE_SHIFT) |
-              (static_cast<std::uint64_t>(msg_len) << IPC_MSGLEN_SHIFT);
+    out_rsi = (badge << IPC_BADGE_SHIFT);
     if (!is_reply) {
         out_rsi |= (send_rsi & 0xFFFFULL);
     }
@@ -1419,11 +1404,6 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
     std::uint16_t send_cptr16 = get_send_slot(args.raw_rax);
     std::uint16_t recv_cptr16 = get_recv_slot(args.raw_rax);
     std::uint64_t flags = args.flags;
-    auto min_u8 = [](std::uint8_t a, std::uint8_t b) -> std::uint8_t { return a < b ? a : b; };
-    std::uint8_t msg_len = min_u8(get_ipc_msglen(args.raw_rsi), 4);
-    if (msg_len == 0 && (args.payload[0] || args.payload[1] || args.payload[2] || args.payload[3])) {
-        msg_len = 4;
-    }
 
     IpcRegisters in_regs{args.payload[0], args.payload[1], args.payload[2], args.payload[3]};
 
@@ -1483,7 +1463,6 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
         cur->ipc_data[1] = args.payload[1];
         cur->ipc_data[2] = args.payload[2];
         cur->ipc_data[3] = args.payload[3];
-        cur->ipc_msg_len = msg_len;
         cur->ipc_badge = sender_ep_slot->badge();
         cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
         cur->blocking_ep = ep;
@@ -1645,7 +1624,6 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
         cur->ipc_data[1] = args.payload[1];
         cur->ipc_data[2] = args.payload[2];
         cur->ipc_data[3] = args.payload[3];
-        cur->ipc_msg_len = msg_len;
         cur->ipc_badge = sender_ep_slot->badge();
         cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
         cur->blocking_ep = ep;

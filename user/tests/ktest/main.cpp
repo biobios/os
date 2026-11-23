@@ -2378,13 +2378,12 @@ void run_invocation_pipeline_tests() {
         );
         bool sig_ok = (ret_sig == 0);
 
-        std::uint64_t polled_val = 0;
-        std::int64_t ret_poll = oz::sys_invoke(
+        auto poll_res = oz::sys_invoke_ipc(
+            static_cast<std::uint64_t>(oz::Syscall::Invoke),
             notif_cap,
-            static_cast<std::uint64_t>(oz::NotifOp::Poll),
-            reinterpret_cast<std::uint64_t>(&polled_val)
+            static_cast<std::uint64_t>(oz::NotifOp::Poll)
         );
-        bool poll_ok = (ret_poll == 0 && polled_val == 0xCAFE);
+        bool poll_ok = (poll_res.code == 0 && poll_res.rdx == 0xCAFE);
 
         oz::sys_cap_delete(notif_cap);
         TEST_REPORT("KTEST", "sys_invoke Notification Signal and Poll", sig_ok && poll_ok);
@@ -2543,7 +2542,7 @@ static volatile std::uint32_t g_step3_srv_reply_cap = 0;
 static void step3_ipc_server_thread() {
     std::uint16_t recv_cptr = oz::encode_compact_cptr(g_step3_srv_dest_slot, 12);
     std::uint64_t rax = oz::pack_ipc_rax(0, recv_cptr);
-    std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Recv, 4);
+    std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Recv);
 
     auto req = oz::sys_invoke_ipc(rax, g_step3_srv_ep, rsi);
     if (req.code == 0) {
@@ -2557,7 +2556,7 @@ static void step3_ipc_server_thread() {
         // Server replies with Reply, sending g_step3_srv_reply_cap back to client
         std::uint16_t send_cptr = oz::encode_compact_cptr(g_step3_srv_reply_cap, 12);
         std::uint64_t rep_rax = oz::pack_ipc_rax(send_cptr, 0);
-        std::uint64_t rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply, 4);
+        std::uint64_t rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply);
         auto rep_res = oz::sys_invoke_ipc(rep_rax, g_step3_srv_ep, rep_rsi, 0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD);
         if (rep_res.code == 0) {
             g_step3_server_replied = true;
@@ -2639,7 +2638,7 @@ void run_step3_ipc_tests() {
         std::uint16_t send_cptr = oz::encode_compact_cptr(client_send_cap, 12);
         std::uint16_t recv_cptr = oz::encode_compact_cptr(client_recv_slot, 12);
         std::uint64_t rax = oz::pack_ipc_rax(send_cptr, recv_cptr);
-        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call);
 
         auto call_res = oz::sys_invoke_ipc(rax, ep_cli, rsi, 0x1111, 0x2222, 0x3333, 0x4444);
 
@@ -2684,7 +2683,7 @@ void run_step3_ipc_tests() {
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
         std::uint16_t send_cptr = oz::encode_compact_cptr(notif, 12);
         std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0);
-        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call);
 
         auto res = oz::sys_invoke_ipc(rax, ep_no_grant, rsi, 1, 2, 3, 4);
         bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
@@ -2715,7 +2714,7 @@ void run_step3_ipc_tests() {
 
         std::uint16_t send_cptr = oz::encode_compact_cptr(notif_no_transfer, 12);
         std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0);
-        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call);
 
         auto res = oz::sys_invoke_ipc(rax, ep_cli, rsi, 1, 2, 3, 4);
         bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
@@ -2736,7 +2735,7 @@ void run_step3_ipc_tests() {
                                oz::ChannelMode::SEND_NONBLOCK, oz::ChannelMode::BLOCKING);
 
         std::uint64_t rax = oz::pack_ipc_rax(0, 0);
-        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call);
 
         auto res = oz::sys_invoke_ipc(rax, ep_nb_cli, rsi, 10, 20, 30, 40);
         bool wouldblock_ok = (res.code == oz::SYS_ERR_WOULDBLOCK);
@@ -2755,7 +2754,7 @@ void run_step3_ipc_tests() {
 
         std::uint16_t root_cptr16 = oz::COMPACT_CPTR_ROOT; // 0x0001
         std::uint64_t rax = oz::pack_ipc_rax(root_cptr16, 0);
-        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call, 4);
+        std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call);
 
         auto res = oz::sys_invoke_ipc(rax, ep_cli, rsi, 1, 2, 3, 4);
         bool root_move_rejected = (res.code == oz::SYS_ERR_PERM);
@@ -2783,7 +2782,7 @@ static volatile std::uint32_t g_proxy_srv_ep = 0;
 static void proxy_server_thread() {
     // 1. Wait for initial request (TCBOp::Configure)
     std::uint64_t rax = oz::pack_ipc_rax(0, 0);
-    std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Recv, 4);
+    std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Recv);
 
     auto req1 = oz::sys_invoke_ipc(rax, g_proxy_srv_ep, rsi);
     if (req1.code == 0) {
@@ -2803,7 +2802,7 @@ static void proxy_server_thread() {
 
         // 2. Policy inspection & Reply with status 0, and wait for probing request 1 (0xbeef)
         std::uint64_t rep_rax = oz::pack_ipc_rax(0, 0);
-        std::uint64_t rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::ReplyRecv, 4);
+        std::uint64_t rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::ReplyRecv);
         auto req2 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, rep_rsi, 0, 0, 0, 0);
         if (req2.code == 0) {
             if ((req2.rsi & 0xFFFFULL) == 0xBEEFULL &&
@@ -2835,7 +2834,7 @@ static void proxy_server_thread() {
                         }
 
                         // 6. Final reply
-                        std::uint64_t final_rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply, 0);
+                        std::uint64_t final_rep_rsi = oz::pack_ipc_rsi(oz::EndpointOp::Reply);
                         oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, final_rep_rsi);
                     }
                 }
