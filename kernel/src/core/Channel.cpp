@@ -39,7 +39,7 @@ ChannelEndpoint::~ChannelEndpoint() {
         t->state = ThreadState::Ready;
         oz::unblock_thread(t);
     }
-    while (Thread* t = pop_send_waiter()) {
+    while (Thread* t = pop_call_waiter()) {
         t->ipc_cancelled = true;
         t->state = ThreadState::Ready;
         oz::unblock_thread(t);
@@ -69,7 +69,7 @@ void ChannelEndpoint::on_peer_closed() {
         t->state = ThreadState::Ready;
         oz::unblock_thread(t);
     }
-    while (Thread* t = pop_send_waiter()) {
+    while (Thread* t = pop_call_waiter()) {
         t->ipc_cancelled = true;
         t->state = ThreadState::Ready;
         oz::unblock_thread(t);
@@ -82,8 +82,8 @@ void ChannelEndpoint::bind_notification(Notification* notif, std::uint64_t badge
         bound_notification_ = notif;
         bound_badge_ = badge;
 
-        // If peer is already closed or has senders waiting, signal immediately!
-        if (is_peer_closed() || (peer && peer->has_send_waiters())) {
+        // If peer is already closed or has callers waiting, signal immediately!
+        if (is_peer_closed() || (peer && peer->has_call_waiters())) {
             bound_notification_->signal(bound_badge_);
         }
     }
@@ -153,36 +153,27 @@ bool ChannelEndpoint::remove_recv_waiter(Thread* thread) {
     return remove_waiter_node(recv_waiter_head, recv_waiter_tail, thread);
 }
 
-void ChannelEndpoint::add_send_waiter(Thread* thread) {
+void ChannelEndpoint::add_call_waiter(Thread* thread) {
     thread->next_waiter = nullptr;
-    if (send_waiter_tail) {
-        send_waiter_tail->next_waiter = thread;
-        send_waiter_tail = thread;
+    if (call_waiter_tail) {
+        call_waiter_tail->next_waiter = thread;
+        call_waiter_tail = thread;
     } else {
-        send_waiter_head = send_waiter_tail = thread;
+        call_waiter_head = call_waiter_tail = thread;
     }
 }
 
-void ChannelEndpoint::push_front_send_waiter(Thread* thread) {
-    if (!thread) return;
-    thread->next_waiter = send_waiter_head;
-    send_waiter_head = thread;
-    if (!send_waiter_tail) {
-        send_waiter_tail = thread;
-    }
-}
-
-Thread* ChannelEndpoint::pop_send_waiter() {
-    if (!send_waiter_head) return nullptr;
-    Thread* t = send_waiter_head;
-    send_waiter_head = t->next_waiter;
-    if (!send_waiter_head) send_waiter_tail = nullptr;
+Thread* ChannelEndpoint::pop_call_waiter() {
+    if (!call_waiter_head) return nullptr;
+    Thread* t = call_waiter_head;
+    call_waiter_head = t->next_waiter;
+    if (!call_waiter_head) call_waiter_tail = nullptr;
     t->next_waiter = nullptr;
     return t;
 }
 
-bool ChannelEndpoint::remove_send_waiter(Thread* thread) {
-    return remove_waiter_node(send_waiter_head, send_waiter_tail, thread);
+bool ChannelEndpoint::remove_call_waiter(Thread* thread) {
+    return remove_waiter_node(call_waiter_head, call_waiter_tail, thread);
 }
 
 void unbind_notification_from_all_channels(Notification* notif) {

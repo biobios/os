@@ -205,7 +205,7 @@ namespace{
                         // Pager not yet waiting on recv
                         current->state = ThreadState::BlockedOnCall;
                         current->is_blocked = true;
-                        ep->add_send_waiter(current);
+                        ep->add_call_waiter(current);
 
                         if (peer->get_bound_notification()) {
                             peer->get_bound_notification()->signal(peer->get_bound_badge());

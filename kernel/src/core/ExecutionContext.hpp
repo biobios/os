@@ -31,7 +31,6 @@ enum class ThreadState {
     Running,
     Blocked,
     BlockedOnRecv,
-    BlockedOnSend,
     BlockedOnCall,
     BlockedOnReply,
     Dead

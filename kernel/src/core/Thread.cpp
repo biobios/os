@@ -80,7 +80,7 @@ void dump_threads() {
                 case ThreadState::Ready: dprint("Ready"); break;
                 case ThreadState::Running: dprint("Running"); break;
                 case ThreadState::Blocked: dprint("Blocked"); break;
-                case ThreadState::BlockedOnSend: dprint("BlockedOnSend"); break;
+                case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
                 case ThreadState::BlockedOnRecv: dprint("BlockedOnRecv"); break;
                 case ThreadState::BlockedOnReply: dprint("BlockedOnReply"); break;
                 case ThreadState::Dead: dprint("Dead"); break;
@@ -193,7 +193,7 @@ Thread::~Thread() {
 }
 
 bool Thread::cancel_ipc() {
-    if (state != ThreadState::BlockedOnRecv && state != ThreadState::BlockedOnSend &&
+    if (state != ThreadState::BlockedOnRecv &&
         state != ThreadState::BlockedOnCall && state != ThreadState::BlockedOnReply) {
         return false;
     }
@@ -212,8 +212,8 @@ bool Thread::cancel_ipc() {
     if (blocking_ep) {
         if (state == ThreadState::BlockedOnRecv) {
             blocking_ep->remove_recv_waiter(this);
-        } else if (state == ThreadState::BlockedOnSend || state == ThreadState::BlockedOnCall) {
-            blocking_ep->remove_send_waiter(this);
+        } else if (state == ThreadState::BlockedOnCall) {
+            blocking_ep->remove_call_waiter(this);
         }
         blocking_ep = nullptr;
     }

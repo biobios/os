@@ -87,7 +87,7 @@ enum class IRQOp : std::uint32_t {
 enum class EndpointOp : std::uint32_t {
     Call             = 1,
     ReplyRecv        = 2,
-    Send             = 3,
+    Reserved3        = 3,
     Recv             = 4,
     Reply            = 5,
     BindNotification = 6,

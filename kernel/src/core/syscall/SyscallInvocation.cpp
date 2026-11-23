@@ -417,8 +417,7 @@ SyscallResult dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot&
                     target_thread->own_baton = nullptr;
                 }
                 target_thread->baton = target_thread->get_active_baton();
-                if (old_b && (target_thread->state == ThreadState::BlockedOnSend ||
-                              target_thread->state == ThreadState::BlockedOnCall ||
+                if (old_b && (target_thread->state == ThreadState::BlockedOnCall ||
                               target_thread->state == ThreadState::BlockedOnReply)) {
                     target_thread->cancel_ipc();
                     target_thread->state = ThreadState::Blocked;
@@ -473,7 +472,7 @@ SyscallResult dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot&
             t->own_baton = new_baton;
             new_baton->thread = t;
             t->baton = t->get_active_baton();
-            if (t->state == ThreadState::BlockedOnRecv || t->state == ThreadState::BlockedOnSend ||
+            if (t->state == ThreadState::BlockedOnRecv ||
                 t->state == ThreadState::BlockedOnCall || t->state == ThreadState::BlockedOnReply) {
                 t->cancel_ipc();
             }
@@ -1412,11 +1411,10 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
     // -------------------------------------------------------------
     bool is_call = false;
     if (sender_ep_slot && !sender_ep_slot->has_rights(CapRights::READ)) {
-        is_call = (op != EndpointOp::Send);
+        // クライアント側（Write-Only）エンドポイントへの呼び出しは全てRPC Callとして転送
+        is_call = true;
     } else {
-        is_call = (op == EndpointOp::Call) ||
-                  (op != EndpointOp::Send &&
-                   op != EndpointOp::ReplyRecv &&
+        is_call = (op != EndpointOp::ReplyRecv &&
                    op != EndpointOp::Recv &&
                    op != EndpointOp::Reply);
     }
@@ -1448,9 +1446,9 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
             }
         }
 
-        // SEND_NONBLOCK check
+        // CALL_NONBLOCK check
         bool block_forced = (flags & (IPC_FLAG_BLOCK | IPC_INVOKE_FLAG_BLOCK)) != 0;
-        if (ep->get_mode() == ChannelMode::SEND_NONBLOCK && !block_forced) {
+        if (ep->get_mode() == ChannelMode::CALL_NONBLOCK && !block_forced) {
             if (!peer->has_recv_waiters()) {
                 return SyscallResult(SYS_ERR_WOULDBLOCK, 0);
             }
@@ -1546,7 +1544,7 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
         // Server not waiting: Call 先行 -> Recv 到着
         cur->state = ThreadState::BlockedOnCall;
         cur->is_blocked = true;
-        ep->add_send_waiter(cur);
+        ep->add_call_waiter(cur);
 
         if (peer->get_bound_notification()) {
             peer->get_bound_notification()->signal(peer->get_bound_badge());
@@ -1585,123 +1583,6 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
             return SyscallResult(SYS_ERR_CANCELLED, 0);
         }
         return SyscallResult(cur->saved_rax, cur->ipc_data[0]);
-    }
-
-    // -------------------------------------------------------------
-    // EndpointOp::Send
-    // -------------------------------------------------------------
-    if (op == EndpointOp::Send) {
-        if (!sender_ep_slot || !sender_ep_slot->has_rights(CapRights::WRITE)) {
-            return SyscallResult(SYS_ERR_PERM, 0);
-        }
-        // Fail-Fast Verification: send_cptr16 permissions
-        if (send_cptr16 != COMPACT_CPTR_NULL) {
-            if (!sender_ep_slot->has_rights(CapRights::GRANT)) {
-                return SyscallResult(SYS_ERR_PERM, 0);
-            }
-            ResolvedSlot src_res = resolve_ipc_window_cptr(cur, cur->send_cnode_cptr, send_cptr16);
-            if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
-                return SyscallResult(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID, 0);
-            }
-            if (!has_rights(src_res.parent_rights, CapRights::WRITE)) {
-                return SyscallResult(SYS_ERR_PERM, 0);
-            }
-            if (!src_res.slot->has_rights(CapRights::TRANSFER)) {
-                return SyscallResult(SYS_ERR_PERM, 0);
-            }
-        }
-
-        bool block_forced = (flags & (IPC_FLAG_BLOCK | IPC_INVOKE_FLAG_BLOCK)) != 0;
-        if (ep->get_mode() == ChannelMode::SEND_NONBLOCK && !block_forced) {
-            if (!peer->has_recv_waiters()) {
-                return SyscallResult(SYS_ERR_WOULDBLOCK, 0);
-            }
-        }
-
-        cur->saved_rax = args.raw_rax;
-        cur->saved_rsi = args.raw_rsi;
-        cur->ipc_data[0] = args.payload[0];
-        cur->ipc_data[1] = args.payload[1];
-        cur->ipc_data[2] = args.payload[2];
-        cur->ipc_data[3] = args.payload[3];
-        cur->ipc_badge = sender_ep_slot->badge();
-        cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
-        cur->blocking_ep = ep;
-        cur->ipc_error = 0;
-
-        Thread* receiver = peer->pop_recv_waiter();
-        if (receiver) {
-            std::uint16_t receiver_recv_cptr16 = get_recv_slot(receiver->saved_rax);
-            IpcRegisters out_regs{};
-            std::uint64_t out_rsi = 0;
-            auto res = perform_hybrid_cap_and_data_transfer(
-                cur, receiver, sender_ep_slot, false, send_cptr16, receiver_recv_cptr16,
-                args.raw_rsi, in_regs, sender_ep_slot->badge(), out_regs, out_rsi
-            );
-            if (res.rax != 0) {
-                peer->push_front_recv_waiter(receiver);
-                cur->blocking_ep = nullptr;
-                return res;
-            }
-
-            receiver->ipc_data[0] = out_regs.rdx;
-            receiver->ipc_data[1] = out_regs.r10;
-            receiver->ipc_data[2] = out_regs.r8;
-            receiver->ipc_data[3] = out_regs.r9;
-            receiver->saved_rsi = out_rsi;
-            receiver->saved_rax = 0;
-            if (receiver->syscall_frame) {
-                receiver->syscall_frame->rsi = out_rsi;
-                receiver->syscall_frame->rdx = out_regs.rdx;
-                receiver->syscall_frame->r10 = out_regs.r10;
-                receiver->syscall_frame->r8  = out_regs.r8;
-                receiver->syscall_frame->r9  = out_regs.r9;
-            }
-
-            receiver->state = ThreadState::Ready;
-            receiver->is_blocked = false;
-            unblock_thread(receiver);
-            if (receiver->get_active_baton()) {
-                receiver->get_active_baton()->notify_if_runnable();
-            }
-
-            cur->blocking_ep = nullptr;
-            return SyscallResult(0, 0);
-        }
-
-        // Receiver not waiting: block on send
-        cur->state = ThreadState::BlockedOnSend;
-        cur->is_blocked = true;
-        ep->add_send_waiter(cur);
-
-        if (peer->get_bound_notification()) {
-            peer->get_bound_notification()->signal(peer->get_bound_badge());
-        }
-
-        std::uint64_t now = oz::x86_64::rdtsc();
-        Baton* b = cur->get_active_baton();
-        if (b && !b->is_infinite) {
-            std::uint64_t slice = (now >= cur->last_switched_in) ? (now - cur->last_switched_in) : 0;
-            std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-            std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-            if (b->remaining > consumed_us) b->remaining -= consumed_us;
-            else b->remaining = 0;
-            cartesianPushDown(b);
-        }
-        cur->sched_reason = SchedReason::BLOCKED;
-        Kernel::instance().getScheduler().yieldToSchedulerBlocked(static_cast<Thread*>(cur), now);
-
-        cur->blocking_ep = nullptr;
-        if (cur->ipc_error != 0) {
-            int err = cur->ipc_error;
-            cur->ipc_error = 0;
-            return SyscallResult(err, 0);
-        }
-        if (cur->ipc_cancelled) {
-            cur->ipc_cancelled = false;
-            return SyscallResult(SYS_ERR_CANCELLED, 0);
-        }
-        return SyscallResult(0, 0);
     }
 
     // -------------------------------------------------------------
@@ -1792,7 +1673,7 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
                 return SyscallResult(SYS_ERR_PERM, 0);
             }
 
-            Thread* sender = peer ? peer->pop_send_waiter() : nullptr;
+            Thread* sender = peer ? peer->pop_call_waiter() : nullptr;
             if (sender) {
                 std::uint16_t sender_send_cptr16 = get_send_slot(sender->saved_rax);
                 IpcRegisters s_in_regs{sender->ipc_data[0], sender->ipc_data[1], sender->ipc_data[2], sender->ipc_data[3]};
@@ -1823,36 +1704,29 @@ SyscallResult handle_user_ipc_call(Thread* cur, const ResolvedSlot& resolved, co
                         cur->syscall_frame->r9  = s_out_regs.r9;
                     }
 
-                    if (sender->state == ThreadState::BlockedOnCall) {
-                        Baton* sender_baton = sender->get_active_baton();
-                        cur->borrowed_baton = sender_baton;
-                        cur->reply_target = sender;
-                        sender->pending_server = cur;
-                        if (sender_baton) {
-                            sender_baton->thread = cur;
-                            sender_baton->is_active = true;
-                        }
-                        if (sender->borrowed_baton == sender_baton) {
-                            sender->borrowed_baton = nullptr;
-                        }
-                        sender->baton = sender->get_active_baton();
-                        sender->state = ThreadState::BlockedOnCall;
-                        sender->is_blocked = true;
+                    Baton* sender_baton = sender->get_active_baton();
+                    cur->borrowed_baton = sender_baton;
+                    cur->reply_target = sender;
+                    sender->pending_server = cur;
+                    if (sender_baton) {
+                        sender_baton->thread = cur;
+                        sender_baton->is_active = true;
+                    }
+                    if (sender->borrowed_baton == sender_baton) {
+                        sender->borrowed_baton = nullptr;
+                    }
+                    sender->baton = sender->get_active_baton();
+                    sender->state = ThreadState::BlockedOnCall;
+                    sender->is_blocked = true;
 
-                        cur->baton = cur->get_active_baton();
-                        cur->state = ThreadState::Ready;
-                        cur->is_blocked = false;
-                        if (sender_baton) {
-                            sender_baton->notify_if_runnable();
-                        }
-                    } else {
-                        sender->saved_rax = 0;
-                        sender->state = ThreadState::Ready;
-                        sender->is_blocked = false;
-                        unblock_thread(sender);
+                    cur->baton = cur->get_active_baton();
+                    cur->state = ThreadState::Ready;
+                    cur->is_blocked = false;
+                    if (sender_baton) {
+                        sender_baton->notify_if_runnable();
                     }
 
-                    if (peer->has_send_waiters() && ep->get_bound_notification()) {
+                    if (peer->has_call_waiters() && ep->get_bound_notification()) {
                         ep->get_bound_notification()->signal(ep->get_bound_badge());
                     }
 

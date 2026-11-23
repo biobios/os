@@ -19,9 +19,9 @@ private:
     Thread* recv_waiter_head{nullptr};
     Thread* recv_waiter_tail{nullptr};
 
-    // Waiter list for threads blocked on send on THIS endpoint
-    Thread* send_waiter_head{nullptr};
-    Thread* send_waiter_tail{nullptr};
+    // Waiter list for threads blocked on call on THIS endpoint
+    Thread* call_waiter_head{nullptr};
+    Thread* call_waiter_tail{nullptr};
 
     // Bound notification for event multiplexing
     Notification* bound_notification_{nullptr};
@@ -63,13 +63,12 @@ public:
     bool remove_recv_waiter(Thread* thread);
     bool has_recv_waiters() const { return recv_waiter_head != nullptr; }
 
-    // Send waiter management
-    void add_send_waiter(Thread* thread);
-    void push_front_send_waiter(Thread* thread);
-    Thread* pop_send_waiter();
-    Thread* peek_send_waiter() const { return send_waiter_head; }
-    bool remove_send_waiter(Thread* thread);
-    bool has_send_waiters() const { return send_waiter_head != nullptr; }
+    // Call waiter management
+    void add_call_waiter(Thread* thread);
+    Thread* pop_call_waiter();
+    Thread* peek_call_waiter() const { return call_waiter_head; }
+    bool remove_call_waiter(Thread* thread);
+    bool has_call_waiters() const { return call_waiter_head != nullptr; }
 
     void bind_notification(Notification* notif, std::uint64_t badge);
     void unbind_notification();

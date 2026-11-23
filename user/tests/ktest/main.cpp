@@ -905,14 +905,14 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     bool m_rb = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
     if (m_rb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_sb = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::SEND_NONBLOCK, oz::ChannelMode::BLOCKING);
+    bool m_sb = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
     if (m_sb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rs = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::SEND_NONBLOCK);
+    bool m_rs = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
     if (m_rs) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
     bool m_rr = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::RECV_NONBLOCK);
-    bool m_ss = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::SEND_NONBLOCK, oz::ChannelMode::SEND_NONBLOCK);
+    bool m_ss = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
     bool m_inv = oz::sys_channel_create(oz::CAP_UNTYPED, &ep0, &ep1, static_cast<oz::ChannelMode>(99), oz::ChannelMode::BLOCKING);
 
     bool mode_val_ok = (m_bb && m_rb && m_sb && m_rs && !m_rr && !m_ss && !m_inv);
@@ -928,14 +928,14 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_cap_delete(nb_r0);
     oz::sys_cap_delete(nb_r1);
 
-    // 3. Nonblocking send without receiver (SEND_NONBLOCK)
+    // 3. Nonblocking call without receiver (CALL_NONBLOCK)
     std::uint32_t nb_s0 = 0, nb_s1 = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &nb_s0, &nb_s1, oz::ChannelMode::SEND_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &nb_s0, &nb_s1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
     oz::IPCMessage nb_smsg{};
     oz::IPCMessage nb_srep{};
     int nb_send_res = oz::sys_call_ext(nb_s0, &nb_smsg, &nb_srep, 0);
     bool nb_send_ok = (nb_send_res == oz::SYS_ERR_WOULDBLOCK);
-    TEST_REPORT("KTEST", "Nonblocking send without receiver (SYS_ERR_WOULDBLOCK)", nb_send_ok);
+    TEST_REPORT("KTEST", "Nonblocking call without receiver (SYS_ERR_WOULDBLOCK)", nb_send_ok);
     oz::sys_cap_delete(nb_s0);
     oz::sys_cap_delete(nb_s1);
 
@@ -2732,12 +2732,12 @@ void run_step3_ipc_tests() {
         TEST_REPORT("KTEST", "4-Party Verification: Cap without TRANSFER rejected", perm_rejected);
     }
 
-    // 5. SEND_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK
+    // 5. CALL_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK
     {
         std::uint32_t ep_nb_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_nb_srv = oz::g_slot_allocator.allocate_one();
         oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_nb_cli, oz::CAP_SELF_CSPACE, ep_nb_srv,
-                               oz::ChannelMode::SEND_NONBLOCK, oz::ChannelMode::BLOCKING);
+                               oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
 
         std::uint64_t rax = oz::pack_ipc_rax(0, 0);
         std::uint64_t rsi = oz::pack_ipc_rsi(oz::EndpointOp::Call);
@@ -2748,7 +2748,7 @@ void run_step3_ipc_tests() {
         oz::sys_cap_delete(ep_nb_cli);
         oz::sys_cap_delete(ep_nb_srv);
 
-        TEST_REPORT("KTEST", "SEND_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK", wouldblock_ok);
+        TEST_REPORT("KTEST", "CALL_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK", wouldblock_ok);
     }
 
     // 6. Compact cptr CPTR_ROOT resolution & Root CNode protection

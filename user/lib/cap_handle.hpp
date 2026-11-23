@@ -190,13 +190,6 @@ public:
         return sys_invoke_ipc(packed_rax, cptr_, rsi, d0, d1, d2, d3);
     }
 
-    SysInvokeResult send(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0,
-                         std::uint16_t send_cptr16 = 0) const {
-        std::uint64_t packed_rax = pack_ipc_rax(send_cptr16, 0, static_cast<std::uint64_t>(Syscall::Invoke));
-        std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Send);
-        return sys_invoke_ipc(packed_rax, cptr_, rsi, d0, d1, d2, d3);
-    }
-
     SysInvokeResult recv(std::uint16_t recv_cptr16 = 0) const {
         std::uint64_t packed_rax = pack_ipc_rax(0, recv_cptr16, static_cast<std::uint64_t>(Syscall::Invoke));
         std::uint64_t rsi = static_cast<std::uint64_t>(EndpointOp::Recv);
