@@ -1,51 +1,56 @@
 #pragma once
 #include "syscall.hpp"
+#include "cap_handle.hpp"
 #include "../src/common/ipc/StartupInfo.hpp"
 #include "../src/common/ipc/Protocol.hpp"
 #include "../src/common/utils/utils.hpp"
+#include <oz/Result.hpp>
 #include <cstdint>
 #include <cstddef>
+#include <utility>
 
 namespace oz::io {
 
 class FileHandle {
+private:
+    EndpointHandle  ep_{};
+    StartupNodeType type_{StartupNodeType::STREAM};
+
 public:
     FileHandle() = default;
-    FileHandle(std::uint32_t slot, StartupNodeType type = StartupNodeType::STREAM)
-        : cap_slot_(slot), type_(type) {}
+    explicit FileHandle(EndpointHandle ep, StartupNodeType type = StartupNodeType::STREAM)
+        : ep_(std::move(ep)), type_(type) {}
+
+    // 既存スロット番号からの互換コンストラクタ
+    explicit FileHandle(std::uint32_t slot, StartupNodeType type = StartupNodeType::STREAM)
+        : ep_(EndpointHandle::borrow_root_slot(slot)), type_(type) {}
 
     static FileHandle from_role(CapRole role) {
-        std::uint32_t slot = LocalNamespace::get_cap(role);
-        if (slot == 0) return FileHandle{};
-        StartupNodeType type = LocalNamespace::get_cap_type(slot);
-        return FileHandle{slot, type};
+        auto ep = LocalNamespace::get_endpoint(role);
+        if (!ep.is_valid()) return FileHandle{};
+        StartupNodeType type = LocalNamespace::get_cap_type(role);
+        return FileHandle{std::move(ep), type};
     }
 
     static FileHandle from_name(const char* name) {
         if (!name) return FileHandle{};
-        std::uint32_t slot = LocalNamespace::get_cap(name);
-        if (slot == 0) return FileHandle{};
-        StartupNodeType type = LocalNamespace::get_cap_type(slot);
-        return FileHandle{slot, type};
+        auto ep = LocalNamespace::get_endpoint(name);
+        if (!ep.is_valid()) return FileHandle{};
+        StartupNodeType type = LocalNamespace::get_cap_type(name);
+        return FileHandle{std::move(ep), type};
     }
 
     static FileHandle from_slot(std::uint32_t slot, StartupNodeType type = StartupNodeType::STREAM) {
-        return FileHandle{slot, type};
+        if (slot == 0) return FileHandle{};
+        return FileHandle{EndpointHandle::borrow_root_slot(slot), type};
     }
 
-    bool is_valid() const {
-        return cap_slot_ != 0 && cap_slot_ != INVALID_CAP_ID;
-    }
+    bool is_valid() const noexcept { return ep_.is_valid(); }
+    const EndpointHandle& endpoint() const noexcept { return ep_; }
+    StartupNodeType type() const noexcept { return type_; }
+    std::uint32_t slot() const noexcept { return ep_.cap(); }
 
-    std::uint32_t slot() const {
-        return cap_slot_;
-    }
-
-    StartupNodeType type() const {
-        return type_;
-    }
-
-    std::size_t read(void* buf, std::size_t size) {
+    Result<std::size_t> read(void* buf, std::size_t size) {
         if (!is_valid() || !buf || size == 0) return 0;
 
         char* dst = static_cast<char*>(buf);
@@ -58,10 +63,10 @@ public:
 
                 IPCMessage req{};
                 req.data[0] = ipc::file_make_cmd(ipc::FileCmd::READ, static_cast<std::uint32_t>(want));
-                req.data[1] = ipc::FILE_STREAM_OFFSET; // sequential stream read
+                req.data[1] = ipc::FILE_STREAM_OFFSET;
 
                 IPCMessage resp{};
-                if (!sys_call(cap_slot_, &req, &resp)) break;
+                if (!sys_call(ep_.cap(), &req, &resp)) break;
 
                 auto status = static_cast<ipc::VfsStatus>(resp.data[0] & 0xFFFFFFFFULL);
                 if (status != ipc::VfsStatus::OK) break;
@@ -72,12 +77,12 @@ public:
                 utils::memcpy(dst + total_read, &resp.data[1], bytes_read);
                 total_read += bytes_read;
 
-                if (bytes_read < want) break; // Reached end of file
+                if (bytes_read < want) break;
             }
         } else {
             // Stream (Pipe / STDIN)
             IPCMessage msg{};
-            int r = sys_reply_recv(cap_slot_, nullptr, &msg);
+            int r = sys_reply_recv(ep_.cap(), nullptr, &msg);
             if (r != 0) {
                 return 0; // Peer closed or error -> EOF
             }
@@ -86,12 +91,10 @@ public:
 
             std::uint32_t len = ipc::stream_get_len(msg.data[0]);
             if (len > 0 && len <= 24) {
-                // Formatted stream message
                 std::size_t to_copy = (len < size) ? len : size;
                 utils::memcpy(dst, &msg.data[1], to_copy);
                 total_read = to_copy;
             } else {
-                // Raw 32-byte message (e.g. from console or raw text)
                 alignas(8) char tmp[33]{};
                 for (int k = 0; k < 4; ++k) {
                     *reinterpret_cast<std::uint64_t*>(&tmp[k * 8]) = msg.data[k];
@@ -108,7 +111,7 @@ public:
         return total_read;
     }
 
-    std::size_t write(const void* buf, std::size_t size) {
+    Result<std::size_t> write(const void* buf, std::size_t size) {
         if (!is_valid() || !buf || size == 0) return 0;
 
         const char* src = static_cast<const char*>(buf);
@@ -125,7 +128,7 @@ public:
                 utils::memcpy(&req.data[2], src + total_written, chunk);
 
                 IPCMessage resp{};
-                if (!sys_call(cap_slot_, &req, &resp)) break;
+                if (!sys_call(ep_.cap(), &req, &resp)) break;
 
                 auto status = static_cast<ipc::VfsStatus>(resp.data[0] & 0xFFFFFFFFULL);
                 if (status != ipc::VfsStatus::OK) break;
@@ -136,8 +139,7 @@ public:
             }
         } else {
             // Stream (Pipe / STDOUT)
-            if (cap_slot_ == 1) {
-                // Console STDOUT: uses standard 32-byte chunks
+            if (ep_.cap() == 1) {
                 std::size_t i = 0;
                 while (i < size) {
                     alignas(8) char cbuf[32]{};
@@ -152,11 +154,10 @@ public:
                         msg.data[k] = *reinterpret_cast<std::uint64_t*>(&cbuf[k * 8]);
                     }
                     IPCMessage resp{};
-                    if (!sys_call(cap_slot_, &msg, &resp)) break;
+                    if (!sys_call(ep_.cap(), &msg, &resp)) break;
                     total_written = i;
                 }
             } else {
-                // Pipe Stream: uses stream_make_header(len) + payload in data[1..3]
                 while (total_written < size) {
                     std::size_t chunk = size - total_written;
                     if (chunk > 24) chunk = 24;
@@ -166,7 +167,7 @@ public:
                     utils::memcpy(&msg.data[1], src + total_written, chunk);
 
                     IPCMessage resp{};
-                    if (!sys_call(cap_slot_, &msg, &resp)) break;
+                    if (!sys_call(ep_.cap(), &msg, &resp)) break;
                     total_written += chunk;
                 }
             }
@@ -175,12 +176,13 @@ public:
         return total_written;
     }
 
-    std::size_t size() const {
-        if (!is_valid() || type_ != StartupNodeType::FILE) return 0;
+    Result<std::size_t> size() const {
+        if (!is_valid()) return OzError::InvalidCptr;
+        if (type_ != StartupNodeType::FILE) return OzError::InvalidArgument;
         IPCMessage req{};
         req.data[0] = ipc::file_make_cmd(ipc::FileCmd::GET_SIZE);
         IPCMessage resp{};
-        if (!sys_call(cap_slot_, &req, &resp)) return 0;
+        if (!sys_call(ep_.cap(), &req, &resp)) return OzError::SystemError;
         return static_cast<std::size_t>(resp.data[1]);
     }
 
@@ -190,28 +192,22 @@ public:
             IPCMessage req{};
             req.data[0] = ipc::file_make_cmd(ipc::FileCmd::CLOSE);
             IPCMessage resp{};
-            sys_call(cap_slot_, &req, &resp);
+            sys_call(ep_.cap(), &req, &resp);
         }
-        sys_cap_delete(cap_slot_);
-        cap_slot_ = 0;
+        ep_.reset();
     }
-
-private:
-    std::uint32_t   cap_slot_{0};
-    StartupNodeType type_{StartupNodeType::STREAM};
 };
 
-// C-style helper functions
 inline std::size_t read_cap(std::uint32_t cap_slot, void* buf, std::size_t size) {
     StartupNodeType type = LocalNamespace::get_cap_type(cap_slot);
     FileHandle h(cap_slot, type);
-    return h.read(buf, size);
+    return h.read(buf, size).value_or(0);
 }
 
 inline std::size_t write_cap(std::uint32_t cap_slot, const void* buf, std::size_t size) {
     StartupNodeType type = LocalNamespace::get_cap_type(cap_slot);
     FileHandle h(cap_slot, type);
-    return h.write(buf, size);
+    return h.write(buf, size).value_or(0);
 }
 
 } // namespace oz::io

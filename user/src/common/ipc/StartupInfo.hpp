@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstddef>
 #include "syscall.hpp"
+#include "cap_handle.hpp"
 
 namespace oz {
 
@@ -111,6 +112,13 @@ struct ProcessStartupInfo {
     std::uint32_t arg_offsets[MAX_ARGS]{};
     char          arg_buf[ARG_BUF_SIZE]{};
 
+    // Premapped heap fields
+    std::uint64_t heap_base{0};
+    std::uint64_t heap_size{0};
+
+    bool has_premapped_heap() const { return heap_base != 0 && heap_size != 0; }
+    bool has_cap(CapRole role) const { return find_slot(role) != 0; }
+
     // Helper: find slot by role
     std::uint32_t find_slot(CapRole role) const {
         for (std::size_t i = 0; i < num_caps; ++i) {
@@ -208,6 +216,80 @@ public:
         return g_info;
     }
 
+    // 役割 (CapRole) または論理名から正規化 cptr を取得 (Root CNode: depth=12)
+    // 未登録かつ fallback_slot が INVALID_SLOT の場合は CPTR_NULL (0) を返却
+    static std::uint64_t get_cptr(CapRole role, std::uint32_t fallback_slot = CSpaceSlotAllocator::INVALID_SLOT) {
+        if (!g_info) {
+            return (fallback_slot != CSpaceSlotAllocator::INVALID_SLOT) ? encode_cptr(fallback_slot, 12) : CPTR_NULL;
+        }
+        std::uint32_t slot = g_info->find_slot(role);
+        if (slot != 0) {
+            return encode_cptr(slot, 12);
+        }
+        return (fallback_slot != CSpaceSlotAllocator::INVALID_SLOT) ? encode_cptr(fallback_slot, 12) : CPTR_NULL;
+    }
+
+    static std::uint64_t get_cptr(const char* name, std::uint32_t fallback_slot = CSpaceSlotAllocator::INVALID_SLOT) {
+        if (!g_info || !name) {
+            return (fallback_slot != CSpaceSlotAllocator::INVALID_SLOT) ? encode_cptr(fallback_slot, 12) : CPTR_NULL;
+        }
+        std::uint32_t slot = g_info->find_slot_by_name(name);
+        if (slot != 0) {
+            return encode_cptr(slot, 12);
+        }
+        return (fallback_slot != CSpaceSlotAllocator::INVALID_SLOT) ? encode_cptr(fallback_slot, 12) : CPTR_NULL;
+    }
+
+    // 型安全ハンドルの取得 (デフォルトは非所有・借用ハンドル)
+    static EndpointHandle get_endpoint(CapRole role) {
+        return EndpointHandle::borrow(get_cptr(role));
+    }
+
+    static EndpointHandle get_endpoint(const char* name) {
+        return EndpointHandle::borrow(get_cptr(name));
+    }
+
+    static UntypedHandle get_untyped() {
+        return UntypedHandle::borrow(get_cptr(CapRole::UNTYPED, CAP_UNTYPED));
+    }
+
+    // 所有権の奪取 (以降プロセスローカルで排他管理する場合)
+    static EndpointHandle take_endpoint(const char* name) {
+        auto cptr = get_cptr(name);
+        return cptr != CPTR_NULL ? EndpointHandle::own(cptr) : EndpointHandle{};
+    }
+
+    static StartupNodeType get_cap_type(std::uint32_t slot) {
+        if (!g_info) return StartupNodeType::STREAM;
+        for (std::size_t i = 0; i < g_info->num_caps; ++i) {
+            if (g_info->caps[i].slot == slot) return g_info->caps[i].type;
+        }
+        return StartupNodeType::STREAM;
+    }
+
+    static StartupNodeType get_cap_type(CapRole role) {
+        if (!g_info) return StartupNodeType::STREAM;
+        for (std::size_t i = 0; i < g_info->num_caps; ++i) {
+            if (g_info->caps[i].role == role) return g_info->caps[i].type;
+        }
+        return StartupNodeType::STREAM;
+    }
+
+    static StartupNodeType get_cap_type(const char* name) {
+        if (!g_info || !name) return StartupNodeType::STREAM;
+        for (std::size_t i = 0; i < g_info->num_caps; ++i) {
+            const char* a = g_info->caps[i].name;
+            const char* b = name;
+            bool match = true;
+            while (*a && *b) {
+                if (*a++ != *b++) { match = false; break; }
+            }
+            if (match && *a == *b) return g_info->caps[i].type;
+        }
+        return StartupNodeType::STREAM;
+    }
+
+    // 既存互換用
     static std::uint32_t get_cap(CapRole role, std::uint32_t fallback = 0) {
         if (!g_info) return fallback;
         std::uint32_t slot = g_info->find_slot(role);
@@ -218,14 +300,6 @@ public:
         if (!g_info) return fallback;
         std::uint32_t slot = g_info->find_slot_by_name(name);
         return (slot != 0) ? slot : fallback;
-    }
-
-    static StartupNodeType get_cap_type(std::uint32_t slot) {
-        if (!g_info) return StartupNodeType::STREAM;
-        for (std::size_t i = 0; i < g_info->num_caps; ++i) {
-            if (g_info->caps[i].slot == slot) return g_info->caps[i].type;
-        }
-        return StartupNodeType::STREAM;
     }
 
     static const StartupCapEntry* get_cap_entry(CapRole role) {

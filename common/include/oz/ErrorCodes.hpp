@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "Result.hpp"
 
 namespace oz {
 

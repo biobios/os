@@ -1,6 +1,11 @@
 #define OZ_TESTING_KERNEL_CNODE 1
 #include "syscall.hpp"
 #include "core/CNode.hpp"
+#include "sub_cspace.hpp"
+#include "vspace_manager.hpp"
+#include "heap_provider.hpp"
+#include "ipc.hpp"
+#include <oz/Result.hpp>
 #include <new>
 #include "../common/test_harness.hpp"
 
@@ -2960,6 +2965,136 @@ void run_transparent_interception_tests() {
     oz::sys_cap_delete(srv_tcb);
 }
 
+// =============================================================================
+// 12. Tier 0 libozrt Unit Tests (Result, SubCSpace, VSpaceManager, Heap)
+// =============================================================================
+static void run_tier0_libozrt_tests() {
+    oz::sys_debug_print("\n\r--- 12. Tier 0 libozrt Unit Tests ---\n\r");
+
+    // 1. Result<T> basic semantics
+    {
+        oz::Result<int> ok_res(42);
+        bool is_ok = ok_res.is_ok() && !ok_res.is_err() && ok_res.value() == 42;
+
+        oz::Result<int> err_res(oz::OzError::InvalidArgument);
+        bool is_err = err_res.is_err() && !ok_res.is_err() && err_res.error() == oz::OzError::InvalidArgument;
+
+        auto mapped = ok_res.map([](int x) { return x * 2; });
+        bool map_ok = mapped.is_ok() && mapped.value() == 84;
+
+        auto chained = ok_res.and_then([](int x) -> oz::Result<int> {
+            return oz::Result<int>(x + 10);
+        });
+        bool chain_ok = chained.is_ok() && chained.value() == 52;
+
+        bool val_or_ok = (ok_res.value_or(100) == 42) && (err_res.value_or(100) == 100);
+        bool wouldblock_ok = (oz::to_oz_error(-2) == oz::OzError::WouldBlock);
+
+        TEST_REPORT("KTEST", "libozrt: Result<T> basic, map, value_or and and_then",
+                    is_ok && is_err && map_ok && chain_ok && val_or_ok && wouldblock_ok);
+    }
+
+    // 2. ArenaSlotStrategy & SubCSpace
+    {
+        oz::ArenaSlotStrategy arena(5);
+        auto s1 = arena.allocate_slot();
+        auto s2 = arena.allocate_slot();
+        bool alloc_ok = (s1 == 0 && s2 == 1 && arena.capacity() == 5 && !arena.is_full());
+
+        TEST_REPORT("KTEST", "libozrt: ArenaSlotStrategy allocation & bounds", alloc_ok);
+    }
+
+    // 3. BitmapSlotStrategy allocation & free reuse
+    {
+        oz::BitmapSlotStrategy<64> bmp;
+        auto s1 = bmp.allocate_slot();
+        auto s2 = bmp.allocate_slot();
+        bool alloc_ok = (s1 == 0 && s2 == 1);
+        bmp.free_slot(oz::CapHandle{}, 0, 6);
+        auto s3 = bmp.allocate_slot();
+        bool reuse_ok = (s3 == 0); // slot 0 was reused
+
+        TEST_REPORT("KTEST", "libozrt: BitmapSlotStrategy reuse on free", alloc_ok && reuse_ok);
+    }
+
+    // 4. SubCSpace wrapper
+    {
+        oz::SubCSpace<oz::ArenaSlotStrategy> sub(oz::CapHandle::borrow_root_slot(0), 12, 6, oz::ArenaSlotStrategy(10));
+        auto slot = sub.allocate_cptr();
+        auto scoped = sub.allocate_scoped();
+        bool slot_ok = slot.is_ok() && (oz::decode_cptr(slot.value()).depth == 18);
+        bool scoped_ok = scoped.is_ok() && scoped.value().is_valid() &&
+                         (oz::decode_cptr(scoped.value().cptr()).depth == 18);
+        bool cnode_ok = sub.cnode_cap().is_valid() && (sub.cnode_cap().cptr() == oz::encode_cptr(0, 12));
+        bool sub_ok = slot_ok && scoped_ok && cnode_ok;
+
+        TEST_REPORT("KTEST", "libozrt: SubCSpace slot allocation", sub_ok);
+    }
+}
+
+// =============================================================================
+// 13. Tier 0 libozipc Unit Tests (SpscRingBuffer, Request/Response packing)
+// =============================================================================
+static void run_tier0_libozipc_tests() {
+    oz::sys_debug_print("\n\r--- 13. Tier 0 libozipc Unit Tests ---\n\r");
+
+    // 1. Request / Response ABI encoding
+    {
+        struct TestPayload {
+            std::uint64_t a;
+            std::uint64_t b;
+        };
+
+        oz::ipc::Request<std::uint32_t, TestPayload> req{0x1234, {10, 20}, 42};
+        bool req_ok = (req.cmd == 0x1234 && req.payload.a == 10 && req.payload.b == 20 &&
+                       req.send_compact_cptr == 42);
+
+        oz::ipc::Response<std::uint64_t, TestPayload> resp{0, {100, 200}, oz::CapHandle{}, 99};
+        bool resp_ok = (resp.status == 0 && resp.payload.a == 100 && resp.payload.b == 200 &&
+                        resp.badge == 99);
+
+        oz::ipc::Response<oz::OzError> err_resp{oz::OzError::OutOfMemory};
+        bool err_ok = (err_resp.status == oz::OzError::OutOfMemory);
+
+        TEST_REPORT("KTEST", "libozipc: Request & Response ABI layout", req_ok && resp_ok && err_ok);
+    }
+
+    // 2. SpscRingBuffer FIFO & Wrap-Around
+    {
+        oz::ipc::SpscRingStorage<std::uint32_t, 4> storage;
+        oz::ipc::SpscRingBuffer<std::uint32_t, 4> ring(&storage);
+
+        bool init_empty = ring.empty() && !ring.full() && ring.size() == 0;
+        bool p1 = ring.push(10, oz::ipc::NotifyMode::None).is_ok();
+        bool p2 = ring.push(20, oz::ipc::NotifyMode::None).is_ok();
+        bool p3 = ring.push(30, oz::ipc::NotifyMode::None).is_ok();
+        bool p4 = ring.push(40, oz::ipc::NotifyMode::None).is_ok();
+        bool p5_full = ring.push(50, oz::ipc::NotifyMode::None).is_err(); // full
+
+        auto v1 = ring.pop();
+        auto v2 = ring.pop();
+        bool pop12_ok = (v1.is_ok() && v1.value() == 10 && v2.is_ok() && v2.value() == 20);
+
+        bool p6 = ring.push(50, oz::ipc::NotifyMode::None).is_ok();
+        bool p7 = ring.push(60, oz::ipc::NotifyMode::None).is_ok();
+
+        auto v3 = ring.pop();
+        auto v4 = ring.pop();
+        auto v5 = ring.pop();
+        auto v6 = ring.pop();
+        bool pop3456_ok = (v3.is_ok() && v3.value() == 30 &&
+                           v4.is_ok() && v4.value() == 40 &&
+                           v5.is_ok() && v5.value() == 50 &&
+                           v6.is_ok() && v6.value() == 60);
+        bool final_empty = ring.empty();
+
+        bool ring_pass = init_empty && p1 && p2 && p3 && p4 && p5_full &&
+                         pop12_ok && p6 && p7 && pop3456_ok && final_empty;
+
+        TEST_REPORT("KTEST", "libozipc: SpscRingBuffer FIFO & Wrap-Around", ring_pass);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -2979,6 +3114,8 @@ extern "C" void _start() {
     oz::ktest::run_invocation_pipeline_tests();
     oz::ktest::run_step3_ipc_tests();
     oz::ktest::run_transparent_interception_tests();
+    oz::ktest::run_tier0_libozrt_tests();
+    oz::ktest::run_tier0_libozipc_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

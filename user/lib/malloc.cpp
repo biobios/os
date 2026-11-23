@@ -1,5 +1,34 @@
 #include "syscall.hpp"
+#include "heap_provider.hpp"
+#include "../src/common/ipc/StartupInfo.hpp"
 #include <new>
+
+namespace oz {
+
+PremappedProvider g_premapped_provider;
+UntypedProvider   g_untyped_provider;
+ManagedProvider   g_managed_provider;
+IHeapBackingProvider* g_active_heap_provider{&g_untyped_provider};
+
+void init_default_heap_provider(const ProcessStartupInfo* info) {
+    if (info && info->has_premapped_heap()) {
+        g_premapped_provider.init(info->heap_base, info->heap_size);
+        set_heap_provider(&g_premapped_provider);
+        return;
+    }
+
+    if (info && info->has_cap(CapRole::UNTYPED)) {
+        g_untyped_provider.init(encode_cptr(CAP_UNTYPED, 12));
+        set_heap_provider(&g_untyped_provider);
+        return;
+    }
+
+    // info が nullptr の場合やレガシー起動プロセスの場合は UntypedProvider (CAP_UNTYPED = 240) を使用
+    g_untyped_provider.init(encode_cptr(CAP_UNTYPED, 12));
+    set_heap_provider(&g_untyped_provider);
+}
+
+} // namespace oz
 
 namespace {
     struct alignas(16) BlockHeader {
@@ -16,8 +45,6 @@ namespace {
 
     BlockHeader* block_list_head = nullptr;
     BlockHeader* block_list_tail = nullptr;
-
-    std::uint64_t heap_virt = 0x008000000000ULL; // Virtual address bump pointer for heap (PML4[1])
     
     static constexpr std::uint32_t CAP_SELF_VSPACE = 0;
     static constexpr std::uint32_t CAP_UNTYPED = 240;
@@ -65,25 +92,16 @@ void* malloc(std::size_t size) {
         curr = curr->next;
     }
 
-    // 2. Allocate new memory chunk from UntypedMemory
+    // 2. Allocate new memory chunk from active heap provider
     std::size_t total_needed = size + sizeof(BlockHeader);
     std::uint64_t pages = (total_needed + 4095) / 4096;
     if (pages < 16) pages = 16; // alloc chunks of 16 pages (64KB)
     std::uint64_t alloc_bytes = pages * 4096;
 
-    // Allocate Frame batch from UntypedMemory capability
-    std::uint32_t start_slot = oz::sys_frame_alloc(CAP_UNTYPED, 0, pages);
-    if (start_slot == 0xFFFFFFFF) return nullptr;
+    auto acquire_res = oz::get_heap_provider()->acquire_pages(pages);
+    if (!acquire_res.is_ok()) return nullptr;
 
-    // Map each 4KB Frame into our VSpace
-    for (std::uint64_t i = 0; i < pages; ++i) {
-        if (oz::sys_vspace_map_with_pagetables(CAP_SELF_VSPACE, CAP_UNTYPED, start_slot + i, heap_virt + i * 4096, 0x01, 4096) != 0) {
-            return nullptr; // 0x01 = writable
-        }
-    }
-
-    auto* new_chunk = reinterpret_cast<BlockHeader*>(heap_virt);
-    heap_virt += alloc_bytes;
+    auto* new_chunk = reinterpret_cast<BlockHeader*>(acquire_res.value());
 
     new_chunk->size = alloc_bytes - sizeof(BlockHeader);
     new_chunk->is_free = true;
@@ -257,17 +275,10 @@ void* aligned_alloc(std::size_t alignment, std::size_t size) {
     if (pages < 16) pages = 16;
     std::uint64_t alloc_bytes = pages * 4096;
 
-    std::uint32_t start_slot = oz::sys_frame_alloc(CAP_UNTYPED, 0, pages);
-    if (start_slot == 0xFFFFFFFF) return nullptr;
+    auto acquire_res = oz::get_heap_provider()->acquire_pages(pages);
+    if (!acquire_res.is_ok()) return nullptr;
 
-    for (std::uint64_t i = 0; i < pages; ++i) {
-        if (oz::sys_vspace_map_with_pagetables(CAP_SELF_VSPACE, CAP_UNTYPED, start_slot + i, heap_virt + i * 4096, 0x01, 4096) != 0) {
-            return nullptr;
-        }
-    }
-
-    auto* new_chunk = reinterpret_cast<BlockHeader*>(heap_virt);
-    heap_virt += alloc_bytes;
+    auto* new_chunk = reinterpret_cast<BlockHeader*>(acquire_res.value());
 
     new_chunk->size = alloc_bytes - sizeof(BlockHeader);
     new_chunk->is_free = true;

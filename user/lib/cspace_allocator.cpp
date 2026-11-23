@@ -6,16 +6,12 @@ constinit CSpaceSlotAllocator g_slot_allocator;
 
 void CSpaceSlotAllocator::reset() {
     UserScopedLock guard(lock_);
-    for (std::size_t i = 0; i < WORDS; ++i) bitmap_[i] = 0;
-
-    // 1. スロット 0..127 (Null, Initial Endpoints 1..63, PT_CACHE 64..127) の予約
-    for (std::size_t i = 0; i <= CAP_PT_DELEGATE_END; ++i) {
-        mark_used(i);
-    }
-
-    // 2. スロット 200..249 (System Untyped & Well-known スロット) の静的予約
-    for (std::size_t i = CAP_RESERVED_SYSTEM_START; i <= CAP_RESERVED_SYSTEM_END; ++i) {
-        mark_used(i);
+    bitmap_[0] = ~0ULL;
+    bitmap_[1] = ~0ULL;
+    bitmap_[2] = ~0ULL;
+    bitmap_[3] = 0x03FFFFFFFFFFFFFFULL;
+    for (std::size_t i = 4; i < WORDS; ++i) {
+        bitmap_[i] = 0;
     }
 }
 
@@ -36,20 +32,25 @@ void CSpaceSlotAllocator::reserve_range(std::uint32_t start_slot, std::size_t co
 
 std::uint32_t CSpaceSlotAllocator::allocate_one() {
     UserScopedLock guard(lock_);
-    for (std::size_t w = 0; w < WORDS; ++w) {
+    // Word 3 の bits 58..63 から走査開始
+    for (std::size_t w = 3; w < WORDS; ++w) {
         std::uint64_t inv = ~bitmap_[w];
+        if (w == 3) {
+            // Word 3 の 0..57 (DYNAMIC_START 未満) をマスクして除外
+            inv &= ~((1ULL << (DYNAMIC_START % 64)) - 1);
+        }
         if (inv == 0) continue;
         int bit = __builtin_ctzll(inv);
         std::size_t slot = w * 64 + bit;
-        if (slot >= MAX_SLOTS) return INVALID_CAP_ID;
+        if (slot >= MAX_SLOTS) return INVALID_SLOT;
         bitmap_[w] |= (1ULL << bit);
         return static_cast<std::uint32_t>(slot);
     }
-    return INVALID_CAP_ID;
+    return INVALID_SLOT;
 }
 
 std::uint32_t CSpaceSlotAllocator::allocate_contiguous(std::size_t count) {
-    if (count == 0 || count > MAX_SLOTS) return INVALID_CAP_ID;
+    if (count == 0 || count > MAX_SLOTS) return INVALID_SLOT;
     if (count == 1) return allocate_one();
 
     UserScopedLock guard(lock_);
@@ -57,12 +58,7 @@ std::uint32_t CSpaceSlotAllocator::allocate_contiguous(std::size_t count) {
     std::size_t consecutive = 0;
     std::size_t start_idx = 0;
 
-    for (std::size_t i = 1; i < MAX_SLOTS; ++i) {
-        if (is_reserved_slot(i)) {
-            consecutive = 0;
-            continue;
-        }
-
+    for (std::size_t i = DYNAMIC_START; i < MAX_SLOTS; ++i) {
         if (!is_used(i)) {
             if (consecutive == 0) start_idx = i;
             consecutive++;
@@ -76,20 +72,20 @@ std::uint32_t CSpaceSlotAllocator::allocate_contiguous(std::size_t count) {
             consecutive = 0;
         }
     }
-    return INVALID_CAP_ID;
+    return INVALID_SLOT;
 }
 
 void CSpaceSlotAllocator::free(std::uint32_t slot, std::size_t count) {
-    if (slot == 0 || count == 0 || slot >= MAX_SLOTS || count > MAX_SLOTS - slot) return;
+    if (slot < DYNAMIC_START || count == 0 || slot >= MAX_SLOTS || count > MAX_SLOTS - slot) return;
     UserScopedLock guard(lock_);
     for (std::size_t k = 0; k < count; ++k) {
         std::uint32_t s = slot + static_cast<std::uint32_t>(k);
-        if (is_reserved_slot(s)) continue;
         clear_used(s);
     }
 }
 
 bool CSpaceSlotAllocator::is_used(std::size_t slot) const {
+    if (slot >= MAX_SLOTS) return false;
     return (bitmap_[slot / 64] & (1ULL << (slot % 64))) != 0;
 }
 

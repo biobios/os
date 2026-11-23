@@ -40,9 +40,9 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     char buf[64];
     while (true) {
-        std::size_t n = in_h.read(buf, sizeof(buf));
-        if (n == 0) break; // EOF
-        stdout_h.write(buf, n);
+        auto res = in_h.read(buf, sizeof(buf));
+        if (!res.is_ok() || res.value() == 0) break; // EOF or error
+        stdout_h.write(buf, res.value());
     }
 
     oz::sys_exit(0);

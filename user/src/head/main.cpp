@@ -40,8 +40,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     char buf[1];
     std::size_t line_count = 0;
     while (line_count < max_lines) {
-        std::size_t n = in_h.read(buf, 1);
-        if (n == 0) break; // EOF
+        auto res = in_h.read(buf, 1);
+        if (!res.is_ok() || res.value() == 0) break; // EOF or error
         stdout_h.write(buf, 1);
         if (buf[0] == '\n') {
             line_count++;
