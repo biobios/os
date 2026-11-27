@@ -82,8 +82,9 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
     }
 
-    auto* root_cnode = reinterpret_cast<CNode*>(root_slot.data[0]);
-    if (!root_cnode) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+    auto root_cap = TypedCap<CNodeData>::from(&root_slot);
+    if (!root_cap || !root_cap->cnode) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+    auto* root_cnode = root_cap->cnode;
 
     const Capability* current_cap = &root_slot;
     CNode* current_cnode = root_cnode;
@@ -92,8 +93,10 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
     std::uint8_t  rem_depth = decoded.depth;
 
     while (true) {
-        std::uint64_t guard_val  = current_cap->data[1];
-        std::uint8_t  guard_size = static_cast<std::uint8_t>(current_cap->data[2] & 0xFF);
+        auto cnode_cap = TypedCap<CNodeData>::from(current_cap);
+        if (!cnode_cap) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+        std::uint64_t guard_val  = cnode_cap->guard_val;
+        std::uint8_t  guard_size = cnode_cap->guard_size;
         std::uint8_t  radix_bits = current_cnode->size_bits();
 
         // 進行不能判定: guard_size + radix_bits == 0 の場合は即座にエラーで無限ループを防止
@@ -135,8 +138,9 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
         }
         current_cap = slot;
         current_rights = slot->rights();
-        current_cnode = reinterpret_cast<CNode*>(slot->data[0]);
-        if (!current_cnode) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+        auto next_cap = TypedCap<CNodeData>::from(slot);
+        if (!next_cap || !next_cap->cnode) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+        current_cnode = next_cap->cnode;
     }
 }
 

@@ -3,10 +3,19 @@
 #include <oz/CapabilityTypes.hpp>
 #include <cstdint>
 #include <cstddef>
+#include <type_traits>
 
 namespace oz {
 
 class PageTableObject;
+class CNode;
+class IRQHandler;
+#ifndef OZ_TESTING_KERNEL_CNODE
+class TCB;
+class ChannelEndpoint;
+class Notification;
+class Baton;
+#endif
 struct Capability;
 void relocate_pagetable_links_on_move(Capability* dest, Capability* src);
 
@@ -55,7 +64,7 @@ public:
 };
 
 struct alignas(64) Capability {
-    std::uint64_t data[4]{0, 0, 0, 0};       // 32 bytes
+    alignas(8) std::uint8_t data[32]{};       // 32 bytes
     std::uint64_t flags{0};                  //  8 bytes
     Capability*   cdt_parent{nullptr};       //  8 bytes
     Capability*   cdt_next_child{nullptr};   //  8 bytes
@@ -111,51 +120,19 @@ struct alignas(64) Capability {
 
     KernelObject* object() const {
         if (has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-            return reinterpret_cast<KernelObject*>(data[0]);
+            return *reinterpret_cast<KernelObject* const*>(data);
         }
         return nullptr;
     }
     std::uint64_t badge() const {
-        return data[1];
+        return *reinterpret_cast<const std::uint64_t*>(data + 8);
     }
     void set_badge(std::uint64_t b) {
-        data[1] = b;
+        *reinterpret_cast<std::uint64_t*>(data + 8) = b;
     }
-
-    // --- Type-specific inline data accessors ---
-    // UntypedMemory: data[0]=phys_base, data[1]=size_bytes, data[2]=watermark, data[3]=is_device
-    std::uintptr_t untyped_phys_base() const { return data[0]; }
-    std::size_t untyped_size() const { return data[1]; }
-    std::size_t untyped_watermark() const { return data[2]; }
-    void set_untyped_watermark(std::size_t wm) { data[2] = wm; }
-    bool untyped_is_device() const { return data[3] != 0; }
-
-    // Frame: data[0]=phys_addr, data[1]=parent_pt / bound_pt, data[2]=map_next, data[3]=map_prev
-    std::uintptr_t frame_phys() const { return data[0]; }
-    std::size_t frame_size() const { return 4096; }
-
-    // PageTable / VSpace: data[0]=self_pt, data[1]=parent_pt, data[2]=parent_map_next, data[3]=self_map_next
-    PageTableObject* pagetable_object() const {
-        if (type() == CapType::PageTable || type() == CapType::VSpace) {
-            return reinterpret_cast<PageTableObject*>(data[0]);
-        }
-        return nullptr;
-    }
-
-    // IOPort: data[0]=base_port | (port_count << 32)
-    std::uint16_t ioport_base() const { return static_cast<std::uint16_t>(data[0] & 0xFFFF); }
-    std::uint32_t ioport_count() const { return static_cast<std::uint32_t>(data[0] >> 32); }
-
-    // IRQHandler: data[0]=vector, data[1]=entry_ptr
-    std::uint8_t irq_vector() const { return static_cast<std::uint8_t>(data[0] & 0xFF); }
-    template <typename T = void>
-    T* irq_handler_entry() const { return reinterpret_cast<T*>(data[1]); }
 
     void clear_without_release() {
-        data[0] = 0;
-        data[1] = 0;
-        data[2] = 0;
-        data[3] = 0;
+        __builtin_memset(data, 0, sizeof(data));
         flags = 0;
         cdt_parent = nullptr;
         cdt_next_child = nullptr;
@@ -181,48 +158,160 @@ struct PageTableData {
     Capability*      self_map_next;   // 自身の self_mapped_slots_head_ リスト next
 };
 
+struct UntypedData {
+    std::uintptr_t phys_base;
+    std::size_t    size_bytes;
+    std::size_t    watermark;
+    std::uint64_t  is_device; // 0: 通常RAM, 1: デバイスメモリ
+};
+
+struct IOPortData {
+    std::uint16_t base_port;
+    std::uint16_t reserved16;
+    std::uint32_t port_count;
+    std::uint64_t reserved64[3];
+};
+
+struct IRQHandlerData {
+    std::uint64_t vector;
+    IRQHandler*   handler;
+    std::uint64_t reserved[2];
+};
+
+// 権限専用キャパビリティ用（データなし・32B予約）
+struct IRQBatonControlData {
+    std::uint64_t reserved[4];
+};
+
+struct CNodeData {
+    CNode*        cnode;
+    std::uint64_t guard_val;
+    std::uint8_t  guard_size;
+    std::uint8_t  reserved_pad[7];
+    std::uint64_t reserved;
+};
+
+struct TcbData {
+    TCB*          tcb;
+    std::uint64_t badge;
+    std::uint64_t reserved[2];
+};
+
+struct EndpointData {
+    ChannelEndpoint* endpoint;
+    std::uint64_t    badge;
+    std::uint64_t    reserved[2];
+};
+
+struct NotificationData {
+    Notification* notification;
+    std::uint64_t badge;
+    std::uint64_t reserved[2];
+};
+
+struct BatonData {
+    Baton*        baton;
+    std::uint64_t badge;
+    std::uint64_t reserved[2];
+};
+
 static_assert(sizeof(FrameData) == 32);
 static_assert(sizeof(PageTableData) == 32);
+static_assert(sizeof(UntypedData) == 32);
+static_assert(sizeof(IOPortData) == 32);
+static_assert(sizeof(IRQHandlerData) == 32);
+static_assert(sizeof(IRQBatonControlData) == 32);
+static_assert(sizeof(CNodeData) == 32);
+static_assert(sizeof(TcbData) == 32);
+static_assert(sizeof(EndpointData) == 32);
+static_assert(sizeof(NotificationData) == 32);
+static_assert(sizeof(BatonData) == 32);
 
 template <typename T>
-concept ValidCapData = (sizeof(T) <= 32) && (alignof(T) <= 8);
+concept ValidCapData = (sizeof(std::remove_const_t<T>) <= 32) && (alignof(std::remove_const_t<T>) <= 8);
 
-template <typename T> struct CapTraits;
-template <> struct CapTraits<FrameData> { static constexpr CapType expected_type = CapType::Frame; };
-template <> struct CapTraits<PageTableData> { static constexpr CapType expected_type = CapType::PageTable; };
+template <CapType ExpectedType>
+struct CapTraitsBase {
+    static constexpr CapType expected_type = ExpectedType;
+    static constexpr bool matches(CapType t) {
+        return t == ExpectedType;
+    }
+};
+
+template <typename T>
+struct CapTraits;
+
+template <> struct CapTraits<FrameData>           : CapTraitsBase<CapType::Frame> {};
+template <> struct CapTraits<UntypedData>         : CapTraitsBase<CapType::UntypedMemory> {};
+template <> struct CapTraits<IOPortData>          : CapTraitsBase<CapType::IOPort> {};
+template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHandler> {};
+template <> struct CapTraits<IRQBatonControlData> : CapTraitsBase<CapType::IRQBatonControl> {};
+template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode> {};
+template <> struct CapTraits<TcbData>             : CapTraitsBase<CapType::TCB> {};
+template <> struct CapTraits<EndpointData>        : CapTraitsBase<CapType::ChannelEndpoint> {};
+template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification> {};
+template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton> {};
+
+// PageTableData: PageTable と VSpace (Level 4) の両方に合致
+template <>
+struct CapTraits<PageTableData> {
+    static constexpr CapType expected_type = CapType::PageTable;
+    static constexpr bool matches(CapType t) {
+        return t == CapType::PageTable || t == CapType::VSpace;
+    }
+};
 
 template <ValidCapData DataType>
 class TypedCap {
 private:
-    Capability* slot_{nullptr};
+    using RawDataType = std::remove_const_t<DataType>;
+    using SlotPtr = std::conditional_t<std::is_const_v<DataType>, const Capability*, Capability*>;
+    SlotPtr slot_{nullptr};
 
 public:
     TypedCap() = default;
-    explicit TypedCap(Capability* slot) : slot_(slot) {}
+    explicit TypedCap(SlotPtr slot) : slot_(slot) {}
 
-    static TypedCap from(Capability* slot) {
+    // Converting constructor from non-const TypedCap
+    template <typename OtherDataType>
+        requires (std::is_same_v<std::remove_const_t<OtherDataType>, RawDataType> && std::is_const_v<DataType>)
+    TypedCap(const TypedCap<OtherDataType>& other) : slot_(other.raw_slot()) {}
+
+    // Capability* からの構築
+    static TypedCap from(Capability* slot) requires (!std::is_const_v<DataType>) {
         if (!slot || slot->is_null()) return TypedCap(nullptr);
-        if constexpr (requires { CapTraits<DataType>::expected_type; }) {
-            if (slot->type() != CapTraits<DataType>::expected_type) {
-                // VSpace (level 4) と PageTable (level 1..3) の互換判定
-                if (!(slot->type() == CapType::VSpace && CapTraits<DataType>::expected_type == CapType::PageTable)) {
-                    return TypedCap(nullptr);
-                }
+        if constexpr (requires { CapTraits<RawDataType>::matches(slot->type()); }) {
+            if (!CapTraits<RawDataType>::matches(slot->type())) {
+                return TypedCap(nullptr);
             }
         }
         return TypedCap(slot);
     }
 
+    // const Capability* からの構築
+    static TypedCap<const DataType> from(const Capability* slot) {
+        if (!slot || slot->is_null()) return TypedCap<const DataType>(nullptr);
+        if constexpr (requires { CapTraits<RawDataType>::matches(slot->type()); }) {
+            if (!CapTraits<RawDataType>::matches(slot->type())) {
+                return TypedCap<const DataType>(nullptr);
+            }
+        }
+        return TypedCap<const DataType>(slot);
+    }
+
     bool is_valid() const { return slot_ != nullptr; }
     explicit operator bool() const { return is_valid(); }
 
-    DataType* operator->() { return reinterpret_cast<DataType*>(slot_->data); }
-    const DataType* operator->() const { return reinterpret_cast<const DataType*>(slot_->data); }
+    DataType* operator->() const { return reinterpret_cast<DataType*>(const_cast<std::uint8_t*>(slot_->data)); }
+    DataType& operator*() const  { return *reinterpret_cast<DataType*>(const_cast<std::uint8_t*>(slot_->data)); }
 
-    Capability* raw_slot() const { return slot_; }
+    SlotPtr raw_slot() const { return slot_; }
     CapRights rights() const { return slot_->rights(); }
     bool has_rights(CapRights r) const { return slot_->has_rights(r); }
 };
+
+template <typename DataType>
+using ConstTypedCap = TypedCap<const DataType>;
 
 void cdt_insert_child(Capability* parent, Capability* child);
 bool cdt_move_slot(Capability* dest, Capability* src);
@@ -230,22 +319,69 @@ void cdt_remove_and_reparent(Capability* target);
 void cdt_revoke_subtree(Capability* root);
 
 // Helper functions to initialize capability slots
-inline void init_kernel_object_slot(Capability* slot, KernelObject* obj, CapRights rights, std::uint64_t badge = 0) {
+inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    slot->data[0] = reinterpret_cast<std::uint64_t>(obj);
-    slot->data[1] = badge;
-    slot->flags = static_cast<std::uint8_t>(to_cap_type(obj->objectType()))
+    auto cap = TypedCap<TcbData>(slot);
+    *cap = TcbData{
+        .tcb = tcb,
+        .badge = badge,
+        .reserved = {0, 0}
+    };
+    slot->flags = static_cast<std::uint8_t>(CapType::TCB)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
                 | (static_cast<std::uint64_t>(rights) << 32);
 }
 
-inline void init_cnode_slot(Capability* slot, KernelObject* cnode, CapRights rights = CapRights::ALL,
+inline void init_endpoint_slot(Capability* slot, ChannelEndpoint* ep, CapRights rights, std::uint64_t badge = 0) {
+    slot->clear_without_release();
+    auto cap = TypedCap<EndpointData>(slot);
+    *cap = EndpointData{
+        .endpoint = ep,
+        .badge = badge,
+        .reserved = {0, 0}
+    };
+    slot->flags = static_cast<std::uint8_t>(CapType::ChannelEndpoint)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(rights) << 32);
+}
+
+inline void init_notification_slot(Capability* slot, Notification* notif, CapRights rights, std::uint64_t badge = 0) {
+    slot->clear_without_release();
+    auto cap = TypedCap<NotificationData>(slot);
+    *cap = NotificationData{
+        .notification = notif,
+        .badge = badge,
+        .reserved = {0, 0}
+    };
+    slot->flags = static_cast<std::uint8_t>(CapType::Notification)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(rights) << 32);
+}
+
+inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, std::uint64_t badge = 0) {
+    slot->clear_without_release();
+    auto cap = TypedCap<BatonData>(slot);
+    *cap = BatonData{
+        .baton = baton,
+        .badge = badge,
+        .reserved = {0, 0}
+    };
+    slot->flags = static_cast<std::uint8_t>(CapType::Baton)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(rights) << 32);
+}
+
+inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = CapRights::ALL,
                             std::uint64_t guard_val = 0, std::uint8_t guard_size = 0) {
     slot->clear_without_release();
-    slot->data[0] = reinterpret_cast<std::uint64_t>(cnode);
-    slot->data[1] = guard_val;
-    slot->data[2] = static_cast<std::uint64_t>(guard_size);
-    slot->data[3] = 0;
+    auto cap = TypedCap<CNodeData>(slot);
+    *cap = CNodeData{
+        .cnode = cnode,
+        .guard_val = guard_val,
+        .guard_size = guard_size,
+        .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
+        .reserved = 0
+    };
     CapRights default_r = (rights == CapRights::ALL)
         ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE)
         : rights;
@@ -256,10 +392,13 @@ inline void init_cnode_slot(Capability* slot, KernelObject* cnode, CapRights rig
 
 inline void init_untyped_slot(Capability* slot, std::uintptr_t phys_base, std::size_t size_bytes, bool is_device = false) {
     slot->clear_without_release();
-    slot->data[0] = phys_base;
-    slot->data[1] = size_bytes;
-    slot->data[2] = 0; // watermark
-    slot->data[3] = is_device ? 1 : 0;
+    auto cap = TypedCap<UntypedData>(slot);
+    *cap = UntypedData{
+        .phys_base = phys_base,
+        .size_bytes = size_bytes,
+        .watermark = 0,
+        .is_device = is_device ? 1ULL : 0ULL
+    };
     CapRights r = CapRights::TRANSFER | CapRights::DERIVE | CapRights::REVOKE | CapRights::WRITE | CapRights::READ;
     slot->flags = static_cast<std::uint8_t>(CapType::UntypedMemory)
                 | (static_cast<std::uint64_t>(r) << 32);
@@ -267,10 +406,13 @@ inline void init_untyped_slot(Capability* slot, std::uintptr_t phys_base, std::s
 
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, CapRights rights = CapRights::ALL, bool is_original = true) {
     slot->clear_without_release();
-    slot->data[0] = phys_addr;
-    slot->data[1] = 0;
-    slot->data[2] = 0;
-    slot->data[3] = 0;
+    auto cap = TypedCap<FrameData>(slot);
+    *cap = FrameData{
+        .phys_addr = phys_addr,
+        .parent_pt = nullptr,
+        .map_next = nullptr,
+        .map_prev = nullptr
+    };
     CapRights default_r = (rights == CapRights::ALL)
         ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE | CapRights::EXEC | CapRights::NOCACHE)
         : rights;
@@ -291,10 +433,13 @@ inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, std::siz
 
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level, CapRights rights = CapRights::ALL) {
     slot->clear_without_release();
-    slot->data[0] = reinterpret_cast<std::uint64_t>(pt_obj);
-    slot->data[1] = 0;
-    slot->data[2] = 0;
-    slot->data[3] = 0;
+    auto cap = TypedCap<PageTableData>(slot);
+    *cap = PageTableData{
+        .self_pt = pt_obj,
+        .parent_pt = nullptr,
+        .parent_map_next = nullptr,
+        .self_map_next = nullptr
+    };
     CapRights default_r = (rights == CapRights::ALL)
         ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE | CapRights::EXEC)
         : rights;
@@ -306,7 +451,13 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {
     slot->clear_without_release();
-    slot->data[0] = static_cast<std::uint64_t>(base_port) | (static_cast<std::uint64_t>(port_count) << 32);
+    auto cap = TypedCap<IOPortData>(slot);
+    *cap = IOPortData{
+        .base_port = base_port,
+        .reserved16 = 0,
+        .port_count = port_count,
+        .reserved64 = {0, 0, 0}
+    };
     CapRights r = CapRights::TRANSFER | CapRights::DERIVE | CapRights::REVOKE | CapRights::IN | CapRights::OUT;
     slot->flags = static_cast<std::uint8_t>(CapType::IOPort)
                 | (static_cast<std::uint64_t>(r) << 32);
@@ -314,15 +465,23 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
 
 inline void init_irq_control_slot(Capability* slot) {
     slot->clear_without_release();
+    auto cap = TypedCap<IRQBatonControlData>(slot);
+    *cap = IRQBatonControlData{
+        .reserved = {0, 0, 0, 0}
+    };
     CapRights r = CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::WRITE | CapRights::READ;
     slot->flags = static_cast<std::uint8_t>(CapType::IRQBatonControl)
                 | (static_cast<std::uint64_t>(r) << 32);
 }
 
-inline void init_irq_handler_slot(Capability* slot, std::uint8_t vector, void* entry) {
+inline void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
     slot->clear_without_release();
-    slot->data[0] = vector;
-    slot->data[1] = reinterpret_cast<std::uint64_t>(entry);
+    auto cap = TypedCap<IRQHandlerData>(slot);
+    *cap = IRQHandlerData{
+        .vector = vector,
+        .handler = handler,
+        .reserved = {0, 0}
+    };
     CapRights r = CapRights::TRANSFER | CapRights::REVOKE | CapRights::BIND | CapRights::ACK_WAIT;
     slot->flags = static_cast<std::uint8_t>(CapType::IRQHandler)
                 | (static_cast<std::uint64_t>(r) << 32);

@@ -124,11 +124,11 @@ struct InvocationArgExtractor<ExecutionContext*> {
         if (!res.slot || res.slot->type() != CapType::TCB || !res.slot->has_rights(CapRights::WRITE)) {
             return ArgExtractResult<ExecutionContext*>::failure(SYS_ERR_PERM);
         }
-        auto* tcb = reinterpret_cast<TCB*>(res.slot->data[0]);
-        if (!tcb || !tcb->getThread()) {
+        auto tcb_cap = TypedCap<TcbData>::from(res.slot);
+        if (!tcb_cap || !tcb_cap->tcb || !tcb_cap->tcb->getThread()) {
             return ArgExtractResult<ExecutionContext*>::failure(SYS_ERR_INVALID_TYPE);
         }
-        return ArgExtractResult<ExecutionContext*>::success(static_cast<ExecutionContext*>(tcb->getThread()));
+        return ArgExtractResult<ExecutionContext*>::success(static_cast<ExecutionContext*>(tcb_cap->tcb->getThread()));
     }
 };
 

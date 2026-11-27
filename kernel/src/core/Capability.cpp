@@ -18,10 +18,12 @@ void Capability::release_and_clear() {
     }
 
     if (type() == CapType::IRQHandler) {
-        if (IRQHandler* handler = irq_handler_entry<IRQHandler>()) {
-            handler->unregisterAndReset();
-        } else {
-            g_irq_handlers[irq_vector()].unregisterAndReset();
+        if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
+            if (irq->handler) {
+                irq->handler->unregisterAndReset();
+            } else {
+                g_irq_handlers[irq->vector].unregisterAndReset();
+            }
         }
     }
 
@@ -47,7 +49,7 @@ bool cdt_move_slot(Capability* dest, Capability* src) {
         return false;
     }
 
-    for (int i = 0; i < 4; ++i) dest->data[i] = src->data[i];
+    __builtin_memcpy(dest->data, src->data, sizeof(dest->data));
     dest->flags            = src->flags;
     dest->cdt_parent       = src->cdt_parent;
     dest->cdt_next_child   = src->cdt_next_child;
@@ -128,7 +130,9 @@ void cdt_remove_and_reparent(Capability* target) {
     target->release_and_clear();
 
     if (parent && parent->type() == CapType::UntypedMemory && parent->cdt_next_child == nullptr) {
-        parent->set_untyped_watermark(0);
+        if (auto ut = TypedCap<UntypedData>::from(parent)) {
+            ut->watermark = 0;
+        }
     }
 }
 
@@ -154,7 +158,9 @@ void cdt_revoke_subtree(Capability* root) {
     }
 
     if (root->type() == CapType::UntypedMemory) {
-        root->set_untyped_watermark(0);
+        if (auto ut = TypedCap<UntypedData>::from(root)) {
+            ut->watermark = 0;
+        }
     }
 
     root->clear_slot_flag(SLOT_FLAG_IN_REVOKE);

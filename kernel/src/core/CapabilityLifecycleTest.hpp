@@ -22,7 +22,8 @@ inline int test_capability_lifecycle_algorithms() {
     if (root_slot.type() != CapType::UntypedMemory) return 1;
     if (!root_slot.has_rights(CapRights::DERIVE | CapRights::REVOKE | CapRights::TRANSFER)) return 2;
     if (root_slot.can_duplicate()) return 3; // Untyped is linear, cannot duplicate
-    if (root_slot.data[0] != 0x10000000 || root_slot.data[1] != 0x200000) return 4;
+    auto root_ut = TypedCap<UntypedData>::from(&root_slot);
+    if (!root_ut || root_ut->phys_base != 0x10000000 || root_ut->size_bytes != 0x200000) return 4;
 
     // Bitfield test for slot flags and map entry index
     Capability test_cap;
@@ -98,14 +99,17 @@ inline int test_capability_lifecycle_algorithms() {
     // -------------------------------------------------------------------------
     // Test 4: Untyped watermark auto-reset on last child delete
     // -------------------------------------------------------------------------
-    root_slot.data[2] = 0x5000; // Simulated watermark
+    if (auto ut = TypedCap<UntypedData>::from(&root_slot)) {
+        ut->watermark = 0x5000; // Simulated watermark
+    }
     Capability single_child;
     init_frame_slot(&single_child, 0x10000000, 4096);
     cdt_insert_child(&root_slot, &single_child);
 
     cdt_remove_and_reparent(&single_child);
 
-    if (root_slot.data[2] != 0) return 30; // Watermark must be reset to 0
+    auto ut_check = TypedCap<UntypedData>::from(&root_slot);
+    if (!ut_check || ut_check->watermark != 0) return 30; // Watermark must be reset to 0
     if (root_slot.cdt_next_child != nullptr) return 31;
 
     // -------------------------------------------------------------------------
@@ -119,7 +123,8 @@ inline int test_capability_lifecycle_algorithms() {
     if (!cdt_move_slot(&move_dest, &move_src)) return 40;
     if (!move_src.is_null()) return 41;
     if (move_dest.type() != CapType::Frame) return 42;
-    if (move_dest.data[0] != 0x20000000 || move_dest.data[1] != 0) return 43;
+    auto move_frame = TypedCap<FrameData>::from(&move_dest);
+    if (!move_frame || move_frame->phys_addr != 0x20000000 || move_frame->parent_pt != nullptr) return 43;
     if (move_dest.cdt_parent != &root_slot) return 44;
     if (root_slot.cdt_next_child != &move_dest) return 45;
 
@@ -174,8 +179,10 @@ inline int test_capability_lifecycle_algorithms() {
 
         // Verify all 3 slots are still in the mapped list
         int count = 0;
-        for (Capability* cur = pt_l1.mapped_slots_head(); cur != nullptr; cur = reinterpret_cast<Capability*>(cur->data[2])) {
+        for (Capability* cur = pt_l1.mapped_slots_head(); cur != nullptr; ) {
             count++;
+            auto cur_frame = TypedCap<FrameData>::from(cur);
+            cur = cur_frame ? cur_frame->map_next : nullptr;
         }
         if (count != 3) return 67;
 

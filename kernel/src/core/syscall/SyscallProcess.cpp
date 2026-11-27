@@ -20,10 +20,11 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
         return IpcPayload(SYS_ERR_INVALID_STATE);
     }
 
-    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
-    if (!baton) {
+    auto baton_cap = TypedCap<BatonData>::from(slot);
+    if (!baton_cap || !baton_cap->baton) {
         return IpcPayload(static_cast<std::uint64_t>(SchedReason::ORPHANED));
     }
+    Baton* baton = baton_cap->baton;
 
     // 不変条件 2（デカルト木非所属不変条件）: target が irq_baton の場合は SYS_ERR_INVALID で拒絶
     if (baton->is_irq_baton) {
@@ -178,10 +179,11 @@ IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
         return IpcPayload(SYS_ERR_PERM);
     }
 
-    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
-    if (!baton) {
+    auto baton_cap = TypedCap<BatonData>::from(slot);
+    if (!baton_cap || !baton_cap->baton) {
         return IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID));
     }
+    Baton* baton = baton_cap->baton;
 
     // 走行中保護
     if (baton->state == BatonState::RUNNING) {
@@ -226,8 +228,9 @@ IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability
         return IpcPayload(SYS_ERR_PERM);
     }
 
-    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
-    if (!baton) return IpcPayload(SYS_ERR_INVALID);
+    auto baton_cap = TypedCap<BatonData>::from(slot);
+    if (!baton_cap || !baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
+    Baton* baton = baton_cap->baton;
 
     Notification* notif = nullptr;
     if (notif_cptr != 0) {
@@ -238,7 +241,9 @@ IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability
         if (!notif_res.slot->has_rights(CapRights::WRITE)) {
             return IpcPayload(SYS_ERR_PERM);
         }
-        notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
+        if (auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot)) {
+            notif = notif_cap->notification;
+        }
     }
 
     baton->bound_notif = notif;
@@ -257,10 +262,11 @@ IpcPayload sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_u
         return IpcPayload(SYS_ERR_PERM);
     }
 
-    Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
-    if (!baton) {
+    auto baton_cap = TypedCap<BatonData>::from(slot);
+    if (!baton_cap || !baton_cap->baton) {
         return IpcPayload(SYS_ERR_INVALID);
     }
+    Baton* baton = baton_cap->baton;
 
     if (!baton->is_irq_baton) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);

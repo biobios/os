@@ -16,30 +16,41 @@ void flush_tlb_if_pending() {
 }
 
 // 単方向リストからのアンリンク処理
-static void unlink_singly_linked(Capability*& head, Capability* target, std::size_t next_idx) {
+static void unlink_singly_linked(Capability*& head, Capability* target, Capability* PageTableData::* next_member) {
     if (head == target) {
-        head = reinterpret_cast<Capability*>(target->data[next_idx]);
+        if (auto pt = TypedCap<PageTableData>::from(target)) {
+            head = (*pt).*next_member;
+        } else {
+            head = nullptr;
+        }
         return;
     }
-    for (Capability* c = head; c; c = reinterpret_cast<Capability*>(c->data[next_idx])) {
-        if (reinterpret_cast<Capability*>(c->data[next_idx]) == target) {
-            c->data[next_idx] = target->data[next_idx];
+    for (Capability* c = head; c; ) {
+        auto pt = TypedCap<PageTableData>::from(c);
+        if (!pt) break;
+        if ((*pt).*next_member == target) {
+            auto target_pt = TypedCap<PageTableData>::from(target);
+            (*pt).*next_member = target_pt ? (*target_pt).*next_member : nullptr;
             break;
         }
+        c = (*pt).*next_member;
     }
 }
 
 // 単方向リスト内のノードポインタ付け替え処理
-static void relocate_singly_linked(Capability*& head, Capability* dest, Capability* src, std::size_t next_idx) {
+static void relocate_singly_linked(Capability*& head, Capability* dest, Capability* src, Capability* PageTableData::* next_member) {
     if (head == src) {
         head = dest;
         return;
     }
-    for (Capability* c = head; c; c = reinterpret_cast<Capability*>(c->data[next_idx])) {
-        if (reinterpret_cast<Capability*>(c->data[next_idx]) == src) {
-            c->data[next_idx] = reinterpret_cast<std::uint64_t>(dest);
+    for (Capability* c = head; c; ) {
+        auto pt = TypedCap<PageTableData>::from(c);
+        if (!pt) break;
+        if ((*pt).*next_member == src) {
+            (*pt).*next_member = dest;
             break;
         }
+        c = (*pt).*next_member;
     }
 }
 
@@ -246,10 +257,10 @@ bool unmap_capability_slot(Capability* slot) {
             }
         }
         if (parent_pt) {
-            unlink_singly_linked(parent_pt->mapped_slots_head_, slot, 2);
+            unlink_singly_linked(parent_pt->mapped_slots_head_, slot, &PageTableData::parent_map_next);
         }
         if (self_pt) {
-            unlink_singly_linked(self_pt->self_mapped_slots_head_, slot, 3);
+            unlink_singly_linked(self_pt->self_mapped_slots_head_, slot, &PageTableData::self_map_next);
         }
         slot->clear_slot_flag(SLOT_FLAG_IS_MAPPED);
         slot->set_map_entry_index(0);
@@ -292,11 +303,11 @@ void PageTableObject::relocate_mapped_frame_slot(Capability* dest, Capability* s
 }
 
 void PageTableObject::relocate_mapped_child_pt_slot(Capability* dest, Capability* src) {
-    relocate_singly_linked(mapped_slots_head_, dest, src, 2);
+    relocate_singly_linked(mapped_slots_head_, dest, src, &PageTableData::parent_map_next);
 }
 
 void PageTableObject::relocate_self_mapped_slot(Capability* dest, Capability* src) {
-    relocate_singly_linked(self_mapped_slots_head_, dest, src, 3);
+    relocate_singly_linked(self_mapped_slots_head_, dest, src, &PageTableData::self_map_next);
 }
 
 void relocate_pagetable_links_on_move(Capability* dest, Capability* src) {

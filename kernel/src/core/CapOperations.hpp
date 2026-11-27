@@ -39,7 +39,7 @@ inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights
     }
 
     // 生データコピー
-    for (int i = 0; i < 4; ++i) dest_slot->data[i] = src_slot->data[i];
+    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
     dest_slot->flags = src_slot->flags;
     dest_slot->set_rights(requested_rights);
 
@@ -62,14 +62,22 @@ inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights
     }
 
     // Frame / PageTable / VSpace の複製時は未マップ状態に初期化
-    if (dest_slot->type() == CapType::Frame ||
-        dest_slot->type() == CapType::PageTable ||
-        dest_slot->type() == CapType::VSpace) {
+    if (dest_slot->type() == CapType::Frame) {
         dest_slot->clear_slot_flag(SLOT_FLAG_ORIGINAL | SLOT_FLAG_IS_MAPPED | SLOT_FLAG_PT_BACKING);
         dest_slot->set_map_entry_index(0);
-        dest_slot->data[1] = 0;
-        dest_slot->data[2] = 0;
-        dest_slot->data[3] = 0;
+        if (auto frame = TypedCap<FrameData>::from(dest_slot)) {
+            frame->parent_pt = nullptr;
+            frame->map_next  = nullptr;
+            frame->map_prev  = nullptr;
+        }
+    } else if (dest_slot->type() == CapType::PageTable || dest_slot->type() == CapType::VSpace) {
+        dest_slot->clear_slot_flag(SLOT_FLAG_ORIGINAL | SLOT_FLAG_IS_MAPPED | SLOT_FLAG_PT_BACKING);
+        dest_slot->set_map_entry_index(0);
+        if (auto pt = TypedCap<PageTableData>::from(dest_slot)) {
+            pt->parent_pt       = nullptr;
+            pt->parent_map_next = nullptr;
+            pt->self_map_next   = nullptr;
+        }
     }
 
     // CDT 派生ツリーへ挿入

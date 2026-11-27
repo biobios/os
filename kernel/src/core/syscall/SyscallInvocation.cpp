@@ -21,8 +21,9 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
     if (!resolved.slot || resolved.slot->type() != CapType::CNode) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    auto* cnode = reinterpret_cast<CNode*>(resolved.slot->data[0]);
-    if (!cnode) return IpcPayload(SYS_ERR_INVALID);
+    auto cnode_cap = TypedCap<CNodeData>::from(resolved.slot);
+    if (!cnode_cap || !cnode_cap->cnode) return IpcPayload(SYS_ERR_INVALID);
+    auto* cnode = cnode_cap->cnode;
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
         return resolve_cslot(*resolved.slot, cptr);
@@ -192,8 +193,10 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             if (!has_rights(res.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
             if (args.payload[2] > 64) return IpcPayload(SYS_ERR_INVALID);
 
-            res.slot->data[1] = args.payload[1];
-            res.slot->data[2] = args.payload[2] & 0xFF;
+            if (auto cnode_cap = TypedCap<CNodeData>::from(res.slot)) {
+                cnode_cap->guard_val  = args.payload[1];
+                cnode_cap->guard_size = static_cast<std::uint8_t>(args.payload[2] & 0xFF);
+            }
             return IpcPayload(0);
         }
 
@@ -215,11 +218,14 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             if (res.slot->type() == CapType::Frame) {
                 info.size = 4096;
             } else if (res.slot->type() == CapType::PageTable || res.slot->type() == CapType::VSpace) {
-                auto* pt = res.slot->pagetable_object();
-                if (pt) info.level = pt->level();
+                if (auto pt = TypedCap<PageTableData>::from(res.slot)) {
+                    if (pt->self_pt) info.level = pt->self_pt->level();
+                }
                 info.size = 4096;
             } else if (res.slot->type() == CapType::UntypedMemory) {
-                info.size = res.slot->untyped_size();
+                if (auto ut = TypedCap<UntypedData>::from(res.slot)) {
+                    info.size = ut->size_bytes;
+                }
             }
 
             utils::memcpy(reinterpret_cast<void*>(args.payload[1]), &info, sizeof(CapInfo));
@@ -250,8 +256,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
     if (!resolved.slot || resolved.slot->type() != CapType::TCB) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    auto* target_tcb = static_cast<TCB*>(resolved.slot->object());
-    if (!target_tcb) return IpcPayload(SYS_ERR_INVALID);
+    auto tcb_cap = TypedCap<TcbData>::from(resolved.slot);
+    if (!tcb_cap || !tcb_cap->tcb) return IpcPayload(SYS_ERR_INVALID);
+    auto* target_tcb = tcb_cap->tcb;
     auto* target_thread = target_tcb->getThread();
     auto* target_ctx = static_cast<ExecutionContext*>(target_thread);
     if (!target_thread) return IpcPayload(SYS_ERR_INVALID);
@@ -280,7 +287,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             if (!vspace_res.slot || (vspace_res.slot->type() != CapType::VSpace && vspace_res.slot->type() != CapType::PageTable)) {
                 return IpcPayload(SYS_ERR_INVALID_TYPE);
             }
-            auto* target_vspace = reinterpret_cast<VSpace*>(vspace_res.slot->data[0]);
+            auto pt_cap = TypedCap<PageTableData>::from(vspace_res.slot);
+            if (!pt_cap || !pt_cap->self_pt) return IpcPayload(SYS_ERR_INVALID);
+            auto* target_vspace = static_cast<VSpace*>(pt_cap->self_pt);
 
             UserAddress rip{args.payload[2]};
             UserAddress rsp{args.payload[3]};
@@ -344,7 +353,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             auto ep_res = resolve_cslot(ctx, args.payload[0]);
             if (ep_res.error != 0) return IpcPayload(ep_res.error);
             if (!ep_res.slot || ep_res.slot->type() != CapType::ChannelEndpoint) return IpcPayload(SYS_ERR_INVALID_TYPE);
-            target_tcb->setFaultEndpoint(reinterpret_cast<ChannelEndpoint*>(ep_res.slot->data[0]));
+            auto ep_cap = TypedCap<EndpointData>::from(ep_res.slot);
+            if (!ep_cap || !ep_cap->endpoint) return IpcPayload(SYS_ERR_INVALID);
+            target_tcb->setFaultEndpoint(ep_cap->endpoint);
             target_thread->fault_badge = ep_res.slot->badge();
             return IpcPayload(0);
         }
@@ -354,7 +365,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             auto notif_res = resolve_cslot(ctx, args.payload[0]);
             if (notif_res.error != 0) return IpcPayload(notif_res.error);
             if (!notif_res.slot || notif_res.slot->type() != CapType::Notification) return IpcPayload(SYS_ERR_INVALID_TYPE);
-            target_thread->exit_notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
+            auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot);
+            if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
+            target_thread->exit_notif = notif_cap->notification;
             target_thread->exit_badge = args.payload[1];
             return IpcPayload(0);
         }
@@ -364,7 +377,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             auto notif_res = resolve_cslot(ctx, args.payload[0]);
             if (notif_res.error != 0) return IpcPayload(notif_res.error);
             if (!notif_res.slot || notif_res.slot->type() != CapType::Notification) return IpcPayload(SYS_ERR_INVALID_TYPE);
-            target_thread->sched_notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
+            auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot);
+            if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
+            target_thread->sched_notif = notif_cap->notification;
             target_thread->sched_badge = args.payload[1];
             return IpcPayload(0);
         }
@@ -374,8 +389,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             auto ep_res = resolve_cslot(ctx, args.payload[0]);
             if (ep_res.error != 0) return IpcPayload(ep_res.error);
             if (!ep_res.slot || ep_res.slot->type() != CapType::ChannelEndpoint) return IpcPayload(SYS_ERR_INVALID_TYPE);
-            auto* ep = reinterpret_cast<ChannelEndpoint*>(ep_res.slot->data[0]);
-            ep->set_mode(static_cast<ChannelMode>(args.payload[1]));
+            auto ep_cap = TypedCap<EndpointData>::from(ep_res.slot);
+            if (!ep_cap || !ep_cap->endpoint) return IpcPayload(SYS_ERR_INVALID);
+            ep_cap->endpoint->set_mode(static_cast<ChannelMode>(args.payload[1]));
             return IpcPayload(0);
         }
 
@@ -385,7 +401,8 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             if (ep_res.error != 0) return IpcPayload(ep_res.error);
             if (!ep_res.slot || ep_res.slot->type() != CapType::ChannelEndpoint) return IpcPayload(SYS_ERR_INVALID_TYPE);
             if (!ep_res.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            auto* ep = reinterpret_cast<ChannelEndpoint*>(ep_res.slot->data[0]);
+            auto ep_cap = TypedCap<EndpointData>::from(ep_res.slot);
+            if (!ep_cap || !ep_cap->endpoint) return IpcPayload(SYS_ERR_INVALID);
 
             Notification* notif = nullptr;
             if (args.payload[1] != 0 && args.payload[1] != INVALID_CAP_ID) {
@@ -393,9 +410,11 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
                 if (notif_res.error != 0) return IpcPayload(notif_res.error);
                 if (!notif_res.slot || notif_res.slot->type() != CapType::Notification) return IpcPayload(SYS_ERR_INVALID_TYPE);
                 if (!notif_res.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-                notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
+                auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot);
+                if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
+                notif = notif_cap->notification;
             }
-            ep->bind_notification(notif, args.payload[2]);
+            ep_cap->endpoint->bind_notification(notif, args.payload[2]);
             return IpcPayload(0);
         }
 
@@ -471,8 +490,9 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             if (!baton_res.slot || baton_res.slot->type() != CapType::Baton) return IpcPayload(SYS_ERR_INVALID_TYPE);
             if (!baton_res.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
 
-            Baton* new_baton = reinterpret_cast<Baton*>(baton_res.slot->data[0]);
-            if (!new_baton) return IpcPayload(SYS_ERR_INVALID);
+            auto baton_cap = TypedCap<BatonData>::from(baton_res.slot);
+            if (!baton_cap || !baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
+            Baton* new_baton = baton_cap->baton;
             if (new_baton->is_irq_baton) {
                 return IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID));
             }
@@ -601,8 +621,9 @@ IpcPayload dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlot& 
     if (!resolved.slot || resolved.slot->type() != CapType::Notification) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    auto* notif = reinterpret_cast<Notification*>(resolved.slot->data[0]);
-    if (!notif) return IpcPayload(SYS_ERR_INVALID);
+    auto notif_cap = TypedCap<NotificationData>::from(resolved.slot);
+    if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
+    auto* notif = notif_cap->notification;
 
     auto op = static_cast<NotifOp>(args.op);
     switch (op) {
@@ -650,7 +671,11 @@ IpcPayload dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             if (!parent_res.slot || parent_res.slot->type() != CapType::Notification) {
                 return IpcPayload(SYS_ERR_INVALID_TYPE);
             }
-            auto* parent_notif = reinterpret_cast<Notification*>(parent_res.slot->data[0]);
+            auto parent_notif_cap = TypedCap<NotificationData>::from(parent_res.slot);
+            if (!parent_notif_cap || !parent_notif_cap->notification) {
+                return IpcPayload(SYS_ERR_INVALID);
+            }
+            auto* parent_notif = parent_notif_cap->notification;
             int res = notif->bind_parent(parent_notif, args.payload[1]);
             return IpcPayload(res);
         }
@@ -670,8 +695,9 @@ IpcPayload dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSlot& res
     if (!resolved.slot || (resolved.slot->type() != CapType::PageTable && resolved.slot->type() != CapType::VSpace)) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    auto* pt_obj = resolved.slot->pagetable_object();
-    if (!pt_obj) return IpcPayload(SYS_ERR_INVALID);
+    auto pt_cap = TypedCap<PageTableData>::from(resolved.slot);
+    if (!pt_cap || !pt_cap->self_pt) return IpcPayload(SYS_ERR_INVALID);
+    auto* pt_obj = pt_cap->self_pt;
 
     auto op = static_cast<PTOp>(args.op);
     switch (op) {
@@ -738,6 +764,8 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
     if (!ut_slot->has_rights(CapRights::WRITE) && !ut_slot->has_rights(CapRights::DERIVE)) {
         return IpcPayload(SYS_ERR_PERM);
     }
+    auto ut_cap = TypedCap<UntypedData>::from(ut_slot);
+    if (!ut_cap) return IpcPayload(SYS_ERR_INVALID_TYPE);
 
     auto op = static_cast<UntypedOp>(args.op);
     switch (op) {
@@ -768,15 +796,15 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
 
             if (type == ObjectType::Notification) {
                 Notification* notif = untyped_allocate_object<Notification>(ut_slot, true);
-                init_kernel_object_slot(target_res.slot, notif, CapRights::ALL);
+                init_notification_slot(target_res.slot, notif, CapRights::ALL);
                 cdt_insert_child(ut_slot, target_res.slot);
             } else if (type == ObjectType::TCB) {
                 TCB* tcb = untyped_retype_tcb(ut_slot);
-                init_kernel_object_slot(target_res.slot, tcb, CapRights::ALL);
+                init_tcb_slot(target_res.slot, tcb, CapRights::ALL);
                 cdt_insert_child(ut_slot, target_res.slot);
             } else if (type == ObjectType::Baton) {
                 Baton* baton = untyped_allocate_object<Baton>(ut_slot, true);
-                init_kernel_object_slot(target_res.slot, baton, CapRights::ALL);
+                init_baton_slot(target_res.slot, baton, CapRights::ALL);
                 cdt_insert_child(ut_slot, target_res.slot);
             } else if (type == ObjectType::CNode) {
                 CNode* cnode = untyped_retype_cnode(ut_slot, static_cast<std::uint8_t>(size_bits));
@@ -790,7 +818,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             } else if (type == ObjectType::UntypedMemory) {
                 std::uintptr_t sub_phys = 0;
                 untyped_allocate_bytes(ut_slot, size_or_arg, 4096, sub_phys);
-                init_untyped_slot(target_res.slot, sub_phys, size_or_arg, ut_slot->untyped_is_device());
+                init_untyped_slot(target_res.slot, sub_phys, size_or_arg, ut_cap->is_device != 0);
                 cdt_insert_child(ut_slot, target_res.slot);
             } else {
                 return IpcPayload(SYS_ERR_INVALID);
@@ -853,7 +881,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                 }
             }
 
-            if (ut_slot->untyped_is_device()) {
+            if (ut_cap->is_device != 0) {
                 if (type != ObjectType::Frame && type != ObjectType::UntypedMemory) {
                     return IpcPayload(SYS_ERR_INVALID);
                 }
@@ -879,8 +907,8 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                     end1->set_peer(end0);
                     Capability* s0 = get_target_slot(i);
                     Capability* s1 = get_target_slot(i + 1);
-                    init_kernel_object_slot(s0, end0, CapRights::ALL);
-                    init_kernel_object_slot(s1, end1, CapRights::ALL);
+                    init_endpoint_slot(s0, end0, CapRights::ALL);
+                    init_endpoint_slot(s1, end1, CapRights::ALL);
                     cdt_insert_child(ut_slot, s0);
                     cdt_insert_child(ut_slot, s1);
                 }
@@ -889,28 +917,28 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                     std::uintptr_t sub_phys = 0;
                     untyped_allocate_bytes(ut_slot, size_or_arg, 4096, sub_phys);
                     Capability* s = get_target_slot(i);
-                    init_untyped_slot(s, sub_phys, size_or_arg, ut_slot->untyped_is_device());
+                    init_untyped_slot(s, sub_phys, size_or_arg, ut_cap->is_device != 0);
                     cdt_insert_child(ut_slot, s);
                 }
             } else if (type == ObjectType::TCB) {
                 for (std::size_t i = 0; i < count; ++i) {
                     TCB* tcb = untyped_retype_tcb(ut_slot);
                     Capability* s = get_target_slot(i);
-                    init_kernel_object_slot(s, tcb, CapRights::ALL);
+                    init_tcb_slot(s, tcb, CapRights::ALL);
                     cdt_insert_child(ut_slot, s);
                 }
             } else if (type == ObjectType::Notification) {
                 for (std::size_t i = 0; i < count; ++i) {
                     Notification* notif = untyped_allocate_object<Notification>(ut_slot, true);
                     Capability* s = get_target_slot(i);
-                    init_kernel_object_slot(s, notif, CapRights::ALL);
+                    init_notification_slot(s, notif, CapRights::ALL);
                     cdt_insert_child(ut_slot, s);
                 }
             } else if (type == ObjectType::Baton) {
                 for (std::size_t i = 0; i < count; ++i) {
                     Baton* baton = untyped_allocate_object<Baton>(ut_slot, true);
                     Capability* s = get_target_slot(i);
-                    init_kernel_object_slot(s, baton, CapRights::ALL);
+                    init_baton_slot(s, baton, CapRights::ALL);
                     cdt_insert_child(ut_slot, s);
                 }
             } else if (type == ObjectType::CNode) {
@@ -931,7 +959,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             std::uint32_t slot1 = static_cast<std::uint32_t>(args.payload[1] & 0xFFFFFFFF);
             std::uint64_t modes_raw = args.payload[2];
 
-            if (ut_slot->untyped_is_device()) return IpcPayload(SYS_ERR_INVALID);
+            if (ut_cap->is_device != 0) return IpcPayload(SYS_ERR_INVALID);
 
             CNode* cnode0 = resolve_target_cnode(ctx, target_cs0_id);
             if (!cnode0) return IpcPayload(SYS_ERR_PERM);
@@ -961,13 +989,13 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                 return IpcPayload(SYS_ERR_NO_MEMORY);
             }
 
-            std::size_t saved_watermark = ut_slot->untyped_watermark();
+            std::size_t saved_watermark = ut_cap->watermark;
             ChannelEndpoint* end0 = untyped_allocate_object<ChannelEndpoint>(ut_slot, true);
             ChannelEndpoint* end1 = end0 ? untyped_allocate_object<ChannelEndpoint>(ut_slot, true) : nullptr;
             if (!end0 || !end1) {
                 if (end0) end0->destroy();
                 if (end1) end1->destroy();
-                ut_slot->set_untyped_watermark(saved_watermark);
+                ut_cap->watermark = saved_watermark;
                 return IpcPayload(SYS_ERR_NO_MEMORY);
             }
 
@@ -976,8 +1004,8 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             end0->set_mode(mode0);
             end1->set_mode(mode1);
 
-            init_kernel_object_slot(s0, end0, CapRights::ALL);
-            init_kernel_object_slot(s1, end1, CapRights::ALL);
+            init_endpoint_slot(s0, end0, CapRights::ALL);
+            init_endpoint_slot(s1, end1, CapRights::ALL);
 
             cdt_insert_child(ut_slot, s0);
             cdt_insert_child(ut_slot, s1);
@@ -1001,7 +1029,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                 return IpcPayload(SYS_ERR_BUSY);
             }
 
-            if (ut_slot->untyped_is_device()) return IpcPayload(SYS_ERR_INVALID);
+            if (ut_cap->is_device != 0) return IpcPayload(SYS_ERR_INVALID);
 
             auto frame_res = resolve_cslot(ctx, frame_cap_id);
             if (frame_res.error != 0) return IpcPayload(frame_res.error);
@@ -1010,10 +1038,10 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                 return IpcPayload(SYS_ERR_INVALID);
             }
 
-            std::size_t saved_watermark = ut_slot->untyped_watermark();
+            std::size_t saved_watermark = ut_cap->watermark;
             auto* pt_obj = untyped_allocate_object<PageTableObject>(ut_slot, static_cast<std::uint8_t>(level));
             if (!pt_obj) {
-                ut_slot->set_untyped_watermark(saved_watermark);
+                ut_cap->watermark = saved_watermark;
                 return IpcPayload(SYS_ERR_NO_MEMORY);
             }
 
@@ -1035,7 +1063,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
                 return IpcPayload(SYS_ERR_PERM);
             }
 
-            if (ut_slot->untyped_is_device()) return IpcPayload(SYS_ERR_INVALID);
+            if (ut_cap->is_device != 0) return IpcPayload(SYS_ERR_INVALID);
 
             CNode* target_cnode = resolve_target_cnode(ctx, target_cnode_cptr);
             if (!target_cnode) return IpcPayload(SYS_ERR_PERM);
@@ -1058,7 +1086,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             baton->quantum = budget;
             baton->state = BatonState::READY;
 
-            init_kernel_object_slot(slot, baton, CapRights::ALL);
+            init_baton_slot(slot, baton, CapRights::ALL);
             cdt_insert_child(ut_slot, slot);
             return IpcPayload(0);
         }
@@ -1092,10 +1120,10 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             if (ep_or_notif_cap != 0 && ep_or_notif_cap != INVALID_CAP_ID) {
                 auto target_res = resolve_cslot(ctx, ep_or_notif_cap);
                 if (target_res.error == 0 && target_res.slot && !target_res.slot->is_null()) {
-                    if (target_res.slot->type() == CapType::ChannelEndpoint) {
-                        handler.setNotificationEndpoint(static_cast<ChannelEndpoint*>(target_res.slot->object()));
-                    } else if (target_res.slot->type() == CapType::Notification) {
-                        handler.setNotification(static_cast<Notification*>(target_res.slot->object()), target_res.slot->badge());
+                    if (auto ep_cap = TypedCap<EndpointData>::from(target_res.slot)) {
+                        handler.setNotificationEndpoint(ep_cap->endpoint);
+                    } else if (auto notif_cap = TypedCap<NotificationData>::from(target_res.slot)) {
+                        handler.setNotification(notif_cap->notification, notif_cap->badge);
                     }
                 }
             }
@@ -1124,8 +1152,8 @@ IpcPayload dispatch_baton_invocation(ExecutionContext* ctx, const ResolvedSlot& 
     if (!resolved.slot || resolved.slot->type() != CapType::Baton) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    auto* baton = reinterpret_cast<Baton*>(resolved.slot->data[0]);
-    if (!baton) return IpcPayload(SYS_ERR_INVALID);
+    auto baton_cap = TypedCap<BatonData>::from(resolved.slot);
+    if (!baton_cap || !baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
 
     auto op = static_cast<BatonOp>(args.op);
     switch (op) {
@@ -1150,8 +1178,10 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
     if (!resolved.slot || resolved.slot->type() != CapType::IRQHandler) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    std::uint8_t vector = resolved.slot->irq_vector();
-    IRQHandler& handler = oz::g_irq_handlers[vector];
+    auto irq_cap = TypedCap<IRQHandlerData>::from(resolved.slot);
+    if (!irq_cap) return IpcPayload(SYS_ERR_INVALID_TYPE);
+    std::uint8_t vector = static_cast<std::uint8_t>(irq_cap->vector);
+    IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vector];
 
     auto op = static_cast<IRQOp>(args.op);
     switch (op) {
@@ -1164,7 +1194,9 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
                 if (!notif_res.slot || notif_res.slot->type() != CapType::Notification) {
                     return IpcPayload(SYS_ERR_INVALID_TYPE);
                 }
-                notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
+                if (auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot)) {
+                    notif = notif_cap->notification;
+                }
             }
             handler.setNotification(notif, args.payload[1]);
             return IpcPayload(0);
@@ -1186,8 +1218,9 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             if (!baton_res.slot || baton_res.slot->type() != CapType::Baton || !baton_res.slot->has_rights(CapRights::USE)) {
                 return IpcPayload(SYS_ERR_INVALID);
             }
-            Baton* next_irq_baton = reinterpret_cast<Baton*>(baton_res.slot->data[0]);
-            if (!next_irq_baton) return IpcPayload(SYS_ERR_INVALID);
+            auto baton_cap = TypedCap<BatonData>::from(baton_res.slot);
+            if (!baton_cap || !baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
+            Baton* next_irq_baton = baton_cap->baton;
 
             if (!next_irq_baton->is_irq_baton) {
                 return IpcPayload(SYS_ERR_INVALID_TYPE);
@@ -1569,13 +1602,14 @@ static std::uint64_t handle_reply_recv_internal(
             return static_cast<std::uint64_t>(SYS_ERR_PERM);
         }
 
-        auto* ep = reinterpret_cast<ChannelEndpoint*>(ep_res.slot->data[0]);
-        if (!ep || ep->is_peer_closed()) {
+        auto ep_cap = TypedCap<EndpointData>::from(ep_res.slot);
+        if (!ep_cap || !ep_cap->endpoint || ep_cap->endpoint->is_peer_closed()) {
             if (client_to_switch && cur->own_baton == nullptr) {
                 Kernel::instance().getScheduler().performContextSwitch(cur, client_to_switch, oz::x86_64::rdtsc());
             }
             return static_cast<std::uint64_t>(SYS_ERR_INVALID);
         }
+        ChannelEndpoint* ep = ep_cap->endpoint;
         ChannelEndpoint* peer = ep->get_peer();
 
         Thread* sender = peer ? peer->pop_call_waiter() : nullptr;
@@ -1820,23 +1854,28 @@ IpcPayload dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot&
     if (!resolved.slot || resolved.slot->type() != CapType::IOPort) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
+    auto io_cap = TypedCap<IOPortData>::from(resolved.slot);
+    if (!io_cap) return IpcPayload(SYS_ERR_INVALID_TYPE);
+
+    std::uint16_t base_port = io_cap->base_port;
+    std::uint32_t port_count = io_cap->port_count;
 
     auto op = static_cast<IOPortOp>(args.op);
     switch (op) {
         case IOPortOp::Create: {
             if (!resolved.slot->has_rights(CapRights::DERIVE)) return IpcPayload(SYS_ERR_PERM);
 
-            std::uint16_t parent_base = resolved.slot->ioport_base();
-            std::uint32_t parent_count = resolved.slot->ioport_count();
+            std::uint16_t parent_base = base_port;
+            std::uint32_t parent_count = port_count;
 
-            std::uint16_t base_port = static_cast<std::uint16_t>(args.payload[0]);
-            std::uint32_t port_count = static_cast<std::uint32_t>(args.payload[1]);
+            std::uint16_t new_base_port = static_cast<std::uint16_t>(args.payload[0]);
+            std::uint32_t new_port_count = static_cast<std::uint32_t>(args.payload[1]);
             std::uint64_t target_cnode_cptr = args.payload[2];
             CapID target_slot = static_cast<CapID>(args.payload[3]);
 
-            std::uint64_t req_end = static_cast<std::uint64_t>(base_port) + static_cast<std::uint64_t>(port_count);
+            std::uint64_t req_end = static_cast<std::uint64_t>(new_base_port) + static_cast<std::uint64_t>(new_port_count);
             std::uint64_t parent_end = static_cast<std::uint64_t>(parent_base) + static_cast<std::uint64_t>(parent_count);
-            if (port_count == 0 || base_port < parent_base || req_end > parent_end) {
+            if (new_port_count == 0 || new_base_port < parent_base || req_end > parent_end) {
                 return IpcPayload(SYS_ERR_INVALID);
             }
 
@@ -1849,7 +1888,7 @@ IpcPayload dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot&
                 return IpcPayload(SYS_ERR_BUSY);
             }
 
-            init_ioport_slot(target_slot_cap, base_port, port_count);
+            init_ioport_slot(target_slot_cap, new_base_port, new_port_count);
             target_slot_cap->set_rights(resolved.slot->rights());
             cdt_insert_child(resolved.slot, target_slot_cap);
             return IpcPayload(0);
@@ -1858,8 +1897,6 @@ IpcPayload dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot&
         case IOPortOp::In: {
             if (!resolved.slot->has_rights(CapRights::IN)) return IpcPayload(SYS_ERR_PERM);
 
-            std::uint16_t base_port = resolved.slot->ioport_base();
-            std::uint32_t port_count = resolved.slot->ioport_count();
             std::uint16_t port = static_cast<std::uint16_t>(args.payload[0]);
             std::uint64_t size = args.payload[1];
 
@@ -1880,8 +1917,6 @@ IpcPayload dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot&
         case IOPortOp::Out: {
             if (!resolved.slot->has_rights(CapRights::OUT)) return IpcPayload(SYS_ERR_PERM);
 
-            std::uint16_t base_port = resolved.slot->ioport_base();
-            std::uint32_t port_count = resolved.slot->ioport_count();
             std::uint16_t port = static_cast<std::uint16_t>(args.payload[0]);
             std::uint64_t value = args.payload[1];
             std::uint64_t size = args.payload[2];
@@ -1918,9 +1953,12 @@ IpcPayload dispatch_frame_invocation(ExecutionContext* /*ctx*/, const ResolvedSl
     auto op = static_cast<FrameOp>(args.op);
     switch (op) {
         case FrameOp::GetPhys:
-            return IpcPayload(0, static_cast<std::uint64_t>(resolved.slot->frame_phys()));
+            if (auto frame = TypedCap<FrameData>::from(resolved.slot)) {
+                return IpcPayload(0, static_cast<std::uint64_t>(frame->phys_addr));
+            }
+            return IpcPayload(SYS_ERR_INVALID);
         case FrameOp::GetSize:
-            return IpcPayload(0, static_cast<std::uint64_t>(resolved.slot->frame_size()));
+            return IpcPayload(0, 4096);
         default:
             return IpcPayload(SYS_ERR_INVALID);
     }
@@ -1934,8 +1972,9 @@ IpcPayload dispatch_endpoint_invocation(ExecutionContext* ctx, const ResolvedSlo
     auto op = static_cast<EndpointOp>(args.op);
     if (op == EndpointOp::BindNotification) {
         if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-        auto* ep = reinterpret_cast<ChannelEndpoint*>(resolved.slot->data[0]);
-        if (!ep) return IpcPayload(SYS_ERR_INVALID);
+        auto ep_cap = TypedCap<EndpointData>::from(resolved.slot);
+        if (!ep_cap || !ep_cap->endpoint) return IpcPayload(SYS_ERR_INVALID);
+        auto* ep = ep_cap->endpoint;
         if (args.payload[0] == INVALID_CAP_ID || args.payload[0] == 0) {
             ep->unbind_notification();
             return IpcPayload(0);
@@ -1945,7 +1984,9 @@ IpcPayload dispatch_endpoint_invocation(ExecutionContext* ctx, const ResolvedSlo
         if (!notif_res.slot || notif_res.slot->type() != CapType::Notification || !notif_res.slot->has_rights(CapRights::WRITE)) {
             return IpcPayload(SYS_ERR_INVALID_TYPE);
         }
-        auto* notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
+        auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot);
+        if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
+        auto* notif = notif_cap->notification;
         ep->bind_notification(notif, args.payload[1]);
         return IpcPayload(0);
     }
@@ -2009,8 +2050,9 @@ std::uint64_t sys_call_handler(
         if (!sender_ep_slot->has_rights(CapRights::WRITE)) {
             return static_cast<std::uint64_t>(SYS_ERR_PERM);
         }
-        auto* ep = reinterpret_cast<ChannelEndpoint*>(sender_ep_slot->data[0]);
-        if (!ep || ep->is_peer_closed()) return static_cast<std::uint64_t>(SYS_ERR_INVALID);
+        auto ep_cap = TypedCap<EndpointData>::from(sender_ep_slot);
+        if (!ep_cap || !ep_cap->endpoint || ep_cap->endpoint->is_peer_closed()) return static_cast<std::uint64_t>(SYS_ERR_INVALID);
+        ChannelEndpoint* ep = ep_cap->endpoint;
         ChannelEndpoint* peer = ep->get_peer();
         if (!peer) return static_cast<std::uint64_t>(SYS_ERR_INVALID);
 

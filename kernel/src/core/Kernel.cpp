@@ -240,11 +240,9 @@ static PageTableObject* create_shared_pd(UntypedMemory& ut, std::uintptr_t phys_
 }
 
 void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untyped, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file) {
-    if (init_thread->root_cslot.type() != CapType::CNode) {
-        return;
-    }
-    CNode* init_root_cnode = reinterpret_cast<CNode*>(init_thread->root_cslot.data[0]);
-    if (!init_root_cnode) return;
+    auto root_cap = TypedCap<CNodeData>::from(&init_thread->root_cslot);
+    if (!root_cap || !root_cap->cnode) return;
+    CNode* init_root_cnode = root_cap->cnode;
 
     // 2. Setup 64MB UntypedMemory for Init (Slot 240, for backwards compatibility)
     auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
@@ -351,7 +349,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         init_thread->baton = root_baton;
         Kernel::instance().getScheduler().cartesian_root = root_baton;
         Kernel::instance().getScheduler().running_baton = root_baton;
-        init_kernel_object_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
+        init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
         dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
         // 11. Setup Root IRQBatonControl capability (Slot 249)
@@ -519,7 +517,7 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     Thread* user_thread = user_tcb->getThread();
 
     init_cnode_slot(&user_thread->root_cslot, init_root_cnode, CapRights::ALL);
-    init_kernel_object_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_tcb, CapRights::ALL);
+    init_tcb_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_tcb, CapRights::ALL);
 
     // Slot 0: VSpace (Level 4 PageTableObject)
     auto* vspace = boot_untyped.allocateObject<VSpace>(4);

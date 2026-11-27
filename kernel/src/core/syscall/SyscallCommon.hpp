@@ -132,7 +132,10 @@ inline CNode* resolve_target_cnode(ExecutionContext* ctx, std::uint64_t target_c
     if (res.slot->type() != CapType::CNode || !res.slot->has_rights(rights)) {
         return nullptr;
     }
-    return reinterpret_cast<CNode*>(res.slot->data[0]);
+    if (auto cnode_cap = TypedCap<CNodeData>::from(res.slot)) {
+        return cnode_cap->cnode;
+    }
+    return nullptr;
 }
 
 // ===========================================================================
@@ -243,8 +246,10 @@ inline bool untyped_can_allocate_bulk(
     std::uint64_t     size_or_arg,
     std::size_t       count
 ) {
-    std::uint64_t current_watermark = ut_slot->untyped_watermark();
-    std::uint64_t total_size = ut_slot->untyped_size();
+    auto ut = TypedCap<UntypedData>::from(ut_slot);
+    if (!ut) return false;
+    std::uint64_t current_watermark = ut->watermark;
+    std::uint64_t total_size = ut->size_bytes;
     std::uint64_t simulated_wm = current_watermark;
 
     auto align_up = [](std::uint64_t val, std::uint64_t align) -> std::uint64_t {

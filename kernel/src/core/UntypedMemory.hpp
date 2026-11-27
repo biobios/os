@@ -70,20 +70,20 @@ public:
     }
 
     explicit UntypedMemory(Capability* slot) {
-        if (slot && slot->type() == CapType::UntypedMemory) {
-            phys_base_ = slot->untyped_phys_base();
-            size_      = slot->untyped_size();
-            watermark_ = slot->untyped_watermark();
-            is_device_ = slot->untyped_is_device();
+        if (auto ut = TypedCap<UntypedData>::from(slot)) {
+            phys_base_ = ut->phys_base;
+            size_      = ut->size_bytes;
+            watermark_ = ut->watermark;
+            is_device_ = ut->is_device != 0;
         }
     }
 
     void syncToSlot(Capability* slot) const {
-        if (slot && slot->type() == CapType::UntypedMemory) {
-            slot->data[0] = phys_base_;
-            slot->data[1] = size_;
-            slot->set_untyped_watermark(watermark_);
-            slot->data[3] = is_device_ ? 1 : 0;
+        if (auto ut = TypedCap<UntypedData>::from(slot)) {
+            ut->phys_base  = phys_base_;
+            ut->size_bytes = size_;
+            ut->watermark  = watermark_;
+            ut->is_device  = is_device_ ? 1 : 0;
         }
     }
 
@@ -129,12 +129,13 @@ public:
 };
 
 inline void* untyped_allocate_bytes(Capability* slot, std::size_t bytes, std::size_t alignment, std::uintptr_t& out_phys) {
-    if (!slot || slot->type() != CapType::UntypedMemory) return nullptr;
-    std::size_t watermark = slot->untyped_watermark();
+    auto ut = TypedCap<UntypedData>::from(slot);
+    if (!ut) return nullptr;
+    std::size_t watermark = ut->watermark;
     void* mem = detail::untyped_bump_allocate(
-        slot->untyped_phys_base(), slot->untyped_size(), watermark, bytes, alignment, out_phys);
+        ut->phys_base, ut->size_bytes, watermark, bytes, alignment, out_phys);
     if (mem) {
-        slot->set_untyped_watermark(watermark);
+        ut->watermark = watermark;
     }
     return mem;
 }
