@@ -266,7 +266,5 @@ extern "C" void _start() {
     oz::sys_tcb_bind_baton(sched_proc.tcb_cap, oz::CAP_ROOT_BATON);
 
     // Init sleeps indefinitely as its baton was transferred
-    for (;;) {
-        oz::sys_yield();
-    }
+    oz::sys_park();
 }

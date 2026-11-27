@@ -3,6 +3,7 @@
 #include "core/CNode.hpp"
 #include "core/Thread.hpp"
 #include "core/TCB.hpp"
+#include "core/Kernel.hpp"
 #include "memory/Address.hpp"
 #include <cstdint>
 #include <cstddef>
@@ -44,6 +45,8 @@ inline TCB* construct_tcb_in_block(void* block_mem, void (*queue_thread_fn)(Thre
     Thread* thread = new (thread_mem) Thread(
         0, stack_base, stack_size, PageBlock<>{nullptr}, 0
     );
+
+    Kernel::instance().getScheduler().setupThreadContext(thread, user_thread_entry, thread);
 
     return new (tcb_mem) TCB(thread, true, queue_thread_fn, true);
 }

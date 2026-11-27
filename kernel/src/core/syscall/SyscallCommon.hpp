@@ -45,6 +45,30 @@ struct SyscallResult {
     constexpr SyscallResult(int rax) : rax(static_cast<std::uint64_t>(static_cast<std::int64_t>(rax))), rdx(0) {}
 };
 
+struct IpcPayload {
+    union {
+        std::uint64_t data[5]{0, 0, 0, 0, 0};
+        struct {
+            union {
+                std::uint64_t rsi;
+                std::uint64_t rax; // legacy alias
+            };
+            std::uint64_t rdx;
+            std::uint64_t r10;
+            std::uint64_t r8;
+            std::uint64_t r9;
+        };
+    };
+
+    constexpr IpcPayload() : data{0, 0, 0, 0, 0} {}
+    constexpr IpcPayload(std::uint64_t d0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0)
+        : data{d0, d1, d2, d3, d4} {}
+    constexpr IpcPayload(std::int64_t status)
+        : data{static_cast<std::uint64_t>(status), 0, 0, 0, 0} {}
+    constexpr IpcPayload(int status)
+        : data{static_cast<std::uint64_t>(static_cast<std::int64_t>(status)), 0, 0, 0, 0} {}
+};
+
 struct SyscallArgs {
     std::uint64_t rdi;
     std::uint64_t rsi;

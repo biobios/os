@@ -124,7 +124,11 @@ struct InvocationArgExtractor<ExecutionContext*> {
         if (!res.slot || res.slot->type() != CapType::TCB || !res.slot->has_rights(CapRights::WRITE)) {
             return ArgExtractResult<ExecutionContext*>::failure(SYS_ERR_PERM);
         }
-        return ArgExtractResult<ExecutionContext*>::success(reinterpret_cast<ExecutionContext*>(res.slot->data[0]));
+        auto* tcb = reinterpret_cast<TCB*>(res.slot->data[0]);
+        if (!tcb || !tcb->getThread()) {
+            return ArgExtractResult<ExecutionContext*>::failure(SYS_ERR_INVALID_TYPE);
+        }
+        return ArgExtractResult<ExecutionContext*>::success(static_cast<ExecutionContext*>(tcb->getThread()));
     }
 };
 
@@ -154,7 +158,7 @@ inline bool extract_invocation_arg(ExecutionContext* ctx, std::uint64_t raw, Sto
 
 // Case 1: func(Receiver, Args...)
 template <typename Ret, typename Receiver, typename... Args, std::size_t... Is>
-inline SyscallResult dispatch_invocation_impl(
+inline IpcPayload dispatch_invocation_impl(
     Ret (*func)(Receiver, Args...),
     Receiver receiver,
     ExecutionContext* ctx,
@@ -168,12 +172,12 @@ inline SyscallResult dispatch_invocation_impl(
     bool ok = (extract_invocation_arg<Args>(ctx, inv_args.payload[Is], std::get<Is>(args), error) && ...);
 
     if (!ok) {
-        return SyscallResult(error != 0 ? error : static_cast<int>(SYS_ERR_INVALID), 0);
+        return IpcPayload(error != 0 ? error : static_cast<int>(SYS_ERR_INVALID));
     }
 
     if constexpr (std::is_void_v<Ret>) {
         std::apply(func, std::tuple_cat(std::make_tuple(receiver), std::move(args)));
-        return SyscallResult(0, 0);
+        return IpcPayload(0);
     } else {
         return std::apply(func, std::tuple_cat(std::make_tuple(receiver), std::move(args)));
     }
@@ -181,7 +185,7 @@ inline SyscallResult dispatch_invocation_impl(
 
 template <typename Ret, typename Receiver, typename... Args>
     requires (sizeof...(Args) <= 4)
-inline SyscallResult dispatch_invocation(
+inline IpcPayload dispatch_invocation(
     Ret (*func)(Receiver, Args...),
     Receiver receiver,
     ExecutionContext* ctx,
@@ -192,7 +196,7 @@ inline SyscallResult dispatch_invocation(
 
 // Case 2: func(ExecutionContext*, Receiver, Args...)
 template <typename Ret, typename Receiver, typename... Args, std::size_t... Is>
-inline SyscallResult dispatch_invocation_ctx_impl(
+inline IpcPayload dispatch_invocation_ctx_impl(
     Ret (*func)(ExecutionContext*, Receiver, Args...),
     Receiver receiver,
     ExecutionContext* ctx,
@@ -206,12 +210,12 @@ inline SyscallResult dispatch_invocation_ctx_impl(
     bool ok = (extract_invocation_arg<Args>(ctx, inv_args.payload[Is], std::get<Is>(args), error) && ...);
 
     if (!ok) {
-        return SyscallResult(error != 0 ? error : static_cast<int>(SYS_ERR_INVALID), 0);
+        return IpcPayload(error != 0 ? error : static_cast<int>(SYS_ERR_INVALID));
     }
 
     if constexpr (std::is_void_v<Ret>) {
         std::apply(func, std::tuple_cat(std::make_tuple(ctx, receiver), std::move(args)));
-        return SyscallResult(0, 0);
+        return IpcPayload(0);
     } else {
         return std::apply(func, std::tuple_cat(std::make_tuple(ctx, receiver), std::move(args)));
     }
@@ -219,7 +223,7 @@ inline SyscallResult dispatch_invocation_ctx_impl(
 
 template <typename Ret, typename Receiver, typename... Args>
     requires (sizeof...(Args) <= 4)
-inline SyscallResult dispatch_invocation(
+inline IpcPayload dispatch_invocation(
     Ret (*func)(ExecutionContext*, Receiver, Args...),
     Receiver receiver,
     ExecutionContext* ctx,

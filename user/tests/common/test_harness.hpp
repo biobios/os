@@ -97,9 +97,7 @@ inline void exit_qemu() {
     // 0x11 -> exit code 35 (failure)
     std::uint8_t exit_val = (g_test_failures == 0) ? 0x10 : 0x11;
     oz::sys_ioport_write(oz::CAP_ROOT_IOPORT, 0xf4, exit_val, 1);
-    while (true) {
-        oz::sys_yield();
-    }
+    oz::sys_park();
 }
 
 } // namespace oz::test

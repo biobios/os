@@ -4,82 +4,50 @@
 
 namespace oz {
 
-SyscallResult sys_exit_handler(const SyscallArgs& args) {
-    // exit
-    Thread* cur = get_current_thread();
-    if (cur) {
-        // Safety guard: reject exit if holding borrowed baton
-        if (cur->borrowed_baton != nullptr) {
-            return SYS_ERR_BUSY;
-        }
-        if (cur->pending_server) {
-            if (cur->pending_server->reply_target == cur) {
-                cur->pending_server->reply_target = nullptr;
-            }
-            cur->pending_server = nullptr;
-        }
-        if (cur->reply_target) {
-            if (cur->reply_target->pending_server == cur) {
-                cur->reply_target->pending_server = nullptr;
-            }
-            cur->reply_target = nullptr;
-        }
-        if (cur->exit_notif && !cur->exit_notif->isRevoked()) {
-            std::uint64_t status = args.rdi & 0xFFFFFFFFULL;
-            cur->exit_notif->signal(cur->exit_badge | status);
-        }
-    }
-    dprint("User process exited.\n\r");
-    exit_current_thread();
-    return 0;
-}
-
-
-
-SyscallResult sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) {
+IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) {
     if (!slot || slot->type() != CapType::Baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+        return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
     if (!slot->has_rights(CapRights::WRITE)) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+        return IpcPayload(SYS_ERR_PERM);
     }
 
     ExecutionContext* current = get_current_context();
-    if (!current) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+    if (!current) return IpcPayload(SYS_ERR_INVALID);
 
     Thread* cur_t = static_cast<Thread*>(current);
     if (cur_t->is_irq_handling()) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE), 0);
+        return IpcPayload(SYS_ERR_INVALID_STATE);
     }
 
     Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
     if (!baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SchedReason::ORPHANED), 0);
+        return IpcPayload(static_cast<std::uint64_t>(SchedReason::ORPHANED));
     }
 
     // 不変条件 2（デカルト木非所属不変条件）: target が irq_baton の場合は SYS_ERR_INVALID で拒絶
     if (baton->is_irq_baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+        return IpcPayload(SYS_ERR_INVALID);
     }
 
     if (!baton->thread) {
-        return SyscallResult(static_cast<std::uint64_t>(SchedReason::ORPHANED), 0);
+        return IpcPayload(static_cast<std::uint64_t>(SchedReason::ORPHANED));
     }
 
     // 1. ループ検出 (デッドロック防止: 設計書 4.2 不変条件2, 5.2 (1))
     if (baton->state == BatonState::WAIT_RETURN) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_DEADLK), 0);
+        return IpcPayload(SYS_ERR_DEADLK);
     }
 
     ExecutionContext* target = baton->thread;
     if (target->is_dead) {
         baton->thread = nullptr;
-        return SyscallResult(static_cast<std::uint64_t>(SchedReason::EXIT), 0);
+        return IpcPayload(static_cast<std::uint64_t>(SchedReason::EXIT));
     }
 
     // 走行中コンテキスト自身へのスイッチ禁止
     if (target == current) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_DEADLK), 0);
+        return IpcPayload(SYS_ERR_DEADLK);
     }
 
     // 2. クォンタムの明示的注入 (設計書 5.2 (2))
@@ -90,12 +58,12 @@ SyscallResult sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_u
     }
 
     if (!baton->has_budget()) {
-        return SyscallResult(static_cast<std::uint64_t>(SchedReason::TIMEOUT), 0);
+        return IpcPayload(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
     }
 
     if (target->is_blocked || target->state != ThreadState::Ready ||
         (baton->state != BatonState::WAIT_START && target->baton != baton)) {
-        return SyscallResult(static_cast<std::uint64_t>(SchedReason::BLOCKED), 0);
+        return IpcPayload(static_cast<std::uint64_t>(SchedReason::BLOCKED));
     }
 
     auto& sched = Kernel::instance().getScheduler();
@@ -199,30 +167,30 @@ SyscallResult sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_u
         rdx_val = consumed_us;
     }
 
-    return SyscallResult(static_cast<std::uint64_t>(reason), rdx_val);
+    return IpcPayload(static_cast<std::uint64_t>(reason), rdx_val);
 }
 
-SyscallResult sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
+IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
     if (!slot || slot->type() != CapType::Baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+        return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
     if (!slot->has_rights(CapRights::WRITE)) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+        return IpcPayload(SYS_ERR_PERM);
     }
 
     Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
     if (!baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+        return IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID));
     }
 
     // 走行中保護
     if (baton->state == BatonState::RUNNING) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_BUSY), 0);
+        return IpcPayload(SYS_ERR_BUSY);
     }
 
     // 1.3 【禁止規則】 ① チェーンに含まれるバトンへの注入禁止
     if (baton->is_active) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+        return IpcPayload(SYS_ERR_INVALID);
     }
 
     baton->quantum = budget_us;
@@ -247,86 +215,28 @@ SyscallResult sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us
         }
     }
 
-    return SyscallResult(0, 0);
+    return IpcPayload(0);
 }
 
-SyscallResult sys_yield_handler(const SyscallArgs& args) {
-    (void)args;
-    // sys_yield()
-    Thread* current = get_current_thread();
-    if (!current) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
-    if (current->is_irq_handling()) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE), 0);
-    }
-
-    std::uint64_t now = oz::x86_64::rdtsc();
-    std::uint64_t slice = (now >= current->last_switched_in) ? (now - current->last_switched_in) : 0;
-    std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-    std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-    auto& sched = Kernel::instance().getScheduler();
-    Baton* b = current->get_active_baton();
-    if (b && !b->is_infinite) {
-        if (b->remaining > consumed_us) {
-            b->remaining -= consumed_us;
-        } else {
-            b->remaining = 0;
-        }
-        cartesianPopLeaf(sched.cartesian_root, b);
-        b->state = BatonState::BLOCKED;
-        b->is_active = false;
-    }
-
-    current->last_consumed_cycles = slice;
-    current->total_cpu_cycles += slice;
-    current->last_switched_in = 0;
-    current->sched_reason = SchedReason::YIELD;
-
-    ExecutionContext* caller = nullptr;
-    if (b) {
-        caller = b->caller_context;
-        Baton* caller_b = b->caller_baton;
-        b->caller_baton = nullptr;
-        if (caller_b) {
-            caller_b->callee_baton = nullptr;
-            caller_b->state = BatonState::RUNNING;
-            cartesianPushDown(caller_b);
-            sched.running_baton = caller_b;
-            if (!caller) caller = caller_b->thread;
-        }
-        b->caller_context = nullptr;
-    }
-
-    if (caller && caller != current) {
-        caller->sched_reason = SchedReason::YIELD;
-        if (sched.cartesian_root && !sched.cartesian_root->is_infinite) {
-            oz::x86_64::setLAPICOneShot(sched.cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-        } else {
-            oz::x86_64::stopLAPICTimer();
-        }
-        sched.performContextSwitch(current, caller, now);
-    }
-    return SyscallResult(0, 0);
-}
-
-SyscallResult sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability* slot, std::uint64_t notif_cptr, std::uint64_t badge) {
+IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability* slot, std::uint64_t notif_cptr, std::uint64_t badge) {
     if (!slot || slot->type() != CapType::Baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+        return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
     if (!slot->has_rights(CapRights::WRITE)) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+        return IpcPayload(SYS_ERR_PERM);
     }
 
     Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
-    if (!baton) return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+    if (!baton) return IpcPayload(SYS_ERR_INVALID);
 
     Notification* notif = nullptr;
     if (notif_cptr != 0) {
         ResolvedSlot notif_res = resolve_cslot(ctx, notif_cptr);
         if (notif_res.error != 0 || !notif_res.slot || notif_res.slot->type() != CapType::Notification) {
-            return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+            return IpcPayload(SYS_ERR_INVALID);
         }
         if (!notif_res.slot->has_rights(CapRights::WRITE)) {
-            return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+            return IpcPayload(SYS_ERR_PERM);
         }
         notif = reinterpret_cast<Notification*>(notif_res.slot->data[0]);
     }
@@ -336,29 +246,29 @@ SyscallResult sys_baton_bind_notification_handler(ExecutionContext* ctx, Capabil
     if (baton->is_runnable()) {
         baton->notify_if_runnable();
     }
-    return SyscallResult(0, 0);
+    return IpcPayload(0);
 }
 
-SyscallResult sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_us) {
+IpcPayload sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_us) {
     if (!slot || slot->type() != CapType::Baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+        return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
     if (!slot->has_rights(CapRights::WRITE)) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_PERM), 0);
+        return IpcPayload(SYS_ERR_PERM);
     }
 
     Baton* baton = reinterpret_cast<Baton*>(slot->data[0]);
     if (!baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID), 0);
+        return IpcPayload(SYS_ERR_INVALID);
     }
 
     if (!baton->is_irq_baton) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE), 0);
+        return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
 
     // 1. 走行中保護
     if (baton->state == BatonState::RUNNING) {
-        return SyscallResult(static_cast<std::uint64_t>(SYS_ERR_BUSY), 0);
+        return IpcPayload(SYS_ERR_BUSY);
     }
 
     // 2. 時間代入 (加算ではなく set)
@@ -385,7 +295,7 @@ SyscallResult sys_baton_set_budget_handler(Capability* slot, std::uint64_t budge
         }
     }
 
-    return SyscallResult(0, 0);
+    return IpcPayload(0);
 }
 
 } // namespace oz

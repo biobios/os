@@ -21,6 +21,13 @@ inline void user_thread_entry(void* arg) {
 
 inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
     if (!ctx) return false;
+    if (ctx->state == ThreadState::Running) {
+        return false;
+    }
+    constexpr std::uint64_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
+    if (rip == 0 || rip >= USER_SPACE_LIMIT || user_rsp == 0 || user_rsp >= USER_SPACE_LIMIT) {
+        return false;
+    }
     if (!vspace || !vspace->is_bound() || vspace->level() != 4) {
         return false;
     }
@@ -28,20 +35,6 @@ inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, s
     ctx->user_rip = rip;
     ctx->user_rsp = user_rsp;
     ctx->state = ThreadState::Blocked;
-
-    std::uint64_t rsp = reinterpret_cast<std::uint64_t>(ctx->stack_base) + ctx->stack_size;
-    rsp &= ~15ULL;
-    rsp -= sizeof(ThreadContext);
-    ctx->rsp = reinterpret_cast<void*>(rsp);
-
-    ThreadContext* tctx = reinterpret_cast<ThreadContext*>(rsp);
-    tctx->rip = reinterpret_cast<std::uint64_t>(&thread_stub);
-    tctx->r12 = reinterpret_cast<std::uint64_t>(&user_thread_entry);
-    tctx->rbx = reinterpret_cast<std::uint64_t>(ctx);
-    tctx->r13 = 0;
-    tctx->r14 = 0;
-    tctx->r15 = 0;
-    tctx->rbp = 0;
     return true;
 }
 

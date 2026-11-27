@@ -519,6 +519,7 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     Thread* user_thread = user_tcb->getThread();
 
     init_cnode_slot(&user_thread->root_cslot, init_root_cnode, CapRights::ALL);
+    init_kernel_object_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_tcb, CapRights::ALL);
 
     // Slot 0: VSpace (Level 4 PageTableObject)
     auto* vspace = boot_untyped.allocateObject<VSpace>(4);

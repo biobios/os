@@ -48,10 +48,12 @@ public:
 
     // IPC Register State & Trapframe Update
     SyscallFrame* syscall_frame{nullptr};
-    std::uint64_t ipc_data[4]{0, 0, 0, 0};
+    std::uint64_t ipc_data[5]{0, 0, 0, 0, 0};
     std::uint64_t saved_rax{0};
+    std::uint64_t saved_rdi{0};
     std::uint64_t saved_rsi{0};
     std::uint64_t ipc_badge{0};
+    std::uint64_t fault_badge{0};
     bool          ipc_has_grant{false};
 
     // 現在ディスパッチされているアクティブバトン

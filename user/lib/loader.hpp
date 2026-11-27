@@ -325,6 +325,11 @@ inline SpawnedProcess spawn_process(
                               static_cast<std::uint32_t>(CapRights::ALL)) != 0) {
         return fail_cleanup();
     }
+    // Insert child's TCB into its own CNode at Slot 239 (CAP_SELF_TCB)
+    if (sys_cspace_cap_insert(result.cspace_cap, CAP_SELF_TCB, result.tcb_cap,
+                              static_cast<std::uint32_t>(CapRights::ALL)) != 0) {
+        return fail_cleanup();
+    }
 
     // 6. Configure TCB
     result.entry_point = ehdr->e_entry;

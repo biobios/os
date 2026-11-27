@@ -5,10 +5,11 @@
 namespace oz {
 
 enum class Syscall : std::uint64_t {
-    None   = 0,
-    Invoke = 1, // すべての Capability 操作および IPC
-    Yield  = 2, // 自発的 CPU 放棄 (最高頻度・大域操作)
-    Exit   = 3, // プロセス自死
+    None      = 0,
+    Call      = 1, // [新 1] 双方向同期 RPC 呼び出し (カーネルオブジェクト操作 & ユーザ空間 IPC)
+    ReplyRecv = 2, // [新 2] クライアント返答 ＆ 次要求受信待機 (サーバメインループ)
+    Recv      = 3, // [新 3] 単方向メッセージ受信待機 (オープン待機)
+    Reply     = 4, // [新 4] クライアント返答のみ (非待機・Baton 返還)
 };
 
 // ===========================================================================
@@ -42,6 +43,8 @@ enum class TCBOp : std::uint32_t {
     GetCPUTime       = 11,
     BindBaton        = 12,
     GetId            = 13,
+    Yield            = 14,
+    Exit             = 15,
 };
 
 constexpr std::uint32_t TCB_SET_SEND_WINDOW = (1u << 16);
@@ -108,30 +111,45 @@ enum class SysOp : std::uint32_t {
     Write = 10,
 };
 
-// rax packing constants & helpers (Hybrid Cap Transfer ABI)
-constexpr std::uint64_t SEND_SLOT_SHIFT = 16;
-constexpr std::uint64_t SEND_SLOT_MASK  = (0xFFFFULL << SEND_SLOT_SHIFT);
-constexpr std::uint64_t RECV_SLOT_SHIFT = 32;
-constexpr std::uint64_t RECV_SLOT_MASK  = (0xFFFFULL << RECV_SLOT_SHIFT);
+// rax packing constants & helpers (30-bit Send / 30-bit Recv / 4-bit Control ABI)
+constexpr std::uint64_t SYSCALL_NUM_MASK      = 0x7ULL;
+constexpr std::uint64_t SYSCALL_FLAG_NONBLOCK = (1ULL << 3);
+constexpr std::uint64_t IPC_FLAG_NONBLOCK     = SYSCALL_FLAG_NONBLOCK;
+constexpr std::uint64_t SEND_CPTR_SHIFT       = 4;
+constexpr std::uint64_t SEND_CPTR_MASK        = (0x3FFFFFFFULL << SEND_CPTR_SHIFT); // 30 bits
+constexpr std::uint64_t RECV_CPTR_SHIFT       = 34;
+constexpr std::uint64_t RECV_CPTR_MASK        = (0x3FFFFFFFULL << RECV_CPTR_SHIFT); // 30 bits
 
-inline constexpr std::uint64_t pack_ipc_rax(std::uint16_t send_cptr16, std::uint16_t recv_cptr16, std::uint64_t sys_num = 1) {
-    return (sys_num & 0xFFFFULL) |
-           (static_cast<std::uint64_t>(send_cptr16) << SEND_SLOT_SHIFT) |
-           (static_cast<std::uint64_t>(recv_cptr16) << RECV_SLOT_SHIFT);
+inline constexpr std::uint64_t pack_ipc_rax(std::uint32_t send_cptr30, std::uint32_t recv_cptr30,
+                                            Syscall sys_num, bool nonblock = false) {
+    return (static_cast<std::uint64_t>(sys_num) & SYSCALL_NUM_MASK) |
+           (nonblock ? SYSCALL_FLAG_NONBLOCK : 0ULL) |
+           ((static_cast<std::uint64_t>(send_cptr30) & 0x3FFFFFFFULL) << SEND_CPTR_SHIFT) |
+           ((static_cast<std::uint64_t>(recv_cptr30) & 0x3FFFFFFFULL) << RECV_CPTR_SHIFT);
 }
 
-inline constexpr std::uint16_t get_send_slot(std::uint64_t rax) {
-    return static_cast<std::uint16_t>((rax >> SEND_SLOT_SHIFT) & 0xFFFFULL);
+inline constexpr std::uint32_t get_send_cptr(std::uint64_t rax) {
+    return static_cast<std::uint32_t>((rax >> SEND_CPTR_SHIFT) & 0x3FFFFFFFULL);
 }
 
-inline constexpr std::uint16_t get_recv_slot(std::uint64_t rax) {
-    return static_cast<std::uint16_t>((rax >> RECV_SLOT_SHIFT) & 0xFFFFULL);
+inline constexpr std::uint32_t get_recv_cptr(std::uint64_t rax) {
+    return static_cast<std::uint32_t>((rax >> RECV_CPTR_SHIFT) & 0x3FFFFFFFULL);
 }
 
-// rsi flags / badge
-constexpr std::uint64_t IPC_INVOKE_FLAG_BLOCK = (1ULL << 16);
-constexpr std::uint64_t IPC_FLAG_ATTACH_CAP   = (1ULL << 16); // return rsi
+inline constexpr bool is_nonblock(std::uint64_t rax) {
+    return (rax & SYSCALL_FLAG_NONBLOCK) != 0;
+}
+
+// Capability transfer return flag (rax bit 16)
+constexpr std::uint64_t IPC_FLAG_ATTACH_CAP   = (1ULL << 16); // return rax (bit 16)
 constexpr std::uint64_t IPC_BADGE_SHIFT       = 32;
+
+// Compatibility helpers
+constexpr std::uint64_t SEND_SLOT_SHIFT = SEND_CPTR_SHIFT;
+constexpr std::uint64_t RECV_SLOT_SHIFT = RECV_CPTR_SHIFT;
+inline constexpr std::uint32_t get_send_slot(std::uint64_t rax) { return get_send_cptr(rax); }
+inline constexpr std::uint32_t get_recv_slot(std::uint64_t rax) { return get_recv_cptr(rax); }
+constexpr std::uint64_t IPC_INVOKE_FLAG_BLOCK = (1ULL << 16);
 
 inline constexpr std::uint64_t pack_ipc_rsi(EndpointOp op, std::uint64_t flags = 0) {
     return static_cast<std::uint64_t>(op) | flags;

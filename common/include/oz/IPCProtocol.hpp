@@ -12,11 +12,12 @@ enum class ChannelMode : std::uint8_t {
     SEND_NONBLOCK [[deprecated("Use CALL_NONBLOCK instead")]] = 2,
 };
 
-constexpr std::uint32_t IPC_FLAG_BLOCK = 1;
+// IPC flags
+// Standard blocking is 0 (no flags). Non-blocking IPC is explicitly requested via IPC_FLAG_NONBLOCK.
 
 
 struct IPCMessage {
-    std::uint64_t data[4]{};
+    std::uint64_t data[5]{};
     CapID         transferred_cap{0};
     bool          has_cap{false};
     std::uint64_t badge{0};

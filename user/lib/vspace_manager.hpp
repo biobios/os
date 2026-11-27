@@ -30,13 +30,13 @@ public:
         }
 
         std::uint16_t pt_idx = static_cast<std::uint16_t>((vaddr >> 12) & 0x1FFULL);
-        int res = sys_pagetable_map_frame(pt_cap, pt_idx, static_cast<std::uint32_t>(frame.cap()), flags);
+        int res = sys_pagetable_map_frame(pt_cap, pt_idx, frame.cptr(), flags);
         return (res == 0) ? Result<void>() : OzError::SystemError;
     }
 
     static Result<void> unmap_frame(const FrameHandle& frame) {
         if (!frame.is_valid()) return OzError::InvalidCptr;
-        int res = sys_cap_unmap(static_cast<std::uint32_t>(frame.cap()));
+        int res = sys_cap_unmap(frame.cptr());
         return (res == 0) ? Result<void>() : OzError::SystemError;
     }
 

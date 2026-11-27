@@ -119,6 +119,7 @@ inline bool is_reserved_system_slot(CapID slot) {
 
 enum class WellKnownSlot : CapID {
     SelfVSpace   = 0,
+    SelfTCB      = 239,
     Untyped      = 240,
     AhciMmio     = 241,
     XhciMmio     = 242,
@@ -133,6 +134,7 @@ enum class WellKnownSlot : CapID {
 };
 
 inline constexpr CapID CAP_SELF_VSPACE  = static_cast<CapID>(WellKnownSlot::SelfVSpace);
+inline constexpr CapID CAP_SELF_TCB     = static_cast<CapID>(WellKnownSlot::SelfTCB);
 inline constexpr CapID CAP_UNTYPED      = static_cast<CapID>(WellKnownSlot::Untyped);
 inline constexpr CapID CAP_AHCI_MMIO    = static_cast<CapID>(WellKnownSlot::AhciMmio);
 inline constexpr CapID CAP_XHCI_MMIO    = static_cast<CapID>(WellKnownSlot::XhciMmio);

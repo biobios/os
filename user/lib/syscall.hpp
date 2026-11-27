@@ -21,27 +21,34 @@ struct PtCacheEntry {
 static constexpr std::size_t PT_CACHE_SIZE = 1024;
 
 struct SysInvokeResult {
-    std::int64_t  code{0};
-    std::uint64_t rsi{0};
-    std::uint64_t rdx{0};
-    std::uint64_t r10{0};
-    std::uint64_t r8{0};
-    std::uint64_t r9{0};
+    std::int64_t  code{0};        // システムコール成否 (0=成功 / 負数=エラー)
+    bool          has_cap{false}; // Capability 受信フラグ (rax の bit 16)
+    std::uint64_t badge{0};       // 受信バッジ (Recv/ReplyRecv 時の rdi)
+    std::uint64_t rsi{0};         // payload[0] (操作ステータス / 戻り値データ0)
+    std::uint64_t rdx{0};         // payload[1] (戻り値データ1)
+    std::uint64_t r10{0};         // payload[2] (戻り値データ2)
+    std::uint64_t r8{0};          // payload[3] (戻り値データ3)
+    std::uint64_t r9{0};          // payload[4] (戻り値データ4)
+
+    bool is_ok() const { return code >= 0; }
 };
 
-SysInvokeResult sys_invoke_ipc(std::uint64_t packed_rax, std::uint64_t ep_cptr, std::uint64_t op_and_flags,
+SysInvokeResult sys_invoke_ipc(std::uint64_t packed_rax, std::uint64_t ep_cptr,
                                std::uint64_t data0 = 0, std::uint64_t data1 = 0,
-                               std::uint64_t data2 = 0, std::uint64_t data3 = 0);
+                               std::uint64_t data2 = 0, std::uint64_t data3 = 0,
+                               std::uint64_t data4 = 0);
 
 extern "C" {
 
 extern PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
 
+[[deprecated("Use sys_invoke or sys_invoke_ipc for pure IPC ABI")]]
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6);
 std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
                         std::uint64_t arg1 = 0, std::uint64_t arg2 = 0,
                         std::uint64_t arg3 = 0, std::uint64_t arg4 = 0);
 void sys_exit(int status);
+void sys_park();
 int sys_yield();
 std::size_t sys_write(const char* str);
 
@@ -65,8 +72,8 @@ int sys_reply_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage
 // Capability-based memory management
 int sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_pagetable_map(std::uint32_t parent_pt_cap, std::uint32_t index, std::uint32_t child_pt_cap);
-int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint32_t frame_cap, std::uint64_t flags);
-int sys_cap_unmap(std::uint32_t mapped_cap);
+int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint64_t frame_cap, std::uint64_t flags);
+int sys_cap_unmap(std::uint64_t mapped_cap);
 int sys_cap_identify(std::uint32_t cap_id, CapInfo* info);
 
 // Helper functions for hierarchical page table management

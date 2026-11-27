@@ -151,23 +151,26 @@ namespace{
                 ChannelEndpoint* ep = current->fault_ep;
                 ChannelEndpoint* peer = ep->get_peer();
                 if (peer && !peer->is_peer_closed()) {
-                    current->ipc_data[0] = cr2;
-                    current->ipc_data[1] = error_code;
-                    current->ipc_data[2] = rip;
-                    current->ipc_data[3] = rsp;
-                    current->saved_rsi = (4ULL << 24);
+                    current->ipc_data[0] = 0;          // cmd / status = 0
+                    current->ipc_data[1] = cr2;        // data[0] = fault_addr
+                    current->ipc_data[2] = error_code; // data[1] = error_code
+                    current->ipc_data[3] = rip;        // data[2] = fault_rip
+                    current->ipc_data[4] = rsp;        // data[3] = fault_rsp
                     current->saved_rax = 0;
+                    current->ipc_badge = current->fault_badge;
 
                     Thread* pager = peer->pop_recv_waiter();
                     if (pager) {
-                        pager->ipc_data[0] = cr2;
-                        pager->ipc_data[1] = error_code;
-                        pager->ipc_data[2] = rip;
-                        pager->ipc_data[3] = rsp;
-                        pager->saved_rsi = (4ULL << 24);
+                        pager->ipc_data[0] = 0;
+                        pager->ipc_data[1] = cr2;
+                        pager->ipc_data[2] = error_code;
+                        pager->ipc_data[3] = rip;
+                        pager->ipc_data[4] = rsp;
                         pager->saved_rax = 0;
+                        pager->saved_rdi = current->fault_badge;
                         if (pager->syscall_frame) {
-                            pager->syscall_frame->rsi = pager->saved_rsi;
+                            pager->syscall_frame->rdi = current->fault_badge;
+                            pager->syscall_frame->rsi = 0;
                             pager->syscall_frame->rdx = cr2;
                             pager->syscall_frame->r10 = error_code;
                             pager->syscall_frame->r8  = rip;
@@ -211,8 +214,16 @@ namespace{
                             peer->get_bound_notification()->signal(peer->get_bound_badge());
                         }
 
-                        oz::block_current_thread();
-                        return;
+                        std::uint64_t now = oz::x86_64::rdtsc();
+                        if (oz::g_scheduler_ptr) {
+                            oz::g_scheduler_ptr->yieldToSchedulerBlocked(current, now);
+                        }
+                        if (current->is_blocked) {
+                            ep->remove_call_waiter(current);
+                            // Fall through to unhandled user #PF
+                        } else {
+                            return;
+                        }
                     }
                 }
             }

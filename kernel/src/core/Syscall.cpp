@@ -52,9 +52,6 @@ __attribute__((naked)) void syscall_entry() {
 
         "call handleSyscall\n"
 
-        // Update saved RDX slot with the 2nd return value from handleSyscall (System V ABI)
-        "movq %rdx, 16(%rbp)\n"
-
         "movq %rbp, %rsp\n"
         
         "popq %rdi\n"
