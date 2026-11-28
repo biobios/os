@@ -27,6 +27,11 @@ static void print_hex(std::uint64_t val) {
     oz::sys_debug_print(buf);
 }
 
+static void clear_slot(std::uint32_t slot) {
+    oz::sys_cap_delete(slot);
+}
+
+
 namespace oz::ktest {
 
 // =============================================================================
@@ -318,6 +323,129 @@ static void run_capability_semantics_tests() {
             }
         } else {
             TEST_REPORT("KTEST", "sys_cap_revoke preserves caller and revokes copies", false);
+        }
+    }
+
+    // 8. Unified receiver.derive Architecture & 3-Tier Rights Framework Tests
+    // (a) Pattern A: CNode derive (CNodeOp::Derive) reducing CommRights & badge minting
+    {
+        std::uint32_t ep0 = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep1 = oz::g_slot_allocator.allocate_one();
+        clear_slot(ep0);
+        clear_slot(ep1);
+        if (oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep0, oz::CAP_SELF_CSPACE, ep1) == 0) {
+            std::uint32_t ep_derived = oz::g_slot_allocator.allocate_one();
+            clear_slot(ep_derived);
+
+            // Derive ep_derived with SEND only and badge 0xbeef
+            oz::CapRights send_badge_rights(oz::SlotRights::TRANSFER | oz::SlotRights::REVOKE,
+                                            oz::CommRights::SEND, 0);
+            int derive_res = oz::sys_cnode_derive(ep0, ep_derived, static_cast<std::uint32_t>(send_badge_rights), 0xbeef);
+            bool derive_ok = (derive_res == 0);
+
+            // Additional badge mint on already-badged cap must be rejected
+            std::uint32_t ep_badged2 = oz::g_slot_allocator.allocate_one();
+            clear_slot(ep_badged2);
+            int double_badge_res = oz::sys_cnode_derive(ep_derived, ep_badged2, static_cast<std::uint32_t>(send_badge_rights), 0xcafe);
+            bool double_badge_rejected = (double_badge_res != 0);
+
+            // Clean up
+            oz::sys_cap_delete(ep_badged2);
+            oz::sys_cap_delete(ep_derived);
+            oz::sys_cap_delete(ep0);
+            oz::sys_cap_delete(ep1);
+
+            TEST_REPORT("KTEST", "Derive Pattern A: CNode derive CommRights & badge",
+                        derive_ok && double_badge_rejected);
+        } else {
+            TEST_REPORT("KTEST", "Derive Pattern A: CNode derive CommRights & badge", false);
+        }
+    }
+
+    // (b) Pattern B: Object derive (FrameOp::Derive) with Authority & Lifecycle separation
+    {
+        std::uint32_t f1 = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        std::uint32_t f2 = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        if (f1 != oz::INVALID_CAP_ID && f2 != oz::INVALID_CAP_ID) {
+            std::uint32_t f1_ro = oz::g_slot_allocator.allocate_one();
+            clear_slot(f1_ro);
+
+            // Valid Pattern B: receiver is f1, parent is f1, rights reduced to READ
+            auto ro_rights = oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Memory::READ);
+            int res_valid = oz::sys_cap_derive(f1, f1, f1_ro, static_cast<std::uint32_t>(ro_rights));
+            bool valid_ok = (res_valid == 0);
+            bool phys_match = (oz::sys_frame_phys_addr(f1_ro) == oz::sys_frame_phys_addr(f1));
+
+            // Invalid Pattern B: receiver is f1, parent is f2 (different kernel objects) -> rejected
+            std::uint32_t f_mismatch = oz::g_slot_allocator.allocate_one();
+            clear_slot(f_mismatch);
+            int res_mismatch = oz::sys_cap_derive(f1, f2, f_mismatch, static_cast<std::uint32_t>(ro_rights));
+            bool mismatch_rejected = (res_mismatch != 0);
+
+            oz::sys_cap_delete(f_mismatch);
+            oz::sys_cap_delete(f1_ro);
+            oz::sys_cap_delete(f1);
+            oz::sys_cap_delete(f2);
+
+            TEST_REPORT("KTEST", "Derive Pattern B: Object derive Authority/Lifecycle separation",
+                        valid_ok && phys_match && mismatch_rejected);
+        } else {
+            TEST_REPORT("KTEST", "Derive Pattern B: Object derive Authority/Lifecycle separation", false);
+        }
+    }
+
+    // (c) UntypedMemory derive rejection (Untyped cannot be derived)
+    {
+        std::uint32_t ut_dest = oz::g_slot_allocator.allocate_one();
+        clear_slot(ut_dest);
+        int ut_derive = oz::sys_cap_derive(oz::CAP_UNTYPED, oz::CAP_UNTYPED, ut_dest, static_cast<std::uint32_t>(oz::CapRights::ALL));
+        TEST_REPORT("KTEST", "Derive: UntypedMemory derive rejection", ut_derive != 0);
+        oz::sys_cap_delete(ut_dest);
+    }
+
+    // (d) Badge rejection on non-badge object (Frame)
+    {
+        std::uint32_t f = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        if (f != oz::INVALID_CAP_ID) {
+            std::uint32_t f_badge = oz::g_slot_allocator.allocate_one();
+            clear_slot(f_badge);
+            int badge_res = oz::sys_cap_derive(f, f, f_badge, static_cast<std::uint32_t>(oz::CapRights::ALL), 0x1234);
+            TEST_REPORT("KTEST", "Derive: Badge rejected on non-badge object", badge_res != 0);
+            oz::sys_cap_delete(f_badge);
+            oz::sys_cap_delete(f);
+        } else {
+            TEST_REPORT("KTEST", "Derive: Badge rejected on non-badge object", false);
+        }
+    }
+
+    // (e) Leaf capability derivation rejection (lacking DUPLICATE)
+    {
+        std::uint32_t f = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        if (f != oz::INVALID_CAP_ID) {
+            std::uint32_t f_leaf = oz::g_slot_allocator.allocate_one();
+            clear_slot(f_leaf);
+
+            // Derive leaf cap: SlotRights has TRANSFER | REVOKE, but NOT DUPLICATE
+            auto leaf_rights = oz::CapRights(oz::SlotRights::TRANSFER | oz::SlotRights::REVOKE,
+                                             oz::CommRights::ALL,
+                                             static_cast<std::uint16_t>(oz::ObjectRights::Memory::ALL));
+            int leaf_res = oz::sys_cap_derive(f, f, f_leaf, static_cast<std::uint32_t>(leaf_rights));
+            bool leaf_created = (leaf_res == 0);
+
+            // Attempting to derive from f_leaf must be rejected
+            std::uint32_t f_from_leaf = oz::g_slot_allocator.allocate_one();
+            clear_slot(f_from_leaf);
+            int derive_leaf_res = oz::sys_cap_derive(f_leaf, f_leaf, f_from_leaf, static_cast<std::uint32_t>(leaf_rights));
+            bool derive_leaf_rejected = (derive_leaf_res != 0);
+
+            oz::sys_cap_delete(f_from_leaf);
+            oz::sys_cap_delete(f_leaf);
+            oz::sys_cap_delete(f);
+
+            TEST_REPORT("KTEST", "Derive: Leaf capability derivation rejection",
+                        leaf_created && derive_leaf_rejected);
+        } else {
+            TEST_REPORT("KTEST", "Derive: Leaf capability derivation rejection", false);
         }
     }
 }
@@ -2529,9 +2657,6 @@ void run_invocation_pipeline_tests() {
 // 9. Hybrid Capability Transfer & Zero-Copy IPC Tests (Step 3)
 // ===========================================================================
 
-static void clear_slot(std::uint32_t slot) {
-    oz::sys_cap_delete(slot);
-}
 
 static volatile bool g_step3_server_got_data = false;
 static volatile bool g_step3_server_got_cap = false;
@@ -2673,14 +2798,18 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+        int ch_res = oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
         // Mint ep_cli without GRANT (WRITE only)
         std::uint32_t ep_no_grant = oz::g_slot_allocator.allocate_one();
         clear_slot(ep_no_grant);
-        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, static_cast<std::uint32_t>(oz::CapRights::WRITE), 0);
+        int mint_res = oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, static_cast<std::uint32_t>(oz::CapRights::WRITE), 0);
 
-        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t notif_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(notif_slot);
+        int notif_err = oz::sys_notification_create(oz::CAP_UNTYPED, oz::CPTR_ROOT, notif_slot);
+        std::uint32_t notif = (notif_err == 0) ? notif_slot : oz::INVALID_CAP_ID;
+
         std::uint32_t send_cptr = oz::encode_compact30_cptr(notif, 12);
         std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0, oz::Syscall::Call, false);
 

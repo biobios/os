@@ -185,7 +185,7 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     if (!((req_flags & 0x02) && frame_slot->has_rights(CapRights::EXEC))) {
         pflags = pflags | PageFlags::NoExecute;
     }
-    if ((req_flags & 0x10) || frame_slot->has_rights(CapRights::NOCACHE)) {
+    if ((req_flags & 0x10) || frame_slot->has_rights(CapRights::NOCACHE) || !frame_slot->has_rights(CapRights::CACHED)) {
         pflags = pflags | PageFlags::CacheDisable;
     }
 

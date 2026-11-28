@@ -504,6 +504,15 @@ int sys_cap_delete(std::uint32_t cap_id) {
     return res;
 }
 
+int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge) {
+    std::uint64_t cn_cptr = (cnode == 0 || cnode == CAP_SELF_CSPACE || cnode == CPTR_ROOT) ? CPTR_ROOT : to_root_cptr(cnode);
+    return static_cast<int>(sys_invoke(cn_cptr, static_cast<std::uint64_t>(CNodeOp::Derive), to_root_cptr(src_cap), to_root_cptr(dest_slot), rights, badge));
+}
+
+int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge) {
+    return static_cast<int>(sys_invoke(to_root_cptr(receiver), static_cast<std::uint64_t>(GENERIC_OP_DERIVE), to_root_cptr(parent_cap), to_root_cptr(dest_slot), rights, badge));
+}
+
 int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
                       std::uint32_t vspace_cap, std::uint64_t rip,
                       std::uint64_t user_rsp) {

@@ -27,6 +27,7 @@ enum class CNodeOp : std::uint32_t {
     SetGuard = 8,
     Identify = 9,
     Write    = 10,
+    Derive   = 11,
 };
 
 enum class TCBOp : std::uint32_t {
@@ -45,6 +46,7 @@ enum class TCBOp : std::uint32_t {
     GetId            = 13,
     Yield            = 14,
     Exit             = 15,
+    Derive           = 16,
 };
 
 constexpr std::uint32_t TCB_SET_SEND_WINDOW = (1u << 16);
@@ -56,12 +58,14 @@ enum class NotifOp : std::uint32_t {
     Poll         = 3,
     BindParent   = 4,
     UnbindParent = 5,
+    Derive       = 6,
 };
 
 enum class PTOp : std::uint32_t {
     MapFrame = 1,
     MapChild = 2,
     Unmap    = 3,
+    Derive   = 4,
 };
 
 enum class UntypedOp : std::uint32_t {
@@ -79,12 +83,14 @@ enum class BatonOp : std::uint32_t {
     Inject    = 2,
     SetBudget = 3,
     BindNotif = 4,
+    Derive    = 5,
 };
 
 enum class IRQOp : std::uint32_t {
     SetNotification = 1,
     Ack             = 2,
     Wait            = 3,
+    Derive          = 4,
 };
 
 enum class EndpointOp : std::uint32_t {
@@ -94,22 +100,27 @@ enum class EndpointOp : std::uint32_t {
     Recv             = 4,
     Reply            = 5,
     BindNotification = 6,
+    Derive           = 7,
 };
 
 enum class IOPortOp : std::uint32_t {
     Create = 1,
     In     = 2,
     Out    = 3,
+    Derive = 4,
 };
 
 enum class FrameOp : std::uint32_t {
     GetPhys = 1,
     GetSize = 2,
+    Derive  = 3,
 };
 
 enum class SysOp : std::uint32_t {
     Write = 10,
 };
+
+constexpr std::uint32_t GENERIC_OP_DERIVE = 0xDE81U;
 
 // rax packing constants & helpers (30-bit Send / 30-bit Recv / 4-bit Control ABI)
 constexpr std::uint64_t SYSCALL_NUM_MASK      = 0x7ULL;

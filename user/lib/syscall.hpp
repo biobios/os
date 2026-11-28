@@ -104,6 +104,8 @@ int sys_cap_delete(std::uint32_t cap_id);
 int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot);
 int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot, std::uint8_t child_size_bits = 12);
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights);
+int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge);
+int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0);
 
 // Process/thread management
 int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
@@ -272,6 +274,14 @@ inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_right
         return INVALID_CAP_ID;
     }
     return slot;
+}
+
+inline int sys_cnode_derive(std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0) {
+    return sys_cnode_derive(CAP_SELF_CSPACE, src_cap, dest_slot, rights, badge);
+}
+
+inline int sys_cap_derive(std::uint32_t cap, std::uint32_t dest_slot, std::uint32_t rights) {
+    return sys_cap_derive(cap, cap, dest_slot, rights, 0);
 }
 
 inline std::uint32_t sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level) {

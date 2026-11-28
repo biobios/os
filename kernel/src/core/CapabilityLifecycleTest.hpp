@@ -20,7 +20,7 @@ inline int test_capability_lifecycle_algorithms() {
     init_untyped_slot(&root_slot, 0x10000000, 0x200000, false);
 
     if (root_slot.type() != CapType::UntypedMemory) return 1;
-    if (!root_slot.has_rights(CapRights::DERIVE | CapRights::REVOKE | CapRights::TRANSFER)) return 2;
+    if (!root_slot.has_rights(CapRights::TRANSFER | CapRights::REVOKE)) return 2;
     if (root_slot.can_duplicate()) return 3; // Untyped is linear, cannot duplicate
     auto root_ut = TypedCap<UntypedData>::from(&root_slot);
     if (!root_ut || root_ut->phys_base != 0x10000000 || root_ut->size_bytes != 0x200000) return 4;

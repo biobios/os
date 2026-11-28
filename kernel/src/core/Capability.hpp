@@ -106,16 +106,16 @@ struct alignas(64) Capability {
     }
 
     CapRights rights() const {
-        return static_cast<CapRights>((flags >> 32) & 0xFFFFFFFF);
+        return CapRights::from_raw(static_cast<std::uint32_t>((flags >> 32) & 0xFFFFFFFF));
     }
     void set_rights(CapRights r) {
-        flags = (flags & 0x00000000FFFFFFFFULL) | (static_cast<std::uint64_t>(r) << 32);
+        flags = (flags & 0x00000000FFFFFFFFULL) | (static_cast<std::uint64_t>(r.raw()) << 32);
     }
     bool has_rights(CapRights r) const {
-        return (rights() & r) == r;
+        return r.is_subset_of(rights());
     }
     bool can_duplicate() const {
-        return is_valid() && has_rights(CapRights::DUPLICATE);
+        return is_valid() && rights().has(SlotRights::DUPLICATE);
     }
 
     KernelObject* object() const {
@@ -123,12 +123,6 @@ struct alignas(64) Capability {
             return *reinterpret_cast<KernelObject* const*>(data);
         }
         return nullptr;
-    }
-    std::uint64_t badge() const {
-        return *reinterpret_cast<const std::uint64_t*>(data + 8);
-    }
-    void set_badge(std::uint64_t b) {
-        *reinterpret_cast<std::uint64_t*>(data + 8) = b;
     }
 
     void clear_without_release() {
@@ -329,7 +323,7 @@ inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uin
     };
     slot->flags = static_cast<std::uint8_t>(CapType::TCB)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights) << 32);
+                | (static_cast<std::uint64_t>(rights.raw()) << 32);
 }
 
 inline void init_endpoint_slot(Capability* slot, ChannelEndpoint* ep, CapRights rights, std::uint64_t badge = 0) {
@@ -342,7 +336,7 @@ inline void init_endpoint_slot(Capability* slot, ChannelEndpoint* ep, CapRights 
     };
     slot->flags = static_cast<std::uint8_t>(CapType::ChannelEndpoint)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights) << 32);
+                | (static_cast<std::uint64_t>(rights.raw()) << 32);
 }
 
 inline void init_notification_slot(Capability* slot, Notification* notif, CapRights rights, std::uint64_t badge = 0) {
@@ -355,7 +349,7 @@ inline void init_notification_slot(Capability* slot, Notification* notif, CapRig
     };
     slot->flags = static_cast<std::uint8_t>(CapType::Notification)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights) << 32);
+                | (static_cast<std::uint64_t>(rights.raw()) << 32);
 }
 
 inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, std::uint64_t badge = 0) {
@@ -368,7 +362,7 @@ inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, st
     };
     slot->flags = static_cast<std::uint8_t>(CapType::Baton)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights) << 32);
+                | (static_cast<std::uint64_t>(rights.raw()) << 32);
 }
 
 inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = CapRights::ALL,
@@ -382,12 +376,10 @@ inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = C
         .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
         .reserved = 0
     };
-    CapRights default_r = (rights == CapRights::ALL)
-        ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE)
-        : rights;
+    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
     slot->flags = static_cast<std::uint8_t>(CapType::CNode)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(default_r) << 32);
+                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
 }
 
 inline void init_untyped_slot(Capability* slot, std::uintptr_t phys_base, std::size_t size_bytes, bool is_device = false) {
@@ -399,9 +391,9 @@ inline void init_untyped_slot(Capability* slot, std::uintptr_t phys_base, std::s
         .watermark = 0,
         .is_device = is_device ? 1ULL : 0ULL
     };
-    CapRights r = CapRights::TRANSFER | CapRights::DERIVE | CapRights::REVOKE | CapRights::WRITE | CapRights::READ;
+    CapRights r = CapRights(SlotRights::TRANSFER | SlotRights::REVOKE, CommRights::ALL, static_cast<std::uint16_t>(ObjectRights::Untyped::RETYPE)) | CapRights::WRITE;
     slot->flags = static_cast<std::uint8_t>(CapType::UntypedMemory)
-                | (static_cast<std::uint64_t>(r) << 32);
+                | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, CapRights rights = CapRights::ALL, bool is_original = true) {
@@ -413,11 +405,9 @@ inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, CapRight
         .map_next = nullptr,
         .map_prev = nullptr
     };
-    CapRights default_r = (rights == CapRights::ALL)
-        ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE | CapRights::EXEC | CapRights::NOCACHE)
-        : rights;
+    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
     slot->flags = static_cast<std::uint8_t>(CapType::Frame)
-                | (static_cast<std::uint64_t>(default_r) << 32);
+                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
     if (is_original) {
         slot->set_slot_flag(SLOT_FLAG_ORIGINAL);
     }
@@ -440,13 +430,11 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
         .parent_map_next = nullptr,
         .self_map_next = nullptr
     };
-    CapRights default_r = (rights == CapRights::ALL)
-        ? (CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::READ | CapRights::WRITE | CapRights::EXEC)
-        : rights;
+    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
     CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
     slot->flags = static_cast<std::uint8_t>(t)
                 | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(default_r) << 32);
+                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
 }
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {
@@ -458,9 +446,10 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
         .port_count = port_count,
         .reserved64 = {0, 0, 0}
     };
-    CapRights r = CapRights::TRANSFER | CapRights::DERIVE | CapRights::REVOKE | CapRights::IN | CapRights::OUT;
+    CapRights r = CapRights(SlotRights::TRANSFER | SlotRights::REVOKE, CommRights::ALL,
+                            static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
     slot->flags = static_cast<std::uint8_t>(CapType::IOPort)
-                | (static_cast<std::uint64_t>(r) << 32);
+                | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
 inline void init_irq_control_slot(Capability* slot) {
@@ -469,9 +458,9 @@ inline void init_irq_control_slot(Capability* slot) {
     *cap = IRQBatonControlData{
         .reserved = {0, 0, 0, 0}
     };
-    CapRights r = CapRights::DUPLICATE | CapRights::TRANSFER | CapRights::REVOKE | CapRights::WRITE | CapRights::READ;
+    CapRights r = CapRights::ALL;
     slot->flags = static_cast<std::uint8_t>(CapType::IRQBatonControl)
-                | (static_cast<std::uint64_t>(r) << 32);
+                | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
 inline void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
@@ -482,9 +471,9 @@ inline void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHand
         .handler = handler,
         .reserved = {0, 0}
     };
-    CapRights r = CapRights::TRANSFER | CapRights::REVOKE | CapRights::BIND | CapRights::ACK_WAIT;
+    CapRights r = CapRights::ALL;
     slot->flags = static_cast<std::uint8_t>(CapType::IRQHandler)
-                | (static_cast<std::uint64_t>(r) << 32);
+                | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
 } // namespace oz
