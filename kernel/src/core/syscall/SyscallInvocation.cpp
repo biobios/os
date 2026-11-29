@@ -2086,43 +2086,8 @@ IpcPayload dispatch_frame_invocation(ExecutionContext* ctx, const ResolvedSlot& 
     }
 }
 
-IpcPayload dispatch_endpoint_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::ChannelEndpoint) {
-        return IpcPayload(SYS_ERR_INVALID_TYPE);
-    }
-
-    auto op = static_cast<EndpointOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == EndpointOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
-    }
-    if (op == EndpointOp::BindNotification) {
-        if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-        auto ep_cap = TypedCap<EndpointData>::from(resolved.slot);
-        if (!ep_cap || !ep_cap->endpoint) return IpcPayload(SYS_ERR_INVALID);
-        auto* ep = ep_cap->endpoint;
-        if (args.payload[0] == INVALID_CAP_ID || args.payload[0] == 0) {
-            ep->unbind_notification();
-            return IpcPayload(0);
-        }
-        auto notif_res = resolve_cslot(ctx, args.payload[0]);
-        if (notif_res.error != 0) return IpcPayload(notif_res.error);
-        if (!notif_res.slot || notif_res.slot->type() != CapType::Notification || !notif_res.slot->has_rights(CapRights::WRITE)) {
-            return IpcPayload(SYS_ERR_INVALID_TYPE);
-        }
-        auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot);
-        if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
-        auto* notif = notif_cap->notification;
-        ep->bind_notification(notif, args.payload[1]);
-        return IpcPayload(0);
-    }
-
-    return IpcPayload(SYS_ERR_INVALID);
-}
-
 IpcPayload dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& resolved, const InvocationArgs& args) {
     switch (resolved.slot->type()) {
-        case CapType::ChannelEndpoint:
-            return dispatch_endpoint_invocation(cur, resolved, args);
         case CapType::CNode:
             return dispatch_cnode_invocation(cur, resolved, args);
         case CapType::TCB:

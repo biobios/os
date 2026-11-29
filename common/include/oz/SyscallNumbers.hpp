@@ -93,16 +93,6 @@ enum class IRQOp : std::uint32_t {
     Derive          = 4,
 };
 
-enum class EndpointOp : std::uint32_t {
-    Call             = 1,
-    ReplyRecv        = 2,
-    Reserved3        = 3,
-    Recv             = 4,
-    Reply            = 5,
-    BindNotification = 6,
-    Derive           = 7,
-};
-
 enum class IOPortOp : std::uint32_t {
     Create = 1,
     In     = 2,
@@ -161,9 +151,5 @@ constexpr std::uint64_t RECV_SLOT_SHIFT = RECV_CPTR_SHIFT;
 inline constexpr std::uint32_t get_send_slot(std::uint64_t rax) { return get_send_cptr(rax); }
 inline constexpr std::uint32_t get_recv_slot(std::uint64_t rax) { return get_recv_cptr(rax); }
 constexpr std::uint64_t IPC_INVOKE_FLAG_BLOCK = (1ULL << 16);
-
-inline constexpr std::uint64_t pack_ipc_rsi(EndpointOp op, std::uint64_t flags = 0) {
-    return static_cast<std::uint64_t>(op) | flags;
-}
 
 } // namespace oz
