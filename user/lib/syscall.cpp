@@ -96,20 +96,33 @@ int sys_untyped_retype_bulk(std::uint32_t untyped_cap, ObjectType target_type, s
     return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(target_type), size_or_arg, dest, count));
 }
 
+static inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
+    if (static_cast<std::uint8_t>(m0) > 2 || static_cast<std::uint8_t>(m1) > 2) return false;
+    if (m0 == ChannelMode::RECV_NONBLOCK && m1 == ChannelMode::RECV_NONBLOCK) return false;
+    if (m0 == ChannelMode::CALL_NONBLOCK && m1 == ChannelMode::CALL_NONBLOCK) return false;
+    return true;
+}
+
 int sys_channel_create(std::uint32_t untyped_cap,
                        std::uint32_t target_cs0, std::uint32_t slot0,
                        std::uint32_t target_cs1, std::uint32_t slot1,
                        ChannelMode mode0, ChannelMode mode1) {
+    if (!is_valid_channel_pair(mode0, mode1)) return -1;
+    (void)mode1;
+    // slot0: sender, slot1: receiver
+    int res = sys_untyped_retype_bulk(untyped_cap, ObjectType::RecvEndpoint, 0, target_cs1, slot1, 1);
+    if (res != 0) return res;
+
     std::uint64_t cs0 = (target_cs0 == 0 || target_cs0 == CAP_SELF_CSPACE || target_cs0 == CPTR_ROOT)
                         ? CPTR_ROOT
                         : to_root_cptr(target_cs0);
     std::uint64_t cs1 = (target_cs1 == 0 || target_cs1 == CAP_SELF_CSPACE || target_cs1 == CPTR_ROOT)
                         ? CPTR_ROOT
                         : to_root_cptr(target_cs1);
-    std::uint64_t cs0_slot0 = (cs0 << 32) | static_cast<std::uint32_t>(slot0);
-    std::uint64_t cs1_slot1 = (cs1 << 32) | static_cast<std::uint32_t>(slot1);
-    std::uint64_t modes = static_cast<std::uint32_t>(mode0) | (static_cast<std::uint64_t>(mode1) << 32);
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateChannel), cs0_slot0, cs1_slot1, modes));
+    std::uint64_t recv_cptr = (cs1 == CPTR_ROOT) ? to_root_cptr(slot1) : compose_cptr(target_cs1, slot1, 12);
+    std::uint64_t dest_cptr = (cs0 == CPTR_ROOT) ? to_root_cptr(slot0) : compose_cptr(target_cs0, slot0, 12);
+
+    return sys_recv_endpoint_create_sender(recv_cptr, dest_cptr, CapRights::ALL, 0, static_cast<std::uint64_t>(mode0));
 }
 
 bool sys_call(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t recv_slot) {
@@ -504,9 +517,9 @@ int sys_cap_delete(std::uint32_t cap_id) {
     return res;
 }
 
-int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge) {
+int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights) {
     std::uint64_t cn_cptr = (cnode == 0 || cnode == CAP_SELF_CSPACE || cnode == CPTR_ROOT) ? CPTR_ROOT : to_root_cptr(cnode);
-    return static_cast<int>(sys_invoke(cn_cptr, static_cast<std::uint64_t>(CNodeOp::Derive), to_root_cptr(src_cap), to_root_cptr(dest_slot), rights, badge));
+    return static_cast<int>(sys_invoke(cn_cptr, static_cast<std::uint64_t>(CNodeOp::Derive), to_root_cptr(src_cap), to_root_cptr(dest_slot), rights));
 }
 
 int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge) {
@@ -644,12 +657,10 @@ int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge) {
 }
 
 int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return static_cast<int>(sys_invoke(
-        CAP_SELF_TCB,
-        static_cast<std::uint64_t>(TCBOp::BindChannelNotif),
-        ep_cap ? to_root_cptr(ep_cap) : 0,
-        notif_cap ? to_root_cptr(notif_cap) : 0,
-        badge));
+    if (!notif_cap || notif_cap == INVALID_CAP_ID) {
+        return sys_recv_endpoint_unbind_notification(to_root_cptr(ep_cap));
+    }
+    return sys_recv_endpoint_bind_notification(to_root_cptr(ep_cap), to_root_cptr(notif_cap), badge);
 }
 
 int sys_notification_poll(std::uint32_t notif_cap, std::uint64_t* out_badge) {

@@ -106,20 +106,17 @@ public:
             notif_->signal(badge_ ? badge_ : (1ULL << (vector % 64)));
         }
 
-        // 2. ChannelEndpoint waiter support
-        if (notification_ep_ && !notification_ep_->is_peer_closed()) {
-            ChannelEndpoint* peer = notification_ep_->get_peer();
-            if (peer) {
-                Thread* waiter = peer->pop_recv_waiter();
-                if (waiter) {
-                    waiter->is_blocked = false;
-                    waiter->state = ThreadState::Ready;
-                    if (waiter->baton) {
-                        waiter->baton->notify_if_runnable();
-                    }
-                    if (waiter->sched_notif && waiter->sched_badge != 0) {
-                        waiter->sched_notif->signal(waiter->sched_badge);
-                    }
+        // 2. Endpoint waiter support
+        if (notification_ep_) {
+            Thread* waiter = notification_ep_->pop_recv_waiter();
+            if (waiter) {
+                waiter->is_blocked = false;
+                waiter->state = ThreadState::Ready;
+                if (waiter->baton) {
+                    waiter->baton->notify_if_runnable();
+                }
+                if (waiter->sched_notif && waiter->sched_badge != 0) {
+                    waiter->sched_notif->signal(waiter->sched_badge);
                 }
             }
         }

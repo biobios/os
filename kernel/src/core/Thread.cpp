@@ -213,7 +213,7 @@ bool Thread::cancel_ipc() {
         if (state == ThreadState::BlockedOnRecv) {
             blocking_ep->remove_recv_waiter(this);
         } else if (state == ThreadState::BlockedOnCall) {
-            blocking_ep->remove_call_waiter(this);
+            blocking_ep->remove_send_waiter(this);
         }
         blocking_ep = nullptr;
     }

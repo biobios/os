@@ -106,7 +106,7 @@ inline bool cap_derive_slot(
         }
         // CNode は ObjectRights を不透明（Opaque）として扱い、親 Cap の型固有権限をそのまま透過継承する
         final_rights = CapRights(requested_rights.slot, requested_rights.comm, arg1_cap->rights().object);
-    } else if (receiver->type() == CapType::ChannelEndpoint) {
+    } else if (receiver->type() == CapType::SendEndpoint || receiver->type() == CapType::RecvEndpoint) {
         // [パターン C: IPC 委譲派生（カーネル内部呼び出し）]
         if (!requested_rights.is_subset_of(arg1_cap->rights())) {
             return false;
@@ -125,8 +125,8 @@ inline bool cap_derive_slot(
 
     // 7. バッジ操作事前検証（スロット書き込み前に検証し、途中失敗によるスロット破損を防止）
     if (badge != 0) {
-        if (arg1_cap->type() == CapType::ChannelEndpoint) {
-            auto ep = TypedCap<EndpointData>::from(arg1_cap);
+        if (arg1_cap->type() == CapType::SendEndpoint) {
+            auto ep = TypedCap<SendEndpointData>::from(arg1_cap);
             if (!ep || ep->badge != 0) return false; // 親がすでにバッジ付きなら新規バッジ付与禁止
         } else if (arg1_cap->type() == CapType::Notification) {
             auto notif = TypedCap<NotificationData>::from(arg1_cap);
@@ -148,7 +148,7 @@ inline bool cap_derive_slot(
 
     // 9. TypedCap を用いた型安全なバッジ設定
     if (badge != 0) {
-        if (auto ep = TypedCap<EndpointData>::from(dest_slot)) {
+        if (auto ep = TypedCap<SendEndpointData>::from(dest_slot)) {
             ep->badge = badge;
         } else if (auto notif = TypedCap<NotificationData>::from(dest_slot)) {
             notif->badge = badge;
@@ -159,6 +159,15 @@ inline bool cap_derive_slot(
     if (dest_slot->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
         if (KernelObject* obj = dest_slot->object()) {
             obj->add_ref();
+        }
+    }
+    if (dest_slot->type() == CapType::RecvEndpoint) {
+        if (auto ep_cap = TypedCap<RecvEndpointData>::from(dest_slot)) {
+            if (ep_cap->endpoint) ep_cap->endpoint->on_recv_cap_created();
+        }
+    } else if (dest_slot->type() == CapType::SendEndpoint) {
+        if (auto ep_cap = TypedCap<SendEndpointData>::from(dest_slot)) {
+            if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
         }
     }
 

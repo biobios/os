@@ -148,9 +148,8 @@ namespace{
         if ((cs & 3) != 0) {
             Thread* current = oz::get_current_thread();
             if (current && current->fault_ep) {
-                ChannelEndpoint* ep = current->fault_ep;
-                ChannelEndpoint* peer = ep->get_peer();
-                if (peer && !peer->is_peer_closed()) {
+                Endpoint* ep = current->fault_ep;
+                if (ep) {
                     current->ipc_data[0] = 0;          // cmd / status = 0
                     current->ipc_data[1] = cr2;        // data[0] = fault_addr
                     current->ipc_data[2] = error_code; // data[1] = error_code
@@ -159,7 +158,7 @@ namespace{
                     current->saved_rax = 0;
                     current->ipc_badge = current->fault_badge;
 
-                    Thread* pager = peer->pop_recv_waiter();
+                    Thread* pager = ep->pop_recv_waiter();
                     if (pager) {
                         pager->ipc_data[0] = 0;
                         pager->ipc_data[1] = cr2;
@@ -208,10 +207,10 @@ namespace{
                         // Pager not yet waiting on recv
                         current->state = ThreadState::BlockedOnCall;
                         current->is_blocked = true;
-                        ep->add_call_waiter(current);
+                        ep->add_send_waiter(current);
 
-                        if (peer->get_bound_notification()) {
-                            peer->get_bound_notification()->signal(peer->get_bound_badge());
+                        if (ep->get_bound_notification()) {
+                            ep->get_bound_notification()->signal(ep->get_bound_badge());
                         }
 
                         std::uint64_t now = oz::x86_64::rdtsc();
@@ -219,7 +218,7 @@ namespace{
                             oz::g_scheduler_ptr->yieldToSchedulerBlocked(current, now);
                         }
                         if (current->is_blocked) {
-                            ep->remove_call_waiter(current);
+                            ep->remove_send_waiter(current);
                             // Fall through to unhandled user #PF
                         } else {
                             return;

@@ -105,7 +105,7 @@ template <typename T>
 struct CapTraits;
 
 template <> struct CapTraits<UntypedMemory>   { static constexpr CapType type = CapType::UntypedMemory; };
-template <> struct CapTraits<ChannelEndpoint> { static constexpr CapType type = CapType::ChannelEndpoint; };
+template <> struct CapTraits<Endpoint>        { static constexpr CapType type = CapType::RecvEndpoint; };
 template <> struct CapTraits<Notification>    { static constexpr CapType type = CapType::Notification; };
 template <> struct CapTraits<TCB>             { static constexpr CapType type = CapType::TCB; };
 template <> struct CapTraits<Baton>           { static constexpr CapType type = CapType::Baton; };
@@ -276,9 +276,9 @@ inline bool untyped_can_allocate_bulk(
                 simulated_wm += 8192;
                 break;
             }
-            case ObjectType::ChannelEndpoint: {
-                constexpr std::size_t sz = sizeof(ChannelEndpoint);
-                constexpr std::size_t al = alignof(ChannelEndpoint);
+            case ObjectType::RecvEndpoint: {
+                constexpr std::size_t sz = sizeof(Endpoint);
+                constexpr std::size_t al = alignof(Endpoint);
                 simulated_wm = align_up(simulated_wm, al);
                 if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
                 simulated_wm += sz;

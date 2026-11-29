@@ -30,11 +30,9 @@ inline constexpr SlotRights operator~(SlotRights a) {
 // [2] Transfer / Communication Rights (全 Cap 共通)
 enum class CommRights : std::uint8_t {
     NONE        = 0,
-    SEND        = 1 << 0, // 送信 / Call / Signal
-    RECEIVE     = 1 << 1, // 受信 / Wait
-    GRANT       = 1 << 2, // IPC 経由の Cap 委譲許可
-    GRANT_REPLY = 1 << 3, // Reply 経由の委譲許可
-    ALL         = SEND | RECEIVE | GRANT | GRANT_REPLY,
+    GRANT       = 1 << 0, // IPC 経由の Cap 委譲許可
+    GRANT_REPLY = 1 << 1, // Reply 経由の委譲許可
+    ALL         = GRANT | GRANT_REPLY,
 };
 
 inline constexpr CommRights operator|(CommRights a, CommRights b) {
@@ -220,10 +218,10 @@ struct CapRights {
     static const CapRights REVOKE;
     static const CapRights DERIVE;
 
-    static const CapRights SEND;
-    static const CapRights RECEIVE;
     static const CapRights GRANT;
     static const CapRights GRANT_REPLY;
+    [[deprecated("CommRights::SEND abolished")]] static const CapRights SEND;
+    [[deprecated("CommRights::RECEIVE abolished")]] static const CapRights RECEIVE;
 
     static const CapRights READ;
     static const CapRights WRITE;
@@ -246,10 +244,10 @@ inline constexpr CapRights CapRights::TRANSFER{SlotRights::TRANSFER, CommRights:
 inline constexpr CapRights CapRights::REVOKE{SlotRights::REVOKE, CommRights::NONE, 0};
 inline constexpr CapRights CapRights::DERIVE{SlotRights::DUPLICATE, CommRights::NONE, 0};
 
-inline constexpr CapRights CapRights::SEND{SlotRights::NONE, CommRights::SEND, 0};
-inline constexpr CapRights CapRights::RECEIVE{SlotRights::NONE, CommRights::RECEIVE, 0};
 inline constexpr CapRights CapRights::GRANT{SlotRights::NONE, CommRights::GRANT, 0};
 inline constexpr CapRights CapRights::GRANT_REPLY{SlotRights::NONE, CommRights::GRANT_REPLY, 0};
+inline constexpr CapRights CapRights::SEND{SlotRights::NONE, CommRights::NONE, 0};
+inline constexpr CapRights CapRights::RECEIVE{SlotRights::NONE, CommRights::NONE, 0};
 
 inline constexpr CapRights CapRights::READ{SlotRights::NONE, CommRights::NONE, 1 << 0};
 inline constexpr CapRights CapRights::WRITE{SlotRights::NONE, CommRights::NONE, 1 << 1};
@@ -300,14 +298,16 @@ enum class CapType : std::uint8_t {
     IRQHandler      = 4,
     Frame           = 5,
     PageTable       = 6,
-    // カテゴリ B: KernelObject 参照型
-    ChannelEndpoint = 7,
-    Notification    = 8,
-    Baton           = 9,
-    TCB             = 10,
-    CSpaceCap       [[deprecated("Use CNode instead")]] = 11,
+    // カテゴリ B: KernelObject 参照型 (エンドポイントの分離)
+    RecvEndpoint    = 7, // 受信エンドポイント (KernelObject 参照型・Invocation対応)
+    SendEndpoint    = 8, // 送信エンドポイント (KernelObject 参照型・IPC専用・バッジ保持)
+    Notification    = 9,
+    Baton           = 10,
+    TCB             = 11,
+    CSpaceCap       [[deprecated("Use CNode instead")]] = 13,
     VSpace          = 12,
     CNode           = 13,
+    ChannelEndpoint [[deprecated("Use RecvEndpoint or SendEndpoint")]] = RecvEndpoint,
 };
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;

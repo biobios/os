@@ -68,10 +68,16 @@ enum class PTOp : std::uint32_t {
     Derive   = 4,
 };
 
+enum class RecvEndpointOp : std::uint64_t {
+    CreateSendEndpoint = 1, // 送信エンドポイント新規生成 (dest_cptr, requested_rights, badge)
+    DeriveSendEndpoint = 2, // 既存送信エンドポイントからの派生 (parent_send_ep_cptr, dest_cptr, requested_rights, badge)
+    BindNotification   = 3, // 通知オブジェクトのバインド (notif_cptr, badge)
+    UnbindNotification = 4, // 通知オブジェクトのアンバインド
+};
+
 enum class UntypedOp : std::uint32_t {
     Retype           = 1,
     RetypeBulk       = 2,
-    CreateChannel    = 3,
     CreatePageTable  = 4,
     CreateIRQBaton   = 5,
     CreateIRQHandler = 6,

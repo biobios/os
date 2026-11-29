@@ -327,7 +327,7 @@ static void run_capability_semantics_tests() {
     }
 
     // 8. Unified receiver.derive Architecture & 3-Tier Rights Framework Tests
-    // (a) Pattern A: CNode derive (CNodeOp::Derive) reducing CommRights & badge minting
+    // (a) Pattern A: CNode derive (CNodeOp::Derive) & RecvEndpoint create/derive sender
     {
         std::uint32_t ep0 = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep1 = oz::g_slot_allocator.allocate_one();
@@ -337,28 +337,35 @@ static void run_capability_semantics_tests() {
             std::uint32_t ep_derived = oz::g_slot_allocator.allocate_one();
             clear_slot(ep_derived);
 
-            // Derive ep_derived with SEND only and badge 0xbeef
-            oz::CapRights send_badge_rights(oz::SlotRights::TRANSFER | oz::SlotRights::REVOKE,
-                                            oz::CommRights::SEND, 0);
-            int derive_res = oz::sys_cnode_derive(ep0, ep_derived, static_cast<std::uint32_t>(send_badge_rights), 0xbeef);
+            // Derive ep_derived with reduced rights (transparent badge copy)
+            oz::CapRights send_rights(oz::SlotRights::DUPLICATE | oz::SlotRights::TRANSFER | oz::SlotRights::REVOKE,
+                                      oz::CommRights::NONE, 0);
+            int derive_res = oz::sys_cnode_derive(ep0, ep_derived, static_cast<std::uint32_t>(send_rights));
             bool derive_ok = (derive_res == 0);
 
-            // Additional badge mint on already-badged cap must be rejected
-            std::uint32_t ep_badged2 = oz::g_slot_allocator.allocate_one();
-            clear_slot(ep_badged2);
-            int double_badge_res = oz::sys_cnode_derive(ep_derived, ep_badged2, static_cast<std::uint32_t>(send_badge_rights), 0xcafe);
-            bool double_badge_rejected = (double_badge_res != 0);
+            // Create badged send endpoint from recv endpoint ep1
+            std::uint32_t ep_badged = oz::g_slot_allocator.allocate_one();
+            clear_slot(ep_badged);
+            int create_sender_res = oz::sys_recv_endpoint_create_sender(ep1, ep_badged, send_rights, 0xbeef);
+            bool create_sender_ok = (create_sender_res == 0);
+
+            // Derive send endpoint with sub-badge from ep_badged
+            std::uint32_t ep_subbadged = oz::g_slot_allocator.allocate_one();
+            clear_slot(ep_subbadged);
+            int derive_sender_res = oz::sys_recv_endpoint_derive_sender(ep1, ep_badged, ep_subbadged, send_rights, 0xbeef01);
+            bool derive_sender_ok = (derive_sender_res == 0);
 
             // Clean up
-            oz::sys_cap_delete(ep_badged2);
+            oz::sys_cap_delete(ep_subbadged);
+            oz::sys_cap_delete(ep_badged);
             oz::sys_cap_delete(ep_derived);
             oz::sys_cap_delete(ep0);
             oz::sys_cap_delete(ep1);
 
-            TEST_REPORT("KTEST", "Derive Pattern A: CNode derive CommRights & badge",
-                        derive_ok && double_badge_rejected);
+            TEST_REPORT("KTEST", "Derive Pattern A: CNode derive & RecvEndpoint create/derive sender",
+                        derive_ok && create_sender_ok && derive_sender_ok);
         } else {
-            TEST_REPORT("KTEST", "Derive Pattern A: CNode derive CommRights & badge", false);
+            TEST_REPORT("KTEST", "Derive Pattern A: CNode derive & RecvEndpoint create/derive sender", false);
         }
     }
 
@@ -841,7 +848,7 @@ static void run_baton_scheduling_tests() {
 
     std::uint32_t ep_a0 = oz::INVALID_CAP_ID, ep_a1 = oz::INVALID_CAP_ID;
     oz::sys_channel_create(oz::CAP_UNTYPED, &ep_a0, &ep_a1);
-    g_abort_ep = ep_a0;
+    g_abort_ep = ep_a1;
 
     std::uint32_t abort_baton1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_baton_inject(abort_baton1, 50000);
@@ -880,7 +887,7 @@ static void run_baton_scheduling_tests() {
                           reinterpret_cast<std::uint64_t>(test_orphan_client_thread), orphan_cli_stack_top);
 
     std::uint32_t ep_s = oz::INVALID_CAP_ID, ep_c = oz::INVALID_CAP_ID;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &ep_s, &ep_c);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
     g_dead_client_srv_ep = ep_s;
     g_dead_client_cli_ep = ep_c;
 
@@ -1050,7 +1057,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t nb_r0 = 0, nb_r1 = 0;
     oz::sys_channel_create(oz::CAP_UNTYPED, &nb_r0, &nb_r1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
     oz::IPCMessage dummy_recv{};
-    int nb_recv_res = oz::sys_reply_and_recv(nb_r0, nullptr, &dummy_recv, oz::IPC_FLAG_NONBLOCK);
+    int nb_recv_res = oz::sys_reply_and_recv(nb_r1, nullptr, &dummy_recv, oz::IPC_FLAG_NONBLOCK);
     bool nb_recv_ok = (nb_recv_res == oz::SYS_ERR_WOULDBLOCK);
     TEST_REPORT("KTEST", "Clean state nonblocking receive (SYS_ERR_WOULDBLOCK)", nb_recv_ok);
     oz::sys_cap_delete(nb_r0);
@@ -1070,7 +1077,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     // 4. Default blocking on nonblocking endpoint without IPC_FLAG_NONBLOCK
     std::uint32_t fb_ep0 = 0, fb_ep1 = 0;
     oz::sys_channel_create(oz::CAP_UNTYPED, &fb_ep0, &fb_ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
-    g_forced_block_ep = fb_ep0;
+    g_forced_block_ep = fb_ep1;
 
     std::uint32_t fb_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t fb_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
@@ -1096,7 +1103,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     // 5. Safety guard: sys_exit rejected while holding borrowed_baton
     std::uint32_t sg_ep0 = 0, sg_ep1 = 0;
     oz::sys_channel_create(oz::CAP_UNTYPED, &sg_ep0, &sg_ep1);
-    g_safety_srv_ep = sg_ep0;
+    g_safety_srv_ep = sg_ep1;
 
     std::uint32_t sg_srv_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t sg_srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
@@ -1112,7 +1119,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_tcb_unbind_baton(sg_srv_tcb);
     oz::sys_cap_delete(sg_init_baton);
 
-    g_safety_cli_ep = sg_ep1;
+    g_safety_cli_ep = sg_ep0;
     std::uint32_t sg_cli_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t sg_cli_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t sg_cli_stack_top = 0x700080000000ULL + 16384;
@@ -1138,7 +1145,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 6. Dual Baton RPC completion & Notification (Matrix No. 6 / Section 5.1)
     std::uint32_t nb6_s = 0, nb6_c = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &nb6_s, &nb6_c, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &nb6_c, &nb6_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
     g_nb_srv_ep = nb6_s;
 
     std::uint32_t nb6_srv_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
@@ -1192,7 +1199,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 7. Dead client with Dual Baton & Notification wakeup (Matrix No. 10-D / Section 5.2)
     std::uint32_t dead_s = 0, dead_c = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &dead_s, &dead_c, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &dead_c, &dead_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
     g_dead_cli_srv_ep = dead_s;
 
     std::uint32_t dead_srv_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
@@ -1250,12 +1257,12 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 8. Nested RPC (多段呼び出し / Section 2.4)
     std::uint32_t n_c_s = 0, n_c_c = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &n_c_s, &n_c_c);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &n_c_c, &n_c_s);
     g_nested_srv_c_ep = n_c_s;
     g_nested_call_c_ep = n_c_c;
 
     std::uint32_t n_b_s = 0, n_b_c = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &n_b_s, &n_b_c);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &n_b_c, &n_b_s);
     g_nested_srv_b_ep = n_b_s;
     g_nested_call_b_ep = n_b_c;
 
@@ -1314,7 +1321,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 9. Call 先行受信 & スケジューラ協調ディスパッチ (Matrix No. 1 / Section 3.1, 4.3)
     std::uint32_t cf_s = 0, cf_c = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &cf_s, &cf_c, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
+    oz::sys_channel_create(oz::CAP_UNTYPED, &cf_c, &cf_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_call_first_srv_ep = cf_s;
     g_call_first_cli_ep = cf_c;
 
@@ -3055,8 +3062,8 @@ void run_transparent_interception_tests() {
     // a) Proxy Server & Client endpoint pair
     std::uint32_t ep_proxy_srv = oz::g_slot_allocator.allocate_one();
     std::uint32_t ep_raw_cli = oz::g_slot_allocator.allocate_one();
-    oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_proxy_srv,
-                           oz::CAP_SELF_CSPACE, ep_raw_cli,
+    oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_raw_cli,
+                           oz::CAP_SELF_CSPACE, ep_proxy_srv,
                            oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_proxy_srv_ep = ep_proxy_srv;
 
@@ -3123,8 +3130,8 @@ void run_transparent_interception_tests() {
     // Abnormal Case 3: Permission error propagation (READ-only proxy capability rejected at kernel boundary)
     std::uint32_t ep_srv_err = oz::g_slot_allocator.allocate_one();
     std::uint32_t ep_cli_err = oz::g_slot_allocator.allocate_one();
-    oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_srv_err,
-                           oz::CAP_SELF_CSPACE, ep_cli_err,
+    oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli_err,
+                           oz::CAP_SELF_CSPACE, ep_srv_err,
                            oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     std::uint32_t v_tcb_ro = oz::g_slot_allocator.allocate_one();
     clear_slot(v_tcb_ro);

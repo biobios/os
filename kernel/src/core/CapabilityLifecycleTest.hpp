@@ -3,6 +3,8 @@
 #include "core/Capability.hpp"
 #include "core/PageTableObject.hpp"
 #include "core/VSpace.hpp"
+#include "core/Channel.hpp"
+#include "core/CapOperations.hpp"
 #include "utils/utils.hpp"
 #include <cstdint>
 
@@ -220,6 +222,75 @@ inline int test_capability_lifecycle_algorithms() {
         pt.unmap_self_from_parents();
         if (pd.mapped_slots_head() != nullptr) return 88;
         if (pt.self_mapped_slots_head() != nullptr) return 89;
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 7: RecvEndpoint / SendEndpoint CDT hierarchy & partial revoke
+    // -------------------------------------------------------------------------
+    {
+        Endpoint ep;
+        ep.add_ref(); // Protect stack object from destroy()
+        Capability recv_slot;
+        init_recv_endpoint_slot(&recv_slot, &ep);
+        recv_slot.set_slot_flag(SLOT_FLAG_ORIGINAL);
+        cdt_insert_child(&root_slot, &recv_slot);
+
+        if (ep.recv_cap_count() != 1) return 91;
+        if (ep.send_cap_count() != 0) return 92;
+
+        Capability recv_replica;
+        if (!cap_copy_slot(&recv_replica, &recv_slot, CapRights::ALL)) return 93;
+        if (ep.recv_cap_count() != 2) return 94;
+
+        Capability send_slot1;
+        init_send_endpoint_slot(&send_slot1, &ep, CapRights::ALL, 100);
+        cdt_insert_child(&recv_slot, &send_slot1);
+        if (ep.send_cap_count() != 1) return 95;
+
+        Capability send_child1;
+        if (!cap_copy_slot(&send_child1, &send_slot1, CapRights::ALL)) return 96;
+        if (ep.send_cap_count() != 2) return 97;
+
+        Capability send_from_replica;
+        init_send_endpoint_slot(&send_from_replica, &ep, CapRights::ALL, 200);
+        cdt_insert_child(&recv_replica, &send_from_replica);
+        if (ep.send_cap_count() != 3) return 98;
+
+        if (send_child1.cdt_parent != &send_slot1) return 99;
+        if (send_slot1.cdt_parent != &recv_slot) return 100;
+        if (send_from_replica.cdt_parent != &recv_replica) return 101;
+        if (recv_replica.cdt_parent != &recv_slot) return 102;
+        if (recv_slot.cdt_parent != &root_slot) return 103;
+
+        // Revoke on recv_replica: Destroys send_from_replica, keeps recv_replica itself, recv_slot, send_slot1, send_child1
+        cdt_revoke_subtree(&recv_replica);
+        if (!send_from_replica.is_null()) return 104;
+        if (recv_replica.is_null()) return 105;
+        if (send_slot1.is_null()) return 106;
+        if (send_child1.is_null()) return 107;
+        if (ep.send_cap_count() != 2) return 108;
+        if (ep.recv_cap_count() != 2) return 109;
+
+        // Partial revoke: Revoking send_slot1 destroys send_child1 but keeps send_slot1, recv_replica, recv_slot
+        cdt_revoke_subtree(&send_slot1);
+        if (!send_child1.is_null()) return 110;
+        if (send_slot1.is_null()) return 111;
+        if (ep.send_cap_count() != 1) return 112;
+        if (ep.recv_cap_count() != 2) return 113;
+
+        // Revoke on recv_slot: Destroys send_slot1 and recv_replica, keeps recv_slot
+        cdt_revoke_subtree(&recv_slot);
+        if (!send_slot1.is_null()) return 114;
+        if (!recv_replica.is_null()) return 115;
+        if (ep.send_cap_count() != 0) return 116;
+        if (ep.recv_cap_count() != 1) return 117;
+
+        // Removing recv_slot
+        cdt_remove_and_reparent(&recv_slot);
+        if (!recv_slot.is_null()) return 118;
+        if (root_slot.cdt_next_child != nullptr) return 119;
+        if (ep.recv_cap_count() != 0) return 120;
+        if (ep.send_cap_count() != 0) return 121;
     }
 
     return 0; // All algorithms passed

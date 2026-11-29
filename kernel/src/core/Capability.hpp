@@ -10,9 +10,10 @@ namespace oz {
 class PageTableObject;
 class CNode;
 class IRQHandler;
+class Endpoint;
 #ifndef OZ_TESTING_KERNEL_CNODE
+using ChannelEndpoint = Endpoint;
 class TCB;
-class ChannelEndpoint;
 class Notification;
 class Baton;
 #endif
@@ -191,11 +192,23 @@ struct TcbData {
     std::uint64_t reserved[2];
 };
 
-struct EndpointData {
-    ChannelEndpoint* endpoint;
-    std::uint64_t    badge;
-    std::uint64_t    reserved[2];
+// 受信エンドポイント用スロットデータ (32 bytes)
+struct RecvEndpointData {
+    Endpoint*     endpoint;      // カーネルオブジェクトへのポインタ (8 bytes)
+    std::uint64_t reserved[3];   // 将来の拡張用 (24 bytes)
 };
+static_assert(sizeof(RecvEndpointData) == 32);
+
+// 送信エンドポイント用スロットデータ (32 bytes)
+struct SendEndpointData {
+    Endpoint*     endpoint;      // カーネルオブジェクトへのポインタ (8 bytes)
+    std::uint64_t badge;         // クライアント識別バッジ (8 bytes)
+    std::uint64_t mode;          // 動作モード (ChannelMode) (8 bytes)
+    std::uint64_t reserved;      // 将来の拡張用 (8 bytes)
+};
+static_assert(sizeof(SendEndpointData) == 32);
+
+using EndpointData = SendEndpointData; // 互換用
 
 struct NotificationData {
     Notification* notification;
@@ -217,7 +230,8 @@ static_assert(sizeof(IRQHandlerData) == 32);
 static_assert(sizeof(IRQBatonControlData) == 32);
 static_assert(sizeof(CNodeData) == 32);
 static_assert(sizeof(TcbData) == 32);
-static_assert(sizeof(EndpointData) == 32);
+static_assert(sizeof(RecvEndpointData) == 32);
+static_assert(sizeof(SendEndpointData) == 32);
 static_assert(sizeof(NotificationData) == 32);
 static_assert(sizeof(BatonData) == 32);
 
@@ -242,7 +256,8 @@ template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHa
 template <> struct CapTraits<IRQBatonControlData> : CapTraitsBase<CapType::IRQBatonControl> {};
 template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode> {};
 template <> struct CapTraits<TcbData>             : CapTraitsBase<CapType::TCB> {};
-template <> struct CapTraits<EndpointData>        : CapTraitsBase<CapType::ChannelEndpoint> {};
+template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvEndpoint> {};
+template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendEndpoint> {};
 template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification> {};
 template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton> {};
 
@@ -326,17 +341,10 @@ inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uin
                 | (static_cast<std::uint64_t>(rights.raw()) << 32);
 }
 
-inline void init_endpoint_slot(Capability* slot, ChannelEndpoint* ep, CapRights rights, std::uint64_t badge = 0) {
-    slot->clear_without_release();
-    auto cap = TypedCap<EndpointData>(slot);
-    *cap = EndpointData{
-        .endpoint = ep,
-        .badge = badge,
-        .reserved = {0, 0}
-    };
-    slot->flags = static_cast<std::uint8_t>(CapType::ChannelEndpoint)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights = CapRights::ALL);
+void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights = CapRights::ALL, std::uint64_t badge = 0, std::uint64_t mode = 0);
+inline void init_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights = CapRights::ALL, std::uint64_t badge = 0, std::uint64_t mode = 0) {
+    init_send_endpoint_slot(slot, ep, rights, badge, mode);
 }
 
 inline void init_notification_slot(Capability* slot, Notification* notif, CapRights rights, std::uint64_t badge = 0) {

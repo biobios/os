@@ -104,7 +104,7 @@ int sys_cap_delete(std::uint32_t cap_id);
 int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot);
 int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot, std::uint8_t child_size_bits = 12);
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights);
-int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge);
+int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights);
 int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0);
 
 // Process/thread management
@@ -276,8 +276,58 @@ inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_right
     return slot;
 }
 
-inline int sys_cnode_derive(std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0) {
-    return sys_cnode_derive(CAP_SELF_CSPACE, src_cap, dest_slot, rights, badge);
+inline int sys_cnode_derive(std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights) {
+    return sys_cnode_derive(CAP_SELF_CSPACE, src_cap, dest_slot, rights);
+}
+
+// Retype a RecvEndpoint
+inline std::uint32_t sys_retype_recv_endpoint(std::uint32_t untyped_cap) {
+    return sys_untyped_retype(untyped_cap, static_cast<std::uint32_t>(ObjectType::RecvEndpoint), 0);
+}
+inline int sys_retype_recv_endpoint(std::uint32_t untyped_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    return sys_untyped_retype_bulk(untyped_cap, ObjectType::RecvEndpoint, 0, target_cspace, target_slot, 1);
+}
+
+// CreateSendEndpoint: create root send endpoint from recv_ep
+inline int sys_recv_endpoint_create_sender(std::uint64_t recv_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0, std::uint64_t mode = 0) {
+    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+                              to_root_cptr(recv_ep_cptr),
+                              static_cast<std::uint64_t>(RecvEndpointOp::CreateSendEndpoint),
+                              to_root_cptr(dest_cptr),
+                              requested_rights.raw(),
+                              badge,
+                              mode);
+    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+// DeriveSendEndpoint: derive sub-sender from existing send_ep using recv_ep authority
+inline int sys_recv_endpoint_derive_sender(std::uint64_t recv_ep_cptr, std::uint64_t parent_send_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0) {
+    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+                              to_root_cptr(recv_ep_cptr),
+                              static_cast<std::uint64_t>(RecvEndpointOp::DeriveSendEndpoint),
+                              to_root_cptr(parent_send_ep_cptr),
+                              to_root_cptr(dest_cptr),
+                              requested_rights.raw(),
+                              badge);
+    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+// BindNotification to RecvEndpoint
+inline int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::uint64_t notif_cptr, std::uint64_t badge = 0) {
+    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+                              to_root_cptr(recv_ep_cptr),
+                              static_cast<std::uint64_t>(RecvEndpointOp::BindNotification),
+                              notif_cptr ? to_root_cptr(notif_cptr) : 0,
+                              badge);
+    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+// UnbindNotification from RecvEndpoint
+inline int sys_recv_endpoint_unbind_notification(std::uint64_t recv_ep_cptr) {
+    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+                              to_root_cptr(recv_ep_cptr),
+                              static_cast<std::uint64_t>(RecvEndpointOp::UnbindNotification));
+    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
 inline int sys_cap_derive(std::uint32_t cap, std::uint32_t dest_slot, std::uint32_t rights) {

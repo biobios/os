@@ -1,8 +1,39 @@
 #include "core/Capability.hpp"
 #include "core/PageTableObject.hpp"
 #include "core/IRQHandler.hpp"
+#include "core/Channel.hpp"
 
 namespace oz {
+
+void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
+    slot->clear_without_release();
+    auto cap = TypedCap<RecvEndpointData>(slot);
+    *cap = RecvEndpointData{
+        .endpoint = ep,
+        .reserved = {0, 0, 0}
+    };
+    if (ep) ep->on_recv_cap_created();
+    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
+    slot->flags = static_cast<std::uint8_t>(CapType::RecvEndpoint)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+}
+
+void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, std::uint64_t badge, std::uint64_t mode) {
+    slot->clear_without_release();
+    auto cap = TypedCap<SendEndpointData>(slot);
+    *cap = SendEndpointData{
+        .endpoint = ep,
+        .badge = badge,
+        .mode = mode,
+        .reserved = 0
+    };
+    if (ep) ep->on_send_cap_created();
+    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
+    slot->flags = static_cast<std::uint8_t>(CapType::SendEndpoint)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+}
 
 void Capability::release_and_clear() {
     if (is_null()) return;
@@ -23,6 +54,20 @@ void Capability::release_and_clear() {
                 irq->handler->unregisterAndReset();
             } else {
                 g_irq_handlers[irq->vector].unregisterAndReset();
+            }
+        }
+    }
+
+    if (type() == CapType::RecvEndpoint) {
+        if (auto recv = TypedCap<RecvEndpointData>::from(this)) {
+            if (recv->endpoint) {
+                recv->endpoint->on_recv_cap_destroyed();
+            }
+        }
+    } else if (type() == CapType::SendEndpoint) {
+        if (auto send = TypedCap<SendEndpointData>::from(this)) {
+            if (send->endpoint) {
+                send->endpoint->on_send_cap_destroyed();
             }
         }
     }

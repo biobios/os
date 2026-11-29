@@ -9,7 +9,8 @@
 
 namespace oz {
 
-class ChannelEndpoint;
+class Endpoint;
+using ChannelEndpoint = Endpoint;
 class Notification;
 class IRQHandler;
 
@@ -22,7 +23,7 @@ public:
     // For blocking IPC recv
     int ipc_error{0};
 
-    ChannelEndpoint* fault_ep{nullptr};
+    Endpoint* fault_ep{nullptr};
 
     // 親（スケジューラ）の起床通知用Notification
     Notification* sched_notif{nullptr};
@@ -66,7 +67,7 @@ public:
     }
 
     // User-space scheduling and cancellation support
-    ChannelEndpoint* blocking_ep{nullptr};
+    Endpoint* blocking_ep{nullptr};
     bool ipc_cancelled{false};
 
     bool cancel_ipc();

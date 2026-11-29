@@ -84,13 +84,13 @@ public:
     Thread* getThread() const { return thread_; }
     std::uint64_t getThreadId() const { return thread_ ? thread_->id : 0; }
 
-    void setFaultEndpoint(ChannelEndpoint* ep) {
+    void setFaultEndpoint(Endpoint* ep) {
         if (thread_) {
             thread_->fault_ep = ep;
         }
     }
 
-    ChannelEndpoint* getFaultEndpoint() const {
+    Endpoint* getFaultEndpoint() const {
         return thread_ ? thread_->fault_ep : nullptr;
     }
 
