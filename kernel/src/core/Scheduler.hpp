@@ -22,18 +22,12 @@ PageTable* getMasterPML4();
 class Scheduler {
 private:
     ExecutionContext* current_thread = nullptr;
-    
-    Thread* zombie_queue_head = nullptr;
-    Thread* zombie_queue_tail = nullptr;
-    
     std::uint64_t next_thread_id = 1;
-
-    static void exit_thread_stub(Scheduler* self) {
-        self->exitThread();
-    }
 
 public:
     Scheduler() = default;
+
+    std::uint64_t allocateThreadId() { return next_thread_id++; }
 
     Baton* cartesian_root{nullptr};
     Baton* running_baton{nullptr};
@@ -58,8 +52,6 @@ public:
     void yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_t now, SchedReason reason = SchedReason::ORPHANED);
 
     void schedule();
-    void exitThread();
-    void reapZombies();
     void directSwitchTo(ExecutionContext* next_thread);
 
     ExecutionContext* getCurrentContext() { return current_thread; }

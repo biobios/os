@@ -17,7 +17,7 @@ enum class SchedReason : std::uint64_t {
     TIMEOUT   = 1,
     // 2: reserved (eliminated: SchedReason::YIELD)
     BLOCKED   = 3,
-    EXIT      = 4,
+    // 4: reserved (eliminated: SchedReason::EXIT)
     PREEMPTED = 5,
     FAULT     = 6,
     ORPHANED  = 7

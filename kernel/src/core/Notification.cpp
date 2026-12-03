@@ -41,10 +41,6 @@ Notification::~Notification() {
     // 逆引き強制アンバインド
     for_each_registered_thread([this](Thread* t) {
         if (!t) return;
-        if (t->exit_notif == this) {
-            t->exit_notif = nullptr;
-            t->exit_badge = 0;
-        }
         if (t->sched_notif == this) {
             t->sched_notif = nullptr;
             t->sched_badge = 0;

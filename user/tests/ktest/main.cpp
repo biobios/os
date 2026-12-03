@@ -460,6 +460,55 @@ static void run_capability_semantics_tests() {
 // =============================================================================
 // 2. Baton Scheduling Context Tests
 // =============================================================================
+struct KtestWorkerSlot {
+    std::uint32_t tcb_cap;
+    std::uint64_t stack_low;
+    std::uint64_t stack_high;
+};
+static constexpr std::size_t MAX_KTEST_WORKERS = 128;
+static KtestWorkerSlot g_ktest_workers[MAX_KTEST_WORKERS]{};
+static std::size_t g_ktest_worker_count = 0;
+
+static void register_ktest_worker(std::uint32_t tcb_cap, std::uint64_t stack_top, std::uint64_t stack_size = 16384) {
+    std::uint64_t low = stack_top - stack_size;
+    for (std::size_t i = 0; i < g_ktest_worker_count; ++i) {
+        if (g_ktest_workers[i].tcb_cap == tcb_cap ||
+            (g_ktest_workers[i].stack_low == low && g_ktest_workers[i].stack_high == stack_top)) {
+            g_ktest_workers[i].tcb_cap = tcb_cap;
+            g_ktest_workers[i].stack_low = low;
+            g_ktest_workers[i].stack_high = stack_top;
+            return;
+        }
+    }
+    if (g_ktest_worker_count < MAX_KTEST_WORKERS) {
+        g_ktest_workers[g_ktest_worker_count++] = {tcb_cap, low, stack_top};
+    }
+}
+
+static int ktest_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap, std::uint32_t vspace_cap,
+                               std::uint64_t rip, std::uint64_t stack_top, std::uint64_t stack_size = 16384) {
+    if (cspace_cap == oz::CAP_SELF_CSPACE) {
+        register_ktest_worker(tcb_cap, stack_top, stack_size);
+    }
+    return oz::sys_tcb_configure(tcb_cap, cspace_cap, vspace_cap, rip, stack_top);
+}
+
+static std::uint32_t current_worker_tcb_cap() {
+    std::uint64_t rsp = 0;
+    __asm__ volatile("mov %%rsp, %0" : "=r"(rsp));
+    for (std::size_t i = 0; i < g_ktest_worker_count; ++i) {
+        if (rsp >= g_ktest_workers[i].stack_low && rsp <= g_ktest_workers[i].stack_high) {
+            return g_ktest_workers[i].tcb_cap;
+        }
+    }
+    return oz::CAP_SELF_TCB;
+}
+
+[[noreturn]] static void worker_exit(int = 0) {
+    oz::sys_park(current_worker_tcb_cap());
+    __builtin_unreachable();
+}
+
 static volatile bool g_rebind_t1_entered = false;
 static volatile bool g_rebind_t2_entered = false;
 static volatile bool g_rebind_t1_resumed = false;
@@ -471,19 +520,19 @@ static void test_rebind_t1_thread() {
     g_rebind_t1_entered = true;
     oz::sys_tcb_bind_baton(g_rebind_t2_tcb, g_rebind_shared_baton);
     g_rebind_t1_resumed = true;
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void test_rebind_t2_thread() {
     g_rebind_t2_entered = true;
     oz::sys_tcb_bind_baton(g_rebind_t1_tcb, g_rebind_shared_baton);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_zero_worker_ran = false;
 static void test_zero_worker_thread() {
     g_zero_worker_ran = true;
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_abort_worker_ran = false;
@@ -495,7 +544,7 @@ static void test_abort_worker_thread() {
     std::int64_t ret = static_cast<std::int64_t>(
         oz::sys_reply_and_recv(g_abort_ep, nullptr, &msg));
     g_abort_result = static_cast<int>(ret);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_server_first_recv_ok = false;
@@ -507,7 +556,7 @@ static void test_orphan_server_thread() {
     int res = oz::sys_reply_recv(g_dead_client_srv_ep, nullptr, &req);
     g_server_first_recv_ok = (res == 0);
     oz::sys_reply_recv(g_dead_client_srv_ep, &rep, &req);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void test_orphan_client_thread() {
@@ -515,7 +564,7 @@ static void test_orphan_client_thread() {
     oz::IPCMessage recv_msg{};
     send_msg.data[0] = 0x1234;
     oz::sys_call(g_dead_client_cli_ep, &send_msg, &recv_msg);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_pf_resolved = false;
@@ -536,7 +585,7 @@ static void test_pf_pager_thread() {
     g_pf_resolved = true;
 
     oz::sys_reply_recv(g_pf_pager_ep, &rep, &req);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void test_pf_client_thread() {
@@ -545,7 +594,7 @@ static void test_pf_client_thread() {
     if (*ptr == 0xCAFEBABE) {
         g_pf_client_success = true;
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile int g_irq_replenish_step = 0;
@@ -559,7 +608,7 @@ static void test_irq_replenish_handler_entry() {
     g_irq_replenish_step = 2;
     oz::sys_irq_wait(g_test_irq_handler_cap, g_test_irq_baton_b);
     g_irq_replenish_step = 3;
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 // Helpers for Dual Baton & Nonblocking IPC Tests
@@ -569,7 +618,7 @@ static void test_forced_block_worker() {
     g_forced_block_ran = true;
     oz::IPCMessage msg{};
     oz::sys_reply_and_recv(g_forced_block_ep, nullptr, &msg, 0);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile int g_safety_guard_exit_res = 0;
@@ -579,12 +628,12 @@ static void test_safety_guard_worker() {
     oz::IPCMessage rep{};
     int res = oz::sys_reply_and_recv(g_safety_srv_ep, nullptr, &req, 0);
     if (res == 0) {
-        std::int64_t exit_ret = oz::sys_invoke(oz::CAP_SELF_TCB, static_cast<std::uint64_t>(oz::TCBOp::Exit), 0);
+        std::int64_t exit_ret = oz::sys_tcb_bind_baton(current_worker_tcb_cap(), 0);
         g_safety_guard_exit_res = static_cast<int>(exit_ret);
         rep.data[0] = 0x7777;
         oz::sys_reply_and_recv(g_safety_srv_ep, &rep, nullptr, 0);
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_safety_client_received_reply = false;
@@ -596,7 +645,7 @@ static void test_safety_guard_client() {
     if (oz::sys_call(g_safety_cli_ep, &req, &rep) && rep.data[0] == 0x7777) {
         g_safety_client_received_reply = true;
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_nb_worker_ran = false;
@@ -612,7 +661,7 @@ static void test_nb_rpc_worker() {
             g_nb_worker_ran = true;
         }
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_nb_client_reply_ok = false;
@@ -624,7 +673,7 @@ static void test_nb_rpc_client() {
     if (oz::sys_call(g_nb_cli_ep, &req, &rep) && rep.data[0] == 42) {
         g_nb_client_reply_ok = true;
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_dead_cli_srv_ran = false;
@@ -642,7 +691,7 @@ static void test_dead_client_nb_server() {
             g_dead_cli_srv_ran = true;
         }
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile std::uint32_t g_dead_cli_ep = 0;
@@ -651,7 +700,7 @@ static void test_dead_client_call() {
     oz::IPCMessage rep{};
     req.data[0] = 0x9999;
     oz::sys_call(g_dead_cli_ep, &req, &rep);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_call_first_cli_ok = false;
@@ -663,7 +712,7 @@ static void test_call_first_client() {
     if (oz::sys_call(g_call_first_cli_ep, &req, &rep) && rep.data[0] == 200) {
         g_call_first_cli_ok = true;
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_call_first_srv_ran = false;
@@ -677,7 +726,7 @@ static void test_call_first_server() {
         rep.data[0] = req.data[0] + 100;
         oz::sys_reply_and_recv(g_call_first_srv_ep, &rep, nullptr, 0);
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile std::uint32_t g_nested_srv_c_ep = 0;
@@ -692,7 +741,7 @@ static void test_nested_server_c() {
         rep.data[0] = req.data[0] * 10;
         oz::sys_reply_and_recv(g_nested_srv_c_ep, &rep, nullptr, 0);
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void test_nested_server_b() {
@@ -707,7 +756,7 @@ static void test_nested_server_b() {
         rep.data[0] = req.data[0] + c_rep.data[0];
         oz::sys_reply_and_recv(g_nested_srv_b_ep, &rep, nullptr, 0);
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile std::uint64_t g_nested_client_res = 0;
@@ -718,7 +767,7 @@ static void test_nested_client_a() {
     if (oz::sys_call(g_nested_call_b_ep, &req, &rep)) {
         g_nested_client_res = rep.data[0];
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 // -----------------------------------------------------------------------------
@@ -731,7 +780,7 @@ static void test_h_explicit_worker() {
     std::uint64_t badge = 0;
     oz::sys_notification_wait(g_h_explicit_pause_notif, &badge);
     g_h_explicit_counter = 2;
-    oz::sys_baton_exit(0);
+    worker_exit();
 }
 
 static volatile int g_h_deadlock_res = 0;
@@ -739,20 +788,20 @@ static std::uint32_t g_h_parent_baton = 0;
 static void test_h_deadlock_child() {
     oz::SchedResult res = oz::sys_baton_switch(g_h_parent_baton, 10000);
     g_h_deadlock_res = static_cast<int>(res.reason);
-    oz::sys_baton_exit(0);
+    worker_exit();
 }
 static void test_h_deadlock_parent() {
     std::uint32_t c_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t c_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t c_stack_top = 0x7000d8000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, c_stack, 0x7000d8000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_deadlock_child), c_stack_top);
     std::uint32_t c_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(c_tcb, c_baton);
 
     oz::sys_baton_switch(c_baton, 50000);
-    oz::sys_baton_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_h_worker_started = false;
@@ -767,18 +816,18 @@ static void test_h_worker_thread() {
         __asm__ volatile("pause");
     }
     g_h_worker_resumed = true;
-    oz::sys_baton_exit(0);
+    worker_exit();
 }
 
 static void test_h_subsched_thread() {
     oz::sys_baton_switch(g_h_worker_baton, 200000);
     g_h_subsched_finished = true;
-    oz::sys_baton_exit(0);
+    worker_exit();
 }
 
 static void test_h_crash_worker() {
     *reinterpret_cast<volatile int*>(0xdead0000ULL) = 42;
-    oz::sys_baton_exit(0);
+    worker_exit();
 }
 
 static void run_baton_scheduling_tests() {
@@ -792,14 +841,14 @@ static void run_baton_scheduling_tests() {
     std::uint32_t t1_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t t1_stack_top = 0x700000000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, t1_stack, 0x700000000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(g_rebind_t1_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(g_rebind_t1_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_rebind_t1_thread), t1_stack_top);
 
     g_rebind_t2_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t t2_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t t2_stack_top = 0x700008000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, t2_stack, 0x700008000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(g_rebind_t2_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(g_rebind_t2_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_rebind_t2_thread), t2_stack_top);
 
     g_rebind_t1_entered = false;
@@ -809,7 +858,7 @@ static void run_baton_scheduling_tests() {
     oz::sys_tcb_bind_baton(g_rebind_t1_tcb, g_rebind_shared_baton);
     oz::SchedResult res = oz::sys_baton_switch(g_rebind_shared_baton);
     bool rebind_ok = (g_rebind_t1_entered && g_rebind_t2_entered && g_rebind_t1_resumed &&
-                      (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
+                      (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Rebind-and-Switch cooperative thread switching", rebind_ok);
 
     // 2. Test budget == 0 Notification Wakeup + sys_baton_inject Replenishment
@@ -822,7 +871,7 @@ static void run_baton_scheduling_tests() {
     std::uint32_t zero_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t zero_stack_top = 0x700010000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, zero_stack, 0x700010000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(zero_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(zero_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_zero_worker_thread), zero_stack_top);
 
     oz::sys_tcb_bind_baton(zero_tcb, zero_baton);
@@ -836,7 +885,7 @@ static void run_baton_scheduling_tests() {
     oz::sys_baton_inject(zero_baton, 50000);
     zres = oz::sys_baton_switch(zero_baton);
     bool replenish_ok = (g_zero_worker_ran &&
-                         (zres.reason == oz::SchedReason::EXIT || zres.reason == oz::SchedReason::ORPHANED));
+                         (zres.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "sys_baton_inject replenishment and execution", replenish_ok);
 
     // 3. Test Aborting IPC on Baton Bind
@@ -844,7 +893,7 @@ static void run_baton_scheduling_tests() {
     std::uint32_t abort_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t abort_stack_top = 0x700020000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, abort_stack, 0x700020000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(abort_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(abort_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_abort_worker_thread), abort_stack_top);
 
     std::uint32_t ep_a0 = oz::INVALID_CAP_ID, ep_a1 = oz::INVALID_CAP_ID;
@@ -866,7 +915,7 @@ static void run_baton_scheduling_tests() {
 
     res = oz::sys_baton_switch(rescue_baton);
     bool abort_ipc_ok = (blocked_in_ipc && g_abort_result == oz::SYS_ERR_CANCELLED &&
-                         (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
+                         (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Aborting IPC on Baton bind (SYS_ERR_CANCELLED)", abort_ipc_ok);
 
     oz::sys_cap_delete(ep_a0);
@@ -877,14 +926,14 @@ static void run_baton_scheduling_tests() {
     std::uint32_t orphan_srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t orphan_srv_stack_top = 0x700030000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, orphan_srv_stack, 0x700030000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(orphan_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(orphan_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_orphan_server_thread), orphan_srv_stack_top);
 
     std::uint32_t orphan_cli_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t orphan_cli_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t orphan_cli_stack_top = 0x700038000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, orphan_cli_stack, 0x700038000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(orphan_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(orphan_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_orphan_client_thread), orphan_cli_stack_top);
 
     std::uint32_t ep_s = oz::INVALID_CAP_ID, ep_c = oz::INVALID_CAP_ID;
@@ -916,14 +965,14 @@ static void run_baton_scheduling_tests() {
     std::uint32_t pf_pager_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t pf_pager_stack_top = 0x700040000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, pf_pager_stack, 0x700040000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(pf_pager_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(pf_pager_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_pf_pager_thread), pf_pager_stack_top);
 
     std::uint32_t pf_client_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t pf_client_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t pf_client_stack_top = 0x700048000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, pf_client_stack, 0x700048000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(pf_client_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(pf_client_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_pf_client_thread), pf_client_stack_top);
 
     std::uint32_t ep_f = oz::INVALID_CAP_ID, ep_p = oz::INVALID_CAP_ID;
@@ -949,7 +998,7 @@ static void run_baton_scheduling_tests() {
 
     res = oz::sys_baton_switch(pf_client_baton);
     bool pf_ok = (g_pf_resolved && g_pf_fault_addr == FAULT_TEST_VADDR && g_pf_client_success &&
-                  (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
+                  (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Fault IPC Page Fault Resolution", pf_ok);
 
     oz::sys_cap_delete(ep_f);
@@ -999,7 +1048,7 @@ static void run_baton_scheduling_tests() {
     g_test_irq_handler_cap = dummy_irq;
     g_test_irq_baton_a = irq_baton_a;
     g_test_irq_baton_b = irq_baton_b;
-    oz::sys_tcb_configure(ithread, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(ithread, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_irq_replenish_handler_entry), istack_top);
 
     std::uint32_t own_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1023,7 +1072,7 @@ static void run_baton_scheduling_tests() {
     oz::sys_baton_inject(own_baton, 50000);
     ires = oz::sys_baton_switch(own_baton);
     bool irq_complete_ok = (g_irq_replenish_step == 3 &&
-                            (ires.reason == oz::SchedReason::EXIT || ires.reason == oz::SchedReason::ORPHANED));
+                            (ires.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Thread handler complete & exit on IRQHandler reset", irq_complete_ok);
 }
 
@@ -1084,7 +1133,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t fb_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t fb_stack_top = 0x700070000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, fb_stack, 0x700070000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(fb_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(fb_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_forced_block_worker), fb_stack_top);
 
     std::uint32_t fb_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1101,7 +1150,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_cap_delete(fb_tcb);
     oz::sys_cap_delete(fb_baton);
 
-    // 5. Safety guard: sys_exit rejected while holding borrowed_baton
+    // 5. Safety guard: sys_tcb_bind_baton(0) rejected while holding borrowed_baton
     std::uint32_t sg_ep0 = 0, sg_ep1 = 0;
     oz::sys_channel_create(oz::CAP_UNTYPED, &sg_ep0, &sg_ep1);
     g_safety_srv_ep = sg_ep1;
@@ -1110,7 +1159,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t sg_srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t sg_srv_stack_top = 0x700078000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, sg_srv_stack, 0x700078000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(sg_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(sg_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_safety_guard_worker), sg_srv_stack_top);
 
     std::uint32_t sg_init_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1125,18 +1174,18 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t sg_cli_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t sg_cli_stack_top = 0x700080000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, sg_cli_stack, 0x700080000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(sg_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(sg_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_safety_guard_client), sg_cli_stack_top);
 
     std::uint32_t sg_cli_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_baton_inject(sg_cli_baton, 100000);
     oz::sys_tcb_bind_baton(sg_cli_tcb, sg_cli_baton);
 
-    g_safety_guard_exit_res = 0;
+    g_safety_guard_exit_res = -1;
     g_safety_client_received_reply = false;
     oz::sys_baton_switch(sg_cli_baton);
-    bool sg_ok = (g_safety_guard_exit_res == oz::SYS_ERR_BUSY && g_safety_client_received_reply);
-    TEST_REPORT("KTEST", "Safety guard: sys_exit rejected while holding borrowed_baton", sg_ok);
+    bool sg_ok = (g_safety_guard_exit_res == 0 && g_safety_client_received_reply);
+    TEST_REPORT("KTEST", "Safety guard: bind_baton(0) preserves borrowed_baton", sg_ok);
 
     oz::sys_cap_delete(sg_ep0);
     oz::sys_cap_delete(sg_ep1);
@@ -1153,7 +1202,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t nb6_srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t nb6_srv_stack_top = 0x700088000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, nb6_srv_stack, 0x700088000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(nb6_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(nb6_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nb_rpc_worker), nb6_srv_stack_top);
 
     std::uint32_t nb6_own_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1171,7 +1220,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t nb6_cli_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t nb6_cli_stack_top = 0x700090000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, nb6_cli_stack, 0x700090000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(nb6_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(nb6_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nb_rpc_client), nb6_cli_stack_top);
 
     std::uint32_t nb6_cli_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1187,7 +1236,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_baton_inject(nb6_own_baton, 50000);
     oz::SchedResult nb6_srv_res = oz::sys_baton_switch(nb6_own_baton);
 
-    bool test6_ok = (srv_blocked && g_nb_client_reply_ok && notif_ok && (nb6_srv_res.reason == oz::SchedReason::EXIT || nb6_srv_res.reason == oz::SchedReason::ORPHANED));
+    bool test6_ok = (srv_blocked && g_nb_client_reply_ok && notif_ok && (nb6_srv_res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Dual Baton RPC completion Notification & resume (SYS_ERR_WOULDBLOCK)", test6_ok);
 
     oz::sys_cap_delete(nb6_s);
@@ -1207,7 +1256,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t dead_srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t dead_srv_stack_top = 0x700098000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, dead_srv_stack, 0x700098000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(dead_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(dead_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_dead_client_nb_server), dead_srv_stack_top);
 
     std::uint32_t dead_own_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1224,7 +1273,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t dead_cli_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t dead_cli_stack_top = 0x7000A0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, dead_cli_stack, 0x7000A0000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(dead_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(dead_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_dead_client_call), dead_cli_stack_top);
 
     std::uint32_t dead_cli_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1275,7 +1324,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t srv_c_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t srv_c_stack_top = 0x7000A8000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_c_stack, 0x7000A8000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(srv_c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(srv_c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nested_server_c), srv_c_stack_top);
 
     std::uint32_t srv_c_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1289,7 +1338,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t srv_b_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t srv_b_stack_top = 0x7000B0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_b_stack, 0x7000B0000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(srv_b_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(srv_b_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nested_server_b), srv_b_stack_top);
 
     std::uint32_t srv_b_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1303,7 +1352,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t cli_a_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t cli_a_stack_top = 0x7000B8000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, cli_a_stack, 0x7000B8000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(cli_a_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(cli_a_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nested_client_a), cli_a_stack_top);
 
     std::uint32_t cli_a_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1334,7 +1383,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t cf_cli_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t cf_cli_stack_top = 0x7000C0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, cf_cli_stack, 0x7000C0000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(cf_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(cf_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_call_first_client), cf_cli_stack_top);
 
     std::uint32_t cf_cli_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1352,7 +1401,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t cf_srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t cf_srv_stack_top = 0x7000C8000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, cf_srv_stack, 0x7000C8000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(cf_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(cf_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_call_first_server), cf_srv_stack_top);
 
     std::uint32_t cf_srv_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -1372,7 +1421,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_baton_inject(cf_cli_baton, 100000);
     oz::SchedResult c_res2 = oz::sys_baton_switch(cf_cli_baton);
     // Server completes, direct switches to client, client gets reply and exits!
-    bool cli_completed = ((c_res2.reason == oz::SchedReason::EXIT || c_res2.reason == oz::SchedReason::ORPHANED) &&
+    bool cli_completed = ((c_res2.reason == oz::SchedReason::ORPHANED) &&
                           g_call_first_cli_ok && g_call_first_srv_ran);
 
     bool test9_ok = (cli_blocked && srv_yielded_blocked && cli_notified && cli_completed);
@@ -1398,7 +1447,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     std::uint32_t ex_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t ex_stack_top = 0x7000d0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, ex_stack, 0x7000d0000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(ex_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(ex_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_explicit_worker), ex_stack_top);
     std::uint32_t ex_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(ex_tcb, ex_baton);
@@ -1412,7 +1461,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     // Signal notification and resume to complete
     oz::sys_notification_signal(g_h_explicit_pause_notif, 1);
     res = oz::sys_baton_switch(ex_baton);
-    bool step2_ok = (g_h_explicit_counter == 2 && (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
+    bool step2_ok = (g_h_explicit_counter == 2 && (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Explicit quantum switch & notification resume", step1_ok && step2_ok);
 
     oz::sys_cap_delete(g_h_explicit_pause_notif);
@@ -1425,7 +1474,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     std::uint32_t p_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t p_stack_top = 0x7000dc000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, p_stack, 0x7000dc000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(p_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(p_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_deadlock_parent), p_stack_top);
     g_h_parent_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(p_tcb, g_h_parent_baton);
@@ -1443,7 +1492,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     std::uint32_t w_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t w_stack_top = 0x7000e8000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, w_stack, 0x7000e8000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(w_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(w_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_worker_thread), w_stack_top);
     g_h_worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(w_tcb, g_h_worker_baton);
@@ -1452,7 +1501,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     std::uint32_t sub_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t sub_stack_top = 0x7000e0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, sub_stack, 0x7000e0000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(sub_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(sub_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_subsched_thread), sub_stack_top);
     std::uint32_t sub_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(sub_tcb, sub_baton);
@@ -1472,7 +1521,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     g_h_timeout_occurred = true;
     res = oz::sys_baton_switch(sub_baton, 50000);
     bool direct_forward_ok = (g_h_worker_resumed && g_h_subsched_finished &&
-                              (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
+                              (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Continuation resumption & Direct Forwarding (ZipMerge)", direct_forward_ok);
 
     oz::sys_cap_delete(w_tcb);
@@ -1485,7 +1534,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     std::uint32_t cr_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t cr_stack_top = 0x7000f0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, cr_stack, 0x7000f0000000ULL, 0x03, 16384);
-    oz::sys_tcb_configure(cr_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(cr_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_crash_worker), cr_stack_top);
     std::uint32_t cr_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(cr_tcb, cr_baton);
@@ -1724,7 +1773,7 @@ static void run_capability_lifecycle_new_spec_tests() {
             std::uint32_t sender_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
             std::uint64_t sender_stack_top = 0x700070000000ULL + 16384;
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, sender_stack, 0x700070000000ULL, 0x03, 16384);
-            oz::sys_tcb_configure(sender_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+            ktest_tcb_configure(sender_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(test_lazy_ipc_sender_thread), sender_stack_top);
             std::uint32_t sender_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
             oz::sys_baton_inject(sender_baton, 50000);
@@ -1773,7 +1822,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         oz::sys_cspace_cap_insert(sd_cs, oz::CAP_SELF_CSPACE, sd_cs, static_cast<std::uint32_t>(oz::CapRights::ALL));
         oz::sys_cspace_cap_insert(sd_cs, oz::CAP_SELF_TCB, sd_tcb, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-        oz::sys_tcb_configure(sd_tcb, sd_cs, oz::CAP_SELF_VSPACE,
+        ktest_tcb_configure(sd_tcb, sd_cs, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(test_self_destruct_thread), sd_stack_top);
         std::uint32_t sd_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
         oz::sys_baton_inject(sd_baton, 50000);
@@ -1783,7 +1832,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         auto switch_res = oz::sys_baton_switch(sd_baton);
 
         bool cspace_destruct_ok = g_self_destruct_ran && g_self_destruct_cspace_survived &&
-                                  (switch_res.reason == oz::SchedReason::EXIT || switch_res.reason == oz::SchedReason::ORPHANED);
+                                  (switch_res.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(sd_tcb);
         oz::sys_cap_delete(sd_baton);
@@ -1802,7 +1851,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, stack2, 0x700088000000ULL, 0x03, 16384);
 
         g_tcb_self_destruct_ut = ut_tcb;
-        oz::sys_tcb_configure(tcb2, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+        ktest_tcb_configure(tcb2, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(test_tcb_self_destruct_thread), stack2_top);
         oz::sys_tcb_bind_baton(tcb2, b2);
 
@@ -1838,7 +1887,7 @@ static void run_capability_lifecycle_new_spec_tests() {
             std::uint32_t s_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
             constexpr std::uint64_t S_STACK_VA = 0x700090000000ULL;
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, s_stack, S_STACK_VA, 0x03, 16384);
-            oz::sys_tcb_configure(s_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+            ktest_tcb_configure(s_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(test_drop_on_fail_server_thread), S_STACK_VA + 16384);
             std::uint32_t s_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
             oz::sys_baton_inject(s_baton, 50000);
@@ -2711,7 +2760,7 @@ static void step3_ipc_server_thread() {
             g_step3_server_replied = true;
         }
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 void run_step3_ipc_tests() {
@@ -2770,7 +2819,7 @@ void run_step3_ipc_tests() {
         std::uint32_t srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
         constexpr std::uint64_t SRV_STACK_VA = 0x700100000000ULL;
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_stack, SRV_STACK_VA, 0x03, 16384);
-        oz::sys_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+        ktest_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(step3_ipc_server_thread), SRV_STACK_VA + 16384);
         std::uint32_t srv_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
         oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
@@ -2942,7 +2991,7 @@ void run_step3_ipc_tests() {
         std::uint32_t srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
         constexpr std::uint64_t SRV2_STACK_VA = 0x700110000000ULL;
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_stack, SRV2_STACK_VA, 0x03, 16384);
-        oz::sys_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+        ktest_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(step3_ipc_server_thread), SRV2_STACK_VA + 16384);
         std::uint32_t srv_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
         oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
@@ -3061,7 +3110,7 @@ static void proxy_server_thread() {
             }
         }
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 void run_transparent_interception_tests() {
@@ -3096,7 +3145,7 @@ void run_transparent_interception_tests() {
     std::uint32_t srv_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     constexpr std::uint64_t PROXY_STACK_VA = 0x700200000000ULL;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, srv_stack, PROXY_STACK_VA, 0x03, 16384);
-    oz::sys_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+    ktest_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(proxy_server_thread), PROXY_STACK_VA + 16384);
     std::uint32_t srv_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
@@ -3633,13 +3682,13 @@ static void rr_test_client_worker() {
     oz::IPCMessage rep{};
     req.data[0] = 0xCAFE0001ULL;
     g_rr_cli_ok = (oz::sys_call(g_rr_ep_c, &req, &rep) && rep.data[0] == 0xCAFE0002ULL);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void rr_phase1_err_server_worker() {
     oz::IPCMessage req{};
     if (oz::sys_reply_and_recv(g_rr_ep_s, nullptr, &req, 0) != 0) {
-        oz::sys_exit(1);
+        worker_exit(1);
     }
     oz::IPCMessage bad_rep{};
     bad_rep.data[0] = 0xBAD0;
@@ -3650,30 +3699,30 @@ static void rr_phase1_err_server_worker() {
     oz::IPCMessage ok_rep{};
     ok_rep.data[0] = 0xCAFE0002ULL;
     oz::sys_reply(&ok_rep);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void rr_phase2_err_server_worker() {
     oz::IPCMessage req{};
     if (oz::sys_reply_and_recv(g_rr_ep_s, nullptr, &req, 0) != 0) {
-        oz::sys_exit(1);
+        worker_exit(1);
     }
     oz::IPCMessage ok_rep{};
     ok_rep.data[0] = 0xCAFE0002ULL;
     // Invalid endpoint in Phase 2 after valid Phase 1 Reply
     g_rr_phase2_err = oz::sys_reply_and_recv(0xDEAD, &ok_rep, &req, 0);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void rr_standalone_reply_server_worker() {
     oz::IPCMessage req{};
     if (oz::sys_reply_and_recv(g_rr_ep_s, nullptr, &req, 0) != 0) {
-        oz::sys_exit(1);
+        worker_exit(1);
     }
     oz::IPCMessage ok_rep{};
     ok_rep.data[0] = 0xCAFE0002ULL;
     g_rr_reply_res = oz::sys_reply(&ok_rep);
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile std::uint32_t g_sm_notif = 0;
@@ -3682,7 +3731,7 @@ static void sm_notif_wait_worker() {
     std::uint64_t badge = 0;
     oz::sys_notification_wait(g_sm_notif, &badge);
     g_sm_woke = true;
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile bool g_sm_spin_stop = false;
@@ -3690,12 +3739,12 @@ static void sm_spin_timeout_worker() {
     while (!g_sm_spin_stop) {
         __asm__ volatile("pause");
     }
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static void sm_pf_crash_worker() {
     *reinterpret_cast<volatile int*>(0xdead0000ULL) = 1;
-    oz::sys_exit(0);
+    worker_exit();
 }
 
 static volatile std::uint32_t g_sm_irq_cap = 0;
@@ -3703,7 +3752,12 @@ static volatile std::uint32_t g_sm_irq_baton = 0;
 static volatile int g_sm_irq_wait_res = 0;
 static void sm_irq_wait_worker() {
     g_sm_irq_wait_res = oz::sys_irq_wait(g_sm_irq_cap, g_sm_irq_baton);
-    oz::sys_exit(0);
+    worker_exit();
+}
+
+static volatile int g_sm_exit_status = 0;
+static void sm_sys_exit_worker() {
+    oz::sys_exit(g_sm_exit_status);
 }
 
 static void run_state_machine_and_replyrecv_tests() {
@@ -3713,7 +3767,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
         std::uint32_t stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, stk, stack_va, 0x03, 16384);
-        oz::sys_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+        ktest_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(entry), stack_va + 16384);
         return tcb;
     };
@@ -3744,7 +3798,7 @@ static void run_state_machine_and_replyrecv_tests() {
         g_rr_cli_ok = false;
         oz::SchedResult cres = oz::sys_baton_switch(cli_b, 100000);
         bool ok = (g_rr_phase1_err < 0 && g_rr_cli_ok &&
-                   (cres.reason == oz::SchedReason::EXIT || cres.reason == oz::SchedReason::ORPHANED));
+                   (cres.reason == oz::SchedReason::ORPHANED));
         if (with_own) {
             oz::sys_baton_switch(srv_init_b, 50000);
             oz::sys_cap_delete(srv_init_b);
@@ -3814,7 +3868,7 @@ static void run_state_machine_and_replyrecv_tests() {
         }
 
         bool ok = (g_rr_cli_ok && notif_ok && g_rr_phase2_err < 0 &&
-                   (cres.reason == oz::SchedReason::EXIT || cres.reason == oz::SchedReason::ORPHANED));
+                   (cres.reason == oz::SchedReason::ORPHANED));
 
         oz::sys_cap_delete(srv_notif);
         oz::sys_cap_delete(srv_tcb);
@@ -3907,13 +3961,13 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t u_stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, u_stk, 0x70030C000000ULL, 0x03, 16384);
         g_sm_spin_stop = true;
-        oz::sys_tcb_configure(u_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+        ktest_tcb_configure(u_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(sm_spin_timeout_worker), 0x70030C000000ULL + 16384);
 
         std::uint64_t post_badge = 0;
         bool post_notified = (oz::sys_notification_poll(u_notif, &post_badge) == 0 && post_badge == U_BADGE);
         oz::SchedResult post_sw = oz::sys_baton_switch(u_baton, 50000);
-        bool post_ran = (post_sw.reason == oz::SchedReason::EXIT || post_sw.reason == oz::SchedReason::ORPHANED);
+        bool post_ran = (post_sw.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(u_notif);
         oz::sys_cap_delete(u_tcb);
@@ -3947,7 +4001,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint64_t poll2 = 0;
         bool woke_notif = (oz::sys_notification_poll(w_notif, &poll2) == 0 && poll2 == B_BADGE);
         oz::SchedResult r3 = oz::sys_baton_switch(b_baton2, 50000);
-        bool finished = (g_sm_woke && (r3.reason == oz::SchedReason::EXIT || r3.reason == oz::SchedReason::ORPHANED));
+        bool finished = (g_sm_woke && (r3.reason == oz::SchedReason::ORPHANED));
 
         oz::sys_cap_delete(g_sm_notif);
         g_sm_notif = 0;
@@ -4091,7 +4145,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint64_t badge = 0;
         bool woke_on_del = (oz::sys_notification_poll(iw_notif, &badge) == 0 && badge == IW_BADGE);
         oz::SchedResult r2 = oz::sys_baton_switch(iw_baton, 50000);
-        bool exited_clean = (r2.reason == oz::SchedReason::EXIT || r2.reason == oz::SchedReason::ORPHANED);
+        bool exited_clean = (r2.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(iw_notif);
         oz::sys_cap_delete(iw_tcb);
@@ -4109,7 +4163,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t child_vs = oz::sys_vspace_create(oz::CAP_UNTYPED);
         std::uint32_t v_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
         std::uint32_t v_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
-        oz::sys_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x100000ULL, 0x200000ULL);
+        ktest_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x100000ULL, 0x200000ULL);
         oz::sys_tcb_bind_baton(v_tcb, v_baton);
 
         // Evict child_vs -> v_tcb must become Unconfigured (Switch returns SYS_ERR_INVALID_STATE)
@@ -4120,6 +4174,56 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_cap_delete(v_tcb);
         oz::sys_cap_delete(v_baton);
         TEST_REPORT("KTEST", "VSpace destruction transitions target TCB to Unconfigured", unconfigured_ok);
+    }
+
+    // 11. Eliminated TCBOp::Exit (15) & TCBOp::BindExitNotif (5) return SYS_ERR_INVALID
+    {
+        std::int64_t r_exit = oz::sys_invoke(oz::CAP_SELF_TCB, 15ULL, 0);
+        std::int64_t r_bind = oz::sys_invoke(oz::CAP_SELF_TCB, 5ULL, 0, 0);
+        TEST_REPORT("KTEST", "Eliminated TCBOp::Exit & BindExitNotif return SYS_ERR_INVALID",
+                    r_exit == oz::SYS_ERR_INVALID && r_bind == oz::SYS_ERR_INVALID);
+    }
+
+    // 12. sys_exit(0) & sys_exit(42) signal CAP_EXIT_NOTIF and return SchedReason::ORPHANED via BindBaton(0)
+    {
+        bool exit0_ok = false;
+        bool exit42_ok = false;
+        for (int pass = 0; pass < 2; ++pass) {
+            int expected_status = (pass == 0) ? 0 : 42;
+            g_sm_exit_status = expected_status;
+            std::uint32_t exit_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+            std::uint32_t ex_cs = oz::sys_cspace_create(oz::CAP_UNTYPED);
+            std::uint64_t stack_va = (pass == 0) ? 0x700314000000ULL : 0x700315000000ULL;
+            std::uint32_t ex_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+            std::uint32_t ex_stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, ex_stk, stack_va, 0x03, 16384);
+
+            oz::sys_cspace_cap_insert(ex_cs, oz::CAP_SELF_TCB, ex_tcb, static_cast<std::uint32_t>(oz::CapRights::ALL));
+            oz::sys_cspace_cap_insert(ex_cs, oz::CAP_EXIT_NOTIF, exit_notif,
+                                      static_cast<std::uint32_t>(oz::CapRights::WRITE));
+
+            ktest_tcb_configure(ex_tcb, ex_cs, oz::CAP_SELF_VSPACE,
+                                  reinterpret_cast<std::uint64_t>(sm_sys_exit_worker), stack_va + 16384);
+            std::uint32_t ex_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(ex_tcb, ex_baton);
+
+            oz::SchedResult ex_res = oz::sys_baton_switch(ex_baton, 50000);
+            std::uint64_t exit_badge = 0;
+            int poll_res = oz::sys_notification_poll(exit_notif, &exit_badge);
+
+            bool ok = (ex_res.reason == oz::SchedReason::ORPHANED) &&
+                      (poll_res == 0) &&
+                      (exit_badge == (oz::EXIT_NOTIF_EXITED_BIT | static_cast<std::uint64_t>(static_cast<std::uint32_t>(expected_status))));
+            if (pass == 0) exit0_ok = ok;
+            else exit42_ok = ok;
+
+            oz::sys_cap_delete(ex_tcb);
+            oz::sys_cap_delete(ex_baton);
+            oz::sys_cap_delete(ex_cs);
+            oz::sys_cap_delete(exit_notif);
+        }
+        TEST_REPORT("KTEST", "sys_exit(0/42) signals CAP_EXIT_NOTIF and parks via BindBaton(0)",
+                    exit0_ok && exit42_ok);
     }
 }
 

@@ -48,7 +48,7 @@ std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
                         std::uint64_t arg1 = 0, std::uint64_t arg2 = 0,
                         std::uint64_t arg3 = 0, std::uint64_t arg4 = 0);
 void sys_exit(int status);
-void sys_park();
+void sys_park(std::uint32_t tcb_cap = CAP_SELF_TCB);
 std::size_t sys_write(const char* str);
 
 // Bulk untyped retype (syscall 59)
@@ -112,8 +112,6 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
                       std::uint64_t user_rsp);
 int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap);
 int sys_tcb_set_fault_ep(std::uint32_t tcb_cap, std::uint32_t ep_cap);
-int sys_tcb_set_exit_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
-int sys_tcb_bind_exit_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap);
 int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles);
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id);

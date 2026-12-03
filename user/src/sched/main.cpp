@@ -153,6 +153,16 @@ static void remove_baton_by_slot(std::size_t i) {
     if (g_active_count > 0) g_active_count--;
 }
 
+static void remove_baton_by_tid(std::uint64_t tid) {
+    if (tid == 0) return;
+    for (std::size_t i = 0; i < MAX_BATONS; ++i) {
+        if (g_batons[i].in_use && g_batons[i].bound_thread_id == tid) {
+            remove_baton_by_slot(i);
+            return;
+        }
+    }
+}
+
 static void remove_baton_by_cap(std::uint32_t cap) {
     for (std::size_t i = 0; i < MAX_BATONS; ++i) {
         if (g_batons[i].in_use && (g_batons[i].baton_cap == cap || g_batons[i].bound_tcb_cap == cap)) {
@@ -238,8 +248,18 @@ static void sched_ipc_worker() {
                 resp.data[0] = 1;
             }
         } else if (cmd == oz::ipc::SchedCmd::UNREGISTER_THREAD || cmd == oz::ipc::SchedCmd::UNREGISTER_BATON) {
+            if (req.data[1] != 0) {
+                remove_baton_by_tid(req.data[1]);
+            }
             if (req.has_cap) {
-                remove_baton_by_cap(req.transferred_cap);
+                std::uint64_t tid = 0;
+                if (oz::sys_tcb_get_id(req.transferred_cap, &tid) == 0 && tid != 0) {
+                    remove_baton_by_tid(tid);
+                } else {
+                    remove_baton_by_cap(req.transferred_cap);
+                }
+                oz::sys_cap_delete(req.transferred_cap);
+                oz::g_slot_allocator.free(req.transferred_cap);
             }
             resp.data[0] = 0;
         } else if (cmd == oz::ipc::SchedCmd::GET_SCHED_INFO) {
@@ -456,22 +476,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 break;
             }
             case oz::SchedReason::ORPHANED: {
-                // Target thread became passive or unlinked baton (e.g. sys_reply_recv)
-                // The thread is still alive (passive worker); baton has no current thread to run.
-                // Mark baton as unready, but do NOT free baton or destroy slot!
+                // Target thread became passive, parked (sys_exit -> sys_park), or unlinked baton
+                // Keep baton non-ready; Sched reclaims it on UNREGISTER_THREAD when ProcMan reaps
                 oz::sys_debug_print("[Sched] Baton unlinked/orphaned on slot=");
                 print_dec(next_idx);
                 oz::sys_debug_print("\n\r");
                 target.is_ready = false;
                 g_ready_bitmaps[g] &= ~(1ULL << slot);
-                break;
-            }
-            case oz::SchedReason::EXIT: {
-                // Thread terminated: reclaim baton into free pool
-                oz::sys_debug_print("[Sched] Reclaimed baton slot=");
-                print_dec(next_idx);
-                oz::sys_debug_print(" on thread EXIT\n\r");
-                remove_baton_by_slot(next_idx);
                 break;
             }
             case oz::SchedReason::FAULT: {

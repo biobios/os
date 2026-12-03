@@ -73,13 +73,16 @@ std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
 }
 
 void sys_exit(int status) {
-    sys_invoke(CAP_SELF_TCB, static_cast<std::uint64_t>(TCBOp::Exit), static_cast<std::uint64_t>(status));
-    __asm__ volatile("ud2");
+    sys_notification_signal(
+        CAP_EXIT_NOTIF,
+        EXIT_NOTIF_EXITED_BIT | static_cast<std::uint64_t>(static_cast<std::uint32_t>(status))
+    );
+    sys_park();
 }
 
-void sys_park() {
+void sys_park(std::uint32_t tcb_cap) {
     while (1) {
-        sys_tcb_bind_baton(CAP_SELF_TCB, 0);
+        sys_tcb_bind_baton(tcb_cap, 0);
         __asm__ volatile("pause");
     }
 }
@@ -535,14 +538,6 @@ int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap) {
 
 int sys_tcb_set_fault_ep(std::uint32_t tcb_cap, std::uint32_t ep_cap) {
     return sys_tcb_set_fault_endpoint(tcb_cap, ep_cap);
-}
-
-int sys_tcb_set_exit_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::BindExitNotif), notif_cap ? to_root_cptr(notif_cap) : 0, badge));
-}
-
-int sys_tcb_bind_exit_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return sys_tcb_set_exit_notification(tcb_cap, notif_cap, badge);
 }
 
 int sys_tcb_set_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {

@@ -10,9 +10,7 @@ concept scheduler = requires(Scheduler sched, void (*entry)(void*), void* arg, T
     { sched.initMainThread() } -> std::same_as<void>;
     { sched.schedule() } -> std::same_as<void>;
     { sched.tick() } -> std::same_as<void>;
-    { sched.exitThread() } -> std::same_as<void>;
     { sched.getCurrentThread() } -> std::same_as<Thread*>;
-    { sched.reapZombies() } -> std::same_as<void>;
 };
 
 

@@ -27,8 +27,8 @@ void Scheduler::setupThreadContext(Thread* thread, void (*entry)(void*), void* a
     ctx->rip = reinterpret_cast<std::uint64_t>(&thread_stub);
     ctx->r12 = reinterpret_cast<std::uint64_t>(entry);
     ctx->rbx = reinterpret_cast<std::uint64_t>(arg);
-    ctx->r13 = reinterpret_cast<std::uint64_t>(&Scheduler::exit_thread_stub);
-    ctx->r14 = reinterpret_cast<std::uint64_t>(this); // Pass scheduler ptr
+    ctx->r13 = 0;
+    ctx->r14 = 0;
     ctx->r15 = 0;
     ctx->rbp = 0;
 }
@@ -572,99 +572,6 @@ void Scheduler::schedule() {
             performContextSwitch(current_thread, main_thread, now);
             return;
         }
-    }
-}
-
-void Scheduler::exitThread() {
-    Thread* cur = getCurrentThread();
-    if (cur && cur->is_irq_handling()) {
-        perform_irq_timeout_unwind(cur);
-        return;
-    }
-    if (cur && cur->bound_irq_handler) {
-        if (cur->bound_irq_handler->handler_thread == cur) {
-            cur->bound_irq_handler->handler_thread = nullptr;
-            cur->bound_irq_handler->assigned_irq_baton = nullptr;
-        }
-        cur->bound_irq_handler = nullptr;
-    }
-    bool had_baton = false;
-    ExecutionContext* caller = nullptr;
-    {
-        InterruptGuard guard;
-        current_thread->state = ThreadState::Dead;
-        
-        if (Baton* b = current_thread->get_active_baton()) {
-            cartesianPopLeaf(cartesian_root, b);
-            b->state = BatonState::IDLE;
-            caller = b->caller_context;
-            Baton* caller_b = b->caller_baton;
-            b->caller_baton = nullptr;
-            if (caller_b) {
-                caller_b->callee_baton = nullptr;
-                caller_b->state = BatonState::RUNNING;
-                cartesianPushDown(caller_b);
-                running_baton = caller_b;
-                if (!caller) caller = caller_b->thread;
-            } else if (running_baton == b) {
-                running_baton = nullptr;
-            }
-            b->caller_context = nullptr;
-            b->thread = nullptr;
-            if (cur) {
-                if (cur->own_baton == b) cur->own_baton = nullptr;
-                if (cur->borrowed_baton == b) cur->borrowed_baton = nullptr;
-            }
-            had_baton = true;
-        }
-
-        // Add to zombie queue
-        if (cur) {
-            cur->next_zombie = nullptr;
-            if (zombie_queue_tail) {
-                zombie_queue_tail->next_zombie = cur;
-                zombie_queue_tail = cur;
-            } else {
-                zombie_queue_head = zombie_queue_tail = cur;
-            }
-        }
-    }
-
-    reapZombies();
-    
-    if (caller) {
-        InterruptGuard guard;
-        std::uint64_t now = oz::x86_64::rdtsc();
-        caller->sched_reason = had_baton ? SchedReason::ORPHANED : SchedReason::EXIT;
-        if (cartesian_root && !cartesian_root->is_infinite) {
-            oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-        } else {
-            oz::x86_64::stopLAPICTimer();
-        }
-        performContextSwitch(current_thread, caller, now);
-        while (1) __asm__ volatile("cli; hlt");
-    }
-
-    while (1) __asm__ volatile("cli; hlt");
-}
-
-void Scheduler::reapZombies() {
-    Thread* current_zombie;
-    {
-        InterruptGuard guard;
-        current_zombie = zombie_queue_head;
-        zombie_queue_head = nullptr;
-        zombie_queue_tail = nullptr;
-    }
-    
-    while (current_zombie) {
-        Thread* next_z = current_zombie->next_zombie;
-        
-        if (current_zombie->cleanup) {
-            current_zombie->cleanup(current_zombie->user_data);
-        }
-        
-        current_zombie = next_z;
     }
 }
 

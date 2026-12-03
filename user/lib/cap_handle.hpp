@@ -507,10 +507,6 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetFaultEp), ep_cptr ? to_root_cptr(ep_cptr) : 0);
     }
 
-    std::int64_t bind_exit_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindExitNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
-    }
-
     std::int64_t bind_sched_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindSchedNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }

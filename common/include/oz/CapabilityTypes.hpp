@@ -345,6 +345,7 @@ inline bool is_reserved_system_slot(CapID slot) {
 
 enum class WellKnownSlot : CapID {
     SelfVSpace   = 0,
+    ExitNotif    = 238, // プロセス終了通知用 Notification (WRITE 権限のみ)
     SelfTCB      = 239,
     Untyped      = 240,
     AhciMmio     = 241,
@@ -360,6 +361,7 @@ enum class WellKnownSlot : CapID {
 };
 
 inline constexpr CapID CAP_SELF_VSPACE  = static_cast<CapID>(WellKnownSlot::SelfVSpace);
+inline constexpr CapID CAP_EXIT_NOTIF   = static_cast<CapID>(WellKnownSlot::ExitNotif);
 inline constexpr CapID CAP_SELF_TCB     = static_cast<CapID>(WellKnownSlot::SelfTCB);
 inline constexpr CapID CAP_UNTYPED      = static_cast<CapID>(WellKnownSlot::Untyped);
 inline constexpr CapID CAP_AHCI_MMIO    = static_cast<CapID>(WellKnownSlot::AhciMmio);
@@ -373,6 +375,7 @@ inline constexpr CapID CAP_ROOT_IOPORT  = static_cast<CapID>(WellKnownSlot::Root
 inline constexpr CapID CAP_ROOT_BATON   = static_cast<CapID>(WellKnownSlot::RootBaton);
 inline constexpr CapID CAP_IRQ_CONTROL  = static_cast<CapID>(WellKnownSlot::IrqControl);
 inline constexpr CapID CAP_NULL         = 0;
+inline constexpr std::uint64_t EXIT_NOTIF_EXITED_BIT = (1ULL << 32);
 
 inline constexpr std::uint8_t CAP_TYPE_FRAME     = static_cast<std::uint8_t>(CapType::Frame);
 inline constexpr std::uint8_t CAP_TYPE_PAGETABLE = static_cast<std::uint8_t>(CapType::PageTable);

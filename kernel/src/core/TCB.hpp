@@ -93,21 +93,6 @@ public:
         return thread_ ? thread_->fault_ep : nullptr;
     }
 
-    void setExitNotification(Notification* notif, std::uint64_t badge) {
-        if (thread_) {
-            thread_->exit_notif = notif;
-            thread_->exit_badge = badge;
-        }
-    }
-
-    Notification* getExitNotification() const {
-        return thread_ ? thread_->exit_notif : nullptr;
-    }
-
-    std::uint64_t getExitBadge() const {
-        return thread_ ? thread_->exit_badge : 0;
-    }
-
     void setSchedNotification(Notification* notif, std::uint64_t badge) {
         if (thread_) {
             thread_->sched_notif = notif;

@@ -35,7 +35,7 @@ enum class TCBOp : std::uint32_t {
     // 2: reserved (eliminated: TCBOp::Resume)
     // 3: reserved (eliminated: TCBOp::Suspend)
     SetFaultEp       = 4,
-    BindExitNotif    = 5,
+    // 5: reserved (eliminated: TCBOp::BindExitNotif)
     BindSchedNotif   = 6,
     SetChannelMode   = 7,
     BindChannelNotif = 8,
@@ -45,7 +45,7 @@ enum class TCBOp : std::uint32_t {
     BindBaton        = 12,
     GetId            = 13,
     // 14: reserved (eliminated: TCBOp::Yield)
-    Exit             = 15,
+    // 15: reserved (eliminated: TCBOp::Exit)
     Derive           = 16,
 };
 

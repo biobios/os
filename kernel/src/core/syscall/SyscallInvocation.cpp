@@ -364,34 +364,6 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             return IpcPayload(0);
         }
 
-        case TCBOp::Exit: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            Thread* cur = static_cast<Thread*>(ctx);
-            // Safety guard: reject exit if holding borrowed baton
-            if (cur->borrowed_baton != nullptr) {
-                return IpcPayload(SYS_ERR_BUSY);
-            }
-            if (cur->pending_server) {
-                if (cur->pending_server->reply_target == cur) {
-                    cur->pending_server->reply_target = nullptr;
-                }
-                cur->pending_server = nullptr;
-            }
-            if (cur->reply_target) {
-                if (cur->reply_target->pending_server == cur) {
-                    cur->reply_target->pending_server = nullptr;
-                }
-                cur->reply_target = nullptr;
-            }
-            if (cur->exit_notif && !cur->exit_notif->isRevoked()) {
-                std::uint64_t status = args.payload[0] & 0xFFFFFFFFULL;
-                cur->exit_notif->signal(cur->exit_badge | status);
-            }
-            dprint("User process exited.\n\r");
-            exit_current_thread();
-            return IpcPayload(0);
-        }
-
         case TCBOp::Derive:
             return handle_object_derive(ctx, resolved.slot, args);
 
@@ -411,18 +383,6 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             } else {
                 return IpcPayload(SYS_ERR_INVALID);
             }
-            return IpcPayload(0);
-        }
-
-        case TCBOp::BindExitNotif: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            auto notif_res = resolve_cslot(ctx, args.payload[0]);
-            if (notif_res.error != 0) return IpcPayload(notif_res.error);
-            if (!notif_res.slot || notif_res.slot->type() != CapType::Notification) return IpcPayload(SYS_ERR_INVALID_TYPE);
-            auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot);
-            if (!notif_cap || !notif_cap->notification) return IpcPayload(SYS_ERR_INVALID);
-            target_thread->exit_notif = notif_cap->notification;
-            target_thread->exit_badge = args.payload[1];
             return IpcPayload(0);
         }
 

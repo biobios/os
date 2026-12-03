@@ -184,6 +184,7 @@ struct ProcessEntry {
     std::uint32_t untyped_cap{oz::INVALID_CAP_ID};
     std::uint32_t app_untyped_cap{oz::INVALID_CAP_ID};
     std::uint32_t exit_notif{oz::INVALID_CAP_ID};
+    std::uint64_t tid{0};
 };
 
 static constexpr std::size_t MAX_PROCS = 16;
@@ -545,7 +546,8 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     // Exit notification
     std::uint32_t exit_notif = oz::sys_notification_create(g_procman_work_untyped);
     if (exit_notif != oz::INVALID_CAP_ID) {
-        oz::sys_tcb_set_exit_notification(proc.tcb_cap, exit_notif, 0);
+        oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_EXIT_NOTIF, exit_notif,
+                                  static_cast<std::uint32_t>(oz::CapRights::WRITE));
     }
 
     // Register with Sched
@@ -599,6 +601,7 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     pe->untyped_cap = child_untyped;
     pe->app_untyped_cap = app_untyped;
     pe->exit_notif = exit_notif;
+    oz::sys_tcb_get_id(proc.tcb_cap, &pe->tid);
 
     out_pid = pid;
     out_exit_notif = exit_notif;
@@ -608,6 +611,18 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
 static int handle_reap_driver(std::uint32_t pid) {
     ProcessEntry* pe = find_proc(pid);
     if (!pe) return 0;
+
+    if (pe->tid != 0) {
+        std::uint32_t sched_cap = g_sched_cap ? g_sched_cap : oz::LocalNamespace::get_cap("sched", CAP_SCHED_SEND);
+        if (sched_cap != 0) {
+            oz::IPCMessage unreg_msg{};
+            unreg_msg.data[0] = static_cast<std::uint64_t>(oz::ipc::SchedCmd::UNREGISTER_THREAD);
+            unreg_msg.data[1] = pe->tid;
+            oz::IPCMessage unreg_resp{};
+            oz::sys_call(sched_cap, &unreg_msg, &unreg_resp);
+        }
+        pe->tid = 0;
+    }
 
     if (pe->exit_notif != oz::INVALID_CAP_ID) {
         oz::sys_cap_delete(pe->exit_notif);
@@ -919,7 +934,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             // 7. Create exit notification
             std::uint32_t exit_notif = oz::sys_notification_create(g_procman_work_untyped);
             if (exit_notif != oz::INVALID_CAP_ID) {
-                oz::sys_tcb_set_exit_notification(proc.tcb_cap, exit_notif, 0);
+                oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_EXIT_NOTIF, exit_notif,
+                                          static_cast<std::uint32_t>(oz::CapRights::WRITE));
             }
 
             // 8. Register in ProcessTable
@@ -940,6 +956,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             pe->vspace_cap = proc.vspace_cap;
             pe->untyped_cap = child_untyped;
             pe->exit_notif = exit_notif;
+            oz::sys_tcb_get_id(proc.tcb_cap, &pe->tid);
 
             // 9. Register with Sched daemon if present
             std::uint32_t sched_cap = oz::LocalNamespace::get_cap("sched", CAP_SCHED_SEND);
@@ -1003,6 +1020,18 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 exit_code = static_cast<int>(badge & 0xFFFFFFFFULL);
                 oz::sys_cap_delete(pe->exit_notif);
                 pe->exit_notif = oz::INVALID_CAP_ID;
+            }
+
+            if (pe->tid != 0) {
+                std::uint32_t sched_cap = g_sched_cap ? g_sched_cap : oz::LocalNamespace::get_cap("sched", CAP_SCHED_SEND);
+                if (sched_cap != 0) {
+                    oz::IPCMessage unreg_msg{};
+                    unreg_msg.data[0] = static_cast<std::uint64_t>(oz::ipc::SchedCmd::UNREGISTER_THREAD);
+                    unreg_msg.data[1] = pe->tid;
+                    oz::IPCMessage unreg_resp{};
+                    oz::sys_call(sched_cap, &unreg_msg, &unreg_resp);
+                }
+                pe->tid = 0;
             }
 
             // Cleanup kernel capabilities

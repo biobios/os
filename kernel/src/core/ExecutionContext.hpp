@@ -69,9 +69,6 @@ public:
     std::uint64_t preempted_irq_vector{0};
     SchedReason sched_reason{SchedReason::NONE};
 
-    Notification* exit_notif{nullptr};
-    std::uint64_t exit_badge{0};
-
     ExecutionContext(std::uint64_t id, void* stack, std::uint64_t size, PageBlock<> block, std::uint8_t level,
                     PhysicalAddress<PageTable> pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>());
     virtual ~ExecutionContext();

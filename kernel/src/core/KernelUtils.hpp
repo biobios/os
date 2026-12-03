@@ -19,8 +19,4 @@ inline void block_current_thread() {
     Kernel::instance().getScheduler().schedule();
 }
 
-inline void exit_current_thread() {
-    Kernel::instance().getScheduler().exitThread();
-}
-
 } // namespace oz

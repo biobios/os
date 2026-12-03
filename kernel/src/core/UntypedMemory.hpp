@@ -43,7 +43,7 @@ inline TCB* construct_tcb_in_block(void* block_mem, void (*queue_thread_fn)(Thre
     std::size_t stack_size = 8192 - 1024;
 
     Thread* thread = new (thread_mem) Thread(
-        0, stack_base, stack_size, PageBlock<>{nullptr}, 0
+        Kernel::instance().getScheduler().allocateThreadId(), stack_base, stack_size, PageBlock<>{nullptr}, 0
     );
 
     Kernel::instance().getScheduler().setupThreadContext(thread, user_thread_entry, thread);

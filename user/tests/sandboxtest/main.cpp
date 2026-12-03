@@ -75,7 +75,7 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
             oz::sys_tcb_bind_baton(test_proc.tcb_cap, test_baton);
 
             oz::SchedResult res = oz::sys_baton_switch(test_baton);
-            bool clean_exit = (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED);
+            bool clean_exit = (res.reason == oz::SchedReason::ORPHANED);
             TEST_REPORT("SANDBOX", "manifest_test execution and self-check clean exit (0)", clean_exit);
 
             oz::sys_cap_delete(test_baton);

@@ -18,7 +18,6 @@ class Thread : public ExecutionContext {
 public:
     Thread* next{nullptr};              // For Scheduler ready queue
     Thread* next_waiter{nullptr};       // For Mutex wait queue / Channel wait queue
-    Thread* next_zombie{nullptr};       // For Reaper cleanup queue
 
     // For blocking IPC recv
     int ipc_error{0};
