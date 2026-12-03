@@ -441,9 +441,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             case oz::SchedReason::TIMEOUT:
                 // Timeslice expired: still ready, round-robin continue (replenish next turn)
                 break;
-            case oz::SchedReason::YIELD:
-                // Voluntarily yielded: still ready
-                break;
             case oz::SchedReason::BLOCKED: {
                 // Blocked on IPC/Notification: mark unready until notified
                 target.is_ready = false;

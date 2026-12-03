@@ -49,7 +49,6 @@ std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
                         std::uint64_t arg3 = 0, std::uint64_t arg4 = 0);
 void sys_exit(int status);
 void sys_park();
-int sys_yield();
 std::size_t sys_write(const char* str);
 
 // Bulk untyped retype (syscall 59)
@@ -138,9 +137,6 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
 [[noreturn]] inline void sys_baton_exit(int exit_code) {
     sys_exit(exit_code);
     while (1) {}
-}
-inline int sys_baton_yield() {
-    return sys_yield();
 }
 int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us);
 int sys_baton_set_budget(std::uint32_t baton_cap, std::uint64_t budget_us);

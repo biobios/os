@@ -471,7 +471,6 @@ static void test_rebind_t1_thread() {
     g_rebind_t1_entered = true;
     oz::sys_tcb_bind_baton(g_rebind_t2_tcb, g_rebind_shared_baton);
     g_rebind_t1_resumed = true;
-    oz::sys_yield();
     oz::sys_exit(0);
 }
 
@@ -484,7 +483,6 @@ static void test_rebind_t2_thread() {
 static volatile bool g_zero_worker_ran = false;
 static void test_zero_worker_thread() {
     g_zero_worker_ran = true;
-    oz::sys_yield();
     oz::sys_exit(0);
 }
 
@@ -547,7 +545,6 @@ static void test_pf_client_thread() {
     if (*ptr == 0xCAFEBABE) {
         g_pf_client_success = true;
     }
-    oz::sys_yield();
     oz::sys_exit(0);
 }
 
@@ -632,12 +629,14 @@ static void test_nb_rpc_client() {
 
 static volatile bool g_dead_cli_srv_ran = false;
 static volatile std::uint32_t g_dead_cli_srv_ep = 0;
+static std::uint32_t g_dead_cli_pause_notif = 0;
 static void test_dead_client_nb_server() {
     oz::IPCMessage req{};
     oz::IPCMessage rep{};
     int res = oz::sys_reply_and_recv(g_dead_cli_srv_ep, nullptr, &req, 0);
     if (res == 0) {
-        oz::sys_yield();
+        std::uint64_t badge = 0;
+        oz::sys_notification_wait(g_dead_cli_pause_notif, &badge);
         int res2 = oz::sys_reply_and_recv(g_dead_cli_srv_ep, &rep, &req, oz::IPC_FLAG_NONBLOCK);
         if (res2 == oz::SYS_ERR_WOULDBLOCK) {
             g_dead_cli_srv_ran = true;
@@ -726,9 +725,11 @@ static void test_nested_client_a() {
 // Hierarchical Cartesian Scheduling Test Helpers
 // -----------------------------------------------------------------------------
 static volatile int g_h_explicit_counter = 0;
+static std::uint32_t g_h_explicit_pause_notif = 0;
 static void test_h_explicit_worker() {
     g_h_explicit_counter = 1;
-    oz::sys_baton_yield();
+    std::uint64_t badge = 0;
+    oz::sys_notification_wait(g_h_explicit_pause_notif, &badge);
     g_h_explicit_counter = 2;
     oz::sys_baton_exit(0);
 }
@@ -807,9 +808,9 @@ static void run_baton_scheduling_tests() {
 
     oz::sys_tcb_bind_baton(g_rebind_t1_tcb, g_rebind_shared_baton);
     oz::SchedResult res = oz::sys_baton_switch(g_rebind_shared_baton);
-    bool rebind_ok = (g_rebind_t1_entered && g_rebind_t2_entered && g_rebind_t1_resumed && res.reason == oz::SchedReason::YIELD);
+    bool rebind_ok = (g_rebind_t1_entered && g_rebind_t2_entered && g_rebind_t1_resumed &&
+                      (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Rebind-and-Switch cooperative thread switching", rebind_ok);
-    oz::sys_baton_switch(g_rebind_shared_baton);
 
     // 2. Test budget == 0 Notification Wakeup + sys_baton_inject Replenishment
     std::uint32_t zero_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
@@ -834,9 +835,9 @@ static void run_baton_scheduling_tests() {
 
     oz::sys_baton_inject(zero_baton, 50000);
     zres = oz::sys_baton_switch(zero_baton);
-    bool replenish_ok = (g_zero_worker_ran && zres.reason == oz::SchedReason::YIELD);
+    bool replenish_ok = (g_zero_worker_ran &&
+                         (zres.reason == oz::SchedReason::EXIT || zres.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "sys_baton_inject replenishment and execution", replenish_ok);
-    oz::sys_baton_switch(zero_baton);
 
     // 3. Test Aborting IPC on Baton Bind
     std::uint32_t abort_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
@@ -947,9 +948,9 @@ static void run_baton_scheduling_tests() {
     g_pf_client_success = false;
 
     res = oz::sys_baton_switch(pf_client_baton);
-    bool pf_ok = (g_pf_resolved && g_pf_fault_addr == FAULT_TEST_VADDR && g_pf_client_success && res.reason == oz::SchedReason::YIELD);
+    bool pf_ok = (g_pf_resolved && g_pf_fault_addr == FAULT_TEST_VADDR && g_pf_client_success &&
+                  (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Fault IPC Page Fault Resolution", pf_ok);
-    oz::sys_baton_switch(pf_client_baton);
 
     oz::sys_cap_delete(ep_f);
     oz::sys_cap_delete(ep_p);
@@ -1229,11 +1230,13 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t dead_cli_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_baton_inject(dead_cli_baton, 100000);
     oz::sys_tcb_bind_baton(dead_cli_tcb, dead_cli_baton);
+    g_dead_cli_pause_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
 
     oz::SchedResult d_res1 = oz::sys_baton_switch(dead_cli_baton);
-    bool srv_yielded = (d_res1.reason == oz::SchedReason::YIELD);
+    bool srv_paused = (d_res1.reason == oz::SchedReason::BLOCKED);
 
     oz::sys_cap_delete(dead_cli_tcb);
+    oz::sys_notification_signal(g_dead_cli_pause_notif, 1);
 
     oz::SchedResult d_res2 = oz::sys_baton_switch(dead_cli_baton);
     bool orphaned_detected = (d_res2.reason == oz::SchedReason::ORPHANED);
@@ -1245,9 +1248,11 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_baton_inject(dead_own_baton, 50000);
     oz::sys_baton_switch(dead_own_baton);
 
-    bool test7_ok = (srv_yielded && orphaned_detected && dead_notif_ok && g_dead_cli_srv_ran);
+    bool test7_ok = (srv_paused && orphaned_detected && dead_notif_ok && g_dead_cli_srv_ran);
     TEST_REPORT("KTEST", "Dead client ORPHANED detection & own_baton Notification recovery", test7_ok);
 
+    oz::sys_cap_delete(g_dead_cli_pause_notif);
+    g_dead_cli_pause_notif = 0;
     oz::sys_cap_delete(dead_s);
     oz::sys_cap_delete(dead_c);
     oz::sys_cap_delete(dead_srv_tcb);
@@ -1399,15 +1404,19 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_tcb_bind_baton(ex_tcb, ex_baton);
 
     g_h_explicit_counter = 0;
+    g_h_explicit_pause_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
     // Note: No sys_baton_inject! Direct switch with explicit quantum 50000 us
     oz::SchedResult res = oz::sys_baton_switch(ex_baton, 50000);
-    bool step1_ok = (g_h_explicit_counter == 1 && res.reason == oz::SchedReason::YIELD);
+    bool step1_ok = (g_h_explicit_counter == 1 && res.reason == oz::SchedReason::BLOCKED);
 
-    // Resume to complete
+    // Signal notification and resume to complete
+    oz::sys_notification_signal(g_h_explicit_pause_notif, 1);
     res = oz::sys_baton_switch(ex_baton);
     bool step2_ok = (g_h_explicit_counter == 2 && (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "Explicit quantum switch & cooperative yield", step1_ok && step2_ok);
+    TEST_REPORT("KTEST", "Explicit quantum switch & notification resume", step1_ok && step2_ok);
 
+    oz::sys_cap_delete(g_h_explicit_pause_notif);
+    g_h_explicit_pause_notif = 0;
     oz::sys_cap_delete(ex_tcb);
     oz::sys_cap_delete(ex_baton);
 
@@ -1487,6 +1496,11 @@ static void run_hierarchical_cartesian_scheduling_tests() {
 
     oz::sys_cap_delete(cr_tcb);
     oz::sys_cap_delete(cr_baton);
+
+    // 5. Eliminated TCBOp::Yield (op = 14) returns SYS_ERR_INVALID
+    std::int64_t yield_ret = oz::sys_invoke(oz::CAP_SELF_TCB, 14ULL);
+    TEST_REPORT("KTEST", "Eliminated TCBOp::Yield (14) rejected with SYS_ERR_INVALID",
+                yield_ret == oz::SYS_ERR_INVALID);
 }
 
 // =============================================================================
@@ -1506,8 +1520,8 @@ static void test_lazy_ipc_sender_thread() {
     if (!call_ok) {
         g_lazy_ipc_cancelled = true;
     }
-    for (;;) {
-        oz::sys_yield();
+    while (true) {
+        __asm__ volatile("pause");
     }
 }
 
@@ -1522,7 +1536,6 @@ static void test_self_destruct_thread() {
     if (del_res == 0 && res != 0) {
         g_self_destruct_cspace_survived = true;
     }
-    oz::sys_yield();
     oz::sys_baton_exit(0);
 }
 
@@ -1533,8 +1546,8 @@ static void test_tcb_self_destruct_thread() {
     // Revoke the Untyped containing our own TCB!
     oz::sys_untyped_revoke(g_tcb_self_destruct_ut);
     // Should never reach here because TCB was destroyed and abandonCurrentContextTo executed!
-    for (;;) {
-        oz::sys_yield();
+    while (true) {
+        __asm__ volatile("pause");
     }
 }
 
@@ -1549,8 +1562,8 @@ static void test_drop_on_fail_server_thread() {
     oz::IPCMessage rep{};
     rep.data[0] = 0xABCD;
     oz::sys_reply_and_recv(0, &rep, nullptr);
-    for (;;) {
-        oz::sys_yield();
+    while (true) {
+        __asm__ volatile("pause");
     }
 }
 
@@ -1769,7 +1782,8 @@ static void run_capability_lifecycle_new_spec_tests() {
         // Switch to self-destruct thread
         auto switch_res = oz::sys_baton_switch(sd_baton);
 
-        bool cspace_destruct_ok = g_self_destruct_ran && g_self_destruct_cspace_survived;
+        bool cspace_destruct_ok = g_self_destruct_ran && g_self_destruct_cspace_survived &&
+                                  (switch_res.reason == oz::SchedReason::EXIT || switch_res.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(sd_tcb);
         oz::sys_cap_delete(sd_baton);

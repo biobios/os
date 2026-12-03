@@ -864,24 +864,34 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
     oz::IPCMessage title_resp{};
     oz::sys_call(cap_wm, &title_msg, &title_resp);
 
-    // 5. Create Notification for asynchronous key events and bind to Window
+    // 5. Create Notification for asynchronous key events and bind to Window (required for GUI mode)
     g_notif_gui_input = oz::sys_notification_create(oz::CAP_UNTYPED);
-    if (g_notif_gui_input != 0 && g_notif_gui_input != oz::INVALID_CAP_ID) {
-        std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::TRANSFER));
-        if (notif_send != 0 && notif_send != oz::INVALID_CAP_ID) {
-            oz::IPCMessage bind_msg{};
-            bind_msg.data[0] = static_cast<std::uint64_t>(oz::ipc::WMCmd::BIND_NOTIFICATION);
-            bind_msg.data[1] = g_win_id;
-            bind_msg.has_cap = true;
-            bind_msg.transferred_cap = notif_send;
-            oz::IPCMessage bind_resp{};
-            if (oz::sys_call(cap_wm, &bind_msg, &bind_resp) && bind_resp.data[0] == 0) {
-                oz::sys_debug_print("[Shell] Bound Notification to WM Window successfully!\n\r");
-            } else {
-                oz::sys_debug_print("[Shell] WARNING: Failed to bind Notification to WM Window!\n\r");
-            }
-        }
+    if (g_notif_gui_input == 0 || g_notif_gui_input == oz::INVALID_CAP_ID) {
+        g_notif_gui_input = 0;
+        oz::sys_debug_print("[Shell] ERROR: Failed to create GUI input Notification; falling back to Non-GUI mode\n\r");
+        return false;
     }
+    std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::TRANSFER));
+    if (notif_send == 0 || notif_send == oz::INVALID_CAP_ID) {
+        oz::sys_cap_delete(g_notif_gui_input);
+        g_notif_gui_input = 0;
+        oz::sys_debug_print("[Shell] ERROR: Failed to mint GUI input Notification; falling back to Non-GUI mode\n\r");
+        return false;
+    }
+    oz::IPCMessage bind_msg{};
+    bind_msg.data[0] = static_cast<std::uint64_t>(oz::ipc::WMCmd::BIND_NOTIFICATION);
+    bind_msg.data[1] = g_win_id;
+    bind_msg.has_cap = true;
+    bind_msg.transferred_cap = notif_send;
+    oz::IPCMessage bind_resp{};
+    if (!oz::sys_call(cap_wm, &bind_msg, &bind_resp) || bind_resp.data[0] != 0) {
+        oz::sys_cap_delete(notif_send);
+        oz::sys_cap_delete(g_notif_gui_input);
+        g_notif_gui_input = 0;
+        oz::sys_debug_print("[Shell] ERROR: Failed to bind Notification to WM Window; falling back to Non-GUI mode\n\r");
+        return false;
+    }
+    oz::sys_debug_print("[Shell] Bound Notification to WM Window successfully!\n\r");
 
     g_cap_wm = cap_wm;
     g_cap_display = cap_display;
@@ -948,13 +958,11 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     shell_write("oz> ");
 
     while (true) {
-        if (g_gui_mode) {
-            // Notification-driven asynchronous input
-            if (g_notif_gui_input != 0) {
-                std::uint64_t badge = 0;
-                if (oz::sys_notification_wait(g_notif_gui_input, &badge) != 0) {
-                    continue;
-                }
+        if (g_gui_mode && g_notif_gui_input != 0) {
+            // Notification-driven asynchronous input (mandatory in GUI mode)
+            std::uint64_t badge = 0;
+            if (oz::sys_notification_wait(g_notif_gui_input, &badge) != 0) {
+                continue;
             }
 
             // Drain all pending keys from Window Manager
@@ -964,7 +972,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 req.data[1] = g_win_id;
                 oz::IPCMessage msg{};
                 if (!oz::sys_call(g_cap_wm, &req, &msg) || msg.data[0] != 0) {
-                    if (g_notif_gui_input == 0) oz::sys_yield();
                     break;
                 }
                 char c = static_cast<char>(msg.data[1] & 0xFF);

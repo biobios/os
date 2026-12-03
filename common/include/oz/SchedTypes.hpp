@@ -16,7 +16,7 @@ enum class BatonState : std::uint8_t {
 enum class SchedReason : std::uint64_t {
     NONE      = 0,
     TIMEOUT   = 1,
-    YIELD     = 2,
+    // 2: reserved (eliminated: SchedReason::YIELD)
     BLOCKED   = 3,
     EXIT      = 4,
     PREEMPTED = 5,

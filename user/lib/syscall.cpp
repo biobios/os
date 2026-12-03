@@ -84,10 +84,6 @@ void sys_park() {
     }
 }
 
-int sys_yield() {
-    return static_cast<int>(sys_invoke(CAP_SELF_TCB, static_cast<std::uint64_t>(TCBOp::Yield)));
-}
-
 int sys_untyped_retype_bulk(std::uint32_t untyped_cap, ObjectType target_type, std::uint64_t size_or_arg, std::uint32_t target_cspace, std::uint32_t start_slot, std::size_t count) {
     std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
                        ? CPTR_ROOT

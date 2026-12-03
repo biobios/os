@@ -157,8 +157,8 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
         if (reason == SchedReason::NONE) {
             reason = (baton->thread == nullptr) ? SchedReason::ORPHANED : SchedReason::EXIT;
         }
-    } else if (reason == SchedReason::NONE) {
-        reason = target->is_blocked ? SchedReason::BLOCKED : SchedReason::YIELD;
+    } else if (reason == SchedReason::NONE && target->is_blocked) {
+        reason = SchedReason::BLOCKED;
     }
 
     std::uint64_t rdx_val = 0;

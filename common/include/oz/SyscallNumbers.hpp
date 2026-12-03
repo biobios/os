@@ -44,7 +44,7 @@ enum class TCBOp : std::uint32_t {
     GetCPUTime       = 11,
     BindBaton        = 12,
     GetId            = 13,
-    Yield            = 14,
+    // 14: reserved (eliminated: TCBOp::Yield)
     Exit             = 15,
     Derive           = 16,
 };
