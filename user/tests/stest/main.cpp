@@ -124,7 +124,6 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
     std::uint32_t sched_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(sched_proc.tcb_cap, sched_baton);
     oz::sys_baton_inject(sched_baton, 100000);
-    oz::sys_tcb_resume(sched_proc.tcb_cap);
     oz::sys_baton_switch(sched_baton);
 
     // Test thread registration IPC

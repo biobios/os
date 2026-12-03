@@ -265,7 +265,6 @@ extern "C" void _start() {
     oz::sys_cspace_cap_move(disp_proc.cspace_cap, oz::CAP_UNTYPED, disp_ut);
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, oz::CAP_FRAMEBUFFER, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-    oz::sys_tcb_resume(disp_proc.tcb_cap);
     init_coroutine(disp_proc.tcb_cap);
 
     // Send FrameBuffer info
@@ -306,7 +305,6 @@ extern "C" void _start() {
     std::uint32_t wm_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 16 * 1024 * 1024);
     oz::sys_cspace_cap_move(wm_proc.cspace_cap, oz::CAP_UNTYPED, wm_ut);
 
-    oz::sys_tcb_resume(wm_proc.tcb_cap);
     init_coroutine(wm_proc.tcb_cap);
 
     // Run Tests

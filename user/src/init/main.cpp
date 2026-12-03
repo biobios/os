@@ -262,7 +262,6 @@ extern "C" void _start() {
     // Handover & Early Retirement: Rebind-and-Switch to Sched
     // =========================================================================
     oz::sys_debug_print("[Init] Core 5 bootstrap complete. Delegating Root Baton to Sched via Rebind-and-Switch...\n\r");
-    oz::sys_tcb_resume(sched_proc.tcb_cap);
     oz::sys_tcb_bind_baton(sched_proc.tcb_cap, oz::CAP_ROOT_BATON);
 
     // Init sleeps indefinitely as its baton was transferred

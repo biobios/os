@@ -745,7 +745,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
     oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(display_console_worker), WORKER_STACK_TOP - 8);
-    oz::sys_tcb_resume(worker_tcb);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);

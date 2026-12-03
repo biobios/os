@@ -78,8 +78,8 @@ void sys_exit(int status) {
 }
 
 void sys_park() {
-    sys_invoke(CAP_SELF_TCB, static_cast<std::uint64_t>(TCBOp::Suspend), 0);
     while (1) {
+        sys_tcb_bind_baton(CAP_SELF_TCB, 0);
         __asm__ volatile("pause");
     }
 }
@@ -527,14 +527,6 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
                       std::uint64_t user_rsp) {
     std::uint64_t cs = (cspace_cap == 0 || cspace_cap == CAP_SELF_CSPACE) ? CPTR_ROOT : to_root_cptr(cspace_cap);
     return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::Configure), cs, to_root_cptr(vspace_cap), rip, user_rsp));
-}
-
-int sys_tcb_resume(std::uint32_t tcb_cap) {
-    return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::Resume)));
-}
-
-int sys_tcb_suspend(std::uint32_t tcb_cap) {
-    return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::Suspend)));
 }
 
 int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap) {

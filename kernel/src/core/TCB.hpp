@@ -124,24 +124,6 @@ public:
         return thread_ ? thread_->sched_badge : 0;
     }
 
-    // Resume: unblock thread and signal sched notification
-    bool resume() {
-        if (!thread_) return false;
-        if (thread_ == oz::get_current_context()) return false;
-        thread_->state = (thread_->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
-        if (thread_->sched_notif && thread_->sched_badge != 0) {
-            thread_->sched_notif->signal(thread_->sched_badge);
-        }
-        return true;
-    }
-
-    // Suspend: mark thread as blocked (will not be re-queued)
-    bool suspend() {
-        if (!thread_) return false;
-        thread_->state = ThreadState::Blocked;
-        return true;
-    }
-
     // Cancel blocked IPC and revoke pending replies
     bool cancel_ipc() {
         if (!thread_) return false;

@@ -68,7 +68,6 @@ extern "C" void _start() {
     std::uint32_t mem_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 16 * 1024 * 1024);
     oz::sys_cspace_cap_move(mem_proc.cspace_cap, oz::CAP_UNTYPED, mem_ut);
 
-    oz::sys_tcb_resume(mem_proc.tcb_cap);
     init_coroutine(mem_proc.tcb_cap);
 
     // Test 1.1: MemCmd::GET_INFO
@@ -133,7 +132,6 @@ extern "C" void _start() {
             oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 7, dummy_vfs_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
             oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 8, dummy_shared_buf, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-            oz::sys_tcb_resume(procman_proc.tcb_cap);
             init_coroutine(procman_proc.tcb_cap);
 
             // Test 2.1: ProcCmd::CREATE_PIPE (using type-safe marshalling)

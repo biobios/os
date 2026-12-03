@@ -499,18 +499,6 @@ public:
         return res == 0 ? Result<void>() : OzError::SystemError;
     }
 
-    Result<void> resume() {
-        if (!is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::Resume)));
-        return res == 0 ? Result<void>() : OzError::SystemError;
-    }
-
-    Result<void> suspend() {
-        if (!is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::Suspend)));
-        return res == 0 ? Result<void>() : OzError::SystemError;
-    }
-
     std::int64_t configure(std::uint64_t cspace_cptr, std::uint64_t vspace_cptr, std::uint64_t rip, std::uint64_t user_rsp) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::Configure), to_root_cptr(cspace_cptr), to_root_cptr(vspace_cptr), rip, user_rsp);
     }

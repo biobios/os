@@ -64,7 +64,6 @@ extern "C" void _start() {
             std::uint32_t xhci_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
             oz::sys_baton_inject(xhci_baton, 100000);
             oz::sys_tcb_bind_baton(xhci_proc.tcb_cap, xhci_baton);
-            oz::sys_tcb_resume(xhci_proc.tcb_cap);
 
             oz::SchedResult res = oz::sys_baton_switch(xhci_baton);
             TEST_REPORT("XHCITEST", "xHCI driver initialization executed cleanly", res.reason != oz::SchedReason::TIMEOUT);

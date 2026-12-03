@@ -73,7 +73,6 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
             std::uint32_t test_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
             oz::sys_baton_inject(test_baton, 100000);
             oz::sys_tcb_bind_baton(test_proc.tcb_cap, test_baton);
-            oz::sys_tcb_resume(test_proc.tcb_cap);
 
             oz::SchedResult res = oz::sys_baton_switch(test_baton);
             bool clean_exit = (res.reason == oz::SchedReason::EXIT || res.reason == oz::SchedReason::ORPHANED);
@@ -118,7 +117,6 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
         std::uint32_t cat_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
         oz::sys_baton_inject(cat_baton, 100000);
         oz::sys_tcb_bind_baton(cat_proc.tcb_cap, cat_baton);
-        oz::sys_tcb_resume(cat_proc.tcb_cap);
 
         // Run cat: since dummy_file_send has no responses, cat will attempt to read and exit/terminate
         oz::SchedResult res = oz::sys_baton_switch(cat_baton);

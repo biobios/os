@@ -32,8 +32,8 @@ enum class CNodeOp : std::uint32_t {
 
 enum class TCBOp : std::uint32_t {
     Configure        = 1,
-    Resume           = 2,
-    Suspend          = 3,
+    // 2: reserved (eliminated: TCBOp::Resume)
+    // 3: reserved (eliminated: TCBOp::Suspend)
     SetFaultEp       = 4,
     BindExitNotif    = 5,
     BindSchedNotif   = 6,

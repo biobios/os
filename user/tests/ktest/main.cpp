@@ -1011,20 +1011,20 @@ static void run_baton_scheduling_tests() {
     g_irq_replenish_step = 0;
     oz::sys_baton_inject(own_baton, 50000);
     oz::SchedResult ires = oz::sys_baton_switch(own_baton);
-    bool irq_resv_ok = (g_irq_replenish_step == 1);
+    bool irq_resv_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Thread sys_irq_wait initial reservation", irq_resv_ok);
 
     oz::sys_baton_inject(own_baton, 50000);
-    oz::sys_tcb_resume(ithread);
     ires = oz::sys_baton_switch(own_baton);
-    bool irq_resume_ok = (g_irq_replenish_step == 2);
-    TEST_REPORT("KTEST", "Thread sys_irq_wait ping-pong reservation", irq_resume_ok);
+    bool irq_blocked_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
+    TEST_REPORT("KTEST", "Thread sys_irq_wait remains blocked until IRQ event/reset", irq_blocked_ok);
 
+    oz::sys_cap_delete(dummy_irq);
     oz::sys_baton_inject(own_baton, 50000);
-    oz::sys_tcb_resume(ithread);
     ires = oz::sys_baton_switch(own_baton);
-    bool irq_complete_ok = (g_irq_replenish_step == 3);
-    TEST_REPORT("KTEST", "Thread handler complete & exit", irq_complete_ok);
+    bool irq_complete_ok = (g_irq_replenish_step == 3 &&
+                            (ires.reason == oz::SchedReason::EXIT || ires.reason == oz::SchedReason::ORPHANED));
+    TEST_REPORT("KTEST", "Thread handler complete & exit on IRQHandler reset", irq_complete_ok);
 }
 
 // =============================================================================
@@ -2539,22 +2539,24 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke Notification Signal and Poll", sig_ok && poll_ok);
     }
 
-    // 3. TCB Invocation (Suspend, Resume, GetCPUTime) via sys_invoke
+    // 3. TCB Invocation (GetCPUTime, GetId, and abolished Resume/Suspend rejection) via sys_invoke
     {
         std::uint32_t tcb_cap = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
         bool setup_ok = (tcb_cap != oz::INVALID_CAP_ID);
 
-        std::int64_t ret_susp = oz::sys_invoke(
-            tcb_cap,
-            static_cast<std::uint64_t>(oz::TCBOp::Suspend)
-        );
-        bool susp_ok = (ret_susp == 0);
+        std::int64_t ret_resume = oz::sys_invoke(tcb_cap, 2ULL); // old TCBOp::Resume
+        bool resume_rejected = (ret_resume == oz::SYS_ERR_INVALID);
 
-        std::int64_t ret_resume = oz::sys_invoke(
+        std::int64_t ret_susp = oz::sys_invoke(tcb_cap, 3ULL); // old TCBOp::Suspend
+        bool susp_rejected = (ret_susp == oz::SYS_ERR_INVALID);
+
+        std::uint64_t tid = 0;
+        std::int64_t ret_id = oz::sys_invoke(
             tcb_cap,
-            static_cast<std::uint64_t>(oz::TCBOp::Resume)
+            static_cast<std::uint64_t>(oz::TCBOp::GetId),
+            reinterpret_cast<std::uint64_t>(&tid)
         );
-        bool resume_ok = (ret_resume == 0);
+        bool id_ok = (ret_id == 0);
 
         std::uint64_t cycles = 0;
         std::int64_t ret_time = oz::sys_invoke(
@@ -2565,7 +2567,7 @@ void run_invocation_pipeline_tests() {
         bool time_ok = (ret_time == 0);
 
         oz::sys_cap_delete(tcb_cap);
-        TEST_REPORT("KTEST", "sys_invoke TCB operations", setup_ok && susp_ok && resume_ok && time_ok);
+        TEST_REPORT("KTEST", "sys_invoke TCB operations", setup_ok && resume_rejected && susp_rejected && id_ok && time_ok);
     }
 
     // 4. UntypedMemory Invocation (Retype) via sys_invoke

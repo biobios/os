@@ -388,8 +388,7 @@ static void check_dag_spawn() {
                 oz::g_slot_allocator.free(tcb_copy_slot);
             }
 
-            oz::sys_tcb_resume(proc.tcb_cap);
-            oz::sys_write("[ProcMan] Process resumed and registered with Sched: ");
+            oz::sys_write("[ProcMan] Process registered with Sched: ");
             oz::sys_write(name);
             oz::sys_write("\n\r");
 
@@ -567,8 +566,6 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
             oz::g_slot_allocator.free(tcb_copy_slot);
         }
     }
-
-    oz::sys_tcb_resume(proc.tcb_cap);
 
     ProcessEntry* pe = nullptr;
     for (std::size_t i = 0; i < MAX_PROCS; ++i) {
@@ -964,8 +961,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 }
             }
 
-            // 10. Resume process
-            oz::sys_tcb_resume(proc.tcb_cap);
+            // 10. Process is ready to run
             oz::sys_write("[ProcMan] Process spawned and running, pid=");
             char pid_buf[4] = {static_cast<char>('0' + (pid % 10)), '\n', '\r', '\0'};
             oz::sys_write(pid_buf);

@@ -735,7 +735,6 @@ extern "C" void _start() {
     int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x03, 8192);
     int cfg_res = oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(wm_cmd_worker), WORKER_STACK_TOP - 8);
-    int res_res = oz::sys_tcb_resume(worker_tcb);
 
     // Print values
     auto print_val = [](const char* name, std::uint64_t val) {
@@ -751,7 +750,6 @@ extern "C" void _start() {
     print_val("[WM] worker_stack: ", worker_stack);
     print_val("[WM] map_res: ", (std::uint64_t)map_res);
     print_val("[WM] cfg_res: ", (std::uint64_t)cfg_res);
-    print_val("[WM] res_res: ", (std::uint64_t)res_res);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);

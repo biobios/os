@@ -358,7 +358,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 if (baton != oz::INVALID_CAP_ID) {
                     oz::sys_tcb_bind_baton(cap.slot, baton);
                     add_baton(baton, 1, 50000, cap.slot);
-                    oz::sys_tcb_resume(cap.slot);
                     oz::sys_debug_print("[Sched] Pre-wired Core 5 TCB registered: ");
                     oz::sys_debug_print(cap.name);
                     oz::sys_debug_print("\n\r");
@@ -374,7 +373,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
     oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(sched_ipc_worker), WORKER_STACK_TOP - 8);
-    oz::sys_tcb_resume(worker_tcb);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = alloc_baton();

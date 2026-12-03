@@ -194,7 +194,6 @@ extern "C" void _start() {
     }
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 242, shared_buf_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-    oz::sys_tcb_resume(ahci_proc.tcb_cap);
     init_coroutine(ahci_proc.tcb_cap);
 
     // Send AHCI MMIO address
@@ -242,7 +241,6 @@ extern "C" void _start() {
                                        oz::vtest::CLIENT_SHARED_BUF_VIRT, 0x03, 64 * 1024);
     oz::vtest::g_shared_buf = reinterpret_cast<char*>(oz::vtest::CLIENT_SHARED_BUF_VIRT);
 
-    oz::sys_tcb_resume(vfs_proc.tcb_cap);
     init_coroutine(vfs_proc.tcb_cap);
 
     // Register AHCI block device with VFS via official IPC (just like production)

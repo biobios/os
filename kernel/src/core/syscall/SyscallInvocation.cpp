@@ -364,27 +364,6 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             return IpcPayload(0);
         }
 
-        case TCBOp::Resume: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            target_ctx->state = (target_ctx->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
-            if (target_thread->sched_notif && target_thread->sched_badge != 0) {
-                target_thread->sched_notif->signal(target_thread->sched_badge);
-                return IpcPayload(0);
-            }
-            if (Baton* b = target_ctx->get_active_baton()) {
-                if (b->dispatch_state() == BatonDispatchState::Ready) {
-                    b->signal_bound_notif();
-                }
-            }
-            return IpcPayload(0);
-        }
-
-        case TCBOp::Suspend: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            target_ctx->state = ThreadState::Blocked;
-            return IpcPayload(0);
-        }
-
         case TCBOp::Exit: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
             Thread* cur = static_cast<Thread*>(ctx);
