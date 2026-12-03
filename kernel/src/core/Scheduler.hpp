@@ -37,11 +37,13 @@ public:
 
     Baton* cartesian_root{nullptr};
     Baton* running_baton{nullptr};
+    Baton* root_baton{nullptr};
     Thread* main_thread{nullptr};
 
     Thread* initThread(Thread* thread, void* stack, std::uint64_t stack_size, void (*entry)(void*), void* arg);
     void setupThreadContext(Thread* thread, void (*entry)(void*), void* arg);
     void initMainThread();
+    void resumeRootBatonFromIdle(Baton* rb, std::uint64_t now);
 
     void perform_irq_timeout_unwind(Thread* handler);
     void finishIRQAndResume(ExecutionContext* interrupted, std::uint32_t rem_ticks, std::uint64_t entry_tsc, std::uint64_t now);

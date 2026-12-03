@@ -26,32 +26,56 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
     }
     Baton* baton = baton_cap->baton;
 
-    // 不変条件 2（デカルト木非所属不変条件）: target が irq_baton の場合は SYS_ERR_INVALID で拒絶
+    // 1. 共通: IRQ バトン拒否
     if (baton->is_irq_baton) {
         return IpcPayload(SYS_ERR_INVALID);
     }
 
-    if (!baton->thread) {
-        return IpcPayload(static_cast<std::uint64_t>(SchedReason::ORPHANED));
-    }
-
-    // 1. ループ検出 (デッドロック防止: 設計書 4.2 不変条件2, 5.2 (1))
-    if (baton->state == BatonState::WAIT_RETURN) {
+    // 2. 共通: チェーン所属中 (RUNNING / WAIT_RETURN) はデッドロック防止で即拒否
+    if (baton->is_in_chain()) {
         return IpcPayload(SYS_ERR_DEADLK);
     }
 
     ExecutionContext* target = baton->thread;
-    if (target->is_dead()) {
-        baton->thread = nullptr;
-        return IpcPayload(static_cast<std::uint64_t>(SchedReason::EXIT));
+    ExecutionContext* actual_target = target;
+
+    if (baton->state == BatonState::WAIT_START) {
+        // 3. WAIT_START 専用: tail_baton / actual_target を検証
+        Baton* true_target = baton->tail_baton ? baton->tail_baton : baton;
+        actual_target = true_target->thread;
+        if (!actual_target || actual_target->is_dead()) {
+            return IpcPayload(static_cast<std::uint64_t>(SchedReason::ORPHANED));
+        }
+        if (actual_target == current) {
+            return IpcPayload(SYS_ERR_DEADLK);
+        }
+        if (actual_target->state == ThreadState::Unconfigured || actual_target->pml4_phys.get() == 0) {
+            return IpcPayload(SYS_ERR_INVALID_STATE);
+        }
+        if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
+            return IpcPayload(static_cast<std::uint64_t>(SchedReason::BLOCKED));
+        }
+    } else {
+        // 4. IDLE 専用: thread == nullptr または Dead
+        if (!target || target->is_dead()) {
+            baton->thread = nullptr;
+            return IpcPayload(static_cast<std::uint64_t>(SchedReason::ORPHANED));
+        }
+        // 5. IDLE 専用: 自己スイッチ禁止
+        if (target == current) {
+            return IpcPayload(SYS_ERR_DEADLK);
+        }
+        // 6. IDLE 専用: Unconfigured / VSpace 未設定
+        if (target->state == ThreadState::Unconfigured || target->pml4_phys.get() == 0) {
+            return IpcPayload(SYS_ERR_INVALID_STATE);
+        }
+        // 7. IDLE 専用: Blocked* またはアクティブバトン不一致
+        if (target->is_blocked() || target->get_active_baton() != baton) {
+            return IpcPayload(static_cast<std::uint64_t>(SchedReason::BLOCKED));
+        }
     }
 
-    // 走行中コンテキスト自身へのスイッチ禁止
-    if (target == current) {
-        return IpcPayload(SYS_ERR_DEADLK);
-    }
-
-    // 2. クォンタムの明示的注入 (設計書 5.2 (2))
+    // 8. 検証合格後にクォンタムの明示的注入と残高チェック
     if (quantum_us > 0) {
         baton->quantum = quantum_us;
         baton->remaining = quantum_us;
@@ -62,27 +86,15 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
         return IpcPayload(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
     }
 
-    if (target->state == ThreadState::Unconfigured || target->pml4_phys.get() == 0) {
-        return IpcPayload(SYS_ERR_INVALID_STATE);
-    }
-
-    if (target->is_blocked() || target->state != ThreadState::Runnable ||
-        (baton->state != BatonState::WAIT_START && target->get_active_baton() != baton)) {
-        return IpcPayload(static_cast<std::uint64_t>(SchedReason::BLOCKED));
-    }
-
     auto& sched = Kernel::instance().getScheduler();
     Baton* current_baton = cur_t ? cur_t->get_active_baton() : current->get_active_baton();
     if (!current_baton) current_baton = sched.running_baton;
 
     baton->caller_context = current;
-    baton->is_active = true;
 
-    ExecutionContext* actual_target = target;
     if (baton->state == BatonState::WAIT_START) {
-        // 3. 分断バトンの自由な再開とダイレクト・フォワーディング (設計書 5.2 (3))
+        // 分断バトンの自由な再開とダイレクト・フォワーディング
         Baton* true_target = baton->tail_baton ? baton->tail_baton : baton;
-        actual_target = true_target->thread ? true_target->thread : target;
 
         baton->caller_baton = current_baton;
         if (current_baton) {
@@ -147,7 +159,6 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
     }
 
     // ===== 復帰処理 (親スレッドのコンテキストで再開) =====
-    baton->is_active = false;
     baton->caller_context = nullptr;
 
     std::uint64_t slice = actual_target->last_consumed_cycles;
@@ -189,13 +200,11 @@ IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
     }
     Baton* baton = baton_cap->baton;
 
-    // 走行中保護
+    // 走行中保護 & チェーン所属保護
     if (baton->state == BatonState::RUNNING) {
         return IpcPayload(SYS_ERR_BUSY);
     }
-
-    // 1.3 【禁止規則】 ① チェーンに含まれるバトンへの注入禁止
-    if (baton->is_active) {
+    if (baton->state == BatonState::WAIT_RETURN) {
         return IpcPayload(SYS_ERR_INVALID);
     }
 
@@ -252,8 +261,8 @@ IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability
 
     baton->bound_notif = notif;
     baton->bound_badge = badge;
-    if (baton->is_runnable()) {
-        baton->notify_if_runnable();
+    if (baton->dispatch_state() == BatonDispatchState::Ready) {
+        baton->signal_bound_notif();
     }
     return IpcPayload(0);
 }

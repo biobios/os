@@ -344,10 +344,10 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         root_baton->quantum = ~0ULL;
         root_baton->thread = init_thread;
         root_baton->state = BatonState::RUNNING;
-        root_baton->is_active = true;
         init_thread->own_baton = root_baton;
         Kernel::instance().getScheduler().cartesian_root = root_baton;
         Kernel::instance().getScheduler().running_baton = root_baton;
+        Kernel::instance().getScheduler().root_baton = root_baton;
         init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
         dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
@@ -413,7 +413,13 @@ void Kernel::run() {
     scheduler.directSwitchTo(init_thread);
 
     while (1) {
-        __asm__ volatile("sti; hlt");
+        __asm__ volatile("cli" ::: "memory");
+        Baton* rb = scheduler.root_baton;
+        if (rb && rb->is_dispatch_ready() && rb->has_budget()) {
+            scheduler.resumeRootBatonFromIdle(rb, oz::x86_64::rdtsc());
+            continue;
+        }
+        __asm__ volatile("sti; hlt" ::: "memory");
     }
 }
 

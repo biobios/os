@@ -12,6 +12,12 @@ class IRQHandler;
 
 enum class ThreadState : std::uint8_t;
 
+enum class BatonDispatchState : std::uint8_t {
+    Active,
+    Ready,
+    Unready
+};
+
 class Baton : public KernelObject {
 public:
     // --- タイムスライス・仮想時間 ---
@@ -40,13 +46,12 @@ public:
 
     // --- バインド情報 ---
     ExecutionContext* thread{nullptr};           // 紐づく実行コンテキスト
-    BatonState state{BatonState::READY};         // バトン状態マシン
+    BatonState state{BatonState::IDLE};          // バトン状態マシン
 
     // --- 既存システム互換用 ---
     ExecutionContext* caller_context{nullptr};   // 直前の switch 元スレッド (コルーチン呼出元)
     Notification* bound_notif{nullptr};          // 再開通知用 Notification
     std::uint64_t bound_badge{0};                // 再開通知用 Badge
-    bool is_active{false};                       // 現在ディスパッチチェーンに含まれているか
     bool is_irq_baton{false};                    // 割り込みハンドラ専用バトンの印
     IRQHandler* bound_irq_handler{nullptr};      // 次回割り込み待機中の IRQHandler
 
@@ -69,15 +74,47 @@ public:
         return (remaining > lazy_delta) ? (remaining - lazy_delta) : 0;
     }
 
-    bool is_runnable() const;
-    bool is_dispatchable() const {
-        return is_runnable() && has_budget();
+    bool is_in_chain() const {
+        return state == BatonState::RUNNING || state == BatonState::WAIT_RETURN;
     }
+
+    bool is_dispatch_ready() const;
+
+    BatonDispatchState dispatch_state() const;
+
     bool has_budget() const {
         return is_infinite || get_effective_remaining() > 0;
     }
 
-    void notify_if_runnable();
+    void signal_bound_notif();
+};
+
+class BatonNotifyTx {
+    Baton* baton_{nullptr};
+    BatonDispatchState before_{BatonDispatchState::Unready};
+
+public:
+    explicit BatonNotifyTx(Baton* b)
+        : baton_(b), before_(b ? b->dispatch_state() : BatonDispatchState::Unready) {}
+
+    BatonNotifyTx(const BatonNotifyTx&) = delete;
+    BatonNotifyTx& operator=(const BatonNotifyTx&) = delete;
+    BatonNotifyTx(BatonNotifyTx&&) = delete;
+    BatonNotifyTx& operator=(BatonNotifyTx&&) = delete;
+
+    ~BatonNotifyTx() { commit(); }
+
+    void commit() {
+        if (!baton_) return;
+        Baton* b = baton_;
+        baton_ = nullptr;
+        if (before_ == BatonDispatchState::Unready &&
+            b->dispatch_state() == BatonDispatchState::Ready) {
+            b->signal_bound_notif();
+        }
+    }
+
+    void cancel() { baton_ = nullptr; }
 };
 
 void unbind_notification_from_all_batons(Notification* notif);

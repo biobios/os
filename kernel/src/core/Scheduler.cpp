@@ -62,8 +62,7 @@ void Scheduler::finishIRQAndResume(ExecutionContext* interrupted, std::uint32_t 
         ExecutionContext* next_ctx = nullptr;
         if (int_b) {
             cartesianPopLeaf(cartesian_root, int_b);
-            int_b->state = BatonState::READY;
-            int_b->is_active = false;
+            int_b->state = BatonState::IDLE;
             Baton* caller_b = int_b->caller_baton;
             ExecutionContext* caller = int_b->caller_context;
             int_b->caller_baton = nullptr;
@@ -111,7 +110,7 @@ void Scheduler::perform_irq_timeout_unwind(Thread* handler) {
     if (irq_b && irq_b->is_irq_baton) {
         // 1. 借用バトンの強制解除
         irq_b->thread = nullptr;
-        irq_b->state = BatonState::READY;
+        irq_b->state = BatonState::IDLE;
         irq_b->remaining = 0;
         handler->borrowed_baton = nullptr;
     }
@@ -142,6 +141,54 @@ void Scheduler::perform_irq_timeout_unwind(Thread* handler) {
     finishIRQAndResume(interrupted, rem_ticks, entry_tsc, now);
 }
 
+void Scheduler::resumeRootBatonFromIdle(Baton* rb, std::uint64_t now) {
+    if (!rb || !rb->is_dispatch_ready() || !rb->has_budget()) return;
+    ExecutionContext* actual_target = rb->thread;
+
+    if (rb->state == BatonState::WAIT_START) {
+        Baton* true_target = rb->tail_baton ? rb->tail_baton : rb;
+        actual_target = true_target->thread ? true_target->thread : rb->thread;
+        rb->caller_baton = nullptr;
+        rb->caller_context = nullptr;
+        rb->state = BatonState::WAIT_RETURN;
+        true_target->state = BatonState::RUNNING;
+
+        cartesianPush(cartesian_root, nullptr, rb);
+        cartesian_root = cartesianZipMerge(cartesian_root, rb->sub_min_baton);
+        rb->sub_min_baton = nullptr;
+
+        if (true_target != rb) {
+            Baton* ancestors[32];
+            int anc_count = 0;
+            Baton* curr = true_target;
+            while (curr && anc_count < 32) {
+                ancestors[anc_count++] = curr;
+                curr = curr->cartesian_parent;
+            }
+            for (int i = anc_count - 1; i >= 0; --i) {
+                cartesianPushDown(ancestors[i]);
+            }
+        }
+        running_baton = true_target;
+    } else {
+        rb->caller_baton = nullptr;
+        rb->caller_context = nullptr;
+        rb->state = BatonState::RUNNING;
+        cartesianPush(cartesian_root, nullptr, rb);
+        running_baton = rb;
+    }
+
+    if (cartesian_root && !cartesian_root->is_infinite) {
+        oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+    } else {
+        oz::x86_64::stopLAPICTimer();
+    }
+
+    if (actual_target && main_thread) {
+        performContextSwitch(main_thread, actual_target, now);
+    }
+}
+
 void Scheduler::tick() {
     InterruptGuard guard;
     ExecutionContext* prev = current_thread;
@@ -165,13 +212,11 @@ void Scheduler::tick() {
         if (expired == running_baton) {
             // 下位タイムアウト (末尾自体の枯渇)
             cartesianPopLeaf(cartesian_root, expired);
-            expired->state = BatonState::READY;
+            expired->state = BatonState::IDLE;
             expired->remaining = 0;
-            expired->is_active = false;
-            expired->notify_if_runnable();
 
             prev->sched_reason = SchedReason::TIMEOUT;
-            prev->state = ThreadState::Runnable;
+            prev->state = (prev->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
 
             Baton* caller_b = expired->caller_baton;
             ExecutionContext* caller_ctx = expired->caller_context;
@@ -183,15 +228,20 @@ void Scheduler::tick() {
                 cartesianPushDown(caller_b);
                 running_baton = caller_b;
                 if (!caller_ctx) caller_ctx = caller_b->thread;
+            } else if (running_baton == expired) {
+                running_baton = nullptr;
             }
             if (caller_ctx) {
                 caller_ctx->sched_reason = SchedReason::TIMEOUT;
-                if (cartesian_root && !cartesian_root->is_infinite) {
-                    oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-                } else {
-                    oz::x86_64::stopLAPICTimer();
-                }
-                performContextSwitch(prev, caller_ctx, now);
+            }
+            if (cartesian_root && !cartesian_root->is_infinite) {
+                oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+            } else {
+                oz::x86_64::stopLAPICTimer();
+            }
+            ExecutionContext* next_ctx = caller_ctx ? caller_ctx : main_thread;
+            if (next_ctx && next_ctx != prev) {
+                performContextSwitch(prev, next_ctx, now);
             }
             return;
         } else {
@@ -202,11 +252,9 @@ void Scheduler::tick() {
             cartesianSplitAt(cartesian_root, expired, elapsed_us);
             expired->state = BatonState::WAIT_START;
             expired->remaining = 0;
-            expired->is_active = false;
-            expired->notify_if_runnable();
 
             prev->sched_reason = SchedReason::TIMEOUT;
-            prev->state = ThreadState::Runnable;
+            prev->state = (prev->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
 
             Baton* caller_b = expired->caller_baton;
             ExecutionContext* caller_ctx = expired->caller_context;
@@ -218,44 +266,23 @@ void Scheduler::tick() {
                 cartesianPushDown(caller_b);
                 running_baton = caller_b;
                 if (!caller_ctx) caller_ctx = caller_b->thread;
+            } else if (running_baton == expired) {
+                running_baton = nullptr;
             }
             if (caller_ctx) {
                 caller_ctx->sched_reason = SchedReason::TIMEOUT;
-                if (cartesian_root && !cartesian_root->is_infinite) {
-                    oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-                } else {
-                    oz::x86_64::stopLAPICTimer();
-                }
-                performContextSwitch(prev, caller_ctx, now);
+            }
+            if (cartesian_root && !cartesian_root->is_infinite) {
+                oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+            } else {
+                oz::x86_64::stopLAPICTimer();
+            }
+            ExecutionContext* next_ctx = caller_ctx ? caller_ctx : main_thread;
+            if (next_ctx && next_ctx != prev) {
+                performContextSwitch(prev, next_ctx, now);
             }
             return;
         }
-    }
-
-    // 通常スレッドの時間切れ: 呼出元 (Caller) が存在する場合、その Caller へ復帰 (Legacy fallback)
-    Baton* prev_b = prev->get_active_baton();
-    if (prev_b && prev_b->caller_context) {
-        std::uint64_t slice = (prev->last_switched_in != 0) ? (now - prev->last_switched_in) : 0;
-        std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-        std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-        if (!prev_b->is_infinite) {
-            if (prev_b->budget > consumed_us) {
-                prev_b->budget -= consumed_us;
-                oz::x86_64::setLAPICOneShot(prev_b->budget, oz::x86_64::APIC_TIMER_VECTOR);
-                return;
-            }
-            prev_b->budget = 0;
-        }
-        prev->sched_reason = SchedReason::TIMEOUT;
-        prev_b->is_active = false;
-        prev->state = ThreadState::Runnable;
-        prev_b->notify_if_runnable();
-
-        ExecutionContext* caller = prev_b->caller_context;
-        prev_b->caller_context = nullptr;
-        caller->sched_reason = SchedReason::TIMEOUT;
-        performContextSwitch(prev, caller, now);
-        return;
     }
 }
 
@@ -435,8 +462,7 @@ void Scheduler::yieldToSchedulerBlocked(Thread* current, std::uint64_t now, Bato
     Baton* b = target_baton ? target_baton : current->get_active_baton();
     if (b) {
         cartesianPopLeaf(cartesian_root, b);
-        b->state = BatonState::BLOCKED;
-        b->is_active = false;
+        b->state = BatonState::IDLE;
         Baton* caller_b = b->caller_baton;
         ExecutionContext* caller = b->caller_context;
         b->caller_baton = nullptr;
@@ -447,17 +473,24 @@ void Scheduler::yieldToSchedulerBlocked(Thread* current, std::uint64_t now, Bato
             cartesianPushDown(caller_b);
             running_baton = caller_b;
             if (!caller) caller = caller_b->thread;
+        } else if (running_baton == b) {
+            running_baton = nullptr;
+        }
+        if (cartesian_root && !cartesian_root->is_infinite) {
+            oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+        } else {
+            oz::x86_64::stopLAPICTimer();
         }
         if (caller && caller != current) {
             caller->sched_reason = SchedReason::BLOCKED;
-            if (cartesian_root && !cartesian_root->is_infinite) {
-                oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-            } else {
-                oz::x86_64::stopLAPICTimer();
-            }
             performContextSwitch(current, caller, now);
             return;
         }
+        if (main_thread && current != main_thread) {
+            performContextSwitch(current, main_thread, now);
+            return;
+        }
+        return;
     }
     schedule();
 }
@@ -467,8 +500,7 @@ void Scheduler::yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_
     current->sched_reason = reason;
     if (b) {
         cartesianPopLeaf(cartesian_root, b);
-        b->state = BatonState::READY;
-        b->is_active = false;
+        b->state = BatonState::IDLE;
         b->thread = nullptr;
         Baton* caller_b = b->caller_baton;
         ExecutionContext* caller = b->caller_context;
@@ -480,17 +512,24 @@ void Scheduler::yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_
             cartesianPushDown(caller_b);
             running_baton = caller_b;
             if (!caller) caller = caller_b->thread;
+        } else if (running_baton == b) {
+            running_baton = nullptr;
+        }
+        if (cartesian_root && !cartesian_root->is_infinite) {
+            oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+        } else {
+            oz::x86_64::stopLAPICTimer();
         }
         if (caller && caller != current) {
             caller->sched_reason = reason;
-            if (cartesian_root && !cartesian_root->is_infinite) {
-                oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-            } else {
-                oz::x86_64::stopLAPICTimer();
-            }
             performContextSwitch(current, caller, now);
             return;
         }
+        if (main_thread && current != main_thread) {
+            performContextSwitch(current, main_thread, now);
+            return;
+        }
+        return;
     }
     schedule();
 }
@@ -503,8 +542,7 @@ void Scheduler::schedule() {
         current_thread->sched_reason = SchedReason::BLOCKED;
         if (Baton* b = current_thread->get_active_baton()) {
             cartesianPopLeaf(cartesian_root, b);
-            b->state = BatonState::BLOCKED;
-            b->is_active = false;
+            b->state = BatonState::IDLE;
             Baton* caller_b = b->caller_baton;
             ExecutionContext* caller = b->caller_context;
             b->caller_baton = nullptr;
@@ -515,17 +553,24 @@ void Scheduler::schedule() {
                 cartesianPushDown(caller_b);
                 running_baton = caller_b;
                 if (!caller) caller = caller_b->thread;
+            } else if (running_baton == b) {
+                running_baton = nullptr;
+            }
+            if (cartesian_root && !cartesian_root->is_infinite) {
+                oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+            } else {
+                oz::x86_64::stopLAPICTimer();
             }
             if (caller && caller != current_thread) {
                 caller->sched_reason = SchedReason::BLOCKED;
-                if (cartesian_root && !cartesian_root->is_infinite) {
-                    oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-                } else {
-                    oz::x86_64::stopLAPICTimer();
-                }
                 performContextSwitch(current_thread, caller, now);
                 return;
             }
+        }
+        if (main_thread && current_thread != main_thread) {
+            oz::x86_64::stopLAPICTimer();
+            performContextSwitch(current_thread, main_thread, now);
+            return;
         }
     }
 }
@@ -551,8 +596,7 @@ void Scheduler::exitThread() {
         
         if (Baton* b = current_thread->get_active_baton()) {
             cartesianPopLeaf(cartesian_root, b);
-            b->state = BatonState::READY;
-            b->is_active = false;
+            b->state = BatonState::IDLE;
             caller = b->caller_context;
             Baton* caller_b = b->caller_baton;
             b->caller_baton = nullptr;
@@ -562,6 +606,8 @@ void Scheduler::exitThread() {
                 cartesianPushDown(caller_b);
                 running_baton = caller_b;
                 if (!caller) caller = caller_b->thread;
+            } else if (running_baton == b) {
+                running_baton = nullptr;
             }
             b->caller_context = nullptr;
             b->thread = nullptr;

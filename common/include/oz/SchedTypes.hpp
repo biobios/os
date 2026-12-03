@@ -6,11 +6,10 @@
 namespace oz {
 
 enum class BatonState : std::uint8_t {
-    READY       = 0,
+    IDLE        = 0,
     RUNNING     = 1,
     WAIT_RETURN = 2,
-    WAIT_START  = 3,
-    BLOCKED     = 4
+    WAIT_START  = 3
 };
 
 enum class SchedReason : std::uint64_t {

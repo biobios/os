@@ -92,6 +92,9 @@ Baton::~Baton() {
     if (bound_irq_handler && bound_irq_handler->assigned_irq_baton == this) {
         bound_irq_handler->assigned_irq_baton = nullptr;
     }
+    if (sched.root_baton == this) {
+        sched.root_baton = nullptr;
+    }
     bound_irq_handler = nullptr;
     thread = nullptr;
     caller_baton = nullptr;
@@ -100,22 +103,41 @@ Baton::~Baton() {
     sub_min_baton = nullptr;
     caller_context = nullptr;
     bound_notif = nullptr;
-    state = BatonState::READY;
+    state = BatonState::IDLE;
 }
 
-bool Baton::is_runnable() const {
-    return thread != nullptr &&
-           thread->get_active_baton() == this &&
-           thread->state == ThreadState::Runnable &&
-           !thread->is_blocked();
-}
-
-void Baton::notify_if_runnable() {
-    if (is_irq_baton) {
-        // IRQハンドラのバトンは Ready による通知を行わない（枯渇時のみ明示的にシグナルされる）
-        return;
+bool Baton::is_dispatch_ready() const {
+    if (state == BatonState::IDLE) {
+        return thread != nullptr &&
+               thread->get_active_baton() == this &&
+               thread->state == ThreadState::Runnable &&
+               thread->pml4_phys.get() != 0;
     }
-    if (is_runnable() && bound_notif && bound_badge != 0) {
+    if (state == BatonState::WAIT_START) {
+        return tail_baton != nullptr &&
+               tail_baton->thread != nullptr &&
+               tail_baton->thread->get_active_baton() == tail_baton &&
+               tail_baton->thread->state == ThreadState::Runnable &&
+               tail_baton->thread->pml4_phys.get() != 0;
+    }
+    return false;
+}
+
+BatonDispatchState Baton::dispatch_state() const {
+    if (is_irq_baton) {
+        return BatonDispatchState::Unready;
+    }
+    if (is_in_chain()) {
+        return BatonDispatchState::Active;
+    }
+    if (is_dispatch_ready()) {
+        return BatonDispatchState::Ready;
+    }
+    return BatonDispatchState::Unready;
+}
+
+void Baton::signal_bound_notif() {
+    if (bound_notif && bound_badge != 0) {
         bound_notif->signal(bound_badge);
     }
 }
@@ -135,7 +157,6 @@ void unbind_thread_from_all_batons(ExecutionContext* ctx) {
     for (Baton* b = s_baton_list_head; b != nullptr; b = b->reg_next_) {
         if (b->thread == ctx) {
             b->thread = nullptr;
-            b->is_active = false;
         }
         if (b->caller_context == ctx) {
             b->caller_context = nullptr;

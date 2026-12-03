@@ -189,11 +189,10 @@ namespace{
                         pager->borrowed_baton = b;
                         if (b) {
                             b->thread = pager;
-                            b->is_active = true;
                         }
 
                         current->state = ThreadState::BlockedOnCall;
-                        oz::unblock_thread(pager);
+                        oz::unblock_thread_raw(pager);
 
                         std::uint64_t now = oz::x86_64::rdtsc();
                         if (oz::g_scheduler_ptr) {
@@ -261,7 +260,6 @@ namespace{
                             client->own_baton = b;
                         }
                         b->thread = client;
-                        b->is_active = true;
                     }
                     client->ipc_cancelled = true;
                     oz::unblock_thread_raw(client);
@@ -288,10 +286,9 @@ namespace{
                         } else if (oz::g_scheduler_ptr && oz::g_scheduler_ptr->running_baton == b) {
                             oz::g_scheduler_ptr->running_baton = nullptr;
                         }
-                        b->state = BatonState::READY;
+                        b->state = BatonState::IDLE;
                         b->caller_context = nullptr;
                         b->thread = nullptr;
-                        b->is_active = false;
                         if (current->own_baton == b) current->own_baton = nullptr;
                         if (current->borrowed_baton == b) current->borrowed_baton = nullptr;
                     }

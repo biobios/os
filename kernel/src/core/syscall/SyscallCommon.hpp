@@ -198,8 +198,7 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
         ExecutionContext* next_ctx = nullptr;
         if (b) {
             cartesianPopLeaf(sched.cartesian_root, b);
-            b->state = BatonState::READY;
-            b->is_active = false;
+            b->state = BatonState::IDLE;
             Baton* caller_b = b->caller_baton;
             ExecutionContext* caller = b->caller_context;
             b->caller_baton = nullptr;

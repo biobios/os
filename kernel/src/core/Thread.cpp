@@ -52,13 +52,8 @@ void unblock_thread_raw(Thread* t) {
 
 void unblock_thread(Thread* t) {
     if (!t || t->is_dead()) return;
+    BatonNotifyTx tx(t->get_active_baton());
     unblock_thread_raw(t);
-    if (Baton* b = t->get_active_baton()) {
-        b->notify_if_runnable();
-    }
-    if (t->sched_notif && t->sched_badge != 0) {
-        t->sched_notif->signal(t->sched_badge);
-    }
 }
 
 ExecutionContext* get_current_context() {
@@ -127,7 +122,7 @@ Thread::~Thread() {
         Baton* irq_b = this->borrowed_baton;
         if (irq_b) {
             irq_b->thread = nullptr;
-            irq_b->state = BatonState::READY;
+            irq_b->state = BatonState::IDLE;
             irq_b->remaining = 0;
             this->borrowed_baton = nullptr;
         }
@@ -141,8 +136,7 @@ Thread::~Thread() {
         Baton* b = this->get_active_baton();
         if (b && g_scheduler_ptr->running_baton == b) {
             cartesianPopLeaf(g_scheduler_ptr->cartesian_root, b);
-            b->state = BatonState::READY;
-            b->is_active = false;
+            b->state = BatonState::IDLE;
             ExecutionContext* caller = b->caller_context;
             Baton* caller_b = b->caller_baton;
             b->caller_baton = nullptr;
@@ -165,14 +159,12 @@ Thread::~Thread() {
     if (this->own_baton) {
         if (this->own_baton->thread == this) {
             this->own_baton->thread = nullptr;
-            this->own_baton->is_active = false;
         }
         this->own_baton = nullptr;
     }
     if (this->borrowed_baton) {
         if (this->borrowed_baton->thread == this) {
             this->borrowed_baton->thread = nullptr;
-            this->borrowed_baton->is_active = false;
         }
         this->borrowed_baton = nullptr;
     }

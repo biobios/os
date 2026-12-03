@@ -3616,6 +3616,511 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
     }
 }
 
+// =============================================================================
+// 15. Thread/Baton State Machine & ReplyRecv Bugfix Tests
+// =============================================================================
+static volatile std::uint32_t g_rr_ep_s = 0;
+static volatile std::uint32_t g_rr_ep_c = 0;
+static volatile int g_rr_phase1_err = 0;
+static volatile int g_rr_phase2_err = 0;
+static volatile int g_rr_reply_res = -1;
+static volatile bool g_rr_cli_ok = false;
+
+static void rr_test_client_worker() {
+    oz::IPCMessage req{};
+    oz::IPCMessage rep{};
+    req.data[0] = 0xCAFE0001ULL;
+    g_rr_cli_ok = (oz::sys_call(g_rr_ep_c, &req, &rep) && rep.data[0] == 0xCAFE0002ULL);
+    oz::sys_exit(0);
+}
+
+static void rr_phase1_err_server_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_reply_and_recv(g_rr_ep_s, nullptr, &req, 0) != 0) {
+        oz::sys_exit(1);
+    }
+    oz::IPCMessage bad_rep{};
+    bad_rep.data[0] = 0xBAD0;
+    bad_rep.has_cap = true;
+    bad_rep.transferred_cap = 0x3FFF; // Unpopulated slot -> Phase 1 transfer error
+    g_rr_phase1_err = oz::sys_reply_and_recv(g_rr_ep_s, &bad_rep, &req, 0);
+
+    oz::IPCMessage ok_rep{};
+    ok_rep.data[0] = 0xCAFE0002ULL;
+    oz::sys_reply(&ok_rep);
+    oz::sys_exit(0);
+}
+
+static void rr_phase2_err_server_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_reply_and_recv(g_rr_ep_s, nullptr, &req, 0) != 0) {
+        oz::sys_exit(1);
+    }
+    oz::IPCMessage ok_rep{};
+    ok_rep.data[0] = 0xCAFE0002ULL;
+    // Invalid endpoint in Phase 2 after valid Phase 1 Reply
+    g_rr_phase2_err = oz::sys_reply_and_recv(0xDEAD, &ok_rep, &req, 0);
+    oz::sys_exit(0);
+}
+
+static void rr_standalone_reply_server_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_reply_and_recv(g_rr_ep_s, nullptr, &req, 0) != 0) {
+        oz::sys_exit(1);
+    }
+    oz::IPCMessage ok_rep{};
+    ok_rep.data[0] = 0xCAFE0002ULL;
+    g_rr_reply_res = oz::sys_reply(&ok_rep);
+    oz::sys_exit(0);
+}
+
+static volatile std::uint32_t g_sm_notif = 0;
+static volatile bool g_sm_woke = false;
+static void sm_notif_wait_worker() {
+    std::uint64_t badge = 0;
+    oz::sys_notification_wait(g_sm_notif, &badge);
+    g_sm_woke = true;
+    oz::sys_exit(0);
+}
+
+static volatile bool g_sm_spin_stop = false;
+static void sm_spin_timeout_worker() {
+    while (!g_sm_spin_stop) {
+        __asm__ volatile("pause");
+    }
+    oz::sys_exit(0);
+}
+
+static void sm_pf_crash_worker() {
+    *reinterpret_cast<volatile int*>(0xdead0000ULL) = 1;
+    oz::sys_exit(0);
+}
+
+static volatile std::uint32_t g_sm_irq_cap = 0;
+static volatile std::uint32_t g_sm_irq_baton = 0;
+static volatile int g_sm_irq_wait_res = 0;
+static void sm_irq_wait_worker() {
+    g_sm_irq_wait_res = oz::sys_irq_wait(g_sm_irq_cap, g_sm_irq_baton);
+    oz::sys_exit(0);
+}
+
+static void run_state_machine_and_replyrecv_tests() {
+    oz::sys_debug_print("\n\r--- 15. Thread/Baton State Machine & ReplyRecv Tests ---\n\r");
+
+    auto make_worker = [](void (*entry)(), std::uint64_t stack_va) -> std::uint32_t {
+        std::uint32_t tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, stk, stack_va, 0x03, 16384);
+        oz::sys_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                              reinterpret_cast<std::uint64_t>(entry), stack_va + 16384);
+        return tcb;
+    };
+
+    // 1. ReplyRecv Phase 1 transfer error (with and without own_baton)
+    for (int with_own = 0; with_own <= 1; ++with_own) {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_rr_ep_c = ep_c;
+        g_rr_ep_s = ep_s;
+
+        std::uint32_t srv_tcb = make_worker(rr_phase1_err_server_worker,
+                                            with_own ? 0x700300000000ULL : 0x700301000000ULL);
+        std::uint32_t srv_init_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_init_b);
+        oz::sys_baton_switch(srv_init_b, 50000);
+        if (!with_own) {
+            oz::sys_tcb_unbind_baton(srv_tcb);
+            oz::sys_cap_delete(srv_init_b);
+        }
+
+        std::uint32_t cli_tcb = make_worker(rr_test_client_worker,
+                                            with_own ? 0x700302000000ULL : 0x700303000000ULL);
+        std::uint32_t cli_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(cli_tcb, cli_b);
+
+        g_rr_phase1_err = 0;
+        g_rr_cli_ok = false;
+        oz::SchedResult cres = oz::sys_baton_switch(cli_b, 100000);
+        bool ok = (g_rr_phase1_err < 0 && g_rr_cli_ok &&
+                   (cres.reason == oz::SchedReason::EXIT || cres.reason == oz::SchedReason::ORPHANED));
+        if (with_own) {
+            oz::sys_baton_switch(srv_init_b, 50000);
+            oz::sys_cap_delete(srv_init_b);
+        } else {
+            std::uint32_t b2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(srv_tcb, b2);
+            oz::sys_baton_switch(b2, 50000);
+            oz::sys_cap_delete(b2);
+        }
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(cli_tcb);
+        oz::sys_cap_delete(cli_b);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST",
+                    with_own ? "ReplyRecv Phase 1 error preserves baton & retries (own_baton != null)"
+                             : "ReplyRecv Phase 1 error preserves baton & retries (own_baton == null)",
+                    ok);
+    }
+
+    // 2. ReplyRecv Phase 2 invalid ep_cptr (with own_baton != null and == null)
+    for (int with_own = 0; with_own <= 1; ++with_own) {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_rr_ep_c = ep_c;
+        g_rr_ep_s = ep_s;
+
+        std::uint32_t srv_tcb = make_worker(rr_phase2_err_server_worker,
+                                            with_own ? 0x700304000000ULL : 0x700305000000ULL);
+        std::uint32_t srv_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t RR_BADGE = 0x1234;
+        if (with_own) {
+            oz::sys_baton_bind_notification(srv_b, srv_notif, RR_BADGE);
+        }
+        oz::sys_tcb_bind_baton(srv_tcb, srv_b);
+        oz::sys_baton_switch(srv_b, 50000);
+        if (!with_own) {
+            oz::sys_tcb_unbind_baton(srv_tcb);
+            oz::sys_cap_delete(srv_b);
+        }
+
+        std::uint32_t cli_tcb = make_worker(rr_test_client_worker,
+                                            with_own ? 0x700306000000ULL : 0x700307000000ULL);
+        std::uint32_t cli_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(cli_tcb, cli_b);
+
+        g_rr_phase2_err = 0;
+        g_rr_cli_ok = false;
+        oz::SchedResult cres = oz::sys_baton_switch(cli_b, 100000);
+
+        bool notif_ok = true;
+        if (with_own) {
+            std::uint64_t badge = 0;
+            notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == RR_BADGE);
+            oz::sys_baton_switch(srv_b, 50000);
+            oz::sys_cap_delete(srv_b);
+        } else {
+            std::uint32_t b2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_baton_bind_notification(b2, srv_notif, RR_BADGE);
+            oz::sys_tcb_bind_baton(srv_tcb, b2);
+            std::uint64_t badge = 0;
+            notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == RR_BADGE);
+            oz::sys_baton_switch(b2, 50000);
+            oz::sys_cap_delete(b2);
+        }
+
+        bool ok = (g_rr_cli_ok && notif_ok && g_rr_phase2_err < 0 &&
+                   (cres.reason == oz::SchedReason::EXIT || cres.reason == oz::SchedReason::ORPHANED));
+
+        oz::sys_cap_delete(srv_notif);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(cli_tcb);
+        oz::sys_cap_delete(cli_b);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST",
+                    with_own ? "ReplyRecv Phase 2 error returns baton & notifies (own_baton != null)"
+                             : "ReplyRecv Phase 2 error returns baton & resumes on bind (own_baton == null)",
+                    ok);
+    }
+
+    // 3. Standalone Syscall::Reply (with own_baton != null and == null)
+    for (int with_own = 0; with_own <= 1; ++with_own) {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_rr_ep_c = ep_c;
+        g_rr_ep_s = ep_s;
+
+        std::uint32_t srv_tcb = make_worker(rr_standalone_reply_server_worker,
+                                            with_own ? 0x700308000000ULL : 0x700309000000ULL);
+        std::uint32_t srv_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t SR_BADGE = 0x5678;
+        if (with_own) {
+            oz::sys_baton_bind_notification(srv_b, srv_notif, SR_BADGE);
+        }
+        oz::sys_tcb_bind_baton(srv_tcb, srv_b);
+        oz::sys_baton_switch(srv_b, 50000);
+        if (!with_own) {
+            oz::sys_tcb_unbind_baton(srv_tcb);
+            oz::sys_cap_delete(srv_b);
+        }
+
+        std::uint32_t cli_tcb = make_worker(rr_test_client_worker,
+                                            with_own ? 0x70030A000000ULL : 0x70030B000000ULL);
+        std::uint32_t cli_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(cli_tcb, cli_b);
+
+        g_rr_reply_res = -1;
+        g_rr_cli_ok = false;
+        oz::sys_baton_switch(cli_b, 100000);
+
+        bool notif_ok = false;
+        if (with_own) {
+            std::uint64_t badge = 0;
+            notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == SR_BADGE);
+            oz::sys_baton_switch(srv_b, 50000);
+            oz::sys_cap_delete(srv_b);
+        } else {
+            std::uint32_t b2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_baton_bind_notification(b2, srv_notif, SR_BADGE);
+            oz::sys_tcb_bind_baton(srv_tcb, b2);
+            std::uint64_t badge = 0;
+            notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == SR_BADGE);
+            oz::sys_baton_switch(b2, 50000);
+            oz::sys_cap_delete(b2);
+        }
+
+        bool ok = (g_rr_cli_ok && notif_ok && g_rr_reply_res == 0);
+        oz::sys_cap_delete(srv_notif);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(cli_tcb);
+        oz::sys_cap_delete(cli_b);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST",
+                    with_own ? "Standalone Syscall::Reply notifies own_baton"
+                             : "Standalone Syscall::Reply resumes via BindBaton (own_baton == null)",
+                    ok);
+    }
+
+    // 4. Unconfigured Switch rejected & Configure fires Unready -> Ready notification
+    {
+        std::uint32_t u_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t u_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t u_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t U_BADGE = 0xAAA1;
+        oz::sys_baton_bind_notification(u_baton, u_notif, U_BADGE);
+        oz::sys_tcb_bind_baton(u_tcb, u_baton);
+
+        std::uint64_t pre_badge = 0;
+        bool pre_silent = (oz::sys_notification_poll(u_notif, &pre_badge) == oz::SYS_ERR_WOULDBLOCK);
+        oz::SchedResult pre_sw = oz::sys_baton_switch(u_baton, 50000);
+        bool pre_rejected = (static_cast<std::int64_t>(pre_sw.reason) == oz::SYS_ERR_INVALID_STATE);
+
+        std::uint32_t u_stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, u_stk, 0x70030C000000ULL, 0x03, 16384);
+        g_sm_spin_stop = true;
+        oz::sys_tcb_configure(u_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                              reinterpret_cast<std::uint64_t>(sm_spin_timeout_worker), 0x70030C000000ULL + 16384);
+
+        std::uint64_t post_badge = 0;
+        bool post_notified = (oz::sys_notification_poll(u_notif, &post_badge) == 0 && post_badge == U_BADGE);
+        oz::SchedResult post_sw = oz::sys_baton_switch(u_baton, 50000);
+        bool post_ran = (post_sw.reason == oz::SchedReason::EXIT || post_sw.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(u_notif);
+        oz::sys_cap_delete(u_tcb);
+        oz::sys_cap_delete(u_baton);
+        TEST_REPORT("KTEST", "Unconfigured Switch rejected & Configure fires Unready->Ready",
+                    pre_silent && pre_rejected && post_notified && post_ran);
+    }
+
+    // 5. Blocked thread BindBaton preserves Blocked state (no state overwrite)
+    {
+        g_sm_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_sm_woke = false;
+        std::uint32_t b_tcb = make_worker(sm_notif_wait_worker, 0x70030D000000ULL);
+        std::uint32_t b_baton1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_baton2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t B_BADGE = 0xBBB2;
+        oz::sys_baton_bind_notification(b_baton2, w_notif, B_BADGE);
+
+        oz::sys_tcb_bind_baton(b_tcb, b_baton1);
+        oz::SchedResult r1 = oz::sys_baton_switch(b_baton1, 50000);
+        bool blocked1 = (r1.reason == oz::SchedReason::BLOCKED && !g_sm_woke);
+
+        oz::sys_tcb_bind_baton(b_tcb, b_baton2);
+        std::uint64_t poll1 = 0;
+        bool no_spurious = (oz::sys_notification_poll(w_notif, &poll1) == oz::SYS_ERR_WOULDBLOCK);
+        oz::SchedResult r2 = oz::sys_baton_switch(b_baton2, 50000);
+        bool still_blocked = (r2.reason == oz::SchedReason::BLOCKED && !g_sm_woke);
+
+        oz::sys_notification_signal(g_sm_notif, 1);
+        std::uint64_t poll2 = 0;
+        bool woke_notif = (oz::sys_notification_poll(w_notif, &poll2) == 0 && poll2 == B_BADGE);
+        oz::SchedResult r3 = oz::sys_baton_switch(b_baton2, 50000);
+        bool finished = (g_sm_woke && (r3.reason == oz::SchedReason::EXIT || r3.reason == oz::SchedReason::ORPHANED));
+
+        oz::sys_cap_delete(g_sm_notif);
+        g_sm_notif = 0;
+        oz::sys_cap_delete(w_notif);
+        oz::sys_cap_delete(b_tcb);
+        oz::sys_cap_delete(b_baton1);
+        oz::sys_cap_delete(b_baton2);
+
+        TEST_REPORT("KTEST", "Blocked thread BindBaton preserves Blocked & wakes on Signal",
+                    blocked1 && no_spurious && still_blocked && woke_notif && finished);
+    }
+
+    // 6. Spurious notification suppression (Timeout & ReplyRecv BlockedOnRecv)
+    {
+        g_sm_spin_stop = false;
+        std::uint32_t sp_tcb = make_worker(sm_spin_timeout_worker, 0x70030E000000ULL);
+        std::uint32_t sp_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t sp_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        oz::sys_tcb_bind_baton(sp_tcb, sp_baton);
+        oz::sys_baton_bind_notification(sp_baton, sp_notif, 0xCCC3);
+
+        std::uint64_t dummy = 0;
+        oz::sys_notification_poll(sp_notif, &dummy); // clear initial sync
+
+        oz::SchedResult tres = oz::sys_baton_switch(sp_baton, 2000);
+        bool timeout_ok = (tres.reason == oz::SchedReason::TIMEOUT);
+        bool no_timeout_notif = (oz::sys_notification_poll(sp_notif, &dummy) == oz::SYS_ERR_WOULDBLOCK);
+
+        g_sm_spin_stop = true;
+        oz::sys_baton_switch(sp_baton, 50000);
+        oz::sys_cap_delete(sp_notif);
+        oz::sys_cap_delete(sp_tcb);
+        oz::sys_cap_delete(sp_baton);
+
+        // Also test ReplyRecv -> BlockedOnRecv spurious suppression
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_rr_ep_c = ep_c;
+        g_rr_ep_s = ep_s;
+
+        std::uint32_t srv_tcb = make_worker(rr_standalone_reply_server_worker, 0x70030F000000ULL);
+        std::uint32_t srv_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_b);
+        oz::sys_baton_bind_notification(srv_b, srv_notif, 0xDDD4);
+        oz::sys_notification_poll(srv_notif, &dummy);
+
+        oz::SchedResult sres = oz::sys_baton_switch(srv_b, 50000); // enters BlockedOnRecv
+        bool srv_blocked = (sres.reason == oz::SchedReason::BLOCKED);
+        bool no_recv_notif = (oz::sys_notification_poll(srv_notif, &dummy) == oz::SYS_ERR_WOULDBLOCK);
+
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(srv_notif);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(srv_b);
+
+        TEST_REPORT("KTEST", "Spurious notification suppressed on Timeout & BlockedOnRecv",
+                    timeout_ok && no_timeout_notif && srv_blocked && no_recv_notif);
+    }
+
+    // 7. Frozen subchain direct Switch rejected with SYS_ERR_DEADLK
+    {
+        std::uint32_t w_tcb = make_worker(test_h_worker_thread, 0x700310000000ULL);
+        g_h_worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(w_tcb, g_h_worker_baton);
+
+        std::uint32_t sub_tcb = make_worker(test_h_subsched_thread, 0x700311000000ULL);
+        std::uint32_t sub_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(sub_tcb, sub_baton);
+
+        g_h_worker_started = false;
+        g_h_timeout_occurred = false;
+        g_h_worker_resumed = false;
+        g_h_subsched_finished = false;
+
+        oz::SchedResult ures = oz::sys_baton_switch(sub_baton, 5000);
+        oz::SchedResult direct_child = oz::sys_baton_switch(g_h_worker_baton, 50000);
+        bool deadlk_rejected = (ures.reason == oz::SchedReason::TIMEOUT &&
+                                static_cast<std::int64_t>(direct_child.reason) == oz::SYS_ERR_DEADLK);
+
+        g_h_timeout_occurred = true;
+        oz::sys_baton_switch(sub_baton, 50000);
+
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(g_h_worker_baton);
+        oz::sys_cap_delete(sub_tcb);
+        oz::sys_cap_delete(sub_baton);
+
+        TEST_REPORT("KTEST", "Frozen subchain direct Switch rejected with SYS_ERR_DEADLK", deadlk_rejected);
+    }
+
+    // 8. #PF cancel falls through to SchedReason::FAULT (no infinite #PF loop)
+    {
+        std::uint32_t pf_c = 0, pf_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &pf_c, &pf_s);
+        std::uint32_t pf_tcb = make_worker(sm_pf_crash_worker, 0x700312000000ULL);
+        std::uint32_t pf_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_set_fault_endpoint(pf_tcb, pf_c);
+        oz::sys_tcb_bind_baton(pf_tcb, pf_baton);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(pf_baton, 50000);
+        bool blocked_on_pf = (r1.reason == oz::SchedReason::BLOCKED);
+
+        int cancel_res = oz::sys_tcb_cancel_ipc(pf_tcb);
+        oz::SchedResult r2 = oz::sys_baton_switch(pf_baton, 50000);
+        bool fault_exit = (cancel_res == 0 && r2.reason == oz::SchedReason::FAULT);
+
+        oz::sys_cap_delete(pf_c);
+        oz::sys_cap_delete(pf_s);
+        oz::sys_cap_delete(pf_tcb);
+        oz::sys_cap_delete(pf_baton);
+
+        TEST_REPORT("KTEST", "Cancelled #PF Fault IPC falls through to SchedReason::FAULT",
+                    blocked_on_pf && fault_exit);
+    }
+
+    // 9. IRQHandler destruction unblocks waiting thread
+    {
+        std::uint32_t d_send = 0, d_recv = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &d_send, &d_recv);
+        std::uint32_t irq_cap = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x46, d_send);
+        std::uint32_t irq_b = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, 50000);
+        g_sm_irq_cap = irq_cap;
+        g_sm_irq_baton = irq_b;
+
+        std::uint32_t iw_tcb = make_worker(sm_irq_wait_worker, 0x700313000000ULL);
+        std::uint32_t iw_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t iw_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t IW_BADGE = 0xEEE5;
+        oz::sys_baton_bind_notification(iw_baton, iw_notif, IW_BADGE);
+        oz::sys_tcb_bind_baton(iw_tcb, iw_baton);
+
+        std::uint64_t dummy = 0;
+        oz::sys_notification_poll(iw_notif, &dummy);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(iw_baton, 50000);
+        bool blocked_irq = (r1.reason == oz::SchedReason::BLOCKED);
+
+        oz::sys_cap_delete(irq_cap);
+        std::uint64_t badge = 0;
+        bool woke_on_del = (oz::sys_notification_poll(iw_notif, &badge) == 0 && badge == IW_BADGE);
+        oz::SchedResult r2 = oz::sys_baton_switch(iw_baton, 50000);
+        bool exited_clean = (r2.reason == oz::SchedReason::EXIT || r2.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(iw_notif);
+        oz::sys_cap_delete(iw_tcb);
+        oz::sys_cap_delete(iw_baton);
+        oz::sys_cap_delete(irq_b);
+        oz::sys_cap_delete(d_send);
+        oz::sys_cap_delete(d_recv);
+
+        TEST_REPORT("KTEST", "IRQHandler destruction unblocks waiting thread",
+                    blocked_irq && woke_on_del && exited_clean);
+    }
+
+    // 10. Other thread VSpace eviction transitions BlockedOnRecv/Blocked to Unconfigured
+    {
+        std::uint32_t child_vs = oz::sys_vspace_create(oz::CAP_UNTYPED);
+        std::uint32_t v_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t v_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x100000ULL, 0x200000ULL);
+        oz::sys_tcb_bind_baton(v_tcb, v_baton);
+
+        // Evict child_vs -> v_tcb must become Unconfigured (Switch returns SYS_ERR_INVALID_STATE)
+        oz::sys_cap_delete(child_vs);
+        oz::SchedResult sw = oz::sys_baton_switch(v_baton, 50000);
+        bool unconfigured_ok = (static_cast<std::int64_t>(sw.reason) == oz::SYS_ERR_INVALID_STATE);
+
+        oz::sys_cap_delete(v_tcb);
+        oz::sys_cap_delete(v_baton);
+        TEST_REPORT("KTEST", "VSpace destruction transitions target TCB to Unconfigured", unconfigured_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -3639,6 +4144,7 @@ extern "C" void _start() {
     oz::ktest::run_tier0_libozrt_tests();
     oz::ktest::run_tier0_libozipc_tests();
     oz::ktest::run_cnode_receiver_scope_and_hierarchy_tests();
+    oz::ktest::run_state_machine_and_replyrecv_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
