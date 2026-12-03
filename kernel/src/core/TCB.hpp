@@ -21,7 +21,7 @@ inline void user_thread_entry(void* arg) {
 
 inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
     if (!ctx) return false;
-    if (ctx->state == ThreadState::Running) {
+    if (ctx == oz::get_current_context() || ctx->is_dead()) {
         return false;
     }
     constexpr std::uint64_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
@@ -34,7 +34,7 @@ inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, s
     ctx->pml4_phys = vspace->getPhysicalPML4();
     ctx->user_rip = rip;
     ctx->user_rsp = user_rsp;
-    ctx->state = ThreadState::Blocked;
+    ctx->state = ThreadState::Runnable;
     return true;
 }
 
@@ -72,10 +72,9 @@ public:
                     t->~Thread();
                 }
             } else {
-                t->cancel_ipc();
+                t->detach_ipc_wait_state();
                 unregister_thread(t);
             }
-            t->is_dead = true;
             t->state = ThreadState::Dead;
             thread_ = nullptr;
         }
@@ -128,9 +127,8 @@ public:
     // Resume: unblock thread and signal sched notification
     bool resume() {
         if (!thread_) return false;
-        if (!thread_->is_blocked && thread_->state == ThreadState::Running) return false;
-        thread_->is_blocked = false;
-        thread_->state = ThreadState::Ready;
+        if (thread_ == oz::get_current_context()) return false;
+        thread_->state = (thread_->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
         if (thread_->sched_notif && thread_->sched_badge != 0) {
             thread_->sched_notif->signal(thread_->sched_badge);
         }
@@ -140,7 +138,6 @@ public:
     // Suspend: mark thread as blocked (will not be re-queued)
     bool suspend() {
         if (!thread_) return false;
-        thread_->is_blocked = true;
         thread_->state = ThreadState::Blocked;
         return true;
     }

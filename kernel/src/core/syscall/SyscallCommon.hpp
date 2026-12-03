@@ -147,17 +147,17 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
     std::uint64_t now = oz::x86_64::rdtsc();
     Scheduler& sched = Kernel::instance().getScheduler();
 
-    // ケース ① current->is_dead == true（自身の TCB が破棄された場合）
-    if (current->is_dead || current->state == ThreadState::Dead) {
+    // ケース ① current->is_dead()（自身の TCB が破棄された場合）
+    if (current->is_dead()) {
         ExecutionContext* next_ctx = nullptr;
         if (current->saved_frame.interrupted_context &&
             current->saved_frame.interrupted_context != current &&
-            !current->saved_frame.interrupted_context->is_dead) {
+            !current->saved_frame.interrupted_context->is_dead()) {
             next_ctx = current->saved_frame.interrupted_context;
-        } else if (g_current_irq_thread && g_current_irq_thread != current && !g_current_irq_thread->is_dead) {
+        } else if (g_current_irq_thread && g_current_irq_thread != current && !g_current_irq_thread->is_dead()) {
             next_ctx = g_current_irq_thread;
         } else if (sched.running_baton && sched.running_baton->thread &&
-                   sched.running_baton->thread != current && !sched.running_baton->thread->is_dead) {
+                   sched.running_baton->thread != current && !sched.running_baton->thread->is_dead()) {
             next_ctx = sched.running_baton->thread;
         } else {
             next_ctx = sched.main_thread;
@@ -167,10 +167,10 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
 
     // ケース ② !current->has_baton()（実行中の Baton が破棄され、TCB は生存している場合）
     if (!current->get_active_baton()) {
-        current->state = ThreadState::Ready;
+        current->state = (current->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
         ExecutionContext* next_ctx = nullptr;
         if (sched.running_baton && sched.running_baton->thread &&
-            sched.running_baton->thread != current && !sched.running_baton->thread->is_dead) {
+            sched.running_baton->thread != current && !sched.running_baton->thread->is_dead()) {
             next_ctx = sched.running_baton->thread;
         } else {
             next_ctx = sched.main_thread;
@@ -190,8 +190,7 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
 
     // ケース ④ current->pml4_phys == 0（自身の VSpace が破棄された場合）
     if (current->pml4_phys.get() == 0) {
-        current->state = ThreadState::Blocked;
-        current->is_blocked = true;
+        current->state = ThreadState::Unconfigured;
         current->sched_reason = SchedReason::FAULT;
 
         Baton* b = current->get_active_baton();
@@ -199,7 +198,7 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
         ExecutionContext* next_ctx = nullptr;
         if (b) {
             cartesianPopLeaf(sched.cartesian_root, b);
-            b->state = BatonState::BLOCKED;
+            b->state = BatonState::READY;
             b->is_active = false;
             Baton* caller_b = b->caller_baton;
             ExecutionContext* caller = b->caller_context;
@@ -214,7 +213,7 @@ inline void handleSelfDestructionIfNeeded(Thread* current) {
             } else if (sched.running_baton == b) {
                 sched.running_baton = nullptr;
             }
-            if (caller && caller != current && !caller->is_dead) {
+            if (caller && caller != current && !caller->is_dead()) {
                 caller->sched_reason = SchedReason::FAULT;
                 next_ctx = caller;
             }

@@ -45,11 +45,31 @@ void unregister_thread(Thread* t) {
     }
 }
 
+void unblock_thread_raw(Thread* t) {
+    if (!t || t->is_dead()) return;
+    t->state = (t->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
+}
+
+void unblock_thread(Thread* t) {
+    if (!t || t->is_dead()) return;
+    unblock_thread_raw(t);
+    if (Baton* b = t->get_active_baton()) {
+        b->notify_if_runnable();
+    }
+    if (t->sched_notif && t->sched_badge != 0) {
+        t->sched_notif->signal(t->sched_badge);
+    }
+}
+
+ExecutionContext* get_current_context() {
+    return g_scheduler_ptr ? g_scheduler_ptr->getCurrentContext() : nullptr;
+}
+
 Thread* get_thread_by_id(std::uint64_t id) {
     if (id == 0) return nullptr;
     for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
         Thread* t = s_thread_registry[i];
-        if (t && t->id == id && !t->is_dead && t->state != ThreadState::Dead) {
+        if (t && t->id == id && !t->is_dead()) {
             return t;
         }
     }
@@ -60,7 +80,7 @@ void dump_threads() {
     dprint("[Sched Dump] Registered threads:\n\r");
     for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
         Thread* t = s_thread_registry[i];
-        if (t && t->id != 0 && !t->is_dead) {
+        if (t && t->id != 0 && !t->is_dead()) {
             dprint("  [TID ");
             // Print decimal TID
             char buf[16];
@@ -77,17 +97,16 @@ void dump_threads() {
             dprint(buf);
             dprint("] state=");
             switch (t->state) {
-                case ThreadState::Ready: dprint("Ready"); break;
-                case ThreadState::Running: dprint("Running"); break;
-                case ThreadState::Blocked: dprint("Blocked"); break;
-                case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
+                case ThreadState::Unconfigured: dprint("Unconfigured"); break;
+                case ThreadState::Runnable: dprint("Runnable"); break;
                 case ThreadState::BlockedOnRecv: dprint("BlockedOnRecv"); break;
-                case ThreadState::BlockedOnReply: dprint("BlockedOnReply"); break;
+                case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
+                case ThreadState::Blocked: dprint("Blocked"); break;
                 case ThreadState::Dead: dprint("Dead"); break;
                 default: dprint("Unknown"); break;
             }
             dprint(" is_blocked=");
-            dprint(t->is_blocked ? "1" : "0");
+            dprint(t->is_blocked() ? "1" : "0");
             dprint("\n\r");
         }
     }
@@ -99,20 +118,8 @@ Thread::Thread(std::uint64_t id, void* stack, std::uint64_t size, PageBlock<> bl
 }
 
 Thread::~Thread() {
-    cancel_ipc();
-
-    if (this->pending_server) {
-        if (this->pending_server->reply_target == this) {
-            this->pending_server->reply_target = nullptr;
-        }
-        this->pending_server = nullptr;
-    }
-    if (this->reply_target) {
-        if (this->reply_target->pending_server == this) {
-            this->reply_target->pending_server = nullptr;
-        }
-        this->reply_target = nullptr;
-    }
+    detach_ipc_wait_state();
+    this->state = ThreadState::Dead;
 
     remove_thread_from_all_notifications(this);
 
@@ -132,7 +139,6 @@ Thread::~Thread() {
 
     if (g_scheduler_ptr) {
         Baton* b = this->get_active_baton();
-        if (!b) b = this->baton;
         if (b && g_scheduler_ptr->running_baton == b) {
             cartesianPopLeaf(g_scheduler_ptr->cartesian_root, b);
             b->state = BatonState::READY;
@@ -170,13 +176,6 @@ Thread::~Thread() {
         }
         this->borrowed_baton = nullptr;
     }
-    if (this->baton) {
-        if (this->baton->thread == this) {
-            this->baton->thread = nullptr;
-            this->baton->is_active = false;
-        }
-        this->baton = nullptr;
-    }
 
     unbind_thread_from_all_batons(this);
 
@@ -188,13 +187,10 @@ Thread::~Thread() {
         this->bound_irq_handler = nullptr;
     }
     unregister_thread(this);
-    this->is_dead = true;
-    this->state = ThreadState::Dead;
 }
 
-bool Thread::cancel_ipc() {
-    if (state != ThreadState::BlockedOnRecv &&
-        state != ThreadState::BlockedOnCall && state != ThreadState::BlockedOnReply) {
+bool Thread::detach_ipc_wait_state() {
+    if (!is_ipc_blocked()) {
         return false;
     }
     if (this->pending_server) {
@@ -217,8 +213,23 @@ bool Thread::cancel_ipc() {
         }
         blocking_ep = nullptr;
     }
+    return true;
+}
+
+bool Thread::cancel_ipc_raw() {
+    if (!detach_ipc_wait_state()) {
+        return false;
+    }
     ipc_cancelled = true;
-    state = ThreadState::Ready;
+    oz::unblock_thread_raw(this);
+    return true;
+}
+
+bool Thread::cancel_ipc() {
+    if (!detach_ipc_wait_state()) {
+        return false;
+    }
+    ipc_cancelled = true;
     oz::unblock_thread(this);
     return true;
 }

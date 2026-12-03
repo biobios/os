@@ -364,21 +364,19 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
 
         case TCBOp::Resume: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            target_ctx->is_blocked = false;
-            target_ctx->state = ThreadState::Ready;
+            target_ctx->state = (target_ctx->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
             if (target_thread->sched_notif && target_thread->sched_badge != 0) {
                 target_thread->sched_notif->signal(target_thread->sched_badge);
                 return IpcPayload(0);
             }
-            if (target_ctx->baton) {
-                target_ctx->baton->notify_if_runnable();
+            if (Baton* b = target_ctx->get_active_baton()) {
+                b->notify_if_runnable();
             }
             return IpcPayload(0);
         }
 
         case TCBOp::Suspend: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
-            target_ctx->is_blocked = true;
             target_ctx->state = ThreadState::Blocked;
             return IpcPayload(0);
         }
@@ -493,41 +491,56 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
 
         case TCBOp::BindBaton: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (target_thread->is_dead()) return IpcPayload(SYS_ERR_INVALID_STATE);
             Thread* cur_t = ctx ? static_cast<Thread*>(ctx) : nullptr;
             if (cur_t && cur_t->is_irq_handling()) {
                 return IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
             }
+            auto is_baton_borrowed = [](const Baton* b) -> bool {
+                if (!b || !b->thread) return false;
+                const auto* holder = static_cast<const Thread*>(b->thread);
+                return holder->borrowed_baton == b;
+            };
+            Scheduler& sched = Kernel::instance().getScheduler();
             std::uint64_t baton_cptr = args.payload[0];
             if (baton_cptr == INVALID_CAP_ID || baton_cptr == 0) {
-                Baton* old_b = target_thread->own_baton ? target_thread->own_baton : target_thread->baton;
-                if (target_thread->own_baton) {
-                    target_thread->own_baton->thread = nullptr;
-                    target_thread->own_baton->is_active = false;
-                    target_thread->own_baton = nullptr;
+                Baton* old_own = target_thread->own_baton;
+                if (!old_own) {
+                    return IpcPayload(0);
                 }
-                target_thread->baton = target_thread->get_active_baton();
-                if (old_b && (target_thread->state == ThreadState::BlockedOnCall ||
-                              target_thread->state == ThreadState::BlockedOnReply)) {
+                if (is_baton_borrowed(old_own)) {
+                    return IpcPayload(SYS_ERR_BUSY);
+                }
+                if (old_own->state == BatonState::WAIT_RETURN || old_own->state == BatonState::WAIT_START) {
+                    return IpcPayload(SYS_ERR_BUSY);
+                }
+                bool was_self_active = (target_ctx == ctx &&
+                                        target_thread->get_active_baton() == old_own &&
+                                        sched.running_baton == old_own);
+                if (old_own->state == BatonState::RUNNING && !was_self_active) {
+                    return IpcPayload(SYS_ERR_BUSY);
+                }
+
+                old_own->thread = nullptr;
+                old_own->is_active = false;
+                target_thread->own_baton = nullptr;
+                if (target_thread->state == ThreadState::BlockedOnCall) {
                     target_thread->cancel_ipc();
-                    target_thread->state = ThreadState::Blocked;
-                    target_thread->is_blocked = true;
                 }
-                if (target_ctx == ctx) {
-                    ctx->state = ThreadState::Blocked;
-                    ctx->is_blocked = true;
+                if (was_self_active) {
                     std::uint64_t now = oz::x86_64::rdtsc();
-                    if (old_b && !old_b->is_infinite) {
+                    if (!old_own->is_infinite) {
                         std::uint64_t slice = (now >= ctx->last_switched_in) ? (now - ctx->last_switched_in) : 0;
                         std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
                         std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-                        if (old_b->remaining > consumed_us) {
-                            old_b->remaining -= consumed_us;
+                        if (old_own->remaining > consumed_us) {
+                            old_own->remaining -= consumed_us;
                         } else {
-                            old_b->remaining = 0;
+                            old_own->remaining = 0;
                         }
-                        cartesianPushDown(old_b);
+                        cartesianPushDown(old_own);
                     }
-                    Kernel::instance().getScheduler().yieldToSchedulerOrphaned(static_cast<Thread*>(ctx), old_b, now);
+                    sched.yieldToSchedulerOrphaned(cur_t, old_own, now);
                 }
                 return IpcPayload(0);
             }
@@ -545,13 +558,43 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             }
 
             ExecutionContext* current = ctx;
-            bool current_held_baton = (current && current->baton == new_baton && new_baton->is_active);
+            bool is_rebind_switch = (
+                cur_t != nullptr &&
+                cur_t->borrowed_baton == nullptr &&
+                cur_t->own_baton == new_baton &&
+                sched.running_baton == new_baton
+            );
+
+            if (is_baton_borrowed(new_baton) || is_baton_borrowed(target_thread->own_baton)) {
+                return IpcPayload(SYS_ERR_BUSY);
+            }
+            auto is_chain_or_frozen = [](const Baton* b) -> bool {
+                return b->state == BatonState::RUNNING ||
+                       b->state == BatonState::WAIT_RETURN ||
+                       b->state == BatonState::WAIT_START;
+            };
+            if (!is_rebind_switch && is_chain_or_frozen(new_baton)) {
+                return IpcPayload(SYS_ERR_BUSY);
+            }
+            if (target_thread->own_baton != nullptr && target_thread->own_baton != new_baton &&
+                is_chain_or_frozen(target_thread->own_baton)) {
+                return IpcPayload(SYS_ERR_BUSY);
+            }
+            if (is_rebind_switch && current != target_ctx) {
+                if (target_thread->borrowed_baton != nullptr) {
+                    return IpcPayload(SYS_ERR_BUSY);
+                }
+                if (target_thread->pml4_phys.get() == 0) {
+                    return IpcPayload(SYS_ERR_INVALID_STATE);
+                }
+                if (target_thread->state != ThreadState::Runnable && !target_thread->is_ipc_blocked()) {
+                    return IpcPayload(SYS_ERR_INVALID_STATE);
+                }
+            }
 
             if (new_baton->thread && new_baton->thread != target_ctx) {
                 Thread* prev_t = static_cast<Thread*>(new_baton->thread);
                 if (prev_t->own_baton == new_baton) prev_t->own_baton = nullptr;
-                if (prev_t->borrowed_baton == new_baton) prev_t->borrowed_baton = nullptr;
-                prev_t->baton = prev_t->get_active_baton();
             }
 
             Thread* t = static_cast<Thread*>(target_ctx);
@@ -561,24 +604,16 @@ IpcPayload dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             }
             t->own_baton = new_baton;
             new_baton->thread = t;
-            t->baton = t->get_active_baton();
-            if (t->state == ThreadState::BlockedOnRecv ||
-                t->state == ThreadState::BlockedOnCall || t->state == ThreadState::BlockedOnReply) {
+            if (t->is_ipc_blocked()) {
                 t->cancel_ipc();
             }
-            target_ctx->state = ThreadState::Ready;
-            target_ctx->is_blocked = false;
-            new_baton->notify_if_runnable();
 
             // Rebind-and-Switch: current held this baton and rebound it to another context
-            if (current_held_baton && current != target_ctx) {
-                Thread* cur_thread = static_cast<Thread*>(current);
-                if (cur_thread->own_baton == new_baton) cur_thread->own_baton = nullptr;
-                cur_thread->baton = cur_thread->get_active_baton();
-                current->is_blocked = true;
-                current->state = ThreadState::Blocked;
+            if (is_rebind_switch && current != target_ctx) {
                 std::uint64_t now = oz::x86_64::rdtsc();
-                Kernel::instance().getScheduler().performContextSwitch(current, target_ctx, now);
+                sched.performContextSwitch(current, target_ctx, now);
+            } else {
+                new_baton->notify_if_runnable();
             }
 
             return IpcPayload(0);
@@ -629,13 +664,11 @@ IpcPayload dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlot& 
 
             while (true) {
                 if (notif->has_signals()) {
-                    current->is_blocked = false;
                     std::uint64_t badge = notif->get_and_clear_value();
                     return IpcPayload(0, badge); // rax = 0 (Success), rdx = badge
                 }
 
                 current->state = ThreadState::Blocked;
-                current->is_blocked = true;
                 notif->add_waiter(current);
                 Kernel::instance().getScheduler().yieldToSchedulerBlocked(current, oz::x86_64::rdtsc());
             }
@@ -1197,7 +1230,6 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
                     prev_borrowed->bound_irq_handler = nullptr;
                 }
                 current->borrowed_baton = nullptr;
-                current->baton = current->get_active_baton();
                 was_handling_irq = true;
             }
 
@@ -1210,7 +1242,6 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
                     handler.mask();
 
                     current->borrowed_baton = next_irq_baton;
-                    current->baton = current->get_active_baton();
                     next_irq_baton->thread = current;
                     next_irq_baton->state = BatonState::RUNNING;
 
@@ -1233,7 +1264,6 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
             handler.handler_thread = current;
             current->bound_irq_handler = &handler;
 
-            current->is_blocked = true;
             current->state = ThreadState::Blocked;
             handler.acknowledge();
 
@@ -1252,26 +1282,7 @@ IpcPayload dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& re
                     current->next_nested_irq = nullptr;
                 }
 
-                if (interrupted) {
-                    Thread* int_t = static_cast<Thread*>(interrupted);
-                    if (!int_t->is_irq_handling()) {
-                        std::uint64_t irq_duration = now - entry_tsc;
-                        interrupted->last_switched_in += irq_duration;
-                    }
-                }
-
-                if (rem_ticks > 0) {
-                    oz::x86_64::setLAPICRemainingTicks(rem_ticks, oz::x86_64::APIC_TIMER_VECTOR);
-                } else if (interrupted) {
-                    Thread* int_t = static_cast<Thread*>(interrupted);
-                    if (int_t->get_active_baton() && !int_t->get_active_baton()->is_infinite) {
-                        oz::x86_64::setLAPICRemainingTicks(1, oz::x86_64::APIC_TIMER_VECTOR);
-                    }
-                }
-
-                if (interrupted) {
-                    Kernel::instance().getScheduler().performIRQResume(interrupted, now);
-                }
+                Kernel::instance().getScheduler().finishIRQAndResume(interrupted, rem_ticks, entry_tsc, now);
             }
 
             return IpcPayload(0);
@@ -1456,6 +1467,7 @@ static std::uint64_t handle_reply_recv_internal(
         DIRECT_SWITCH_CLIENT,
         YIELD_TO_SCHEDULER_BLOCKED,
         YIELD_TO_SCHEDULER_ORPHANED,
+        YIELD_TO_SCHEDULER_FAULT,
         CONTINUE_SELF
     };
     NextAction action = NextAction::NONE;
@@ -1479,26 +1491,62 @@ static std::uint64_t handle_reply_recv_internal(
         if (client == nullptr && b_baton != nullptr) {
             orphaned_b = b_baton;
             cur->borrowed_baton = nullptr;
-            cur->baton = cur->get_active_baton();
             action = NextAction::YIELD_TO_SCHEDULER_ORPHANED;
         } else if (client != nullptr && b_baton != nullptr) {
-            std::uint32_t client_recv_cptr30 = get_recv_cptr(client->saved_rax);
-            IpcPayload out_payload{};
-            bool cap_transferred = false;
-            auto res = perform_hybrid_cap_and_data_transfer(
-                cur, client, nullptr, true, send_cptr30, client_recv_cptr30,
-                in_payload, out_payload, cap_transferred
-            );
-            if (res.data[0] != 0) {
-                client->saved_rax = res.data[0];
-                client->ipc_error = res.data[0];
+            if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
+                cur->borrowed_baton = nullptr;
+                cur->reply_target = nullptr;
+                client->pending_server = nullptr;
+                orphaned_b = b_baton;
+                action = NextAction::YIELD_TO_SCHEDULER_FAULT;
+            } else {
+                std::uint32_t client_recv_cptr30 = get_recv_cptr(client->saved_rax);
+                IpcPayload out_payload{};
+                bool cap_transferred = false;
+                auto res = perform_hybrid_cap_and_data_transfer(
+                    cur, client, nullptr, true, send_cptr30, client_recv_cptr30,
+                    in_payload, out_payload, cap_transferred
+                );
+                if (res.data[0] != 0) {
+                    client->saved_rax = res.data[0];
+                    client->ipc_error = res.data[0];
+                    client->saved_rdi = 0;
+                    if (client->syscall_frame) {
+                        client->syscall_frame->rdi = 0;
+                    }
+                    cur->borrowed_baton = nullptr;
+                    cur->reply_target = nullptr;
+
+                    client->pending_server = nullptr;
+                    if (client->reply_target != nullptr) {
+                        client->borrowed_baton = b_baton;
+                    } else {
+                        client->own_baton = b_baton;
+                    }
+                    b_baton->thread = client;
+                    b_baton->is_active = true;
+                    unblock_thread(client);
+                    return res.data[0];
+                }
+
+                client->ipc_data[0] = out_payload.data[0];
+                client->ipc_data[1] = out_payload.data[1];
+                client->ipc_data[2] = out_payload.data[2];
+                client->ipc_data[3] = out_payload.data[3];
+                client->ipc_data[4] = out_payload.data[4];
+                client->saved_rax = cap_transferred ? IPC_FLAG_ATTACH_CAP : (client->ipc_error ? client->ipc_error : 0);
                 client->saved_rdi = 0;
                 if (client->syscall_frame) {
                     client->syscall_frame->rdi = 0;
+                    client->syscall_frame->rsi = out_payload.data[0];
+                    client->syscall_frame->rdx = out_payload.data[1];
+                    client->syscall_frame->r10 = out_payload.data[2];
+                    client->syscall_frame->r8  = out_payload.data[3];
+                    client->syscall_frame->r9  = out_payload.data[4];
                 }
+
                 cur->borrowed_baton = nullptr;
                 cur->reply_target = nullptr;
-                cur->baton = cur->get_active_baton();
 
                 client->pending_server = nullptr;
                 if (client->reply_target != nullptr) {
@@ -1506,49 +1554,12 @@ static std::uint64_t handle_reply_recv_internal(
                 } else {
                     client->own_baton = b_baton;
                 }
-                client->baton = client->get_active_baton();
                 b_baton->thread = client;
                 b_baton->is_active = true;
-                client->state = ThreadState::Ready;
-                client->is_blocked = false;
                 unblock_thread(client);
-                return res.data[0];
+                client_to_switch = client;
+                action = NextAction::DIRECT_SWITCH_CLIENT;
             }
-
-            client->ipc_data[0] = out_payload.data[0];
-            client->ipc_data[1] = out_payload.data[1];
-            client->ipc_data[2] = out_payload.data[2];
-            client->ipc_data[3] = out_payload.data[3];
-            client->ipc_data[4] = out_payload.data[4];
-            client->saved_rax = cap_transferred ? IPC_FLAG_ATTACH_CAP : (client->ipc_error ? client->ipc_error : 0);
-            client->saved_rdi = 0;
-            if (client->syscall_frame) {
-                client->syscall_frame->rdi = 0;
-                client->syscall_frame->rsi = out_payload.data[0];
-                client->syscall_frame->rdx = out_payload.data[1];
-                client->syscall_frame->r10 = out_payload.data[2];
-                client->syscall_frame->r8  = out_payload.data[3];
-                client->syscall_frame->r9  = out_payload.data[4];
-            }
-
-            cur->borrowed_baton = nullptr;
-            cur->reply_target = nullptr;
-            cur->baton = cur->get_active_baton();
-
-            client->pending_server = nullptr;
-            if (client->reply_target != nullptr) {
-                client->borrowed_baton = b_baton;
-            } else {
-                client->own_baton = b_baton;
-            }
-            client->baton = client->get_active_baton();
-            b_baton->thread = client;
-            b_baton->is_active = true;
-            client->state = ThreadState::Ready;
-            client->is_blocked = false;
-            unblock_thread(client);
-            client_to_switch = client;
-            action = NextAction::DIRECT_SWITCH_CLIENT;
         }
     }
 
@@ -1591,8 +1602,6 @@ static std::uint64_t handle_reply_recv_internal(
             if (res.data[0] != 0) {
                 sender->ipc_error = static_cast<int>(res.data[0]);
                 sender->saved_rax = res.data[0];
-                sender->state = ThreadState::Ready;
-                sender->is_blocked = false;
                 unblock_thread(sender);
 
                 sender = ep->pop_send_waiter();
@@ -1626,13 +1635,9 @@ static std::uint64_t handle_reply_recv_internal(
             if (sender->borrowed_baton == sender_baton) {
                 sender->borrowed_baton = nullptr;
             }
-            sender->baton = sender->get_active_baton();
             sender->state = ThreadState::BlockedOnCall;
-            sender->is_blocked = true;
 
-            cur->baton = cur->get_active_baton();
-            cur->state = ThreadState::Ready;
-            cur->is_blocked = false;
+            cur->state = ThreadState::Runnable;
             if (sender_baton) {
                 sender_baton->notify_if_runnable();
             }
@@ -1652,8 +1657,7 @@ static std::uint64_t handle_reply_recv_internal(
             bool is_nonblk = nonblock;
             if (is_nonblk) {
                 recv_nonblock_wouldblock = true;
-                cur->state = ThreadState::Ready;
-                cur->is_blocked = false;
+                cur->state = ThreadState::Runnable;
                 if (cur->own_baton && cur->own_baton->bound_notif && cur->own_baton->bound_badge != 0) {
                     cur->own_baton->bound_notif->signal(cur->own_baton->bound_badge);
                 }
@@ -1662,7 +1666,6 @@ static std::uint64_t handle_reply_recv_internal(
                 }
             } else {
                 cur->state = ThreadState::BlockedOnRecv;
-                cur->is_blocked = true;
                 cur->blocking_ep = ep;
                 cur->saved_rax = raw_rax;
                 ep->add_recv_waiter(cur);
@@ -1718,7 +1721,7 @@ static std::uint64_t handle_reply_recv_internal(
         }
 
         case NextAction::YIELD_TO_SCHEDULER_BLOCKED: {
-            Baton* b = cur->own_baton ? cur->own_baton : cur->baton;
+            Baton* b = cur->own_baton ? cur->own_baton : cur->get_active_baton();
             if (b && !b->is_infinite) {
                 std::uint64_t slice = (now >= cur->last_switched_in) ? (now - cur->last_switched_in) : 0;
                 std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
@@ -1751,7 +1754,8 @@ static std::uint64_t handle_reply_recv_internal(
             return cur->saved_rax;
         }
 
-        case NextAction::YIELD_TO_SCHEDULER_ORPHANED: {
+        case NextAction::YIELD_TO_SCHEDULER_ORPHANED:
+        case NextAction::YIELD_TO_SCHEDULER_FAULT: {
             if (orphaned_b && !orphaned_b->is_infinite) {
                 std::uint64_t slice = (now >= cur->last_switched_in) ? (now - cur->last_switched_in) : 0;
                 std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
@@ -1763,8 +1767,9 @@ static std::uint64_t handle_reply_recv_internal(
                 }
                 cartesianPushDown(orphaned_b);
             }
-            cur->sched_reason = SchedReason::ORPHANED;
-            Kernel::instance().getScheduler().yieldToSchedulerOrphaned(static_cast<Thread*>(cur), orphaned_b, now);
+            SchedReason yield_reason = (action == NextAction::YIELD_TO_SCHEDULER_FAULT)
+                                       ? SchedReason::FAULT : SchedReason::ORPHANED;
+            Kernel::instance().getScheduler().yieldToSchedulerOrphaned(static_cast<Thread*>(cur), orphaned_b, now, yield_reason);
 
             cur->blocking_ep = nullptr;
             if (cur->syscall_frame) {
@@ -2143,6 +2148,7 @@ std::uint64_t sys_call_handler(
 
         Thread* receiver = ep->pop_recv_waiter();
         if (receiver) {
+            receiver->blocking_ep = nullptr;
             std::uint32_t receiver_recv_cptr30 = get_recv_cptr(receiver->saved_rax);
             IpcPayload in_payload{rsi, rdx, r10, r8, r9};
             IpcPayload out_payload{};
@@ -2184,14 +2190,10 @@ std::uint64_t sys_call_handler(
                 baton_to_lend->thread = receiver;
                 baton_to_lend->is_active = true;
             }
-            cur->baton = cur->get_active_baton();
-            receiver->baton = receiver->get_active_baton();
 
             cur->state = ThreadState::BlockedOnCall;
-            cur->is_blocked = true;
+            cur->blocking_ep = nullptr;
 
-            receiver->state = ThreadState::Ready;
-            receiver->is_blocked = false;
             unblock_thread(receiver);
 
             std::uint64_t now = oz::x86_64::rdtsc();
@@ -2220,7 +2222,6 @@ std::uint64_t sys_call_handler(
 
         // Server not waiting
         cur->state = ThreadState::BlockedOnCall;
-        cur->is_blocked = true;
         ep->add_send_waiter(cur);
 
         if (ep->get_bound_notification()) {

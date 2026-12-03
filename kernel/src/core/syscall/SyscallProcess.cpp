@@ -41,7 +41,7 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
     }
 
     ExecutionContext* target = baton->thread;
-    if (target->is_dead) {
+    if (target->is_dead()) {
         baton->thread = nullptr;
         return IpcPayload(static_cast<std::uint64_t>(SchedReason::EXIT));
     }
@@ -62,13 +62,17 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
         return IpcPayload(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
     }
 
-    if (target->is_blocked || target->state != ThreadState::Ready ||
-        (baton->state != BatonState::WAIT_START && target->baton != baton)) {
+    if (target->state == ThreadState::Unconfigured || target->pml4_phys.get() == 0) {
+        return IpcPayload(SYS_ERR_INVALID_STATE);
+    }
+
+    if (target->is_blocked() || target->state != ThreadState::Runnable ||
+        (baton->state != BatonState::WAIT_START && target->get_active_baton() != baton)) {
         return IpcPayload(static_cast<std::uint64_t>(SchedReason::BLOCKED));
     }
 
     auto& sched = Kernel::instance().getScheduler();
-    Baton* current_baton = cur_t ? cur_t->get_active_baton() : current->baton;
+    Baton* current_baton = cur_t ? cur_t->get_active_baton() : current->get_active_baton();
     if (!current_baton) current_baton = sched.running_baton;
 
     baton->caller_context = current;
@@ -153,11 +157,11 @@ IpcPayload sys_baton_switch_handler(Capability* slot, std::uint64_t quantum_us) 
     SchedReason reason = current->sched_reason;
     current->sched_reason = SchedReason::NONE;
 
-    if (baton->thread == nullptr || target->is_dead) {
+    if (baton->thread == nullptr || target->is_dead()) {
         if (reason == SchedReason::NONE) {
             reason = (baton->thread == nullptr) ? SchedReason::ORPHANED : SchedReason::EXIT;
         }
-    } else if (reason == SchedReason::NONE && target->is_blocked) {
+    } else if (reason == SchedReason::NONE && target->is_blocked()) {
         reason = SchedReason::BLOCKED;
     }
 

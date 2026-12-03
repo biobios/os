@@ -34,12 +34,10 @@ Endpoint::~Endpoint() {
 
     while (Thread* t = pop_recv_waiter()) {
         t->ipc_cancelled = true;
-        t->state = ThreadState::Ready;
         oz::unblock_thread(t);
     }
     while (Thread* t = pop_send_waiter()) {
         t->ipc_cancelled = true;
-        t->state = ThreadState::Ready;
         oz::unblock_thread(t);
     }
 
@@ -62,7 +60,6 @@ void Endpoint::on_recv_cap_destroyed() {
     if (recv_cap_count_ == 0) {
         while (Thread* t = pop_send_waiter()) {
             t->ipc_cancelled = true;
-            t->state = ThreadState::Ready;
             oz::unblock_thread(t);
         }
         if (bound_notification_) {

@@ -50,14 +50,7 @@ public:
         (void)eoi_fn;
     }
 
-    ~IRQHandler() {
-        unregisterHandler();
-        if (handler_thread && handler_thread->bound_irq_handler == this) {
-            handler_thread->bound_irq_handler = nullptr;
-        }
-        handler_thread = nullptr;
-        assigned_irq_baton = nullptr;
-    }
+    ~IRQHandler();
 
     std::uint8_t get_vector() const { return vector; }
     bool isRegistered() const { return is_registered_; }
@@ -96,31 +89,7 @@ public:
     }
 
     // Called by the kernel interrupt dispatcher when this IRQ fires
-    void onInterrupt() {
-        if (is_masked) return;
-        is_masked = true; // Temporary mask to avoid interrupt storm
-        acknowledged_ = false;
-
-        // 1. Scheduling Context Donation model: pure notification signal
-        if (notif_) {
-            notif_->signal(badge_ ? badge_ : (1ULL << (vector % 64)));
-        }
-
-        // 2. Endpoint waiter support
-        if (notification_ep_) {
-            Thread* waiter = notification_ep_->pop_recv_waiter();
-            if (waiter) {
-                waiter->is_blocked = false;
-                waiter->state = ThreadState::Ready;
-                if (waiter->baton) {
-                    waiter->baton->notify_if_runnable();
-                }
-                if (waiter->sched_notif && waiter->sched_badge != 0) {
-                    waiter->sched_notif->signal(waiter->sched_badge);
-                }
-            }
-        }
-    }
+    void onInterrupt();
 
     // Acknowledge the interrupt (user-space calls this after handling)
     bool acknowledge() {
@@ -153,20 +122,7 @@ public:
         return true;
     }
 
-    void unregisterAndReset() {
-        unregisterHandler();
-        if (handler_thread && handler_thread->bound_irq_handler == this) {
-            handler_thread->bound_irq_handler = nullptr;
-        }
-        handler_thread = nullptr;
-        assigned_irq_baton = nullptr;
-        notif_ = nullptr;
-        notification_ep_ = nullptr;
-        badge_ = 0;
-        acknowledged_ = true;
-        is_masked = false;
-        pending = false;
-    }
+    void unregisterAndReset();
 };
 
 extern IRQHandler g_irq_handlers[256];

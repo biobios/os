@@ -44,6 +44,7 @@ public:
     void initMainThread();
 
     void perform_irq_timeout_unwind(Thread* handler);
+    void finishIRQAndResume(ExecutionContext* interrupted, std::uint32_t rem_ticks, std::uint64_t entry_tsc, std::uint64_t now);
     void tick();
 
     void performContextSwitch(ExecutionContext* prev_thread, ExecutionContext* next_thread, std::uint64_t now);
@@ -52,7 +53,7 @@ public:
     void performIRQResume(ExecutionContext* interrupted, std::uint64_t now);
 
     void yieldToSchedulerBlocked(Thread* current, std::uint64_t now, Baton* target_baton = nullptr);
-    void yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_t now);
+    void yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_t now, SchedReason reason = SchedReason::ORPHANED);
 
     void schedule();
     void exitThread();

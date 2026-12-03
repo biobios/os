@@ -81,7 +81,6 @@ Baton::~Baton() {
         if (!t) return;
         if (t->own_baton == this) t->own_baton = nullptr;
         if (t->borrowed_baton == this) t->borrowed_baton = nullptr;
-        if (t->baton == this) t->baton = t->get_active_baton();
     });
 
     for (std::size_t i = 0; i < 256; ++i) {
@@ -105,7 +104,10 @@ Baton::~Baton() {
 }
 
 bool Baton::is_runnable() const {
-    return thread != nullptr && thread->baton == this && thread->state == ThreadState::Ready && !thread->is_blocked;
+    return thread != nullptr &&
+           thread->get_active_baton() == this &&
+           thread->state == ThreadState::Runnable &&
+           !thread->is_blocked();
 }
 
 void Baton::notify_if_runnable() {

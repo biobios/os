@@ -11,6 +11,11 @@ namespace oz {
 
 class Baton;
 class Notification;
+class Thread;
+
+void unblock_thread_raw(Thread* t);
+void unblock_thread(Thread* t);
+ExecutionContext* get_current_context();
 
 // Thread context saved on the stack during a context switch.
 #pragma GCC diagnostic push
@@ -26,13 +31,12 @@ struct ThreadContext {
 };
 #pragma GCC diagnostic pop
 
-enum class ThreadState {
-    Ready,
-    Running,
-    Blocked,
+enum class ThreadState : std::uint8_t {
+    Unconfigured,
+    Runnable,
     BlockedOnRecv,
     BlockedOnCall,
-    BlockedOnReply,
+    Blocked,
     Dead
 };
 
@@ -45,7 +49,7 @@ public:
     PageBlock<> stack_block{};
     std::uint8_t frame_level{0};
 
-    ThreadState state{ThreadState::Ready};
+    ThreadState state{ThreadState::Unconfigured};
     PhysicalAddress<PageTable> pml4_phys;
     void* user_data{nullptr};
     void (*cleanup)(void*){nullptr};
@@ -59,9 +63,6 @@ public:
     std::uint64_t user_rsp{0};
 
     // Baton Scheduling Context (v2 Independent Capability Model)
-    Baton* baton{nullptr};
-    bool is_blocked{false};
-    bool is_dead{false};
     std::uint64_t last_switched_in{0};
     std::uint64_t last_consumed_cycles{0};
     std::uint64_t total_cpu_cycles{0};
@@ -77,9 +78,22 @@ public:
 
     virtual bool isInterruptThread() const { return false; }
 
-    bool has_baton() const;
-    bool is_runnable() const {
-        return state == ThreadState::Ready && has_baton();
+    virtual Baton* get_active_baton() const { return nullptr; }
+    bool has_baton() const { return get_active_baton() != nullptr; }
+
+    bool is_dead() const {
+        return state == ThreadState::Dead;
+    }
+
+    bool is_blocked() const {
+        return state == ThreadState::Blocked ||
+               state == ThreadState::BlockedOnRecv ||
+               state == ThreadState::BlockedOnCall;
+    }
+
+    bool is_ipc_blocked() const {
+        return state == ThreadState::BlockedOnRecv ||
+               state == ThreadState::BlockedOnCall;
     }
 
     void setSyscallReturnValue(SchedReason reason) {

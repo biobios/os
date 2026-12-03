@@ -346,7 +346,6 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         root_baton->state = BatonState::RUNNING;
         root_baton->is_active = true;
         init_thread->own_baton = root_baton;
-        init_thread->baton = root_baton;
         Kernel::instance().getScheduler().cartesian_root = root_baton;
         Kernel::instance().getScheduler().running_baton = root_baton;
         init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
@@ -528,6 +527,7 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     user_thread->pml4_phys = as_obj->getArchContext().getPhysicalPML4();
     user_thread->user_rip = entry_point;
     user_thread->user_rsp = 0x700000000000 - 8;
+    user_thread->state = ThreadState::Runnable;
     user_thread->cleanup = nullptr;
 
     scheduler.setupThreadContext(user_thread, user_thread_entry, user_thread);

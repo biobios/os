@@ -58,7 +58,7 @@ public:
     bool          ipc_has_grant{false};
 
     // 現在ディスパッチされているアクティブバトン
-    Baton* get_active_baton() const {
+    Baton* get_active_baton() const override {
         return borrowed_baton ? borrowed_baton : own_baton;
     }
 
@@ -70,6 +70,8 @@ public:
     Endpoint* blocking_ep{nullptr};
     bool ipc_cancelled{false};
 
+    bool detach_ipc_wait_state();
+    bool cancel_ipc_raw();
     bool cancel_ipc();
 
     Thread(std::uint64_t id, void* stack, std::uint64_t size, PageBlock<> block, std::uint8_t level,

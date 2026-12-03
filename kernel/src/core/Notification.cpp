@@ -35,7 +35,6 @@ Notification::~Notification() {
     last_waiter_ = nullptr;
     // Wake up all waiters on destruction
     while (Thread* t = pop_waiter()) {
-        t->state = ThreadState::Ready;
         oz::unblock_thread(t);
     }
 
@@ -206,9 +205,8 @@ Thread* Notification::signal(std::uint64_t badge) {
     value_ |= badge;
     Thread* unblocked = pop_waiter();
     if (unblocked) {
-        unblocked->state = ThreadState::Ready;
         oz::unblock_thread(unblocked);
-    } else if (last_waiter_ && !last_waiter_->is_dead && !last_waiter_->is_blocked) {
+    } else if (last_waiter_ && !last_waiter_->is_dead() && !last_waiter_->is_blocked()) {
         unblocked = last_waiter_;
     }
 

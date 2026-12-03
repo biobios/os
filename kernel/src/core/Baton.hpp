@@ -10,7 +10,7 @@ class ExecutionContext;
 class Notification;
 class IRQHandler;
 
-enum class ThreadState;
+enum class ThreadState : std::uint8_t;
 
 class Baton : public KernelObject {
 public:

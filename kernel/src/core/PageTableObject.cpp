@@ -1,5 +1,8 @@
 #include "core/PageTableObject.hpp"
 #include "core/Thread.hpp"
+#include "core/Channel.hpp"
+#include "core/Notification.hpp"
+#include "core/IRQHandler.hpp"
 #include "core/Kernel.hpp"
 #include "hardware/x86_64.hpp"
 #include "core/ExecutionContext.hpp"
@@ -87,9 +90,29 @@ void PageTableObject::detach_backing_frame() {
 }
 
 void PageTableObject::evict_pml4_from_threads_and_cr3() {
-    for_each_registered_thread([this](Thread* t) {
+    Thread* cur = Kernel::instance().getScheduler().getCurrentThread();
+    for_each_registered_thread([this, cur](Thread* t) {
         if (t && t->pml4_phys.get() == this->phys_addr_) {
             t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
+            if (t != cur && !t->is_dead()) {
+                if (t->blocking_ep) {
+                    if (t->state == ThreadState::BlockedOnRecv) {
+                        t->blocking_ep->remove_recv_waiter(t);
+                    } else if (t->state == ThreadState::BlockedOnCall) {
+                        t->blocking_ep->remove_send_waiter(t);
+                    }
+                    t->blocking_ep = nullptr;
+                }
+                remove_thread_from_all_notifications(t);
+                if (t->bound_irq_handler) {
+                    if (t->bound_irq_handler->handler_thread == t) {
+                        t->bound_irq_handler->handler_thread = nullptr;
+                        t->bound_irq_handler->assigned_irq_baton = nullptr;
+                    }
+                    t->bound_irq_handler = nullptr;
+                }
+                t->state = ThreadState::Unconfigured;
+            }
         }
     });
     if (phys_addr_ != 0 && (x86_64::readCR3() & ~0xFFFULL) == (phys_addr_ & ~0xFFFULL)) {

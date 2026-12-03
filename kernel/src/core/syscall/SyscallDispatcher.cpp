@@ -37,7 +37,9 @@ extern "C" std::uint64_t handleSyscall(std::uint64_t rdi, std::uint64_t rsi, std
     };
 
     std::uint64_t res = do_dispatch();
+    cur = get_current_thread();
     if (cur) {
+        handleSelfDestructionIfNeeded(cur);
         cur->syscall_frame = nullptr;
     }
     return res;

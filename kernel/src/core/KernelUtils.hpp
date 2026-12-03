@@ -7,21 +7,9 @@
 
 namespace oz {
 
-inline void unblock_thread(Thread* t) {
-    if (!t) return;
-    t->is_blocked = false;
-    t->state = ThreadState::Ready;
-    if (t->baton) {
-        t->baton->notify_if_runnable();
-    }
-    if (t->sched_notif && t->sched_badge != 0) {
-        t->sched_notif->signal(t->sched_badge);
-    }
-}
-
-inline ExecutionContext* get_current_context() {
-    return Kernel::instance().getScheduler().getCurrentContext();
-}
+void unblock_thread_raw(Thread* t);
+void unblock_thread(Thread* t);
+ExecutionContext* get_current_context();
 
 inline Thread* get_current_thread() {
     return Kernel::instance().getScheduler().getCurrentThread();

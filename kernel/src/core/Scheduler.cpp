@@ -39,10 +39,71 @@ void Scheduler::initMainThread() {
     Thread* thread = new (main_thread_storage) Thread(
         next_thread_id++, main_stack, sizeof(main_stack), PageBlock<>{nullptr}, 0
     );
-    thread->state = ThreadState::Blocked;
+    thread->state = ThreadState::Runnable;
     thread->last_switched_in = oz::x86_64::rdtsc();
     current_thread = thread;
     main_thread = thread;
+}
+
+void Scheduler::finishIRQAndResume(ExecutionContext* interrupted, std::uint32_t rem_ticks, std::uint64_t entry_tsc, std::uint64_t now) {
+    if (!interrupted) return;
+
+    if (interrupted != main_thread && (interrupted->is_dead() || interrupted->pml4_phys.get() == 0)) {
+        Thread* int_t = static_cast<Thread*>(interrupted);
+        if (!int_t->is_dead() && int_t->pml4_phys.get() == 0) {
+            int_t->state = ThreadState::Unconfigured;
+        }
+        if (int_t->is_irq_handling()) {
+            perform_irq_timeout_unwind(int_t);
+            return;
+        }
+        Baton* int_b = int_t->get_active_baton();
+        if (!int_b) int_b = running_baton;
+        ExecutionContext* next_ctx = nullptr;
+        if (int_b) {
+            cartesianPopLeaf(cartesian_root, int_b);
+            int_b->state = BatonState::READY;
+            int_b->is_active = false;
+            Baton* caller_b = int_b->caller_baton;
+            ExecutionContext* caller = int_b->caller_context;
+            int_b->caller_baton = nullptr;
+            int_b->caller_context = nullptr;
+            if (caller_b) {
+                caller_b->callee_baton = nullptr;
+                caller_b->state = BatonState::RUNNING;
+                cartesianPushDown(caller_b);
+                running_baton = caller_b;
+                if (!caller) caller = caller_b->thread;
+            } else if (running_baton == int_b) {
+                running_baton = nullptr;
+            }
+            if (caller && caller != int_t && !caller->is_dead()) {
+                caller->sched_reason = SchedReason::FAULT;
+                next_ctx = caller;
+            }
+        }
+        if (cartesian_root && !cartesian_root->is_infinite) {
+            oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+        } else {
+            oz::x86_64::stopLAPICTimer();
+        }
+        performIRQResume(next_ctx ? next_ctx : main_thread, now);
+        return;
+    }
+
+    // No Time Theft 補正:
+    Thread* int_t = static_cast<Thread*>(interrupted);
+    if (!int_t->is_irq_handling()) {
+        interrupted->last_switched_in += (now - entry_tsc);
+    }
+
+    if (rem_ticks > 0) {
+        oz::x86_64::setLAPICRemainingTicks(rem_ticks, oz::x86_64::APIC_TIMER_VECTOR);
+    } else if (int_t->get_active_baton() && !int_t->get_active_baton()->is_infinite) {
+        oz::x86_64::setLAPICRemainingTicks(1, oz::x86_64::APIC_TIMER_VECTOR);
+    }
+
+    performIRQResume(interrupted, now);
 }
 
 void Scheduler::perform_irq_timeout_unwind(Thread* handler) {
@@ -53,7 +114,6 @@ void Scheduler::perform_irq_timeout_unwind(Thread* handler) {
         irq_b->state = BatonState::READY;
         irq_b->remaining = 0;
         handler->borrowed_baton = nullptr;
-        handler->baton = handler->get_active_baton();
     }
 
     // 2. ネストスタックのポップ
@@ -68,9 +128,8 @@ void Scheduler::perform_irq_timeout_unwind(Thread* handler) {
             handler->sched_badge ? handler->sched_badge : (1ULL << 61));
     }
 
-    // 4. ハンドラをタイムアウト中断状態 (Ready) に設定
-    handler->is_blocked = false;
-    handler->state = ThreadState::Ready;
+    // 4. ハンドラをタイムアウト中断状態 (Runnable) に設定
+    handler->state = (handler->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
     handler->sched_reason = SchedReason::TIMEOUT;
 
     // 5. 被割り込みスレッド T (または下位ハンドラ H1) の救出
@@ -80,27 +139,7 @@ void Scheduler::perform_irq_timeout_unwind(Thread* handler) {
     handler->saved_frame.clear();
 
     std::uint64_t now = oz::x86_64::rdtsc();
-    // No Time Theft 補正:
-    if (interrupted) {
-        Thread* int_t = static_cast<Thread*>(interrupted);
-        if (!int_t->is_irq_handling()) {
-            interrupted->last_switched_in += (now - entry_tsc);
-        }
-    }
-
-    if (rem_ticks > 0) {
-        oz::x86_64::setLAPICRemainingTicks(rem_ticks, oz::x86_64::APIC_TIMER_VECTOR);
-    } else if (interrupted) {
-        Thread* int_t = static_cast<Thread*>(interrupted);
-        if (int_t->get_active_baton() && !int_t->get_active_baton()->is_infinite) {
-            oz::x86_64::setLAPICRemainingTicks(1, oz::x86_64::APIC_TIMER_VECTOR);
-        }
-    }
-
-    // 6. 被害者 T へ救出復帰
-    if (interrupted) {
-        performIRQResume(interrupted, now);
-    }
+    finishIRQAndResume(interrupted, rem_ticks, entry_tsc, now);
 }
 
 void Scheduler::tick() {
@@ -132,7 +171,7 @@ void Scheduler::tick() {
             expired->notify_if_runnable();
 
             prev->sched_reason = SchedReason::TIMEOUT;
-            prev->state = ThreadState::Ready;
+            prev->state = ThreadState::Runnable;
 
             Baton* caller_b = expired->caller_baton;
             ExecutionContext* caller_ctx = expired->caller_context;
@@ -167,7 +206,7 @@ void Scheduler::tick() {
             expired->notify_if_runnable();
 
             prev->sched_reason = SchedReason::TIMEOUT;
-            prev->state = ThreadState::Ready;
+            prev->state = ThreadState::Runnable;
 
             Baton* caller_b = expired->caller_baton;
             ExecutionContext* caller_ctx = expired->caller_context;
@@ -194,25 +233,26 @@ void Scheduler::tick() {
     }
 
     // 通常スレッドの時間切れ: 呼出元 (Caller) が存在する場合、その Caller へ復帰 (Legacy fallback)
-    if (prev->baton && prev->baton->caller_context) {
+    Baton* prev_b = prev->get_active_baton();
+    if (prev_b && prev_b->caller_context) {
         std::uint64_t slice = (prev->last_switched_in != 0) ? (now - prev->last_switched_in) : 0;
         std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
         std::uint64_t consumed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-        if (!prev->baton->is_infinite) {
-            if (prev->baton->budget > consumed_us) {
-                prev->baton->budget -= consumed_us;
-                oz::x86_64::setLAPICOneShot(prev->baton->budget, oz::x86_64::APIC_TIMER_VECTOR);
+        if (!prev_b->is_infinite) {
+            if (prev_b->budget > consumed_us) {
+                prev_b->budget -= consumed_us;
+                oz::x86_64::setLAPICOneShot(prev_b->budget, oz::x86_64::APIC_TIMER_VECTOR);
                 return;
             }
-            prev->baton->budget = 0;
+            prev_b->budget = 0;
         }
         prev->sched_reason = SchedReason::TIMEOUT;
-        prev->baton->is_active = false;
-        prev->state = ThreadState::Ready;
-        prev->baton->notify_if_runnable();
+        prev_b->is_active = false;
+        prev->state = ThreadState::Runnable;
+        prev_b->notify_if_runnable();
 
-        ExecutionContext* caller = prev->baton->caller_context;
-        prev->baton->caller_context = nullptr;
+        ExecutionContext* caller = prev_b->caller_context;
+        prev_b->caller_context = nullptr;
         caller->sched_reason = SchedReason::TIMEOUT;
         performContextSwitch(prev, caller, now);
         return;
@@ -221,9 +261,6 @@ void Scheduler::tick() {
 
 void Scheduler::performContextSwitch(ExecutionContext* prev_thread, ExecutionContext* next_thread, std::uint64_t now) {
     if (prev_thread) {
-        if (prev_thread->state == ThreadState::Running) {
-            prev_thread->state = ThreadState::Ready;
-        }
         if (prev_thread->last_switched_in != 0) {
             std::uint64_t slice = now - prev_thread->last_switched_in;
             prev_thread->total_cpu_cycles += slice;
@@ -235,7 +272,6 @@ void Scheduler::performContextSwitch(ExecutionContext* prev_thread, ExecutionCon
         prev_thread->syscall_user_rsp = g_syscall_context.user_rsp;
     }
 
-    next_thread->state = ThreadState::Running;
     next_thread->last_switched_in = now;
     current_thread = next_thread;
 
@@ -272,11 +308,10 @@ void Scheduler::performContextSwitch(ExecutionContext* prev_thread, ExecutionCon
 }
 
 [[noreturn]] void Scheduler::abandonCurrentContextTo(ExecutionContext* next_thread, std::uint64_t now) {
-    if (!next_thread || next_thread->is_dead) {
+    if (!next_thread || next_thread->is_dead()) {
         next_thread = main_thread;
     }
 
-    next_thread->state = ThreadState::Running;
     next_thread->last_switched_in = now;
     current_thread = next_thread;
 
@@ -314,15 +349,11 @@ void Scheduler::performContextSwitch(ExecutionContext* prev_thread, ExecutionCon
 void Scheduler::performIRQSwitchTo(Thread* handler_thread, std::uint64_t now) {
     ExecutionContext* prev = current_thread;
     if (prev) {
-        if (prev->state == ThreadState::Running) {
-            prev->state = ThreadState::Ready;
-        }
         prev->gs_base = oz::x86_64::readMSR(0xC0000101);
         prev->kernel_gs_base = oz::x86_64::readMSR(0xC0000102);
         prev->syscall_user_rsp = g_syscall_context.user_rsp;
     }
 
-    handler_thread->state = ThreadState::Running;
     handler_thread->last_switched_in = now;
     current_thread = handler_thread;
 
@@ -357,9 +388,6 @@ void Scheduler::performIRQSwitchTo(Thread* handler_thread, std::uint64_t now) {
 void Scheduler::performIRQResume(ExecutionContext* interrupted, std::uint64_t now) {
     ExecutionContext* prev = current_thread;
     if (prev) {
-        if (prev->state == ThreadState::Running) {
-            prev->state = ThreadState::Ready;
-        }
         if (prev->last_switched_in != 0) {
             std::uint64_t slice = now - prev->last_switched_in;
             prev->total_cpu_cycles += slice;
@@ -371,7 +399,6 @@ void Scheduler::performIRQResume(ExecutionContext* interrupted, std::uint64_t no
         prev->syscall_user_rsp = g_syscall_context.user_rsp;
     }
 
-    interrupted->state = ThreadState::Running;
     current_thread = interrupted;
 
     if (interrupted->gs_base != 0 || interrupted->kernel_gs_base != 0) {
@@ -435,9 +462,9 @@ void Scheduler::yieldToSchedulerBlocked(Thread* current, std::uint64_t now, Bato
     schedule();
 }
 
-void Scheduler::yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_t now) {
+void Scheduler::yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_t now, SchedReason reason) {
     if (!current) return;
-    current->sched_reason = SchedReason::ORPHANED;
+    current->sched_reason = reason;
     if (b) {
         cartesianPopLeaf(cartesian_root, b);
         b->state = BatonState::READY;
@@ -455,7 +482,7 @@ void Scheduler::yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_
             if (!caller) caller = caller_b->thread;
         }
         if (caller && caller != current) {
-            caller->sched_reason = SchedReason::ORPHANED;
+            caller->sched_reason = reason;
             if (cartesian_root && !cartesian_root->is_infinite) {
                 oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
             } else {
@@ -474,8 +501,7 @@ void Scheduler::schedule() {
 
     if (current_thread) {
         current_thread->sched_reason = SchedReason::BLOCKED;
-        if (current_thread->baton) {
-            Baton* b = current_thread->baton;
+        if (Baton* b = current_thread->get_active_baton()) {
             cartesianPopLeaf(cartesian_root, b);
             b->state = BatonState::BLOCKED;
             b->is_active = false;
@@ -522,10 +548,8 @@ void Scheduler::exitThread() {
     {
         InterruptGuard guard;
         current_thread->state = ThreadState::Dead;
-        current_thread->is_dead = true;
         
-        if (current_thread->baton) {
-            Baton* b = current_thread->baton;
+        if (Baton* b = current_thread->get_active_baton()) {
             cartesianPopLeaf(cartesian_root, b);
             b->state = BatonState::READY;
             b->is_active = false;
@@ -541,7 +565,10 @@ void Scheduler::exitThread() {
             }
             b->caller_context = nullptr;
             b->thread = nullptr;
-            current_thread->baton = nullptr;
+            if (cur) {
+                if (cur->own_baton == b) cur->own_baton = nullptr;
+                if (cur->borrowed_baton == b) cur->borrowed_baton = nullptr;
+            }
             had_baton = true;
         }
 

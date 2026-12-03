@@ -150,6 +150,8 @@ namespace{
             if (current && current->fault_ep) {
                 Endpoint* ep = current->fault_ep;
                 if (ep) {
+                    current->ipc_cancelled = false;
+                    current->ipc_error = 0;
                     current->ipc_data[0] = 0;          // cmd / status = 0
                     current->ipc_data[1] = cr2;        // data[0] = fault_addr
                     current->ipc_data[2] = error_code; // data[1] = error_code
@@ -160,6 +162,7 @@ namespace{
 
                     Thread* pager = ep->pop_recv_waiter();
                     if (pager) {
+                        pager->blocking_ep = nullptr;
                         pager->ipc_data[0] = 0;
                         pager->ipc_data[1] = cr2;
                         pager->ipc_data[2] = error_code;
@@ -188,25 +191,22 @@ namespace{
                             b->thread = pager;
                             b->is_active = true;
                         }
-                        current->baton = current->get_active_baton();
-                        pager->baton = pager->get_active_baton();
 
-                        current->state = ThreadState::BlockedOnReply;
-                        current->is_blocked = true;
-
-                        pager->state = ThreadState::Ready;
-                        pager->is_blocked = false;
+                        current->state = ThreadState::BlockedOnCall;
                         oz::unblock_thread(pager);
 
                         std::uint64_t now = oz::x86_64::rdtsc();
                         if (oz::g_scheduler_ptr) {
                             oz::g_scheduler_ptr->performContextSwitch(current, pager, now);
                         }
-                        return; // Resumed after page was mapped and reply sent!
+                        if (current->state == ThreadState::Runnable && !current->ipc_cancelled && current->ipc_error == 0) {
+                            return; // Resumed after page was mapped and reply sent!
+                        }
+                        // Fall through to unhandled user #PF if cancelled / error / VSpace evicted
                     } else {
                         // Pager not yet waiting on recv
                         current->state = ThreadState::BlockedOnCall;
-                        current->is_blocked = true;
+                        current->blocking_ep = ep;
                         ep->add_send_waiter(current);
 
                         if (ep->get_bound_notification()) {
@@ -217,12 +217,14 @@ namespace{
                         if (oz::g_scheduler_ptr) {
                             oz::g_scheduler_ptr->yieldToSchedulerBlocked(current, now);
                         }
-                        if (current->is_blocked) {
-                            ep->remove_send_waiter(current);
-                            // Fall through to unhandled user #PF
-                        } else {
+                        if (current->blocking_ep) {
+                            current->blocking_ep->remove_send_waiter(current);
+                            current->blocking_ep = nullptr;
+                        }
+                        if (current->state == ThreadState::Runnable && !current->ipc_cancelled && current->ipc_error == 0) {
                             return;
                         }
+                        // Fall through to unhandled user #PF
                     }
                 }
             }
@@ -238,34 +240,68 @@ namespace{
                 dprint(hexBuf);
                 dprint("\n\r");
                 current->state = ThreadState::Dead;
-                current->is_dead = true;
-                ExecutionContext* caller = nullptr;
-                if (current->baton) {
+
+                if (current->is_irq_handling()) {
                     if (oz::g_scheduler_ptr) {
-                        cartesianPopLeaf(oz::g_scheduler_ptr->cartesian_root, current->baton);
+                        oz::g_scheduler_ptr->perform_irq_timeout_unwind(current);
                     }
-                    caller = current->baton->caller_context;
-                    Baton* caller_b = current->baton->caller_baton;
-                    current->baton->caller_baton = nullptr;
-                    if (caller_b && oz::g_scheduler_ptr) {
-                        caller_b->callee_baton = nullptr;
-                        caller_b->state = BatonState::RUNNING;
-                        cartesianPushDown(caller_b);
-                        oz::g_scheduler_ptr->running_baton = caller_b;
-                        if (!caller) caller = caller_b->thread;
-                    }
-                    current->baton->state = BatonState::BLOCKED;
-                    current->baton->caller_context = nullptr;
-                    current->baton->thread = nullptr;
-                    current->baton->is_active = false;
-                    current->baton = nullptr;
-                }
-                if (caller && oz::g_scheduler_ptr) {
-                    caller->sched_reason = SchedReason::FAULT;
-                    caller->preempted_irq_vector = 14; // Vector 14: #PF
-                    std::uint64_t now = oz::x86_64::rdtsc();
-                    oz::g_scheduler_ptr->performContextSwitch(current, caller, now);
                     while (1) { __asm__ volatile("cli; hlt"); }
+                } else if (current->reply_target != nullptr) {
+                    Thread* client = current->reply_target;
+                    Baton* b = current->borrowed_baton;
+                    current->reply_target = nullptr;
+                    current->borrowed_baton = nullptr;
+                    if (client->pending_server == current) {
+                        client->pending_server = nullptr;
+                    }
+                    if (b) {
+                        if (client->reply_target != nullptr) {
+                            client->borrowed_baton = b;
+                        } else {
+                            client->own_baton = b;
+                        }
+                        b->thread = client;
+                        b->is_active = true;
+                    }
+                    client->ipc_cancelled = true;
+                    oz::unblock_thread_raw(client);
+                    if (oz::g_scheduler_ptr) {
+                        oz::g_scheduler_ptr->performContextSwitch(current, client, oz::x86_64::rdtsc());
+                        while (1) { __asm__ volatile("cli; hlt"); }
+                    }
+                } else {
+                    ExecutionContext* caller = nullptr;
+                    Baton* b = current->get_active_baton();
+                    if (b) {
+                        if (oz::g_scheduler_ptr) {
+                            cartesianPopLeaf(oz::g_scheduler_ptr->cartesian_root, b);
+                        }
+                        caller = b->caller_context;
+                        Baton* caller_b = b->caller_baton;
+                        b->caller_baton = nullptr;
+                        if (caller_b && oz::g_scheduler_ptr) {
+                            caller_b->callee_baton = nullptr;
+                            caller_b->state = BatonState::RUNNING;
+                            cartesianPushDown(caller_b);
+                            oz::g_scheduler_ptr->running_baton = caller_b;
+                            if (!caller) caller = caller_b->thread;
+                        } else if (oz::g_scheduler_ptr && oz::g_scheduler_ptr->running_baton == b) {
+                            oz::g_scheduler_ptr->running_baton = nullptr;
+                        }
+                        b->state = BatonState::READY;
+                        b->caller_context = nullptr;
+                        b->thread = nullptr;
+                        b->is_active = false;
+                        if (current->own_baton == b) current->own_baton = nullptr;
+                        if (current->borrowed_baton == b) current->borrowed_baton = nullptr;
+                    }
+                    if (caller && oz::g_scheduler_ptr) {
+                        caller->sched_reason = SchedReason::FAULT;
+                        caller->preempted_irq_vector = 14; // Vector 14: #PF
+                        std::uint64_t now = oz::x86_64::rdtsc();
+                        oz::g_scheduler_ptr->performContextSwitch(current, caller, now);
+                        while (1) { __asm__ volatile("cli; hlt"); }
+                    }
                 }
             }
         }
@@ -432,15 +468,13 @@ namespace {
 
         // 7. irq_baton の借用バインドと LAPIC タイマーセット
         handler_thread->borrowed_baton = irq_baton;
-        handler_thread->baton = handler_thread->get_active_baton();
         irq_baton->thread = handler_thread;
         irq_baton->state = oz::BatonState::RUNNING;
 
         oz::x86_64::setLAPICOneShot(irq_baton->remaining, oz::x86_64::APIC_TIMER_VECTOR);
 
         // 8. ハンドラを起こして専用割り込みスイッチ
-        handler_thread->is_blocked = false;
-        handler_thread->state = oz::ThreadState::Ready;
+        handler_thread->state = oz::ThreadState::Runnable;
 
         std::uint64_t now = oz::x86_64::rdtsc();
         if (oz::g_scheduler_ptr) {
