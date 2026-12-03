@@ -11,7 +11,6 @@ private:
     std::uint64_t value_{0};
     Thread* waiter_head_{nullptr};
     Thread* waiter_tail_{nullptr};
-    Thread* last_waiter_{nullptr};
 
     // Hierarchical Radix-64 Notification fields
     Notification* parent_{nullptr};
@@ -33,11 +32,8 @@ public:
 
     void destroy() override;
 
-    // Signal this notification with a badge bitmask (OR-combined)
-    // Returns the thread (if any) that was unblocked from waiting on this notification.
-    Thread* signal(std::uint64_t badge);
+    void signal(std::uint64_t badge);
 
-    // Non-blocking poll: returns accumulated bits and resets value_ to 0
     std::uint64_t poll();
 
     bool has_signals() const { return value_ != 0; }

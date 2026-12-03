@@ -4,6 +4,7 @@
 #include <memory>
 
 #include <oz/BootInfo.hpp>
+#include "core/CpuLocal.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/Channel.hpp"
 #include "core/IRQDispatch.hpp"
@@ -47,12 +48,7 @@ Kernel::Kernel(oz_boot::PlatformInfo* platformInfo)
 }
 
 void Kernel::initSyscallAndStubs() {
-    oz::x86_64::initIRQStubs();
-    
     oz::irq::setUnblockFn(oz::unblock_thread);
-    oz::irq::setTimerTickFn([]() {
-        Kernel::instance().scheduler.tick();
-    });
 
     dprint("[Kernel] Finish init\n\r[Kernel] Start Kernel in Higher-Half!\n\r");
 }
@@ -402,25 +398,14 @@ void Kernel::run() {
         setupRootServerCaps(init_thread, boot_untyped, devices, initrd_file);
         dprint("[Kernel] Init process loaded successfully (Root Scheduler).\n\r");
     } else {
-        dprint("[Kernel] Failed to load init process!\n\r");
+        kernel_panic("Failed to load init process");
     }
 
     // Start APIC Timer for preemption
-    scheduler.initMainThread();
     oz::x86_64::initAPICTimer(oz::x86_64::APIC_TIMER_VECTOR);
 
-    // Initial dispatch to Root Scheduler (Init)
-    scheduler.directSwitchTo(init_thread);
-
-    while (1) {
-        __asm__ volatile("cli" ::: "memory");
-        Baton* rb = scheduler.root_baton;
-        if (rb && rb->is_dispatch_ready() && rb->has_budget()) {
-            scheduler.resumeRootBatonFromIdle(rb, oz::x86_64::rdtsc());
-            continue;
-        }
-        __asm__ volatile("sti; hlt" ::: "memory");
-    }
+    // Initial dispatch to Root Scheduler (Init) via single-exit iretq path
+    dispatch_to_user(init_thread, DispatchMode::Normal);
 }
 
 Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std::uint8_t* file_buf, std::size_t file_size) {
@@ -531,12 +516,17 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     init_pagetable_object_slot(init_root_cnode->getSlot(0), vspace, 4, CapRights::ALL);
 
     user_thread->pml4_phys = as_obj->getArchContext().getPhysicalPML4();
-    user_thread->user_rip = entry_point;
-    user_thread->user_rsp = 0x700000000000 - 8;
+    user_thread->trap_frame = TrapFrame{};
+    user_thread->trap_frame.rip = entry_point;
+    user_thread->trap_frame.cs = USER_CS_SELECTOR;
+    user_thread->trap_frame.rflags = USER_RFLAGS_FIXED;
+    user_thread->trap_frame.rsp = 0x700000000000ULL - 8;
+    user_thread->trap_frame.ss = USER_DS_SELECTOR;
+    user_thread->trap_frame.trap_num = TRAP_NUM_SYSCALL;
+    user_thread->user_fs_base = 0;
+    user_thread->user_gs_base = 0;
     user_thread->state = ThreadState::Runnable;
     user_thread->cleanup = nullptr;
-
-    scheduler.setupThreadContext(user_thread, user_thread_entry, user_thread);
 
     return user_thread;
 }

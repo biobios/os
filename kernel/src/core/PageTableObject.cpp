@@ -94,7 +94,7 @@ void PageTableObject::evict_pml4_from_threads_and_cr3() {
     for_each_registered_thread([this, cur](Thread* t) {
         if (t && t->pml4_phys.get() == this->phys_addr_) {
             t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
-            if (t != cur && !t->is_dead()) {
+            if (!t->is_dead()) {
                 if (t->blocking_ep) {
                     if (t->state == ThreadState::BlockedOnRecv) {
                         t->blocking_ep->remove_recv_waiter(t);
@@ -111,7 +111,9 @@ void PageTableObject::evict_pml4_from_threads_and_cr3() {
                     }
                     t->bound_irq_handler = nullptr;
                 }
-                t->state = ThreadState::Unconfigured;
+                if (t != cur) {
+                    t->state = ThreadState::Unconfigured;
+                }
             }
         }
     });

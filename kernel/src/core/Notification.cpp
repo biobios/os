@@ -32,13 +32,9 @@ Notification::~Notification() {
     reg_next_ = nullptr;
 
     teardown();
-    last_waiter_ = nullptr;
-    // Wake up all waiters on destruction
-    while (Thread* t = pop_waiter()) {
-        oz::unblock_thread(t);
-    }
 
-    // 逆引き強制アンバインド
+    // Reverse unbind BEFORE waking waiters so self-bound waiter BatonNotifyTx
+    // cannot re-enter this->signal() while destroying.
     for_each_registered_thread([this](Thread* t) {
         if (!t) return;
         if (t->sched_notif == this) {
@@ -66,6 +62,12 @@ Notification::~Notification() {
             g_irq_handlers[i].notif_ = nullptr;
             g_irq_handlers[i].badge_ = 0;
         }
+    }
+
+    // Wake up all waiters with SYS_ERR_CANCELLED on destruction
+    while (Thread* t = pop_waiter()) {
+        set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0);
+        oz::unblock_thread(t);
     }
 }
 
@@ -196,25 +198,19 @@ int Notification::unbind_parent() {
     return 0;
 }
 
-Thread* Notification::signal(std::uint64_t badge) {
+void Notification::signal(std::uint64_t badge) {
+    if (badge == 0) return;
+
     bool was_zero = (value_ == 0);
     value_ |= badge;
-    Thread* unblocked = pop_waiter();
-    if (unblocked) {
-        oz::unblock_thread(unblocked);
-    } else if (last_waiter_ && !last_waiter_->is_dead() && !last_waiter_->is_blocked()) {
-        unblocked = last_waiter_;
+    if (Thread* waiter = pop_waiter()) {
+        std::uint64_t delivered = value_;
+        value_ = 0;
+        set_invocation_result_words(waiter, 0, delivered);
+        oz::unblock_thread(waiter);
+    } else if (was_zero && value_ != 0 && parent_ != nullptr) {
+        parent_->signal(parent_badge_);
     }
-
-    // Cascade notification to parent if bound (rising edge: only if 0 -> non-zero)
-    if (was_zero && value_ != 0 && parent_ != nullptr) {
-        Thread* parent_unblocked = parent_->signal(parent_badge_);
-        if (!unblocked) {
-            unblocked = parent_unblocked;
-        }
-    }
-
-    return unblocked;
 }
 
 std::uint64_t Notification::poll() {
@@ -225,7 +221,6 @@ std::uint64_t Notification::poll() {
 
 void Notification::add_waiter(Thread* t) {
     if (!t) return;
-    last_waiter_ = t;
     t->next_waiter = nullptr;
     if (waiter_tail_) {
         waiter_tail_->next_waiter = t;
@@ -246,9 +241,6 @@ Thread* Notification::pop_waiter() {
 
 bool Notification::remove_waiter(Thread* t) {
     if (!t) return false;
-    if (last_waiter_ == t) {
-        last_waiter_ = nullptr;
-    }
     if (!waiter_head_) return false;
     if (waiter_head_ == t) {
         waiter_head_ = t->next_waiter;

@@ -1,4 +1,5 @@
 #include "core/Thread.hpp"
+#include "core/CpuLocal.hpp"
 #include "core/Capability.hpp"
 #include "core/Channel.hpp"
 #include "core/Notification.hpp"
@@ -57,7 +58,7 @@ void unblock_thread(Thread* t) {
 }
 
 ExecutionContext* get_current_context() {
-    return g_scheduler_ptr ? g_scheduler_ptr->getCurrentContext() : nullptr;
+    return static_cast<ExecutionContext*>(get_cpu_local().current_thread);
 }
 
 Thread* get_thread_by_id(std::uint64_t id) {
@@ -77,7 +78,6 @@ void dump_threads() {
         Thread* t = s_thread_registry[i];
         if (t && t->id != 0 && !t->is_dead()) {
             dprint("  [TID ");
-            // Print decimal TID
             char buf[16];
             int pos = 0;
             std::uint64_t val = t->id;
@@ -107,18 +107,56 @@ void dump_threads() {
     }
 }
 
-Thread::Thread(std::uint64_t id, void* stack, std::uint64_t size, PageBlock<> block, std::uint8_t level, PhysicalAddress<PageTable> pml4_phys)
-    : ExecutionContext(id, stack, size, block, level, pml4_phys) {
+Thread::Thread(std::uint64_t id, PhysicalAddress<PageTable> pml4_phys)
+    : ExecutionContext(id, pml4_phys) {
     register_thread(this);
 }
 
 Thread::~Thread() {
+    Scheduler* sched = g_scheduler_ptr;
+    if (sched && sched->pending_destruction_decision.next == this) {
+        sched->pending_destruction_decision = {};
+    }
+
+    CpuLocal& cpu = get_cpu_local();
+    bool is_self = (cpu.current_thread == this);
+    bool was_irq = this->is_irq_handling();
+
     detach_ipc_wait_state();
+    if (this->pending_server) {
+        if (this->pending_server->reply_target == this) {
+            this->pending_server->reply_target = nullptr;
+        }
+        this->pending_server = nullptr;
+    }
+    if (this->reply_target) {
+        if (this->reply_target->pending_server == this) {
+            this->reply_target->pending_server = nullptr;
+        }
+        this->reply_target = nullptr;
+    }
+
     this->state = ThreadState::Dead;
 
     remove_thread_from_all_notifications(this);
 
-    if (this->is_irq_handling()) {
+    auto remove_from_irq_list = [](Thread* target) {
+        if (g_current_irq_thread == target) {
+            g_current_irq_thread = target->next_nested_irq;
+            target->next_nested_irq = nullptr;
+            return;
+        }
+        Thread* curr = g_current_irq_thread;
+        while (curr && curr->next_nested_irq != target) {
+            curr = curr->next_nested_irq;
+        }
+        if (curr) {
+            curr->next_nested_irq = target->next_nested_irq;
+            target->next_nested_irq = nullptr;
+        }
+    };
+
+    if (was_irq) {
         Baton* irq_b = this->borrowed_baton;
         if (irq_b) {
             irq_b->thread = nullptr;
@@ -126,32 +164,48 @@ Thread::~Thread() {
             irq_b->remaining = 0;
             this->borrowed_baton = nullptr;
         }
-        if (g_current_irq_thread == this) {
-            g_current_irq_thread = this->next_nested_irq;
-            this->next_nested_irq = nullptr;
-        }
-    }
 
-    if (g_scheduler_ptr) {
+        // Hand off nested interrupted frame if another IRQ handler interrupted this one
+        for (Thread* h = g_current_irq_thread; h != nullptr; h = h->next_nested_irq) {
+            if (h != this && h->saved_frame.interrupted_context == this) {
+                h->saved_frame.interrupted_context = this->saved_frame.interrupted_context;
+                h->saved_frame.lapic_remaining_ticks = this->saved_frame.lapic_remaining_ticks;
+                h->saved_frame.entry_tsc = this->saved_frame.entry_tsc;
+                h->saved_frame.target_replaced = this->saved_frame.target_replaced;
+            }
+        }
+
+        remove_from_irq_list(this);
+
+        SavedInterruptFrame sf = this->saved_frame;
+        this->saved_frame.clear();
+        if (is_self && sched) {
+            sched->pending_destruction_decision = sched->resumeInterruptedContext(sf, oz::x86_64::rdtsc());
+        }
+    } else if (sched) {
         Baton* b = this->get_active_baton();
-        if (b && g_scheduler_ptr->running_baton == b) {
-            cartesianPopLeaf(g_scheduler_ptr->cartesian_root, b);
+        if (b && sched->running_baton == b) {
+            std::uint64_t now = oz::x86_64::rdtsc();
+            std::uint64_t consumed_us = sched->computeAndDeductBatonBudget(this, b, now);
+            cartesianPopLeaf(sched->cartesian_root, b);
             b->state = BatonState::IDLE;
-            ExecutionContext* caller = b->caller_context;
             Baton* caller_b = b->caller_baton;
             b->caller_baton = nullptr;
-            b->caller_context = nullptr;
-            if (caller_b) {
-                caller_b->callee_baton = nullptr;
-                caller_b->state = BatonState::RUNNING;
-                cartesianPushDown(caller_b);
-                g_scheduler_ptr->running_baton = caller_b;
-                if (!caller) caller = caller_b->thread;
-            } else {
-                g_scheduler_ptr->running_baton = nullptr;
+            Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us);
+            if (is_self) {
+                sched->pending_destruction_decision = {next, DispatchMode::Normal};
             }
-            if (caller && caller != this) {
-                caller->sched_reason = SchedReason::ORPHANED;
+        } else if (is_self) {
+            sched->pending_destruction_decision = {nullptr, DispatchMode::Normal};
+        }
+
+        // Safely update any nested IRQ handler whose interrupted_context pointed to this thread
+        ExecutionContext* replacement = sched->running_baton ? sched->running_baton->thread : nullptr;
+        for (Thread* h = g_current_irq_thread; h != nullptr; h = h->next_nested_irq) {
+            if (h->saved_frame.interrupted_context == this) {
+                h->saved_frame.interrupted_context = replacement;
+                h->saved_frame.lapic_remaining_ticks = 0;
+                h->saved_frame.target_replaced = true;
             }
         }
     }
@@ -178,7 +232,14 @@ Thread::~Thread() {
         }
         this->bound_irq_handler = nullptr;
     }
+
     unregister_thread(this);
+
+    if (is_self) {
+        cpu.current_thread = nullptr;
+        cpu.current_trap_frame_end = 0;
+        oz::x86_64::setKernelStack(0);
+    }
 }
 
 bool Thread::detach_ipc_wait_state() {
@@ -212,7 +273,11 @@ bool Thread::cancel_ipc_raw() {
     if (!detach_ipc_wait_state()) {
         return false;
     }
-    ipc_cancelled = true;
+    if (trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+        set_ipc_status_only(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+    } else {
+        pending_fault_vector = 14;
+    }
     oz::unblock_thread_raw(this);
     return true;
 }
@@ -221,61 +286,13 @@ bool Thread::cancel_ipc() {
     if (!detach_ipc_wait_state()) {
         return false;
     }
-    ipc_cancelled = true;
+    if (trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+        set_ipc_status_only(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+    } else {
+        pending_fault_vector = 14;
+    }
     oz::unblock_thread(this);
     return true;
 }
 
 } // namespace oz
-
-extern "C" [[noreturn]] __attribute__((naked)) void oz::load_context_noreturn(void* next_rsp) {
-    __asm__ volatile(
-        "movq %rdi, %rsp\n"
-        "popq %r15\n"
-        "popq %r14\n"
-        "popq %r13\n"
-        "popq %r12\n"
-        "popq %rbp\n"
-        "popq %rbx\n"
-        "ret\n"
-    );
-}
-
-extern "C" __attribute__((naked)) void oz::switch_context(void** old_rsp, void* new_rsp) {
-    __asm__ volatile(
-        // Save current thread's callee-saved registers
-        "pushq %rbx\n"
-        "pushq %rbp\n"
-        "pushq %r12\n"
-        "pushq %r13\n"
-        "pushq %r14\n"
-        "pushq %r15\n"
-        
-        // Save current rsp to *old_rsp
-        "movq %rsp, (%rdi)\n"
-        
-        // Load new rsp from new_rsp
-        "movq %rsi, %rsp\n"
-        
-        // Restore next thread's callee-saved registers
-        "popq %r15\n"
-        "popq %r14\n"
-        "popq %r13\n"
-        "popq %r12\n"
-        "popq %rbp\n"
-        "popq %rbx\n"
-        
-        // Return to next thread's execution point
-        "ret\n"
-    );
-}
-
-extern "C" __attribute__((naked)) void oz::thread_stub() {
-    __asm__ volatile(
-        "sti\n"             // Enable interrupts for the new thread
-        "movq %rbx, %rdi\n" // Move arg to first argument register
-        "call *%r12\n"      // Call entry function
-        "1: cli; hlt\n"
-        "jmp 1b\n"
-    );
-}

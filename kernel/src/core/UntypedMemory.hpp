@@ -16,6 +16,22 @@
 
 namespace oz {
 
+// Standard-layout TCB + Thread memory block (no per-thread kernel stack).
+// Keeping tcb_storage at offset 0 guarantees block base == TCB*.
+struct TcbBlockLayout {
+    alignas(TCB)    std::uint8_t tcb_storage[sizeof(TCB)];
+    alignas(Thread) std::uint8_t thread_storage[sizeof(Thread)];
+};
+
+inline constexpr std::size_t TCB_BLOCK_SIZE    = sizeof(TcbBlockLayout);
+inline constexpr std::size_t TCB_BLOCK_ALIGN   = alignof(TcbBlockLayout);
+inline constexpr std::size_t TCB_THREAD_OFFSET = __builtin_offsetof(TcbBlockLayout, thread_storage);
+
+static_assert(__is_standard_layout(TcbBlockLayout));
+static_assert(__builtin_offsetof(TcbBlockLayout, tcb_storage) == 0);
+static_assert((TCB_BLOCK_ALIGN % alignof(TrapFrame)) == 0);
+static_assert((TCB_THREAD_OFFSET % alignof(Thread)) == 0);
+
 namespace detail {
 
 inline void* untyped_bump_allocate(std::uintptr_t phys_base, std::size_t size_bytes,
@@ -38,15 +54,11 @@ inline TCB* construct_tcb_in_block(void* block_mem, void (*queue_thread_fn)(Thre
     if (!block_mem) return nullptr;
     std::uint8_t* base = reinterpret_cast<std::uint8_t*>(block_mem);
     void* tcb_mem = base;
-    void* thread_mem = base + 64;
-    void* stack_base = base + 1024;
-    std::size_t stack_size = 8192 - 1024;
+    void* thread_mem = base + TCB_THREAD_OFFSET;
 
     Thread* thread = new (thread_mem) Thread(
-        Kernel::instance().getScheduler().allocateThreadId(), stack_base, stack_size, PageBlock<>{nullptr}, 0
+        Kernel::instance().getScheduler().allocateThreadId()
     );
-
-    Kernel::instance().getScheduler().setupThreadContext(thread, user_thread_entry, thread);
 
     return new (tcb_mem) TCB(thread, true, queue_thread_fn, true);
 }
@@ -96,7 +108,7 @@ public:
     std::size_t remainingPages() const { return remainingBytes() / 4096; }
     bool isDevice() const { return is_device_; }
 
-    void release() {} // 互換用 no-op
+    void release() {}
 
     void* allocateBytes(std::size_t bytes, std::size_t alignment, std::uintptr_t& out_phys) {
         return detail::untyped_bump_allocate(phys_base_, size_, watermark_, bytes, alignment, out_phys);
@@ -112,7 +124,7 @@ public:
 
     TCB* retypeTCB(void (*queue_thread_fn)(Thread*) = nullptr) {
         std::uintptr_t block_phys = 0;
-        void* block_mem = allocateBytes(8192, 4096, block_phys);
+        void* block_mem = allocateBytes(TCB_BLOCK_SIZE, TCB_BLOCK_ALIGN, block_phys);
         return detail::construct_tcb_in_block(block_mem, queue_thread_fn);
     }
 
@@ -151,7 +163,7 @@ inline T* untyped_allocate_object(Capability* slot, Args&&... args) {
 inline TCB* untyped_retype_tcb(Capability* slot, void (*queue_thread_fn)(Thread*) = nullptr) {
     if (!slot || slot->type() != CapType::UntypedMemory) return nullptr;
     std::uintptr_t block_phys = 0;
-    void* block_mem = untyped_allocate_bytes(slot, 8192, 4096, block_phys);
+    void* block_mem = untyped_allocate_bytes(slot, TCB_BLOCK_SIZE, TCB_BLOCK_ALIGN, block_phys);
     return detail::construct_tcb_in_block(block_mem, queue_thread_fn);
 }
 

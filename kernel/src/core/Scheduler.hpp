@@ -1,4 +1,5 @@
 #pragma once
+#include "core/CpuLocal.hpp"
 #include "core/Thread.hpp"
 #include "core/Baton.hpp"
 #include "core/IScheduler.hpp"
@@ -7,9 +8,7 @@
 #include "core/SavedInterruptFrame.hpp"
 #include "core/CartesianTree.hpp"
 #include "hardware/x86_64.hpp"
-#include "utils/InterruptGuard.hpp"
 #include <cstdint>
-#include <new>
 
 void dprint(const char*);
 void dprint_hex(std::uint64_t);
@@ -21,7 +20,6 @@ PageTable* getMasterPML4();
 
 class Scheduler {
 private:
-    ExecutionContext* current_thread = nullptr;
     std::uint64_t next_thread_id = 1;
 
 public:
@@ -32,31 +30,38 @@ public:
     Baton* cartesian_root{nullptr};
     Baton* running_baton{nullptr};
     Baton* root_baton{nullptr};
-    Thread* main_thread{nullptr};
+    DispatchDecision pending_destruction_decision{};
 
-    Thread* initThread(Thread* thread, void* stack, std::uint64_t stack_size, void (*entry)(void*), void* arg);
-    void setupThreadContext(Thread* thread, void (*entry)(void*), void* arg);
-    void initMainThread();
-    void resumeRootBatonFromIdle(Baton* rb, std::uint64_t now);
+    DispatchDecision takePendingDestructionDecision() {
+        DispatchDecision d = pending_destruction_decision;
+        pending_destruction_decision = {};
+        return d;
+    }
 
-    void perform_irq_timeout_unwind(Thread* handler);
-    void finishIRQAndResume(ExecutionContext* interrupted, std::uint32_t rem_ticks, std::uint64_t entry_tsc, std::uint64_t now);
-    void tick();
+    void rearmLapicTimerFromCartesianRoot();
+    std::uint64_t computeAndDeductBatonBudget(Thread* cur, Baton* b, std::uint64_t now);
 
-    void performContextSwitch(ExecutionContext* prev_thread, ExecutionContext* next_thread, std::uint64_t now);
-    [[noreturn]] void abandonCurrentContextTo(ExecutionContext* next_thread, std::uint64_t now);
-    void performIRQSwitchTo(Thread* handler_thread, std::uint64_t now);
-    void performIRQResume(ExecutionContext* interrupted, std::uint64_t now);
+    Thread* unwindToValidCaller(Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0);
+    Thread* popBatonAndReturnToCaller(
+        Thread* current,
+        Baton* b,
+        SchedReason reason,
+        std::uint64_t now,
+        std::uint64_t override_detail_rdx = 0,
+        bool use_override_detail = false,
+        bool orphan_baton = false);
 
-    void yieldToSchedulerBlocked(Thread* current, std::uint64_t now, Baton* target_baton = nullptr);
-    void yieldToSchedulerOrphaned(Thread* current, Baton* b, std::uint64_t now, SchedReason reason = SchedReason::ORPHANED);
+    DispatchDecision resumeInterruptedContext(SavedInterruptFrame& sf, std::uint64_t now);
+    DispatchDecision perform_irq_timeout_unwind(Thread* handler);
+    Thread* prepareRootBatonResume(Baton* rb, std::uint64_t now);
+    DispatchDecision tick();
 
-    void schedule();
-    void directSwitchTo(ExecutionContext* next_thread);
+    ExecutionContext* getCurrentContext() {
+        return static_cast<ExecutionContext*>(get_cpu_local().current_thread);
+    }
 
-    ExecutionContext* getCurrentContext() { return current_thread; }
     Thread* getCurrentThread() {
-        return current_thread ? static_cast<Thread*>(current_thread) : nullptr;
+        return get_cpu_local().current_thread;
     }
 };
 

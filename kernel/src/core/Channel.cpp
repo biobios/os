@@ -33,11 +33,21 @@ Endpoint::~Endpoint() {
     unbind_notification();
 
     while (Thread* t = pop_recv_waiter()) {
-        t->ipc_cancelled = true;
+        t->blocking_ep = nullptr;
+        if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            set_ipc_status_only(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+        } else {
+            t->pending_fault_vector = 14;
+        }
         oz::unblock_thread(t);
     }
     while (Thread* t = pop_send_waiter()) {
-        t->ipc_cancelled = true;
+        t->blocking_ep = nullptr;
+        if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            set_ipc_status_only(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+        } else {
+            t->pending_fault_vector = 14;
+        }
         oz::unblock_thread(t);
     }
 
@@ -59,7 +69,12 @@ void Endpoint::on_recv_cap_destroyed() {
     if (recv_cap_count_ > 0) recv_cap_count_--;
     if (recv_cap_count_ == 0) {
         while (Thread* t = pop_send_waiter()) {
-            t->ipc_cancelled = true;
+            t->blocking_ep = nullptr;
+            if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                set_ipc_status_only(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+            } else {
+                t->pending_fault_vector = 14;
+            }
             oz::unblock_thread(t);
         }
         if (bound_notification_) {

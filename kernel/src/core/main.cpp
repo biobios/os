@@ -9,6 +9,7 @@
 #include "hardware/x86_64.hpp"
 #include "hardware/Serial.hpp"
 #include "core/Syscall.hpp"
+#include "core/CpuLocal.hpp"
 
 // Early boot page tables
 extern "C" {
@@ -31,6 +32,7 @@ PageTable* getMasterPML4() {
 extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfo);
 
 extern "C" [[gnu::section(".boot")]] void init(oz_boot::PlatformInfo* platformInfo) {
+    __asm__ volatile("cli");
     volatile oz::PageTable* pml4;
     volatile oz::PageTable* pdpt_low;
     volatile oz::PageTable* pdpt_direct;
@@ -106,6 +108,7 @@ public:
 };
 
 extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
+    __asm__ volatile("cli");
     // 6. Convert PlatformInfo pointer to direct map virtual address
     oz_boot::PlatformInfo* platformInfo = oz::phys_to_virt(BootInfoProvider::getPhys(platformInfoPhys));
 
@@ -127,10 +130,11 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
         );
     }
 
-    // 9. Initialize architecture specifics
+    // 9. Initialize architecture specifics (cli must remain active until initial dispatch_to_user)
     oz::hardware::Serial::init();
     oz::x86_64::enableSSE();
     oz::x86_64::initGDTR();
+    oz::initCpuLocal();
     oz::x86_64::initIDTR();
     oz::initSyscall();
 

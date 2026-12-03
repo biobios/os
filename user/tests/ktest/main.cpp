@@ -4227,6 +4227,409 @@ static void run_state_machine_and_replyrecv_tests() {
     }
 }
 
+// =============================================================================
+// 16. Single Kernel Stack & Continuation-Passing Regression Tests
+// =============================================================================
+static volatile std::uint32_t g_s2_notif = 0;
+static volatile int g_s2_wait1_res = 0;
+static volatile int g_s2_wait2_res = 0;
+static volatile std::uint64_t g_s2_wait1_badge = 0;
+static volatile std::uint64_t g_s2_wait2_badge = 0;
+
+static void s2_notif_wait1_worker() {
+    std::uint64_t badge = 0;
+    g_s2_wait1_res = oz::sys_notification_wait(g_s2_notif, &badge);
+    g_s2_wait1_badge = badge;
+    worker_exit();
+}
+
+static void s2_notif_wait2_worker() {
+    std::uint64_t badge = 0;
+    g_s2_wait2_res = oz::sys_notification_wait(g_s2_notif, &badge);
+    g_s2_wait2_badge = badge;
+    worker_exit();
+}
+
+static volatile std::uint64_t g_s2_pf_fault_va = 0;
+static volatile std::uint64_t g_s2_pf_post_regs[15]{};
+static void s2_pf_gpr_worker() {
+    std::uint64_t addr = g_s2_pf_fault_va;
+    std::uint64_t r[15]{};
+    std::uint64_t* out_ptr = r;
+    std::uint64_t fake_rax = 0xDEAD000100000001ULL;
+    // Preload distinctive bit patterns across 14 GPRs (rax intentionally looks like a valid cap)
+    __asm__ volatile(
+        "movq %[out_m], %%rax\n"
+        "movq %[fa_m], %%rsi\n"
+        "pushq %%rax\n"
+        "movq %[fake_m], %%rax\n"
+        "movq $0x1111222233334444, %%rbx\n"
+        "movq $0x2222333344445555, %%rcx\n"
+        "movq $0x3333444455556666, %%rdx\n"
+        "movq $0x4444555566667777, %%rdi\n"
+        "movq $0x5555666677778888, %%r8\n"
+        "movq $0x6666777788889999, %%r9\n"
+        "movq $0x777788889999AAAA, %%r10\n"
+        "movq $0x88889999AAAABBBB, %%r11\n"
+        "movq $0x9999AAAABBBBCCCC, %%r12\n"
+        "movq $0xAAAABBBBCCCCDDDD, %%r13\n"
+        "movq $0xBBBBCCCCDDDDEEEE, %%r14\n"
+        "movq $0xCCCCDDDDEEEEFFFF, %%r15\n"
+        "movl $0x12345678, (%%rsi)\n"
+        "pushq %%r15\n"
+        "movq 8(%%rsp), %%r15\n"
+        "movq %%rax,  0(%%r15)\n"
+        "movq %%rbx,  8(%%r15)\n"
+        "movq %%rcx, 16(%%r15)\n"
+        "movq %%rdx, 24(%%r15)\n"
+        "movq %%rsi, 32(%%r15)\n"
+        "movq %%rdi, 40(%%r15)\n"
+        "movq %%r8,  48(%%r15)\n"
+        "movq %%r9,  56(%%r15)\n"
+        "movq %%r10, 64(%%r15)\n"
+        "movq %%r11, 72(%%r15)\n"
+        "movq %%r12, 80(%%r15)\n"
+        "movq %%r13, 88(%%r15)\n"
+        "movq %%r14, 96(%%r15)\n"
+        "popq 104(%%r15)\n"
+        "addq $8, %%rsp\n"
+        :
+        : [fa_m] "m"(addr), [fake_m] "m"(fake_rax), [out_m] "m"(out_ptr)
+        : "rax", "rbx", "rcx", "rdx", "rsi", "rdi",
+          "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "memory"
+    );
+    for (int i = 0; i < 14; ++i) {
+        g_s2_pf_post_regs[i] = r[i];
+    }
+    worker_exit();
+}
+
+static volatile std::uint32_t g_s2_pf_pager_ep = 0;
+static volatile std::uint32_t g_s2_pf_map_frame = 0;
+static volatile std::uint32_t g_s2_pf_pager_recv_slot = 0;
+static volatile bool g_s2_pf_pager_saw_cap = false;
+static void s2_pf_gpr_pager_worker() {
+    oz::IPCMessage req{};
+    oz::IPCMessage rep{};
+    int res = oz::sys_reply_recv(g_s2_pf_pager_ep, nullptr, &req, g_s2_pf_pager_recv_slot);
+    if (res == 0) {
+        g_s2_pf_pager_saw_cap = req.has_cap;
+        std::uint64_t map_va = req.data[1] & ~0xFFFULL;
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, g_s2_pf_map_frame, map_va, 0x07, 4096);
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static volatile bool g_s2_rflags_ok = false;
+static void s2_rflags_syscall_worker() {
+    std::uint64_t tid = 0;
+    std::uint32_t self_tcb = current_worker_tcb_cap();
+    int ret = -1;
+    // Set RFLAGS.NT (bit 14 = 0x4000) and RFLAGS.DF (bit 10 = 0x400) before syscall
+    __asm__ volatile(
+        "pushfq\n"
+        "orq $0x4400, (%%rsp)\n"
+        "popfq\n"
+        :
+        :
+        : "memory", "cc"
+    );
+    ret = oz::sys_tcb_get_id(self_tcb, &tid);
+    __asm__ volatile("cld" ::: "cc");
+    g_s2_rflags_ok = (ret == 0 && tid != 0);
+    worker_exit();
+}
+
+static volatile std::uint32_t g_s2_chain_b_tcb = 0;
+static volatile std::uint32_t g_s2_chain_c_baton = 0;
+static volatile bool g_s2_chain_c_ran = false;
+static void s2_chain_b_worker() {
+    oz::sys_baton_switch(g_s2_chain_c_baton, 50000);
+    worker_exit();
+}
+
+static void s2_chain_c_worker() {
+    g_s2_chain_c_ran = true;
+    oz::sys_cap_delete(g_s2_chain_b_tcb);
+    worker_exit();
+}
+
+static volatile std::uint32_t g_s2_self_baton_cap = 0;
+static volatile int g_s2_self_baton_del_res = -1;
+static void s2_self_baton_del_worker() {
+    g_s2_self_baton_del_res = oz::sys_cap_delete(g_s2_self_baton_cap);
+    // TCB remains alive and Runnable; exits cleanly once rebound
+    worker_exit();
+}
+
+static volatile std::uint32_t g_s2_drop_cli_ep = 0;
+static volatile std::uint32_t g_s2_drop_srv_ep = 0;
+static volatile std::uint32_t g_s2_drop_cap = 0;
+static volatile bool g_s2_drop_cli_done = false;
+static void s2_drop_reply_client_worker() {
+    oz::IPCMessage req{};
+    oz::IPCMessage rep{};
+    req.data[0] = 0x1234;
+    // Call with recv_slot = 0 -> forces capability drop on server Reply
+    oz::sys_call(g_s2_drop_cli_ep, &req, &rep, 0);
+    g_s2_drop_cli_done = true;
+    worker_exit();
+}
+
+static void s2_drop_reply_server_worker() {
+    oz::IPCMessage req{};
+    oz::IPCMessage rep{};
+    if (oz::sys_reply_and_recv(g_s2_drop_srv_ep, nullptr, &req, 0) == 0) {
+        rep.has_cap = true;
+        rep.transferred_cap = g_s2_drop_cap;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void run_single_kernel_stack_tests() {
+    oz::sys_debug_print("\n\r--- 16. Single Kernel Stack & Continuation-Passing Tests ---\n\r");
+
+    auto make_worker = [](void (*entry)(), std::uint64_t stack_va) -> std::uint32_t {
+        std::uint32_t tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, stk, stack_va, 0x03, 16384);
+        ktest_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                            reinterpret_cast<std::uint64_t>(entry), stack_va + 16384);
+        return tcb;
+    };
+
+    // 1. NotifOp::Wait destruction wakeup & self-bound UAF/reentrancy safety
+    {
+        g_s2_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_s2_wait1_res = 0;
+        g_s2_wait2_res = 0;
+        std::uint32_t t1 = make_worker(s2_notif_wait1_worker, 0x700400000000ULL);
+        std::uint32_t t2 = make_worker(s2_notif_wait2_worker, 0x700401000000ULL);
+        std::uint32_t b1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        // Bind baton b1 to the SAME notification to exercise reverse-unbind-before-wake
+        oz::sys_baton_bind_notification(b1, g_s2_notif, 0x1111);
+        oz::sys_tcb_bind_baton(t1, b1);
+        oz::sys_tcb_bind_baton(t2, b2);
+        std::uint64_t dummy = 0;
+        oz::sys_notification_poll(g_s2_notif, &dummy); // Clear initial Unready->Ready notification
+
+        oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
+        oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
+        bool both_blocked = (r1.reason == oz::SchedReason::BLOCKED && r2.reason == oz::SchedReason::BLOCKED);
+
+        oz::sys_cap_delete(g_s2_notif);
+        g_s2_notif = 0;
+
+        oz::SchedResult d1 = oz::sys_baton_switch(b1, 50000);
+        oz::SchedResult d2 = oz::sys_baton_switch(b2, 50000);
+
+        bool cancelled_ok = (g_s2_wait1_res == oz::SYS_ERR_CANCELLED &&
+                             g_s2_wait2_res == oz::SYS_ERR_CANCELLED &&
+                             d1.reason == oz::SchedReason::ORPHANED &&
+                             d2.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(t1);
+        oz::sys_cap_delete(t2);
+        oz::sys_cap_delete(b1);
+        oz::sys_cap_delete(b2);
+        TEST_REPORT("KTEST", "NotifOp::Wait destruction delivers SYS_ERR_CANCELLED without UAF",
+                    both_blocked && cancelled_ok);
+    }
+
+    // 2. NotifOp::Signal(notif, 0) does not wake waiting thread
+    {
+        g_s2_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_s2_wait1_res = -1;
+        g_s2_wait1_badge = 0;
+        std::uint32_t t = make_worker(s2_notif_wait1_worker, 0x700402000000ULL);
+        std::uint32_t b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(t, b);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        oz::sys_notification_signal(g_s2_notif, 0);
+        oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+        bool stayed_blocked = (r1.reason == oz::SchedReason::BLOCKED &&
+                               r2.reason == oz::SchedReason::BLOCKED &&
+                               g_s2_wait1_res == -1);
+
+        oz::sys_notification_signal(g_s2_notif, 0x42ULL);
+        oz::SchedResult r3 = oz::sys_baton_switch(b, 50000);
+        bool woke_on_nonzero = (g_s2_wait1_res == 0 &&
+                                g_s2_wait1_badge == 0x42ULL &&
+                                r3.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(g_s2_notif);
+        g_s2_notif = 0;
+        oz::sys_cap_delete(t);
+        oz::sys_cap_delete(b);
+        TEST_REPORT("KTEST", "NotifOp::Signal(0) ignores zero badge without waking waiter",
+                    stayed_blocked && woke_on_nonzero);
+    }
+
+    // 3. #PF Fault IPC GPR preservation & non-CPTR protection
+    {
+        constexpr std::uint64_t PF_GPR_VA = 0x650010000000ULL;
+        g_s2_pf_fault_va = PF_GPR_VA;
+        for (int i = 0; i < 14; ++i) g_s2_pf_post_regs[i] = 0;
+
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_s2_pf_pager_ep = ep_s;
+        g_s2_pf_map_frame = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+        g_s2_pf_pager_recv_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(g_s2_pf_pager_recv_slot);
+        g_s2_pf_pager_saw_cap = true;
+
+        std::uint32_t ptcb = make_worker(s2_pf_gpr_pager_worker, 0x700403000000ULL);
+        std::uint32_t pbat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(ptcb, pbat);
+        oz::sys_baton_switch(pbat, 50000);
+
+        std::uint32_t ctcb = make_worker(s2_pf_gpr_worker, 0x700404000000ULL);
+        std::uint32_t cbat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_set_fault_endpoint(ctcb, ep_c);
+        oz::sys_tcb_bind_baton(ctcb, cbat);
+
+        oz::SchedResult cres = oz::sys_baton_switch(cbat, 100000);
+        bool gprs_ok = (g_s2_pf_post_regs[0]  == 0xDEAD000100000001ULL) &&
+                       (g_s2_pf_post_regs[1]  == 0x1111222233334444ULL) &&
+                       (g_s2_pf_post_regs[2]  == 0x2222333344445555ULL) &&
+                       (g_s2_pf_post_regs[3]  == 0x3333444455556666ULL) &&
+                       (g_s2_pf_post_regs[4]  == PF_GPR_VA) &&
+                       (g_s2_pf_post_regs[5]  == 0x4444555566667777ULL) &&
+                       (g_s2_pf_post_regs[6]  == 0x5555666677778888ULL) &&
+                       (g_s2_pf_post_regs[7]  == 0x6666777788889999ULL) &&
+                       (g_s2_pf_post_regs[8]  == 0x777788889999AAAAULL) &&
+                       (g_s2_pf_post_regs[9]  == 0x88889999AAAABBBBULL) &&
+                       (g_s2_pf_post_regs[10] == 0x9999AAAABBBBCCCCULL) &&
+                       (g_s2_pf_post_regs[11] == 0xAAAABBBBCCCCDDDDULL) &&
+                       (g_s2_pf_post_regs[12] == 0xBBBBCCCCDDDDEEEEULL) &&
+                       (g_s2_pf_post_regs[13] == 0xCCCCDDDDEEEEFFFFULL);
+        bool mem_ok = (*reinterpret_cast<volatile std::uint32_t*>(PF_GPR_VA) == 0x12345678U);
+
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(ptcb);
+        oz::sys_cap_delete(pbat);
+        oz::sys_cap_delete(ctcb);
+        oz::sys_cap_delete(cbat);
+        oz::sys_cap_delete(g_s2_pf_map_frame);
+        TEST_REPORT("KTEST", "#PF Fault IPC preserves all GPRs and ignores trap_frame CPTR bits",
+                    !g_s2_pf_pager_saw_cap && gprs_ok && mem_ok && cres.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // 4. Non-current #PF Endpoint destruction -> SchedReason::FAULT (detail == 14)
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        std::uint32_t t = make_worker(sm_pf_crash_worker, 0x700405000000ULL);
+        std::uint32_t b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_set_fault_endpoint(t, ep_c);
+        oz::sys_tcb_bind_baton(t, b);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(ep_c);
+        oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+
+        oz::sys_cap_delete(t);
+        oz::sys_cap_delete(b);
+        TEST_REPORT("KTEST", "Endpoint destruction on #PF waiter returns SchedReason::FAULT (14)",
+                    r1.reason == oz::SchedReason::BLOCKED &&
+                    r2.reason == oz::SchedReason::FAULT &&
+                    r2.consumed_cycles == 14);
+    }
+
+    // 5. User syscall with RFLAGS.NT=1 and DF=1 safely handled
+    {
+        g_s2_rflags_ok = false;
+        std::uint32_t t = make_worker(s2_rflags_syscall_worker, 0x700406000000ULL);
+        std::uint32_t b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(t, b);
+        oz::SchedResult res = oz::sys_baton_switch(b, 50000);
+
+        oz::sys_cap_delete(t);
+        oz::sys_cap_delete(b);
+        TEST_REPORT("KTEST", "User syscall with RFLAGS.NT=1 and DF=1 sanitized safely",
+                    g_s2_rflags_ok && res.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // 6. Multi-hop delegation chain A -> B -> C unwinds cleanly when middle B dies
+    {
+        g_s2_chain_c_ran = false;
+        std::uint32_t t_c = make_worker(s2_chain_c_worker, 0x700407000000ULL);
+        std::uint32_t b_c = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(t_c, b_c);
+        g_s2_chain_c_baton = b_c;
+
+        std::uint32_t t_b = make_worker(s2_chain_b_worker, 0x700408000000ULL);
+        std::uint32_t b_b = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(t_b, b_b);
+        g_s2_chain_b_tcb = t_b;
+
+        oz::SchedResult res = oz::sys_baton_switch(b_b, 100000);
+        oz::sys_cap_delete(b_b);
+        oz::sys_cap_delete(t_c);
+        oz::sys_cap_delete(b_c);
+        TEST_REPORT("KTEST", "Multi-hop A->B->C unwinds to A when middle B is destroyed",
+                    g_s2_chain_c_ran && res.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // 7. Self Baton deletion & Reply capability drop destruction on single kernel stack
+    {
+        // (a) Self Baton deletion: worker deletes own baton cap, survives & completes when rebound
+        g_s2_self_baton_del_res = -1;
+        std::uint32_t t = make_worker(s2_self_baton_del_worker, 0x700409000000ULL);
+        std::uint32_t b1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        g_s2_self_baton_cap = b1;
+        oz::sys_tcb_bind_baton(t, b1);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
+        std::uint32_t b2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(t, b2);
+        oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
+
+        oz::sys_cap_delete(t);
+        oz::sys_cap_delete(b2);
+        bool self_baton_ok = (g_s2_self_baton_del_res == 0 &&
+                              r1.reason == oz::SchedReason::ORPHANED &&
+                              r2.reason == oz::SchedReason::ORPHANED);
+
+        // (b) Reply capability drop triggering ~TCB / ~Baton cleanup via deferred cdt_remove_and_reparent
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_s2_drop_cli_ep = ep_c;
+        g_s2_drop_srv_ep = ep_s;
+        g_s2_drop_cli_done = false;
+
+        std::uint32_t stcb = make_worker(s2_drop_reply_server_worker, 0x70040A000000ULL);
+        std::uint32_t sbat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(stcb, sbat);
+        oz::sys_baton_switch(sbat, 50000);
+
+        std::uint32_t ctcb = make_worker(s2_drop_reply_client_worker, 0x70040B000000ULL);
+        std::uint32_t cbat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(ctcb, cbat);
+
+        // Pass the sole Baton cap cbat in g_s2_drop_cap -> Reply drop destroys it cleanly!
+        g_s2_drop_cap = cbat;
+        oz::SchedResult dr = oz::sys_baton_switch(cbat, 100000);
+        bool drop_ok = (dr.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(stcb);
+        oz::sys_cap_delete(sbat);
+        oz::sys_cap_delete(ctcb);
+
+        TEST_REPORT("KTEST", "Self Baton deletion & Reply cap-drop destruction handled safely",
+                    self_baton_ok && drop_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -4251,6 +4654,7 @@ extern "C" void _start() {
     oz::ktest::run_tier0_libozipc_tests();
     oz::ktest::run_cnode_receiver_scope_and_hierarchy_tests();
     oz::ktest::run_state_machine_and_replyrecv_tests();
+    oz::ktest::run_single_kernel_stack_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

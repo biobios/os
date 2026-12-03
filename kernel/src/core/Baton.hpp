@@ -48,8 +48,7 @@ public:
     ExecutionContext* thread{nullptr};           // 紐づく実行コンテキスト
     BatonState state{BatonState::IDLE};          // バトン状態マシン
 
-    // --- 既存システム互換用 ---
-    ExecutionContext* caller_context{nullptr};   // 直前の switch 元スレッド (コルーチン呼出元)
+    // --- Metadata & Notification ---
     Notification* bound_notif{nullptr};          // 再開通知用 Notification
     std::uint64_t bound_badge{0};                // 再開通知用 Badge
     bool is_irq_baton{false};                    // 割り込みハンドラ専用バトンの印

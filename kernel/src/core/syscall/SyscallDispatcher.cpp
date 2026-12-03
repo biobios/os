@@ -2,47 +2,42 @@
 #include "core/Kernel.hpp"
 #include "core/Thread.hpp"
 #include "core/Scheduler.hpp"
-#include "hardware/x86_64.hpp"
+#include "core/CpuLocal.hpp"
 
 namespace oz {
 
-extern "C" std::uint64_t handleSyscall(std::uint64_t rdi, std::uint64_t rsi, std::uint64_t rdx,
-                                       std::uint64_t r10, std::uint64_t r8, std::uint64_t r9,
-                                       std::uint64_t syscall_number, SyscallFrame* frame) {
-    ScopeTlbFlusher tlb_flusher;
-    Thread* cur = get_current_thread();
-    if (cur) {
-        cur->syscall_frame = frame;
+extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf) {
+    Thread* cur = get_cpu_local().current_thread;
+    auto num = static_cast<Syscall>(tf->rax & oz::SYSCALL_NUM_MASK);
+
+    DispatchDecision dec{};
+    switch (num) {
+        case Syscall::Call:
+            dec = sys_call_handler(cur, tf);
+            break;
+
+        case Syscall::ReplyRecv:
+            dec = sys_reply_recv_handler(cur, tf);
+            break;
+
+        case Syscall::Recv:
+            dec = sys_recv_handler(cur, tf);
+            break;
+
+        case Syscall::Reply:
+            dec = sys_reply_handler(cur, tf);
+            break;
+
+        default:
+            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
+            dec = {cur, DispatchMode::Normal};
+            break;
     }
 
-    auto num = static_cast<Syscall>(syscall_number & oz::SYSCALL_NUM_MASK);
-
-    auto do_dispatch = [&]() -> std::uint64_t {
-        switch (num) {
-            case Syscall::Call:
-                return sys_call_handler(rdi, rsi, rdx, r10, r8, r9, syscall_number);
-
-            case Syscall::ReplyRecv:
-                return sys_reply_recv_handler(rdi, rsi, rdx, r10, r8, r9, syscall_number);
-
-            case Syscall::Recv:
-                return sys_recv_handler(rdi, rsi, rdx, r10, r8, r9, syscall_number);
-
-            case Syscall::Reply:
-                return sys_reply_handler(rdi, rsi, rdx, r10, r8, r9, syscall_number);
-
-            default:
-                return static_cast<std::uint64_t>(SYS_ERR_INVALID);
-        }
-    };
-
-    std::uint64_t res = do_dispatch();
-    cur = get_current_thread();
-    if (cur) {
-        handleSelfDestructionIfNeeded(cur);
-        cur->syscall_frame = nullptr;
+    if (dec.next) {
+        dispatch_to_user(dec.next, dec.mode);
     }
-    return res;
+    enter_idle_loop();
 }
 
 } // namespace oz

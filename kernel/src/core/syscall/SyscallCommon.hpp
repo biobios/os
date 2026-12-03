@@ -139,99 +139,25 @@ inline CNode* resolve_target_cnode(ExecutionContext* ctx, std::uint64_t target_c
 }
 
 // ===========================================================================
-// Self Destruction Handling
+// TrapFrame Result Helpers (Tier 1 / Tier 2 ABI Separation)
 // ===========================================================================
 
-inline void handleSelfDestructionIfNeeded(Thread* current) {
-    if (!current) return;
-    std::uint64_t now = oz::x86_64::rdtsc();
-    Scheduler& sched = Kernel::instance().getScheduler();
+inline void set_invocation_result(Thread* t, const IpcPayload& p) {
+    set_invocation_result_words(t, p.data[0], p.data[1], p.data[2], p.data[3], p.data[4]);
+}
 
-    // ケース ① current->is_dead()（自身の TCB が破棄された場合）
-    if (current->is_dead()) {
-        ExecutionContext* next_ctx = nullptr;
-        if (current->saved_frame.interrupted_context &&
-            current->saved_frame.interrupted_context != current &&
-            !current->saved_frame.interrupted_context->is_dead()) {
-            next_ctx = current->saved_frame.interrupted_context;
-        } else if (g_current_irq_thread && g_current_irq_thread != current && !g_current_irq_thread->is_dead()) {
-            next_ctx = g_current_irq_thread;
-        } else if (sched.running_baton && sched.running_baton->thread &&
-                   sched.running_baton->thread != current && !sched.running_baton->thread->is_dead()) {
-            next_ctx = sched.running_baton->thread;
-        } else {
-            next_ctx = sched.main_thread;
-        }
-        sched.abandonCurrentContextTo(next_ctx, now);
+inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,
+                                   std::uint64_t badge_rdi, const IpcPayload& payload) {
+    if (!dst || dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+        return; // Protect user registers of #PF Fault IPC waiter
     }
-
-    // ケース ② !current->has_baton()（実行中の Baton が破棄され、TCB は生存している場合）
-    if (!current->get_active_baton()) {
-        current->state = (current->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
-        ExecutionContext* next_ctx = nullptr;
-        if (sched.running_baton && sched.running_baton->thread &&
-            sched.running_baton->thread != current && !sched.running_baton->thread->is_dead()) {
-            next_ctx = sched.running_baton->thread;
-        } else {
-            next_ctx = sched.main_thread;
-        }
-        if (sched.cartesian_root && !sched.cartesian_root->is_infinite) {
-            oz::x86_64::setLAPICOneShot(sched.cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-        } else {
-            oz::x86_64::stopLAPICTimer();
-        }
-        if (next_ctx) {
-            sched.performContextSwitch(current, next_ctx, now);
-        }
-        return;
-    }
-
-    // ケース ③ 委譲チェーン中間の親 Baton が破棄された場合: そのまま正常復帰
-
-    // ケース ④ current->pml4_phys == 0（自身の VSpace が破棄された場合）
-    if (current->pml4_phys.get() == 0) {
-        current->state = ThreadState::Unconfigured;
-        current->sched_reason = SchedReason::FAULT;
-
-        Baton* b = current->get_active_baton();
-        if (!b) b = sched.running_baton;
-        ExecutionContext* next_ctx = nullptr;
-        if (b) {
-            cartesianPopLeaf(sched.cartesian_root, b);
-            b->state = BatonState::IDLE;
-            Baton* caller_b = b->caller_baton;
-            ExecutionContext* caller = b->caller_context;
-            b->caller_baton = nullptr;
-            b->caller_context = nullptr;
-            if (caller_b) {
-                caller_b->callee_baton = nullptr;
-                caller_b->state = BatonState::RUNNING;
-                cartesianPushDown(caller_b);
-                sched.running_baton = caller_b;
-                if (!caller) caller = caller_b->thread;
-            } else if (sched.running_baton == b) {
-                sched.running_baton = nullptr;
-            }
-            if (caller && caller != current && !caller->is_dead()) {
-                caller->sched_reason = SchedReason::FAULT;
-                next_ctx = caller;
-            }
-        }
-        if (!next_ctx) {
-            next_ctx = sched.main_thread;
-        }
-        if (sched.cartesian_root && !sched.cartesian_root->is_infinite) {
-            oz::x86_64::setLAPICOneShot(sched.cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
-        } else {
-            oz::x86_64::stopLAPICTimer();
-        }
-        if (next_ctx) {
-            sched.performContextSwitch(current, next_ctx, now);
-        }
-        return;
-    }
-
-    // ケース ⑤ 自身の Root CNode が破棄された場合（CDT 連鎖解放）: そのまま正常復帰
+    dst->trap_frame.rax = rax_status;
+    dst->trap_frame.rdi = badge_rdi;
+    dst->trap_frame.rsi = payload.data[0];
+    dst->trap_frame.rdx = payload.data[1];
+    dst->trap_frame.r10 = payload.data[2];
+    dst->trap_frame.r8  = payload.data[3];
+    dst->trap_frame.r9  = payload.data[4];
 }
 
 // ===========================================================================
@@ -269,9 +195,9 @@ inline bool untyped_can_allocate_bulk(
                 break;
             }
             case ObjectType::TCB: {
-                simulated_wm = align_up(simulated_wm, 4096);
-                if (simulated_wm + 8192 > total_size || simulated_wm + 8192 < simulated_wm) return false;
-                simulated_wm += 8192;
+                simulated_wm = align_up(simulated_wm, TCB_BLOCK_ALIGN);
+                if (simulated_wm + TCB_BLOCK_SIZE > total_size || simulated_wm + TCB_BLOCK_SIZE < simulated_wm) return false;
+                simulated_wm += TCB_BLOCK_SIZE;
                 break;
             }
             case ObjectType::RecvEndpoint: {
@@ -315,15 +241,5 @@ inline bool untyped_can_allocate_bulk(
 
     return true;
 }
-
-// ===========================================================================
-// Scope TLB Flusher
-// ===========================================================================
-
-struct ScopeTlbFlusher {
-    ~ScopeTlbFlusher() {
-        flush_tlb_if_pending();
-    }
-};
 
 } // namespace oz

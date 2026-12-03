@@ -12,13 +12,6 @@ void dprint_dec(std::uint64_t);
 
 namespace oz {
 
-extern "C" void enter_user_mode(std::uint64_t rip, std::uint64_t user_rsp, std::uint64_t rflags);
-
-inline void user_thread_entry(void* arg) {
-    Thread* t = static_cast<Thread*>(arg);
-    enter_user_mode(t->user_rip, t->user_rsp, 0x202);
-}
-
 inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
     if (!ctx) return false;
     if (ctx == oz::get_current_context() || ctx->is_dead()) {
@@ -31,17 +24,26 @@ inline bool configure_execution_context(ExecutionContext* ctx, VSpace* vspace, s
     if (!vspace || !vspace->is_bound() || vspace->level() != 4) {
         return false;
     }
-    ctx->pml4_phys = vspace->getPhysicalPML4();
-    ctx->user_rip = rip;
-    ctx->user_rsp = user_rsp;
-    ctx->state = ThreadState::Runnable;
+    Thread* t = static_cast<Thread*>(ctx);
+    t->pml4_phys = vspace->getPhysicalPML4();
+    t->trap_frame = TrapFrame{};
+    t->trap_frame.rip = rip;
+    t->trap_frame.cs = USER_CS_SELECTOR;
+    t->trap_frame.rflags = USER_RFLAGS_FIXED;
+    t->trap_frame.rsp = user_rsp;
+    t->trap_frame.ss = USER_DS_SELECTOR;
+    t->trap_frame.trap_num = TRAP_NUM_SYSCALL;
+    t->user_fs_base = 0;
+    t->user_gs_base = 0;
+    t->pending_fault_vector = 0;
+    t->state = ThreadState::Runnable;
     return true;
 }
 
 class TCB : public KernelObject, public PhysicalAddressProvider {
 private:
     Thread* thread_;
-    bool owned_;  // If true, TCB owns the thread and will schedule cleanup on destruction
+    bool owned_;  // If true, TCB owns the thread and will destroy it on destruction
 
 public:
     TCB(Thread* thread, bool owned,
@@ -119,15 +121,6 @@ public:
     std::uint64_t get_total_cpu_cycles() const {
         if (!thread_) return 0;
         return thread_->total_cpu_cycles;
-    }
-
-    // Set registers for initial execution
-    // entry: user-space entry point, stack_top: user stack pointer
-    bool setRegisters(std::uint64_t entry, std::uint64_t stack_top) {
-        if (!thread_) return false;
-        thread_->user_rip = entry;
-        thread_->user_rsp = stack_top;
-        return true;
     }
 
     // Configure: associate VSpace and execution context

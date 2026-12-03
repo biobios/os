@@ -1,4 +1,5 @@
 #include "core/Baton.hpp"
+#include "core/CpuLocal.hpp"
 #include "core/ExecutionContext.hpp"
 #include "core/Thread.hpp"
 #include "core/Notification.hpp"
@@ -34,6 +35,10 @@ Baton::~Baton() {
     reg_next_ = nullptr;
 
     Scheduler& sched = Kernel::instance().getScheduler();
+    CpuLocal& cpu = get_cpu_local();
+    bool is_active_on_current = (cpu.current_thread != nullptr &&
+                                 cpu.current_thread->get_active_baton() == this);
+
     bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
                          cartesian_right != nullptr || sched.cartesian_root == this);
     if (in_cartesian) {
@@ -55,20 +60,6 @@ Baton::~Baton() {
         resetCartesian();
     }
 
-    if (sched.running_baton == this) {
-        sched.running_baton = caller_baton;
-        if (caller_baton) {
-            caller_baton->state = BatonState::RUNNING;
-            ExecutionContext* caller = caller_context ? caller_context : caller_baton->thread;
-            if (caller) {
-                caller->sched_reason = SchedReason::ORPHANED;
-            }
-        } else {
-            sched.cartesian_root = nullptr;
-            oz::x86_64::stopLAPICTimer();
-        }
-    }
-
     if (caller_baton) {
         caller_baton->callee_baton = callee_baton;
     }
@@ -76,7 +67,22 @@ Baton::~Baton() {
         callee_baton->caller_baton = caller_baton;
     }
 
-    // 紐付く Thread のクリア
+    if (sched.running_baton == this) {
+        std::uint64_t now = oz::x86_64::rdtsc();
+        std::uint64_t consumed_us = sched.computeAndDeductBatonBudget(
+            static_cast<Thread*>(thread), nullptr, now);
+        Baton* caller_b = caller_baton;
+        if (caller_b) {
+            caller_b->callee_baton = nullptr;
+        }
+        Thread* next = sched.unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us);
+        if (is_active_on_current) {
+            sched.pending_destruction_decision = {next, DispatchMode::Normal};
+        }
+    } else if (is_irq_baton && is_active_on_current && cpu.current_thread) {
+        sched.pending_destruction_decision = sched.perform_irq_timeout_unwind(cpu.current_thread);
+    }
+
     for_each_registered_thread([this](Thread* t) {
         if (!t) return;
         if (t->own_baton == this) t->own_baton = nullptr;
@@ -101,7 +107,6 @@ Baton::~Baton() {
     callee_baton = nullptr;
     tail_baton = nullptr;
     sub_min_baton = nullptr;
-    caller_context = nullptr;
     bound_notif = nullptr;
     state = BatonState::IDLE;
 }
@@ -157,9 +162,6 @@ void unbind_thread_from_all_batons(ExecutionContext* ctx) {
     for (Baton* b = s_baton_list_head; b != nullptr; b = b->reg_next_) {
         if (b->thread == ctx) {
             b->thread = nullptr;
-        }
-        if (b->caller_context == ctx) {
-            b->caller_context = nullptr;
         }
     }
 }

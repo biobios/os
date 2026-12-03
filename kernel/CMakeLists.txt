@@ -4,6 +4,9 @@ add_compile_options(
     -mcmodel=kernel
     -ffreestanding
     -mno-red-zone
+    -mno-sse
+    -mno-sse2
+    -mno-mmx
 )
 
 include(FetchContent)
@@ -18,6 +21,7 @@ file(GLOB_RECURSE KERNEL_SOURCES CONFIGURE_DEPENDS
     "src/*.cpp"
     "src/*.hpp"
     "src/*.h"
+    "src/*.S"
 )
 
 add_executable(kernel

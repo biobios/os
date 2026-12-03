@@ -15,8 +15,4 @@ inline Thread* get_current_thread() {
     return Kernel::instance().getScheduler().getCurrentThread();
 }
 
-inline void block_current_thread() {
-    Kernel::instance().getScheduler().schedule();
-}
-
 } // namespace oz

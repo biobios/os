@@ -5,7 +5,6 @@
 #include "core/Channel.hpp"
 #include "core/SavedInterruptFrame.hpp"
 #include "core/Baton.hpp"
-#include "core/Syscall.hpp"
 
 namespace oz {
 
@@ -14,49 +13,42 @@ using ChannelEndpoint = Endpoint;
 class Notification;
 class IRQHandler;
 
-class Thread : public ExecutionContext {
+class alignas(64) Thread : public ExecutionContext {
 public:
-    Thread* next{nullptr};              // For Scheduler ready queue
-    Thread* next_waiter{nullptr};       // For Mutex wait queue / Channel wait queue
-
-    // For blocking IPC recv
-    int ipc_error{0};
+    Thread* next{nullptr};              // Optional linked list pointer
+    Thread* next_waiter{nullptr};       // For Notification wait queue / Channel wait queue
 
     Endpoint* fault_ep{nullptr};
 
-    // 親（スケジューラ）の起床通知用Notification
+    // Parent scheduler notification
     Notification* sched_notif{nullptr};
     std::uint64_t sched_badge{0};
 
-    // --- 割り込みハンドラ情報 ---
-    IRQHandler* bound_irq_handler{nullptr};    // バインドされている IRQHandler (任意)
-    Notification* bound_notification{nullptr}; // タイムアウト等を受け取る通知先
-    SavedInterruptFrame saved_frame{};          // 割り込み時の被プリエンプト退避フレーム
-    Thread* next_nested_irq{nullptr};           // ネスト割り込み時のスタックリンク
+    // Hardware IRQ handler state
+    IRQHandler* bound_irq_handler{nullptr};    // Bound IRQHandler (optional)
+    Notification* bound_notification{nullptr}; // Timeout notification destination
+    SavedInterruptFrame saved_frame{};          // Preempted context frame during IRQ handling
+    Thread* next_nested_irq{nullptr};           // Nested IRQ stack link
 
     // Baton Scheduling Context (Dual Baton Model)
-    Baton* own_baton{nullptr};          // スレッド固有のバトン (sys_tcb_bind_baton で設定)
-    Baton* borrowed_baton{nullptr};     // sys_call またはハードウェアIRQから借用したバトン
+    Baton* own_baton{nullptr};          // Thread's own baton (set via TCBOp::BindBaton)
+    Baton* borrowed_baton{nullptr};     // Baton borrowed from sys_call client or hardware IRQ
 
-    Thread* reply_target{nullptr};      // 返信先スレッド (borrowed_baton の持主)
-    Thread* pending_server{nullptr};    // 自身が sys_call 待機している相手サーバー
+    Thread* reply_target{nullptr};      // Pending Reply destination client
+    Thread* pending_server{nullptr};    // Server thread currently holding this client's baton
 
     // IPC CNode Windows (Hybrid Cap Transfer ABI)
     std::uint64_t send_cnode_cptr{CPTR_ROOT};
     std::uint64_t recv_cnode_cptr{CPTR_ROOT};
     bool reply_grant_allowed{false};
 
-    // IPC Register State & Trapframe Update
-    SyscallFrame* syscall_frame{nullptr};
-    std::uint64_t ipc_data[5]{0, 0, 0, 0, 0};
-    std::uint64_t saved_rax{0};
-    std::uint64_t saved_rdi{0};
-    std::uint64_t saved_rsi{0};
+    // Minimal continuation / fault state (all registers live directly in trap_frame)
+    std::uint64_t fault_addr{0};
     std::uint64_t ipc_badge{0};
     std::uint64_t fault_badge{0};
     bool          ipc_has_grant{false};
+    std::uint8_t  pending_fault_vector{0};
 
-    // 現在ディスパッチされているアクティブバトン
     Baton* get_active_baton() const override {
         return borrowed_baton ? borrowed_baton : own_baton;
     }
@@ -65,20 +57,41 @@ public:
         return borrowed_baton && borrowed_baton->is_irq_baton;
     }
 
-    // User-space scheduling and cancellation support
     Endpoint* blocking_ep{nullptr};
-    bool ipc_cancelled{false};
 
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
     bool cancel_ipc();
 
-    Thread(std::uint64_t id, void* stack, std::uint64_t size, PageBlock<> block, std::uint8_t level,
-           PhysicalAddress<PageTable> pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>());
+    explicit Thread(std::uint64_t id,
+                    PhysicalAddress<PageTable> pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>());
     ~Thread() override;
 
     bool isInterruptThread() const override { return false; }
 };
+
+inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,
+                                        std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0) {
+    if (!t) return;
+    t->trap_frame.rax = 0;
+    t->trap_frame.rdi = 0;
+    t->trap_frame.rsi = d0;
+    t->trap_frame.rdx = d1;
+    t->trap_frame.r10 = d2;
+    t->trap_frame.r8  = d3;
+    t->trap_frame.r9  = d4;
+}
+
+inline void set_baton_switch_result(Thread* caller, SchedReason reason, std::uint64_t detail_rdx = 0) {
+    set_invocation_result_words(caller, static_cast<std::uint64_t>(reason), detail_rdx);
+}
+
+inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
+    if (!dst || dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+        return; // Protect user registers of #PF Fault IPC waiter
+    }
+    dst->trap_frame.rax = rax_status;
+}
 
 void register_thread(Thread* t);
 void unregister_thread(Thread* t);
@@ -94,10 +107,5 @@ inline void for_each_registered_thread(Fn&& fn) {
     };
     for_each_registered_thread_impl(cb, const_cast<void*>(reinterpret_cast<const void*>(&fn)));
 }
-
-extern "C" [[noreturn]] void load_context_noreturn(void* next_rsp);
-
-extern "C" void switch_context(void** old_rsp, void* new_rsp);
-extern "C" void thread_stub();
 
 } // namespace oz

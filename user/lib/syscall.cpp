@@ -699,8 +699,8 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
 
     __asm__ volatile(
         "syscall"
-        : "+a"(rax), "+S"(rsi), "+d"(rdx)
-        : "r"(rdi), "r"(r10), "r"(r8), "r"(r9)
+        : "+a"(rax), "+D"(rdi), "+S"(rsi), "+d"(rdx), "+r"(r10), "+r"(r8), "+r"(r9)
+        :
         : "rcx", "r11", "memory"
     );
 

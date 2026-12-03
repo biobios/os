@@ -598,7 +598,7 @@ public:
                 }
             }
             if (should_notify) {
-                sys_invoke(notif_cptr_, static_cast<std::uint64_t>(NotifOp::Signal));
+                sys_invoke(notif_cptr_, static_cast<std::uint64_t>(NotifOp::Signal), 1);
             }
         }
         return OzError::Success;
