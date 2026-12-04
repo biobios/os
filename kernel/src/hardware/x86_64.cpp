@@ -175,14 +175,15 @@ namespace {
                 IpcPayload pf_payload(0, cr2, error_code, rip, rsp);
                 set_ipc_message_result(pager, 0, current->fault_badge, pf_payload);
 
-                pager->reply_target = current;
-                current->pending_server = pager;
-
+                CallNode* root = (current->call_root != nullptr)
+                                     ? current->call_root
+                                     : static_cast<CallNode*>(current);
                 Baton* b = current->get_active_baton();
-                if (current->borrowed_baton == b) {
-                    current->borrowed_baton = nullptr;
-                }
-                pager->borrowed_baton = b;
+                current->call_root = root;
+                current->call_next = pager;
+                pager->call_prev = current;
+                pager->call_next = nullptr;
+                pager->call_root = root;
                 if (b) {
                     b->thread = pager;
                 }
@@ -284,7 +285,7 @@ namespace {
         handler_thread->next_nested_irq = oz::g_current_irq_thread;
         oz::g_current_irq_thread = handler_thread;
 
-        handler_thread->borrowed_baton = irq_baton;
+        handler_thread->active_irq_baton = irq_baton;
         irq_baton->thread = handler_thread;
         irq_baton->state = oz::BatonState::RUNNING;
 
@@ -310,49 +311,18 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
         return sched.perform_irq_timeout_unwind(cur);
     }
 
-    if (cur->reply_target != nullptr) {
-        Thread* client = cur->reply_target;
-        Baton* b = cur->borrowed_baton;
-        cur->reply_target = nullptr;
-        cur->borrowed_baton = nullptr;
-        if (client->pending_server == cur) {
-            client->pending_server = nullptr;
-        }
-        if (b) {
-            if (client->reply_target != nullptr) {
-                client->borrowed_baton = b;
-            } else {
-                client->own_baton = b;
+    if (cur->call_prev != nullptr || cur->call_next != nullptr) {
+        if (teardown_call_chain_on_death(cur, true)) {
+            DispatchDecision dec = sched.takePendingDestructionDecision();
+            if (dec.next) {
+                return dec;
             }
-            b->thread = client;
-        }
-        if (client->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
-            client->state = ThreadState::Dead;
-            client->pending_fault_vector = 0;
-            if (b) {
-                if (client->own_baton == b) client->own_baton = nullptr;
-                if (client->borrowed_baton == b) client->borrowed_baton = nullptr;
-                Thread* next = sched.popBatonAndReturnToCaller(client, b, SchedReason::FAULT, now, 14, true, true);
-                if (next) return {next, DispatchMode::Normal};
-            }
-            dumpTrapAndHalt(exceptionName(vec), &cur->trap_frame);
-        }
-
-        set_ipc_status_only(client, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-        oz::unblock_thread_raw(client);
-        if (!client->is_dead() && client->state == ThreadState::Runnable && client->pml4_phys.get() != 0) {
-            return {client, DispatchMode::Normal};
-        }
-        if (b) {
-            Thread* next = sched.popBatonAndReturnToCaller(client, b, SchedReason::FAULT, now);
-            if (next) return {next, DispatchMode::Normal};
         }
         dumpTrapAndHalt(exceptionName(vec), &cur->trap_frame);
     }
 
     Baton* b = cur->get_active_baton();
     if (cur->own_baton == b) cur->own_baton = nullptr;
-    if (cur->borrowed_baton == b) cur->borrowed_baton = nullptr;
     if (b) {
         Thread* next = sched.popBatonAndReturnToCaller(cur, b, SchedReason::FAULT, now, vec, true, true);
         if (next) {

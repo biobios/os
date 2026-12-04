@@ -101,7 +101,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             actual_t->pending_fault_vector = 0;
             actual_t->state = ThreadState::Dead;
             if (actual_t->own_baton == true_target) actual_t->own_baton = nullptr;
-            if (actual_t->borrowed_baton == true_target) actual_t->borrowed_baton = nullptr;
             true_target->thread = nullptr;
             return unwind_frozen_invalid(SchedReason::FAULT, vec, true, true);
         }
@@ -128,7 +127,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             target_t->pending_fault_vector = 0;
             target_t->state = ThreadState::Dead;
             if (target_t->own_baton == baton) target_t->own_baton = nullptr;
-            if (target_t->borrowed_baton == baton) target_t->borrowed_baton = nullptr;
             baton->thread = nullptr;
             set_baton_switch_result(cur, SchedReason::FAULT, vec);
             return {cur, DispatchMode::Normal};

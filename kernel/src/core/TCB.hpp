@@ -22,7 +22,7 @@ inline std::int64_t validate_configure_execution_context(
         return SYS_ERR_BUSY;
     }
     Thread* t = static_cast<Thread*>(ctx);
-    if (t->borrowed_baton != nullptr || t->is_irq_handling()) {
+    if (t->call_prev != nullptr || t->call_next != nullptr || t->is_irq_handling()) {
         return SYS_ERR_BUSY;
     }
     Baton* active_b = t->get_active_baton();

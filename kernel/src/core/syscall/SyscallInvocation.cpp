@@ -431,6 +431,51 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
 
         case TCBOp::CancelIPC: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (target_thread->state == ThreadState::BlockedOnCall && target_thread->call_next != nullptr) {
+                Thread* cur_t = ctx ? static_cast<Thread*>(ctx) : nullptr;
+                DispatchDecision cut_disp{};
+                std::int64_t err = cut_call_chain_after(target_thread, cur_t, &cut_disp);
+                if (err != 0) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(err)));
+                }
+                if (target_thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                    set_ipc_status_only(target_thread, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+                } else {
+                    target_thread->pending_fault_vector = 14;
+                }
+                if (cut_disp.next != nullptr) {
+                    Scheduler& sched = Kernel::instance().getScheduler();
+                    Baton* chain_b = sched.running_baton;
+                    oz::unblock_thread_raw(target_thread);
+                    set_invocation_result(cur_t, IpcPayload(0));
+                    if (!target_thread->is_dead() &&
+                        target_thread->state == ThreadState::Runnable &&
+                        target_thread->pml4_phys.get() != 0 &&
+                        target_thread->pending_fault_vector == 0) {
+                        return InvocationOutcome::dispatch(target_thread, DispatchMode::Normal);
+                    }
+                    std::uint64_t now = oz::x86_64::rdtsc();
+                    if (target_thread->pending_fault_vector != 0) {
+                        std::uint8_t vec = target_thread->pending_fault_vector;
+                        target_thread->pending_fault_vector = 0;
+                        target_thread->state = ThreadState::Dead;
+                        if (target_thread->own_baton == chain_b) {
+                            target_thread->own_baton = nullptr;
+                        }
+                        Thread* next = sched.popBatonAndReturnToCaller(
+                            target_thread, chain_b, SchedReason::FAULT, now, vec, true, true);
+                        return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+                    }
+                    if (!target_thread->is_dead() && target_thread->pml4_phys.get() == 0) {
+                        target_thread->state = ThreadState::Unconfigured;
+                    }
+                    Thread* next = sched.popBatonAndReturnToCaller(
+                        target_thread, chain_b, SchedReason::FAULT, now);
+                    return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+                }
+                oz::unblock_thread(target_thread);
+                return InvocationOutcome::payloadOnly(IpcPayload(0));
+            }
             if (!target_thread->cancel_ipc()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
@@ -451,10 +496,11 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             if (cur_t && cur_t->is_irq_handling()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE)));
             }
-            auto is_baton_borrowed = [](const Baton* b) -> bool {
+            auto is_baton_lent_to_other_chain = [](const Baton* b, const Thread* expected_root) -> bool {
                 if (!b || !b->thread) return false;
                 const auto* holder = static_cast<const Thread*>(b->thread);
-                return holder->borrowed_baton == b;
+                return holder->call_prev != nullptr &&
+                       holder->call_root != static_cast<const CallNode*>(expected_root);
             };
             Scheduler& sched = Kernel::instance().getScheduler();
             std::uint64_t baton_cptr = args.payload[0];
@@ -463,7 +509,7 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 if (!old_own) {
                     return InvocationOutcome::payloadOnly(IpcPayload(0));
                 }
-                if (is_baton_borrowed(old_own)) {
+                if (is_baton_lent_to_other_chain(old_own, target_thread)) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                 }
                 if (old_own->state == BatonState::WAIT_RETURN || old_own->state == BatonState::WAIT_START) {
@@ -478,9 +524,6 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
 
                 old_own->thread = nullptr;
                 target_thread->own_baton = nullptr;
-                if (target_thread->state == ThreadState::BlockedOnCall) {
-                    target_thread->cancel_ipc();
-                }
                 if (was_self_active) {
                     set_invocation_result(cur_t, IpcPayload(0));
                     std::uint64_t now = oz::x86_64::rdtsc();
@@ -506,12 +549,13 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             ExecutionContext* current = ctx;
             bool is_rebind_switch = (
                 cur_t != nullptr &&
-                cur_t->borrowed_baton == nullptr &&
+                cur_t->call_prev == nullptr &&
                 cur_t->own_baton == new_baton &&
                 sched.running_baton == new_baton
             );
 
-            if (is_baton_borrowed(new_baton) || is_baton_borrowed(target_thread->own_baton)) {
+            if (is_baton_lent_to_other_chain(new_baton, target_thread) ||
+                is_baton_lent_to_other_chain(target_thread->own_baton, target_thread)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
             auto is_chain_or_frozen = [](const Baton* b) -> bool {
@@ -526,24 +570,32 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 is_chain_or_frozen(target_thread->own_baton)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
+
+            Thread* attach_target = target_thread->is_call_root()
+                                        ? as_thread(find_call_leaf(target_thread))
+                                        : target_thread;
+
             if (is_rebind_switch && current != target_ctx) {
-                if (target_thread->borrowed_baton != nullptr) {
+                if (!attach_target || attach_target == cur_t || attach_target->is_dead()) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
+                }
+                if (attach_target->call_prev != nullptr && attach_target->call_root != target_thread) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                 }
-                if (target_thread->pml4_phys.get() == 0) {
+                if (attach_target->pml4_phys.get() == 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
                 }
-                if ((target_thread->is_ipc_blocked() && target_thread->trap_frame.trap_num != TRAP_NUM_SYSCALL) ||
-                    target_thread->pending_fault_vector != 0) {
+                if ((attach_target->is_ipc_blocked() && attach_target->trap_frame.trap_num != TRAP_NUM_SYSCALL) ||
+                    attach_target->pending_fault_vector != 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
                 }
-                if (target_thread->state != ThreadState::Runnable && !target_thread->is_ipc_blocked()) {
+                if (attach_target->state != ThreadState::Runnable) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
                 }
             }
 
             BatonNotifyTx tx(new_baton);
-            if (new_baton->thread && new_baton->thread != target_ctx) {
+            if (new_baton->thread && new_baton->thread != target_ctx && new_baton->thread != attach_target) {
                 Thread* prev_t = static_cast<Thread*>(new_baton->thread);
                 if (prev_t->own_baton == new_baton) prev_t->own_baton = nullptr;
             }
@@ -553,15 +605,12 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 t->own_baton->thread = nullptr;
             }
             t->own_baton = new_baton;
-            new_baton->thread = t;
-            if (t->is_ipc_blocked()) {
-                t->cancel_ipc_raw();
-            }
+            new_baton->thread = attach_target;
 
             if (is_rebind_switch && current != target_ctx) {
                 tx.commit();
                 set_invocation_result(cur_t, IpcPayload(0));
-                return InvocationOutcome::dispatch(t, DispatchMode::Normal);
+                return InvocationOutcome::dispatch(attach_target, DispatchMode::Normal);
             }
 
             return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -1152,7 +1201,7 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
             }
 
             bool was_handling_irq = false;
-            Baton* prev_borrowed = current->borrowed_baton;
+            Baton* prev_borrowed = current->active_irq_baton;
 
             if (prev_borrowed) {
                 if (!prev_borrowed->is_irq_baton) {
@@ -1177,7 +1226,7 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
                 if (prev_borrowed->bound_irq_handler == &handler) {
                     prev_borrowed->bound_irq_handler = nullptr;
                 }
-                current->borrowed_baton = nullptr;
+                current->active_irq_baton = nullptr;
                 was_handling_irq = true;
             }
 
@@ -1191,7 +1240,7 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
                 } else {
                     handler.mask();
 
-                    current->borrowed_baton = next_irq_baton;
+                    current->active_irq_baton = next_irq_baton;
                     next_irq_baton->thread = current;
                     next_irq_baton->state = BatonState::RUNNING;
 
@@ -1408,7 +1457,7 @@ static DispatchDecision handle_reply_recv_internal(
         kernel_panic("sys_ipc invoked without active baton");
     }
 
-    if (sys_type == Syscall::Recv && (cur->borrowed_baton != nullptr || cur->reply_target != nullptr)) {
+    if (sys_type == Syscall::Recv && (cur->is_irq_handling() || cur->call_prev != nullptr)) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
         return {cur, DispatchMode::Normal};
     }
@@ -1440,38 +1489,41 @@ static DispatchDecision handle_reply_recv_internal(
 
     // Phase 1: Reply Phase (ReplyRecv or Reply)
     if (sys_type == Syscall::ReplyRecv || sys_type == Syscall::Reply) {
-        Thread* client = cur->reply_target;
-        Baton* b_baton = cur->borrowed_baton;
+        CallNode* prev_node = cur->call_prev;
+        Thread* client = as_thread(prev_node);
+        Baton* b_baton = (prev_node != nullptr) ? get_call_chain_baton(cur) : nullptr;
 
-        if (sys_type == Syscall::Reply && client == nullptr && b_baton == nullptr) {
+        if (sys_type == Syscall::Reply && prev_node == nullptr) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
             return {cur, DispatchMode::Normal};
         }
 
-        if (client != nullptr && b_baton == nullptr) {
-            kernel_panic("Invariant violation: reply_target != nullptr but borrowed_baton == nullptr");
-        }
-
-        if (client == nullptr && b_baton != nullptr) {
-            cur->borrowed_baton = nullptr;
-            phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::ORPHANED, now, 0, false, true);
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK));
-            commit_own_if_alive();
-            return {phase1_next, DispatchMode::Normal};
-        } else if (client != nullptr && b_baton != nullptr) {
+        if (prev_node != nullptr && client != nullptr) {
             if (client->pending_fault_vector != 0) {
                 std::uint8_t vec = client->pending_fault_vector;
                 client->pending_fault_vector = 0;
                 client->state = ThreadState::Dead;
-                cur->borrowed_baton = nullptr;
-                cur->reply_target = nullptr;
-                client->pending_server = nullptr;
+                prev_node->call_next = nullptr;
+                if (prev_node->call_prev == nullptr) {
+                    prev_node->call_root = nullptr;
+                }
+                cur->call_prev = nullptr;
+                cur->call_root = nullptr;
+                if (b_baton && client->own_baton == b_baton && prev_node->call_prev == nullptr) {
+                    client->own_baton = nullptr;
+                }
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true);
             } else if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
-                cur->borrowed_baton = nullptr;
-                cur->reply_target = nullptr;
-                client->pending_server = nullptr;
+                prev_node->call_next = nullptr;
+                if (prev_node->call_prev == nullptr) {
+                    prev_node->call_root = nullptr;
+                }
+                cur->call_prev = nullptr;
+                cur->call_root = nullptr;
+                if (b_baton) {
+                    b_baton->thread = client;
+                }
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now);
             } else {
@@ -1492,16 +1544,16 @@ static DispatchDecision handle_reply_recv_internal(
 
                 set_ipc_message_result(client, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, 0, out_payload);
 
-                cur->borrowed_baton = nullptr;
-                cur->reply_target = nullptr;
-
-                client->pending_server = nullptr;
-                if (client->reply_target != nullptr) {
-                    client->borrowed_baton = b_baton;
-                } else {
-                    client->own_baton = b_baton;
+                prev_node->call_next = nullptr;
+                if (prev_node->call_prev == nullptr) {
+                    prev_node->call_root = nullptr;
                 }
-                b_baton->thread = client;
+                cur->call_prev = nullptr;
+                cur->call_root = nullptr;
+
+                if (b_baton) {
+                    b_baton->thread = client;
+                }
                 unblock_thread_raw(client);
                 phase1_relinquished = true;
                 phase1_next = client;
@@ -1603,16 +1655,16 @@ static DispatchDecision handle_reply_recv_internal(
 
         set_ipc_message_result(cur, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, s_out_payload);
 
-        Baton* sender_baton = sender->get_active_baton();
+        CallNode* root = (sender->call_root != nullptr) ? sender->call_root : static_cast<CallNode*>(sender);
+        Baton* sender_baton = root->own_baton;
         BatonNotifyTx sender_tx(sender_baton);
-        cur->borrowed_baton = sender_baton;
-        cur->reply_target = sender;
-        sender->pending_server = cur;
+        sender->call_root = root;
+        sender->call_next = cur;
+        cur->call_prev = sender;
+        cur->call_next = nullptr;
+        cur->call_root = root;
         if (sender_baton) {
             sender_baton->thread = cur;
-        }
-        if (sender->borrowed_baton == sender_baton) {
-            sender->borrowed_baton = nullptr;
         }
         sender->state = ThreadState::BlockedOnCall;
         cur->state = ThreadState::Runnable;
@@ -2020,13 +2072,12 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
 
             set_ipc_message_result(receiver, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, out_payload);
 
-            receiver->reply_target = cur;
-            cur->pending_server = receiver;
-
-            if (cur->borrowed_baton == baton_to_lend) {
-                cur->borrowed_baton = nullptr;
-            }
-            receiver->borrowed_baton = baton_to_lend;
+            CallNode* root = (cur->call_root != nullptr) ? cur->call_root : static_cast<CallNode*>(cur);
+            cur->call_root = root;
+            cur->call_next = receiver;
+            receiver->call_prev = cur;
+            receiver->call_next = nullptr;
+            receiver->call_root = root;
             if (baton_to_lend) {
                 baton_to_lend->thread = receiver;
             }
@@ -2101,27 +2152,10 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         if (cur->is_irq_handling()) {
             return sched.perform_irq_timeout_unwind(cur);
         }
-        if (cur->reply_target != nullptr) {
-            Thread* cli = cur->reply_target;
-            Baton* b = cur->borrowed_baton;
-            cur->reply_target = nullptr;
-            cur->borrowed_baton = nullptr;
-            if (cli->pending_server == cur) cli->pending_server = nullptr;
-            if (b) {
-                if (cli->reply_target != nullptr) {
-                    cli->borrowed_baton = b;
-                } else {
-                    cli->own_baton = b;
-                }
-                b->thread = cli;
+        if (cur->call_prev != nullptr || cur->call_next != nullptr) {
+            if (teardown_call_chain_on_death(cur, true)) {
+                return resolve_safe_fallback(sched.takePendingDestructionDecision());
             }
-            if (cli->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
-                cli->pending_fault_vector = 14;
-            } else {
-                set_ipc_status_only(cli, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-            }
-            oz::unblock_thread_raw(cli);
-            return resolve_safe_fallback({cli, DispatchMode::Normal});
         }
         Thread* next = sched.popBatonAndReturnToCaller(cur, cur->get_active_baton(), SchedReason::FAULT, now);
         return {next, DispatchMode::Normal};

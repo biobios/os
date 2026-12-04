@@ -890,7 +890,7 @@ static void run_baton_scheduling_tests() {
                          (zres.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "sys_baton_inject replenishment and execution", replenish_ok);
 
-    // 3. Test Aborting IPC on Baton Bind
+    // 3. Test Orthogonal BindBaton & CancelIPC (BindBaton must NOT cancel IPC)
     std::uint32_t abort_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t abort_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t abort_stack_top = 0x700020000000ULL + 16384;
@@ -913,12 +913,16 @@ static void run_baton_scheduling_tests() {
 
     std::uint32_t rescue_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_baton_inject(rescue_baton, 50000);
-    oz::sys_tcb_bind_baton(abort_tcb, rescue_baton);
+    int bind_res = oz::sys_tcb_bind_baton(abort_tcb, rescue_baton);
+    oz::SchedResult blocked_res = oz::sys_baton_switch(rescue_baton);
+    bool preserved_ipc = (bind_res == 0 && blocked_res.reason == oz::SchedReason::BLOCKED && g_abort_result == 0);
 
+    int cancel_res = oz::sys_tcb_cancel_ipc(abort_tcb);
     res = oz::sys_baton_switch(rescue_baton);
-    bool abort_ipc_ok = (blocked_in_ipc && g_abort_result == oz::SYS_ERR_CANCELLED &&
+    bool abort_ipc_ok = (blocked_in_ipc && preserved_ipc && cancel_res == 0 &&
+                         g_abort_result == oz::SYS_ERR_CANCELLED &&
                          (res.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "Aborting IPC on Baton bind (SYS_ERR_CANCELLED)", abort_ipc_ok);
+    TEST_REPORT("KTEST", "Orthogonal BindBaton + explicit CancelIPC (SYS_ERR_CANCELLED)", abort_ipc_ok);
 
     oz::sys_cap_delete(ep_a0);
     oz::sys_cap_delete(ep_a1);
@@ -5239,6 +5243,469 @@ void run_frozen_subchain_lifecycle_tests() {
     }
 }
 
+// -----------------------------------------------------------------------------
+// IPC Call Chain (CallNode) & Orthogonal CancelIPC/BindBaton Tests
+// -----------------------------------------------------------------------------
+static std::uint32_t g_cc_ep1_send = 0;
+static std::uint32_t g_cc_ep1_recv = 0;
+static std::uint32_t g_cc_ep2_send = 0;
+static std::uint32_t g_cc_ep2_recv = 0;
+static std::uint32_t g_cc_notif = 0;
+static std::uint32_t g_cc_s1_tcb = 0;
+static std::uint32_t g_cc_s2_tcb = 0;
+static std::uint32_t g_cc_c_tcb = 0;
+static std::uint32_t g_cc_shared_baton = 0;
+
+static volatile bool g_cc_c_ok = false;
+static volatile int g_cc_c_call_ret = 0;
+static volatile bool g_cc_s1_ok = false;
+static volatile int g_cc_s1_call_ret = 0;
+static volatile bool g_cc_s2_ok = false;
+static volatile int g_cc_s2_reply_ret = 0;
+static volatile int g_cc_cancel_ret = -1;
+static volatile bool g_cc_s1_saw_cancel_before_s2_resumed = false;
+
+static void cc_roundtrip_s2() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep2_recv, nullptr, &req) == 0) {
+        rep.data[0] = req.data[0] + 200;
+        oz::sys_reply_and_recv(g_cc_ep2_recv, &rep, nullptr, oz::IPC_FLAG_NONBLOCK);
+    }
+    worker_exit();
+}
+
+static void cc_roundtrip_s1() {
+    oz::IPCMessage req{}, creq{}, crep{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep1_recv, nullptr, &req) == 0) {
+        creq.data[0] = req.data[0] + 10;
+        if (oz::sys_call(g_cc_ep2_send, &creq, &crep)) {
+            rep.data[0] = crep.data[0] + 1;
+            oz::sys_reply_and_recv(g_cc_ep1_recv, &rep, nullptr, oz::IPC_FLAG_NONBLOCK);
+        }
+    }
+    worker_exit();
+}
+
+static void cc_roundtrip_c() {
+    oz::IPCMessage req{}, rep{};
+    req.data[0] = 5;
+    if (oz::sys_call(g_cc_ep1_send, &req, &rep) && rep.data[0] == 216) {
+        g_cc_c_ok = true;
+    }
+    worker_exit();
+}
+
+static void cc_wait_notif_s2() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep2_recv, nullptr, &req) == 0) {
+        std::uint64_t b = 0;
+        oz::sys_notification_wait(g_cc_notif, &b);
+        g_cc_s2_ok = true;
+        rep.data[0] = 0xAA;
+        g_cc_s2_reply_ret = oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void cc_call_s2_then_reply_c() {
+    oz::IPCMessage req{}, creq{}, crep{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep1_recv, nullptr, &req) == 0) {
+        creq.data[0] = 42;
+        int ret = oz::sys_call_ext(g_cc_ep2_send, &creq, &crep);
+        g_cc_s1_call_ret = ret;
+        rep.data[0] = (ret == 0) ? crep.data[0] : 0x5555;
+        g_cc_s1_ok = true;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void cc_c_expect_val_or_fail() {
+    oz::IPCMessage req{}, rep{};
+    req.data[0] = 1;
+    int ret = oz::sys_call_ext(g_cc_ep1_send, &req, &rep);
+    g_cc_c_call_ret = (ret == 0) ? static_cast<int>(rep.data[0]) : ret;
+    worker_exit();
+}
+
+static void cc_self_cancel_s2() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep2_recv, nullptr, &req) == 0) {
+        g_cc_cancel_ret = oz::sys_tcb_cancel_ipc(g_cc_s1_tcb);
+        g_cc_s2_ok = true;
+        rep.data[0] = 99;
+        g_cc_s2_reply_ret = oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void cc_self_cancel_s1() {
+    oz::IPCMessage req{}, creq{}, crep{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep1_recv, nullptr, &req) == 0) {
+        creq.data[0] = 7;
+        int ret = oz::sys_call_ext(g_cc_ep2_send, &creq, &crep);
+        g_cc_s1_saw_cancel_before_s2_resumed = !g_cc_s2_ok;
+        g_cc_s1_call_ret = ret;
+        rep.data[0] = 0x77;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void cc_rebind_helper_h() {
+    oz::sys_tcb_bind_baton(g_cc_s1_tcb, g_cc_shared_baton);
+    worker_exit();
+}
+
+static void cc_kill_root_s2() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_reply_and_recv(g_cc_ep2_recv, nullptr, &req) == 0) {
+        g_cc_s1_ok = true;
+        int ret = oz::sys_cap_delete(g_cc_c_tcb);
+        if (ret == 0) {
+            g_cc_s2_ok = true;
+        }
+        rep.data[0] = 200;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+void run_ipc_call_chain_tests() {
+    oz::sys_debug_print("\n\r--- 20. IPC Call Chain (CallNode) Regression Tests ---\n\r");
+
+    // 1. 3-hop nested Call (C -> S1 -> S2 -> Reply -> Reply)
+    {
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep2_send, &g_cc_ep2_recv);
+        g_cc_c_ok = false;
+
+        std::uint32_t s2_tcb = ktest_make_worker(cc_roundtrip_s2, 0x700430000000ULL);
+        std::uint32_t s1_tcb = ktest_make_worker(cc_roundtrip_s1, 0x700431000000ULL);
+        std::uint32_t c_tcb  = ktest_make_worker(cc_roundtrip_c,  0x700432000000ULL);
+
+        std::uint32_t b_s2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_s1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_c  = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+
+        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_tcb_bind_baton(c_tcb, b_c);
+
+        oz::sys_baton_switch(b_s2, 50000);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::SchedResult r = oz::sys_baton_switch(b_c, 100000);
+
+        TEST_REPORT("KTEST", "3-hop Call chain C -> S1 -> S2 roundtrip",
+                    g_cc_c_ok && r.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(s2_tcb);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(b_s2);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(g_cc_ep1_send);
+        oz::sys_cap_delete(g_cc_ep1_recv);
+        oz::sys_cap_delete(g_cc_ep2_send);
+        oz::sys_cap_delete(g_cc_ep2_recv);
+    }
+
+    // 2a. C -> S1 -> S2 (S2 blocks on notif), external CancelIPC(S1) resumes S1 on B_C and detaches S2
+    {
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep2_send, &g_cc_ep2_recv);
+        g_cc_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_cc_s1_ok = false;
+        g_cc_s1_call_ret = 0;
+        g_cc_c_call_ret = 0;
+        g_cc_s2_ok = false;
+        g_cc_s2_reply_ret = 0;
+
+        std::uint32_t s2_tcb = ktest_make_worker(cc_wait_notif_s2, 0x700433000000ULL);
+        std::uint32_t s1_tcb = ktest_make_worker(cc_call_s2_then_reply_c, 0x700434000000ULL);
+        std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x700435000000ULL);
+
+        std::uint32_t b_s2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_s1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_c  = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+
+        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_tcb_bind_baton(c_tcb, b_c);
+
+        oz::sys_baton_switch(b_s2, 50000);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::SchedResult r1 = oz::sys_baton_switch(b_c, 100000); // stops when S2 waits on notif
+
+        int cret = oz::sys_tcb_cancel_ipc(s1_tcb);
+        oz::SchedResult r2 = oz::sys_baton_switch(b_c, 100000); // resumes S1 -> replies 0x5555 to C
+
+        oz::sys_notification_signal(g_cc_notif, 1);
+        oz::SchedResult r3 = oz::sys_baton_switch(b_s2, 50000); // S2 continues on own b_s2
+
+        bool ok = (r1.reason == oz::SchedReason::BLOCKED &&
+                   cret == 0 &&
+                   g_cc_s1_ok && g_cc_s1_call_ret == oz::SYS_ERR_CANCELLED &&
+                   g_cc_c_call_ret == 0x5555 &&
+                   r2.reason == oz::SchedReason::ORPHANED &&
+                   g_cc_s2_ok && g_cc_s2_reply_ret == oz::SYS_ERR_INVALID &&
+                   r3.reason == oz::SchedReason::ORPHANED);
+        TEST_REPORT("KTEST", "Call chain external CancelIPC(S1) cuts chain & detaches S2", ok);
+
+        oz::sys_cap_delete(s2_tcb);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(b_s2);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(g_cc_notif);
+        oz::sys_cap_delete(g_cc_ep1_send);
+        oz::sys_cap_delete(g_cc_ep1_recv);
+        oz::sys_cap_delete(g_cc_ep2_send);
+        oz::sys_cap_delete(g_cc_ep2_recv);
+    }
+
+    // 2b. S2 itself calls CancelIPC(S1) -> hands running B_C directly back to S1
+    {
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep2_send, &g_cc_ep2_recv);
+        g_cc_s1_call_ret = 0;
+        g_cc_c_call_ret = 0;
+        g_cc_s2_ok = false;
+        g_cc_cancel_ret = -1;
+        g_cc_s1_saw_cancel_before_s2_resumed = false;
+
+        std::uint32_t s2_tcb = ktest_make_worker(cc_self_cancel_s2, 0x700436000000ULL);
+        std::uint32_t s1_tcb = ktest_make_worker(cc_self_cancel_s1, 0x700437000000ULL);
+        std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x700438000000ULL);
+        g_cc_s1_tcb = s1_tcb;
+
+        std::uint32_t b_s2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_s1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_c  = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+
+        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_tcb_bind_baton(c_tcb, b_c);
+
+        oz::sys_baton_switch(b_s2, 50000);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::SchedResult r1 = oz::sys_baton_switch(b_c, 100000); // S2 calls CancelIPC(S1) -> S1 replies -> C finishes!
+        oz::SchedResult r2 = oz::sys_baton_switch(b_s2, 50000); // S2 finishes after handback
+
+        bool ok = (g_cc_s1_saw_cancel_before_s2_resumed &&
+                   g_cc_s1_call_ret == oz::SYS_ERR_CANCELLED &&
+                   g_cc_c_call_ret == 0x77 &&
+                   r1.reason == oz::SchedReason::ORPHANED &&
+                   g_cc_cancel_ret == 0 &&
+                   g_cc_s2_ok &&
+                   g_cc_s2_reply_ret == oz::SYS_ERR_INVALID &&
+                   r2.reason == oz::SchedReason::ORPHANED);
+        TEST_REPORT("KTEST", "Call chain leaf S2 calls CancelIPC(S1) direct handback", ok);
+
+        oz::sys_cap_delete(s2_tcb);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(b_s2);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(g_cc_ep1_send);
+        oz::sys_cap_delete(g_cc_ep1_recv);
+        oz::sys_cap_delete(g_cc_ep2_send);
+        oz::sys_cap_delete(g_cc_ep2_recv);
+    }
+
+    // 3. Passive server S2 (own_baton == nullptr) promoted root of S2 -> S3:
+    //    3a. Normal BindBaton(S2, B_new) continues S3 without cancelling S2
+    //    3b. Rebind-and-Switch BindBaton(S2, B_h) dispatches S3 directly
+    //    3c. CancelIPC(S2) cancels S2 and detaches S3
+    {
+        auto run_promoted_case = [&](int mode) -> bool {
+            oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep1_send, &g_cc_ep1_recv);
+            oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep2_send, &g_cc_ep2_recv);
+            g_cc_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+            g_cc_s1_ok = false;
+            g_cc_s1_call_ret = 0;
+            g_cc_s2_ok = false;
+
+            std::uint32_t s3_tcb = ktest_make_worker(cc_wait_notif_s2, 0x700439000000ULL);
+            std::uint32_t s2_tcb = ktest_make_worker(cc_call_s2_then_reply_c, 0x70043a000000ULL);
+            std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x70043b000000ULL);
+
+            std::uint32_t b_init1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            std::uint32_t b_init2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            std::uint32_t b_c     = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+
+            oz::sys_tcb_bind_baton(s3_tcb, b_init1);
+            oz::sys_tcb_bind_baton(s2_tcb, b_init2);
+            oz::sys_tcb_bind_baton(c_tcb, b_c);
+
+            oz::sys_baton_switch(b_init1, 50000);
+            oz::sys_baton_switch(b_init2, 50000);
+            oz::sys_tcb_unbind_baton(s3_tcb);
+            oz::sys_tcb_unbind_baton(s2_tcb);
+
+            // Form C -> S2 -> S3, pause at notif inside S3
+            oz::sys_baton_switch(b_c, 100000);
+            // Cut C <-> S2 so passive S2 -> S3 is promoted root with S2->own_baton == nullptr
+            oz::sys_tcb_cancel_ipc(c_tcb);
+            oz::sys_baton_switch(b_c, 50000); // finish C cleanly
+
+            bool ok = false;
+            if (mode == 0) {
+                std::uint32_t b_new = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+                int bres = oz::sys_tcb_bind_baton(s2_tcb, b_new);
+                oz::sys_notification_signal(g_cc_notif, 1);
+                oz::SchedResult r = oz::sys_baton_switch(b_new, 100000);
+                ok = (bres == 0 && g_cc_s2_ok && g_cc_s1_ok && g_cc_s1_call_ret == 0 &&
+                      r.reason == oz::SchedReason::ORPHANED);
+                oz::sys_cap_delete(b_new);
+            } else if (mode == 1) {
+                g_cc_s1_tcb = s2_tcb;
+                std::uint32_t h_tcb = ktest_make_worker(cc_rebind_helper_h, 0x70043c000000ULL);
+                std::uint32_t b_h = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+                g_cc_shared_baton = b_h;
+                oz::sys_tcb_bind_baton(h_tcb, b_h);
+                oz::sys_notification_signal(g_cc_notif, 1);
+                oz::SchedResult r = oz::sys_baton_switch(b_h, 100000);
+                ok = (g_cc_s2_ok && g_cc_s1_ok && g_cc_s1_call_ret == 0 &&
+                      r.reason == oz::SchedReason::ORPHANED);
+                oz::sys_cap_delete(h_tcb);
+                oz::sys_cap_delete(b_h);
+            } else {
+                int cret = oz::sys_tcb_cancel_ipc(s2_tcb);
+                std::uint32_t b_s2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+                std::uint32_t b_s3 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+                oz::sys_tcb_bind_baton(s2_tcb, b_s2);
+                oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
+                oz::sys_tcb_bind_baton(s3_tcb, b_s3);
+                oz::sys_notification_signal(g_cc_notif, 1);
+                oz::SchedResult r_s3 = oz::sys_baton_switch(b_s3, 50000);
+                ok = (cret == 0 && g_cc_s1_ok && g_cc_s1_call_ret == oz::SYS_ERR_CANCELLED &&
+                      r_s2.reason == oz::SchedReason::ORPHANED && g_cc_s2_ok &&
+                      r_s3.reason == oz::SchedReason::ORPHANED);
+                oz::sys_cap_delete(b_s2);
+                oz::sys_cap_delete(b_s3);
+            }
+
+            oz::sys_cap_delete(s3_tcb);
+            oz::sys_cap_delete(s2_tcb);
+            oz::sys_cap_delete(c_tcb);
+            oz::sys_cap_delete(b_init1);
+            oz::sys_cap_delete(b_init2);
+            oz::sys_cap_delete(b_c);
+            oz::sys_cap_delete(g_cc_notif);
+            oz::sys_cap_delete(g_cc_ep1_send);
+            oz::sys_cap_delete(g_cc_ep1_recv);
+            oz::sys_cap_delete(g_cc_ep2_send);
+            oz::sys_cap_delete(g_cc_ep2_recv);
+            return ok;
+        };
+
+        TEST_REPORT("KTEST", "Promoted passive S2->S3: BindBaton continues S3 without cancel",
+                    run_promoted_case(0));
+        TEST_REPORT("KTEST", "Promoted passive S2->S3: Rebind-and-Switch dispatches S3",
+                    run_promoted_case(1));
+        TEST_REPORT("KTEST", "Promoted passive S2->S3: CancelIPC(S2) unwinds S2 & detaches S3",
+                    run_promoted_case(2));
+    }
+
+    // 4. C -> S1 -> S2: Destroy middle S1 TCB -> C returns SYS_ERR_CANCELLED, S2 detaches safely
+    {
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep2_send, &g_cc_ep2_recv);
+        g_cc_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_cc_c_call_ret = 0;
+        g_cc_s2_ok = false;
+
+        std::uint32_t s2_tcb = ktest_make_worker(cc_wait_notif_s2, 0x70043d000000ULL);
+        std::uint32_t s1_tcb = ktest_make_worker(cc_call_s2_then_reply_c, 0x70043e000000ULL);
+        std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x70043f000000ULL);
+
+        std::uint32_t b_s2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_s1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_c  = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+
+        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_tcb_bind_baton(c_tcb, b_c);
+
+        oz::sys_baton_switch(b_s2, 50000);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::sys_baton_switch(b_c, 100000);
+
+        oz::sys_cap_delete(s1_tcb); // destroy middle S1!
+        oz::SchedResult r_c = oz::sys_baton_switch(b_c, 50000);
+
+        oz::sys_notification_signal(g_cc_notif, 1);
+        oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
+
+        bool ok = (g_cc_c_call_ret == oz::SYS_ERR_CANCELLED &&
+                   r_c.reason == oz::SchedReason::ORPHANED &&
+                   g_cc_s2_ok && r_s2.reason == oz::SchedReason::ORPHANED);
+        TEST_REPORT("KTEST", "Destroy middle server S1 returns SYS_ERR_CANCELLED to C & detaches S2", ok);
+
+        oz::sys_cap_delete(s2_tcb);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(b_s2);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(g_cc_notif);
+        oz::sys_cap_delete(g_cc_ep1_send);
+        oz::sys_cap_delete(g_cc_ep1_recv);
+        oz::sys_cap_delete(g_cc_ep2_send);
+        oz::sys_cap_delete(g_cc_ep2_recv);
+    }
+
+    // 5. C -> S1 -> S2: S2 destroys root C's TCB while S2 is running on B_C -> immediate ORPHANED unwind
+    {
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_cc_ep2_send, &g_cc_ep2_recv);
+        g_cc_s1_ok = false;
+        g_cc_s2_ok = false;
+
+        std::uint32_t s2_tcb = ktest_make_worker(cc_kill_root_s2, 0x700440000000ULL);
+        std::uint32_t s1_tcb = ktest_make_worker(cc_roundtrip_s1, 0x700441000000ULL);
+        std::uint32_t c_tcb  = ktest_make_worker(cc_roundtrip_c,  0x700442000000ULL);
+        g_cc_c_tcb = c_tcb;
+
+        std::uint32_t b_s2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_s1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t b_c  = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+
+        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_tcb_bind_baton(c_tcb, b_c);
+
+        oz::sys_baton_switch(b_s2, 50000);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::SchedResult r = oz::sys_baton_switch(b_c, 100000);
+        bool preempted_immediately = (r.reason == oz::SchedReason::ORPHANED && g_cc_s1_ok && !g_cc_s2_ok);
+
+        oz::SchedResult r_s2_blocked = oz::sys_baton_switch(b_s2, 50000);
+        oz::SchedResult r_s1 = oz::sys_baton_switch(b_s1, 50000);
+        oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
+        bool s2_resumed_cleanly = (r_s2_blocked.reason == oz::SchedReason::BLOCKED &&
+                                   g_cc_s2_ok &&
+                                   r_s1.reason == oz::SchedReason::ORPHANED &&
+                                   r_s2.reason == oz::SchedReason::ORPHANED);
+
+        TEST_REPORT("KTEST", "Destroy root C while S2 running on B_C returns ORPHANED safely",
+                    preempted_immediately && s2_resumed_cleanly);
+
+        oz::sys_cap_delete(s2_tcb);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(b_s2);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(g_cc_ep1_send);
+        oz::sys_cap_delete(g_cc_ep1_recv);
+        oz::sys_cap_delete(g_cc_ep2_send);
+        oz::sys_cap_delete(g_cc_ep2_recv);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -5267,6 +5734,7 @@ extern "C" void _start() {
     oz::ktest::run_cnode_and_endpoint_rights_tests();
     oz::ktest::run_tcb_configure_and_bind_baton_safety_tests();
     oz::ktest::run_frozen_subchain_lifecycle_tests();
+    oz::ktest::run_ipc_call_chain_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

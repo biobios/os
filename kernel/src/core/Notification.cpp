@@ -48,9 +48,13 @@ Notification::~Notification() {
             t->own_baton->bound_notif = nullptr;
             t->own_baton->bound_badge = 0;
         }
-        if (t->borrowed_baton && t->borrowed_baton->bound_notif == this) {
-            t->borrowed_baton->bound_notif = nullptr;
-            t->borrowed_baton->bound_badge = 0;
+        if (t->active_irq_baton && t->active_irq_baton->bound_notif == this) {
+            t->active_irq_baton->bound_notif = nullptr;
+            t->active_irq_baton->bound_badge = 0;
+        }
+        if (Baton* ab = t->get_active_baton(); ab && ab->bound_notif == this) {
+            ab->bound_notif = nullptr;
+            ab->bound_badge = 0;
         }
     });
 

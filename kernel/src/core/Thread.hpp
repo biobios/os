@@ -12,8 +12,17 @@ class Endpoint;
 using ChannelEndpoint = Endpoint;
 class Notification;
 class IRQHandler;
+struct DispatchDecision;
 
-class alignas(64) Thread : public ExecutionContext {
+struct CallNode {
+    bool      is_virtual_irq{false}; // false: real Thread / true: future R_IRQ
+    Baton*    own_baton{nullptr};    // Own baton (set via TCBOp::BindBaton)
+    CallNode* call_root{nullptr};    // Call chain root (nullptr when not in chain)
+    CallNode* call_prev{nullptr};    // Upstream caller node (replaces reply_target)
+    CallNode* call_next{nullptr};    // Downstream callee node (replaces pending_server)
+};
+
+class alignas(64) Thread : public ExecutionContext, public CallNode {
 public:
     Thread* next{nullptr};              // Optional linked list pointer
     Thread* next_waiter{nullptr};       // For Notification wait queue / Channel wait queue
@@ -24,18 +33,12 @@ public:
     Notification* sched_notif{nullptr};
     std::uint64_t sched_badge{0};
 
-    // Hardware IRQ handler state
+    // Hardware IRQ handler state (transient until Milestone 6)
     IRQHandler* bound_irq_handler{nullptr};    // Bound IRQHandler (optional)
     Notification* bound_notification{nullptr}; // Timeout notification destination
     SavedInterruptFrame saved_frame{};          // Preempted context frame during IRQ handling
     Thread* next_nested_irq{nullptr};           // Nested IRQ stack link
-
-    // Baton Scheduling Context (Dual Baton Model)
-    Baton* own_baton{nullptr};          // Thread's own baton (set via TCBOp::BindBaton)
-    Baton* borrowed_baton{nullptr};     // Baton borrowed from sys_call client or hardware IRQ
-
-    Thread* reply_target{nullptr};      // Pending Reply destination client
-    Thread* pending_server{nullptr};    // Server thread currently holding this client's baton
+    Baton* active_irq_baton{nullptr};           // Transient IRQ borrowed baton
 
     // IPC CNode Windows (Hybrid Cap Transfer ABI)
     std::uint64_t send_cnode_cptr{CPTR_ROOT};
@@ -50,11 +53,32 @@ public:
     std::uint8_t  pending_fault_vector{0};
 
     Baton* get_active_baton() const override {
-        return borrowed_baton ? borrowed_baton : own_baton;
+        if (active_irq_baton) {
+            return active_irq_baton;
+        }
+        if (call_next != nullptr) {
+            // Lent execution authority to callee (BlockedOnCall)
+            return nullptr;
+        }
+        if (call_prev != nullptr) {
+            // Call chain leaf: driven by call_root->own_baton
+            return call_root ? call_root->own_baton : nullptr;
+        }
+        return own_baton;
     }
 
     inline bool is_irq_handling() const {
-        return borrowed_baton && borrowed_baton->is_irq_baton;
+        return active_irq_baton != nullptr;
+    }
+
+    inline bool is_call_root() const {
+        return call_root == static_cast<const CallNode*>(this) &&
+               call_prev == nullptr &&
+               call_next != nullptr;
+    }
+
+    inline bool is_call_leaf() const {
+        return call_prev != nullptr && call_next == nullptr;
     }
 
     Endpoint* blocking_ep{nullptr};
@@ -69,6 +93,33 @@ public:
 
     bool isInterruptThread() const override { return false; }
 };
+
+inline Thread* as_thread(CallNode* n) {
+    if (!n || n->is_virtual_irq) return nullptr;
+    return static_cast<Thread*>(n);
+}
+
+inline const Thread* as_thread(const CallNode* n) {
+    if (!n || n->is_virtual_irq) return nullptr;
+    return static_cast<const Thread*>(n);
+}
+
+inline CallNode* find_call_leaf(CallNode* t) {
+    if (!t) return nullptr;
+    while (t->call_next) {
+        t = t->call_next;
+    }
+    return t;
+}
+
+inline Baton* get_call_chain_baton(const CallNode* t) {
+    if (!t || !t->call_root) return nullptr;
+    return t->call_root->own_baton;
+}
+
+void promote_call_subchain(CallNode* new_root);
+std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr, DispatchDecision* out_dispatch = nullptr);
+bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
 
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,
                                         std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0) {

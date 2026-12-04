@@ -237,7 +237,7 @@ Baton::~Baton() {
     for_each_registered_thread([this](Thread* t) {
         if (!t) return;
         if (t->own_baton == this) t->own_baton = nullptr;
-        if (t->borrowed_baton == this) t->borrowed_baton = nullptr;
+        if (t->active_irq_baton == this) t->active_irq_baton = nullptr;
     });
 
     for (std::size_t i = 0; i < 256; ++i) {

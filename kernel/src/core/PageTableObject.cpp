@@ -113,6 +113,7 @@ void PageTableObject::evict_pml4_from_threads_and_cr3() {
                 }
                 if (t != cur) {
                     t->state = ThreadState::Unconfigured;
+                    teardown_call_chain_on_death(t, false);
                 }
             }
         }

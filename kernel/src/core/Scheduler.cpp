@@ -69,19 +69,7 @@ Thread* Scheduler::unwindToValidCaller(
         } else if (c && !c->is_dead() && c->pml4_phys.get() == 0) {
             next_reason = SchedReason::FAULT;
             c->state = ThreadState::Unconfigured;
-            if (c->borrowed_baton == caller_b && c->reply_target) {
-                Thread* cli = c->reply_target;
-                if (cli->pending_server == c) cli->pending_server = nullptr;
-                c->reply_target = nullptr;
-                c->borrowed_baton = nullptr;
-                caller_b->thread = cli;
-                if (cli->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
-                    cli->pending_fault_vector = 14;
-                } else {
-                    set_ipc_status_only(cli, SYS_ERR_CANCELLED);
-                }
-                oz::unblock_thread_raw(cli);
-            }
+            teardown_call_chain_on_death(c, false);
         } else if (c && !c->is_dead() && c->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
@@ -210,12 +198,12 @@ DispatchDecision Scheduler::perform_irq_timeout_unwind(Thread* handler) {
         return {nullptr, DispatchMode::Normal};
     }
 
-    Baton* irq_b = handler->borrowed_baton;
+    Baton* irq_b = handler->active_irq_baton;
     if (irq_b && irq_b->is_irq_baton) {
         irq_b->thread = nullptr;
         irq_b->state = BatonState::IDLE;
         irq_b->remaining = 0;
-        handler->borrowed_baton = nullptr;
+        handler->active_irq_baton = nullptr;
     }
 
     if (g_current_irq_thread == handler) {
@@ -292,7 +280,6 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
             actual_target->pending_fault_vector = 0;
             actual_target->state = ThreadState::Dead;
             if (actual_target->own_baton == true_target) actual_target->own_baton = nullptr;
-            if (actual_target->borrowed_baton == true_target) actual_target->borrowed_baton = nullptr;
             true_target->thread = nullptr;
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, vec, true, true);
         }
@@ -317,7 +304,6 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
         actual_target->pending_fault_vector = 0;
         actual_target->state = ThreadState::Dead;
         if (actual_target->own_baton == rb) actual_target->own_baton = nullptr;
-        if (actual_target->borrowed_baton == rb) actual_target->borrowed_baton = nullptr;
         return popBatonAndReturnToCaller(actual_target, rb, SchedReason::FAULT, now, vec, true, true);
     }
 
