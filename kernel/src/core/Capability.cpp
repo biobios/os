@@ -35,6 +35,29 @@ void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, s
                 | (static_cast<std::uint64_t>(default_r.raw()) << 32);
 }
 
+void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
+    slot->clear_without_release();
+    IRQHandler* h = handler ? handler : &g_irq_handlers[vector];
+    auto cap = TypedCap<IRQHandlerData>(slot);
+    *cap = IRQHandlerData{
+        .vector = vector,
+        .handler = h,
+        .reserved = {0, 0}
+    };
+    h->on_cap_created();
+    CapRights r = CapRights::ALL;
+    slot->flags = static_cast<std::uint8_t>(CapType::IRQHandler)
+                | (static_cast<std::uint64_t>(r.raw()) << 32);
+}
+
+void on_irq_handler_cap_created(Capability* slot) {
+    if (!slot || slot->type() != CapType::IRQHandler) return;
+    if (auto irq = TypedCap<IRQHandlerData>::from(slot)) {
+        IRQHandler* h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
+        h->on_cap_created();
+    }
+}
+
 void Capability::release_and_clear() {
     if (is_null()) return;
 
@@ -50,11 +73,8 @@ void Capability::release_and_clear() {
 
     if (type() == CapType::IRQHandler) {
         if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
-            if (irq->handler) {
-                irq->handler->unregisterAndReset();
-            } else {
-                g_irq_handlers[irq->vector].unregisterAndReset();
-            }
+            IRQHandler* h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
+            h->on_cap_destroyed();
         }
     }
 

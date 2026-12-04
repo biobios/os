@@ -169,6 +169,8 @@ inline bool cap_derive_slot(
         if (auto ep_cap = TypedCap<SendEndpointData>::from(dest_slot)) {
             if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
         }
+    } else if (dest_slot->type() == CapType::IRQHandler) {
+        on_irq_handler_cap_created(dest_slot);
     }
 
     // 11. 型固有ポインタ・メタデータの初期化（リンクリスト破壊防止）

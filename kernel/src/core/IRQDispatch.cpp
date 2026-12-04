@@ -28,15 +28,6 @@ void IRQHandler::onInterrupt() {
     if (notif_) {
         notif_->signal(badge_ ? badge_ : (1ULL << (vector % 64)));
     }
-
-    if (notification_ep_) {
-        Thread* waiter = notification_ep_->pop_recv_waiter();
-        if (waiter) {
-            waiter->blocking_ep = nullptr;
-            set_ipc_status_only(waiter, 0);
-            oz::unblock_thread(waiter);
-        }
-    }
 }
 
 void IRQHandler::unregisterAndReset() {
@@ -48,8 +39,8 @@ void IRQHandler::unregisterAndReset() {
     handler_thread = nullptr;
     assigned_irq_baton = nullptr;
     notif_ = nullptr;
-    notification_ep_ = nullptr;
     badge_ = 0;
+    cap_ref_count_ = 0;
     acknowledged_ = true;
     is_masked = false;
     pending = false;

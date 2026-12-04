@@ -471,17 +471,7 @@ inline void init_irq_control_slot(Capability* slot) {
                 | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
-inline void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
-    slot->clear_without_release();
-    auto cap = TypedCap<IRQHandlerData>(slot);
-    *cap = IRQHandlerData{
-        .vector = vector,
-        .handler = handler,
-        .reserved = {0, 0}
-    };
-    CapRights r = CapRights::ALL;
-    slot->flags = static_cast<std::uint8_t>(CapType::IRQHandler)
-                | (static_cast<std::uint64_t>(r.raw()) << 32);
-}
+void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler);
+void on_irq_handler_cap_created(Capability* slot);
 
 } // namespace oz

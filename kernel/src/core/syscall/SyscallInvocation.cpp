@@ -1079,11 +1079,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             if (ep_or_notif_cap != 0 && ep_or_notif_cap != INVALID_CAP_ID) {
                 auto target_res = resolve_cslot(ctx, ep_or_notif_cap);
                 if (target_res.error == 0 && target_res.slot && !target_res.slot->is_null()) {
-                    if (auto ep_cap = TypedCap<SendEndpointData>::from(target_res.slot)) {
-                        handler.setNotificationEndpoint(ep_cap->endpoint);
-                    } else if (auto recv_cap = TypedCap<RecvEndpointData>::from(target_res.slot)) {
-                        handler.setNotificationEndpoint(recv_cap->endpoint);
-                    } else if (auto notif_cap = TypedCap<NotificationData>::from(target_res.slot)) {
+                    if (auto notif_cap = TypedCap<NotificationData>::from(target_res.slot)) {
                         handler.setNotification(notif_cap->notification, notif_cap->badge);
                     }
                 }

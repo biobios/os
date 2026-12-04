@@ -21,13 +21,13 @@ public:
     Baton* assigned_irq_baton{nullptr};          // irq_baton to lend on next interrupt
     bool is_masked{false};                       // Hardware line mask state
     bool pending{false};                         // Pending IRQ arrived while masked
-    ChannelEndpoint* notification_ep_{nullptr};  // Endpoint to send notification to (legacy)
     Notification* notif_{nullptr};               // Bound Notification object
     std::uint64_t badge_{0};                     // Badge to signal on interrupt
 
 private:
     bool acknowledged_{true};                    // Whether the last interrupt was acknowledged
     bool is_registered_{false};
+    std::uint32_t cap_ref_count_{0};             // Number of live IRQHandler capabilities
 
     // Function pointers for interrupt management (set by Kernel.hpp)
     void (*register_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
@@ -43,9 +43,8 @@ public:
         : vector(vec),
           handler_thread(nullptr), assigned_irq_baton(nullptr),
           is_masked(false), pending(false),
-          notification_ep_(nullptr),
           notif_(nullptr), badge_(0),
-          acknowledged_(true), is_registered_(false),
+          acknowledged_(true), is_registered_(false), cap_ref_count_(0),
           register_fn_(register_fn), unregister_fn_(unregister_fn) {
         (void)eoi_fn;
     }
@@ -67,11 +66,14 @@ public:
         is_masked = false;
     }
 
-    // Set the notification endpoint (legacy ChannelEndpoint)
-    bool setNotificationEndpoint(ChannelEndpoint* ep) {
-        notification_ep_ = ep;
-        return true;
+    void on_cap_created() { ++cap_ref_count_; }
+    void on_cap_destroyed() {
+        if (cap_ref_count_ > 0) --cap_ref_count_;
+        if (cap_ref_count_ == 0) {
+            unregisterAndReset();
+        }
     }
+    std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
     // Bind a Notification object and badge (Scheduling Context Donation pure model)
     bool setNotification(Notification* notif, std::uint64_t badge) {

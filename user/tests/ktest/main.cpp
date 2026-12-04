@@ -1768,6 +1768,33 @@ static void run_capability_lifecycle_new_spec_tests() {
         }
     }
 
+    // 4b. IRQHandler cap_ref_count_ preserves registration until final cap is deleted
+    {
+        std::uint32_t irq_h1 = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x49, 0);
+        std::uint32_t irq_h2 = oz::g_slot_allocator.allocate_one();
+        bool created = (irq_h1 != oz::INVALID_CAP_ID && irq_h2 != oz::INVALID_CAP_ID);
+        bool copied = created && (oz::sys_cap_copy(irq_h2, irq_h1, oz::CapRights::ALL.raw()) == 0);
+        int del1 = copied ? oz::sys_cap_delete(irq_h1) : -1;
+        // Vector 0x49 must remain busy/registered while irq_h2 is alive
+        std::uint32_t collide = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x49, 0);
+        std::uint32_t test_n = oz::sys_notification_create(oz::CAP_UNTYPED);
+        int set_notif_alive = (test_n != oz::INVALID_CAP_ID)
+                                  ? oz::sys_irq_handler_set_notification(irq_h2, test_n, 0x11)
+                                  : -1;
+        int del2 = oz::sys_cap_delete(irq_h2);
+        // After final cap is deleted, unregisterAndReset() must free vector 0x49
+        std::uint32_t reacquired = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x49, 0);
+        if (reacquired != oz::INVALID_CAP_ID) {
+            oz::sys_cap_delete(reacquired);
+        }
+        if (test_n != oz::INVALID_CAP_ID) {
+            oz::sys_cap_delete(test_n);
+        }
+        TEST_REPORT("KTEST", "IRQHandler cap_ref_count_ preserves registration until last delete",
+                    created && copied && del1 == 0 && collide == oz::INVALID_CAP_ID &&
+                    set_notif_alive == 0 && del2 == 0 && reacquired != oz::INVALID_CAP_ID);
+    }
+
     // 5. IPC Lazy Move on Cancel
     {
         std::uint32_t lep0 = 0, lep1 = 0;
