@@ -328,21 +328,19 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
     switch (op) {
         case TCBOp::Configure: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+
+            // 1. Validate root CNode without modifying target_ctx->root_cslot yet
             auto root_res = resolve_cslot(ctx, args.payload[0]);
             if (root_res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(root_res.error));
             if (!root_res.slot || root_res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-
             if (root_res.slot->type() != CapType::CNode) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!target_ctx->root_cslot.is_null()) {
-                cdt_remove_and_reparent(&target_ctx->root_cslot);
-                target_ctx->root_cslot.clear_without_release();
-            }
-            if (!cap_copy_slot(&target_ctx->root_cslot, root_res.slot, root_res.slot->rights())) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            if (!root_res.slot->can_duplicate()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
 
+            // 2. Validate VSpace without modifying state
             auto vspace_res = resolve_cslot(ctx, args.payload[1]);
             if (vspace_res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(vspace_res.error));
             if (!vspace_res.slot || (vspace_res.slot->type() != CapType::VSpace && vspace_res.slot->type() != CapType::PageTable)) {
@@ -352,12 +350,28 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             if (!pt_cap || !pt_cap->self_pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             auto* target_vspace = static_cast<VSpace*>(pt_cap->self_pt);
 
+            // 3. Validate execution context, rip/rsp, thread state, chain & borrowed guards BEFORE mutating root_cslot
             UserAddress rip{args.payload[2]};
             UserAddress rsp{args.payload[3]};
-            BatonNotifyTx tx(target_ctx->get_active_baton());
-            if (!configure_execution_context(target_ctx, target_vspace, rip, rsp)) {
-                tx.cancel();
+            std::int64_t val_err = validate_configure_execution_context(target_ctx, target_vspace, rip, rsp);
+            if (val_err != 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(val_err));
+            }
+
+            // 4. All validations passed — atomically update root_cslot and execution context
+            if (!target_ctx->root_cslot.is_null()) {
+                cdt_remove_and_reparent(&target_ctx->root_cslot);
+                target_ctx->root_cslot.clear_without_release();
+            }
+            if (!cap_copy_slot(&target_ctx->root_cslot, root_res.slot, root_res.slot->rights())) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+
+            BatonNotifyTx tx(target_ctx->get_active_baton());
+            std::int64_t cfg_err = configure_execution_context(target_ctx, target_vspace, rip, rsp);
+            if (cfg_err != 0) {
+                tx.cancel();
+                return InvocationOutcome::payloadOnly(IpcPayload(cfg_err));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }

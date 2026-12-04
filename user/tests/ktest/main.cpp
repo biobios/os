@@ -4846,6 +4846,214 @@ void run_cnode_and_endpoint_rights_tests() {
     }
 }
 
+static std::uint32_t g_ts_ep_cli = 0;
+static std::uint32_t g_ts_ep_srv = 0;
+static std::uint32_t g_ts_other_tcb = 0;
+static std::uint32_t g_ts_borrowed_baton = 0;
+static std::uint32_t g_ts_block_notif = 0;
+static volatile std::int64_t g_ts_srv_bind_borrowed_res = 0;
+static volatile std::int64_t g_ts_srv_self_cfg_res = 0;
+static volatile bool g_ts_restarted_ok = false;
+
+static volatile bool g_ts_spin_for_idle = false;
+static volatile bool g_ts_srv_checked = false;
+static void ts_srv_borrowed_worker() {
+    oz::IPCMessage req{}, rep{};
+    oz::sys_recv(g_ts_ep_srv, &req);
+    // While running on client's borrowed_baton:
+    // 1. BindBaton(other, borrowed_baton) must return SYS_ERR_BUSY (no Rebind-and-Switch)
+    g_ts_srv_bind_borrowed_res = oz::sys_tcb_bind_baton(g_ts_other_tcb, g_ts_borrowed_baton);
+    // 2. Configure(self, ...) must return SYS_ERR_BUSY
+    std::uint32_t self_tcb = current_worker_tcb_cap();
+    g_ts_srv_self_cfg_res = oz::sys_tcb_configure(
+        self_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+        reinterpret_cast<std::uint64_t>(ts_srv_borrowed_worker), 0x700410004000ULL);
+    g_ts_srv_checked = true;
+    while (g_ts_spin_for_idle) {
+        __asm__ volatile("pause");
+    }
+    oz::sys_reply(&rep);
+    worker_exit();
+}
+
+static void ts_cli_call_worker() {
+    oz::IPCMessage req{}, rep{};
+    oz::sys_call(g_ts_ep_cli, &req, &rep);
+    worker_exit();
+}
+
+static void ts_atom_wait_and_sig_worker() {
+    std::uint64_t badge = 0;
+    oz::sys_notification_wait(g_ts_block_notif, &badge);
+    oz::sys_notification_signal(240, 0x777);
+    oz::sys_park(241);
+}
+
+static void ts_reconfig_v1_worker() {
+    oz::sys_notification_wait(g_ts_block_notif, nullptr);
+    worker_exit();
+}
+
+static void ts_reconfig_v2_worker() {
+    g_ts_restarted_ok = true;
+    worker_exit();
+}
+
+void run_tcb_configure_and_bind_baton_safety_tests() {
+    oz::sys_debug_print("\n\r--- 18. TCBOp::Configure Atomicity & BindBaton Safety Tests ---\n\r");
+
+    // 1. Borrowed baton protection (IDLE borrowed baton & running on borrowed_baton)
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_c, &ep_s);
+        g_ts_ep_cli = ep_c;
+        g_ts_ep_srv = ep_s;
+
+        std::uint32_t other_tcb = ktest_make_worker(ts_reconfig_v2_worker, 0x700410000000ULL);
+        g_ts_other_tcb = other_tcb;
+
+        std::uint32_t srv_tcb = ktest_make_worker(ts_srv_borrowed_worker, 0x700411000000ULL);
+        std::uint32_t srv_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000); // srv enters Recv
+
+        std::uint32_t cli_tcb = ktest_make_worker(ts_cli_call_worker, 0x700412000000ULL);
+        std::uint32_t cli_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        g_ts_borrowed_baton = cli_bat;
+        oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+
+        g_ts_srv_bind_borrowed_res = 0;
+        g_ts_srv_self_cfg_res = 0;
+        g_ts_srv_checked = false;
+        g_ts_spin_for_idle = true;
+        oz::SchedResult sw_to = oz::sys_baton_switch(cli_bat, 10000); // times out -> cli_bat is IDLE while borrowed by srv
+        std::int64_t idle_bind_res = oz::sys_tcb_bind_baton(other_tcb, cli_bat);
+        g_ts_spin_for_idle = false;
+        oz::SchedResult sw_done = oz::sys_baton_switch(cli_bat, 50000);
+
+        oz::sys_cap_delete(cli_tcb);
+        oz::sys_cap_delete(cli_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(other_tcb);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "Borrowed baton (IDLE & running) rejects BindBaton(other, borrowed) & Configure(self) with SYS_ERR_BUSY",
+                    sw_to.reason == oz::SchedReason::TIMEOUT &&
+                    g_ts_srv_checked &&
+                    idle_bind_res == oz::SYS_ERR_BUSY &&
+                    sw_done.reason == oz::SchedReason::ORPHANED &&
+                    g_ts_srv_bind_borrowed_res == oz::SYS_ERR_BUSY &&
+                    g_ts_srv_self_cfg_res == oz::SYS_ERR_BUSY);
+    }
+
+    // 2. Rebind-and-Switch rejected on Unconfigured / Blocked / borrowed_baton-holding target
+    {
+        std::uint32_t self_bat = oz::CAP_ROOT_BATON;
+        std::uint32_t uncfg_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::int64_t r_uncfg = oz::sys_tcb_bind_baton(uncfg_tcb, self_bat);
+
+        g_ts_block_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t blk_tcb = ktest_make_worker(ts_reconfig_v1_worker, 0x700413000000ULL);
+        std::uint32_t blk_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(blk_tcb, blk_bat);
+        oz::sys_baton_switch(blk_bat, 50000); // blk_tcb is now Blocked on g_ts_block_notif
+        std::int64_t r_blk = oz::sys_tcb_bind_baton(blk_tcb, self_bat);
+
+        // Unblock and clean up blk_tcb
+        oz::sys_notification_signal(g_ts_block_notif, 1);
+        oz::sys_baton_switch(blk_bat, 50000);
+        oz::sys_cap_delete(blk_tcb);
+        oz::sys_cap_delete(blk_bat);
+        oz::sys_cap_delete(uncfg_tcb);
+        oz::sys_cap_delete(g_ts_block_notif);
+        g_ts_block_notif = 0;
+
+        TEST_REPORT("KTEST", "Rebind-and-Switch rejected on Unconfigured and Blocked targets",
+                    r_uncfg == oz::SYS_ERR_INVALID_STATE && r_blk == oz::SYS_ERR_INVALID_STATE);
+    }
+
+    // 3. TCBOp::Configure atomicity (preserves original root_cslot on failure) & Blocked/Active-chain guards
+    {
+        g_ts_block_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t sig_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        // Create two 12-bit CNodes: cn_good has sig_notif at slot 240, cn_bad does not
+        std::uint32_t cn_good = oz::sys_cnode_create(oz::CAP_UNTYPED, 12);
+        std::uint32_t cn_bad = oz::sys_cnode_create(oz::CAP_UNTYPED, 12);
+        std::uint32_t w_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        oz::sys_cspace_cap_insert(cn_good, 240, sig_notif, oz::CapRights::ALL.raw(), 12);
+        oz::sys_cspace_cap_insert(cn_good, 241, w_tcb, oz::CapRights::ALL.raw(), 12);
+        oz::sys_cspace_cap_insert(cn_good, g_ts_block_notif, g_ts_block_notif, oz::CapRights::ALL.raw(), 12);
+
+        std::uint32_t w_stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, w_stk, 0x700414000000ULL, 0x03, 16384);
+        ktest_tcb_configure(w_tcb, cn_good, oz::CAP_SELF_VSPACE,
+                            reinterpret_cast<std::uint64_t>(ts_atom_wait_and_sig_worker), 0x700414004000ULL);
+        std::uint32_t w_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+
+        // (a) Invalid VSpace/RIP must fail with SYS_ERR_INVALID and MUST NOT overwrite root_cslot with cn_bad
+        std::int64_t bad_rip_res = oz::sys_tcb_configure(
+            w_tcb, cn_bad, oz::CAP_SELF_VSPACE, 0, 0x700414004000ULL);
+
+        // (b) Run w_tcb until Blocked on g_ts_block_notif, then try Configure(w_tcb, cn_bad, ...) -> SYS_ERR_INVALID_STATE
+        oz::sys_baton_switch(w_bat, 50000);
+        std::int64_t blk_cfg_res = oz::sys_tcb_configure(
+            w_tcb, cn_bad, oz::CAP_SELF_VSPACE,
+            reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700414004000ULL);
+
+        // Wake w_tcb and switch to it: if cn_good was preserved, it signals sig_notif with 0x777!
+        oz::sys_notification_signal(g_ts_block_notif, 1);
+        oz::sys_baton_switch(w_bat, 50000);
+        std::uint64_t sig_val = 0;
+        bool cslot_preserved = (oz::sys_notification_poll(sig_notif, &sig_val) == 0 && sig_val == 0x777);
+
+        oz::sys_cap_delete(w_bat);
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(cn_good);
+        oz::sys_cap_delete(cn_bad);
+        oz::sys_cap_delete(sig_notif);
+        oz::sys_cap_delete(g_ts_block_notif);
+        g_ts_block_notif = 0;
+
+        TEST_REPORT("KTEST", "TCBOp::Configure atomicity preserves root_cslot and rejects Blocked with INVALID_STATE",
+                    bad_rip_res == oz::SYS_ERR_INVALID &&
+                    blk_cfg_res == oz::SYS_ERR_INVALID_STATE &&
+                    cslot_preserved);
+    }
+
+    // 4. Re-Configure after VSpace destruction fault restarts cleanly with new rip/rsp
+    {
+        std::uint32_t vs1 = oz::sys_vspace_create(oz::CAP_UNTYPED);
+        std::uint32_t dummy_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+        std::uint32_t d_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(dummy_tcb, d_bat);
+        ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, vs1,
+                            reinterpret_cast<std::uint64_t>(ts_reconfig_v1_worker), 0x700415004000ULL);
+        // Destroy vs1 -> dummy_tcb transitions to Unconfigured
+        oz::sys_cap_delete(vs1);
+        oz::SchedResult pre_sw = oz::sys_baton_switch(d_bat, 50000);
+        bool uncfg_after_vs_del = (static_cast<std::int64_t>(pre_sw.reason) == oz::SYS_ERR_INVALID_STATE);
+
+        // Re-configure with CAP_SELF_VSPACE and ts_reconfig_v2_worker
+        g_ts_restarted_ok = false;
+        std::uint32_t d_stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, d_stk, 0x700415000000ULL, 0x03, 16384);
+        int recfg_res = ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                                            reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700415004000ULL);
+        oz::SchedResult post_sw = oz::sys_baton_switch(d_bat, 50000);
+
+        oz::sys_cap_delete(d_bat);
+        oz::sys_cap_delete(dummy_tcb);
+
+        TEST_REPORT("KTEST", "TCBOp::Configure after VSpace destruction restarts cleanly with new rip/rsp",
+                    uncfg_after_vs_del && recfg_res == 0 &&
+                    post_sw.reason == oz::SchedReason::ORPHANED && g_ts_restarted_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -4872,6 +5080,7 @@ extern "C" void _start() {
     oz::ktest::run_state_machine_and_replyrecv_tests();
     oz::ktest::run_single_kernel_stack_tests();
     oz::ktest::run_cnode_and_endpoint_rights_tests();
+    oz::ktest::run_tcb_configure_and_bind_baton_safety_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
