@@ -56,11 +56,11 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
     auto* cnode = cnode_cap->cnode;
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(*resolved.slot, cptr);
+        return resolve_cslot(*resolved.slot, cptr, resolved.parent_rights);
     };
 
     auto resolve_src = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(*resolved.slot, cptr);
+        return resolve_cslot(*resolved.slot, cptr, resolved.parent_rights);
     };
 
     auto op = static_cast<CNodeOp>(args.op);
@@ -92,7 +92,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             ResolvedSlot res_dest = resolve_dest(args.payload[0]);
             if (res_dest.error != 0) return IpcPayload(res_dest.error);
             if (!res_dest.slot || !res_dest.slot->is_null()) return IpcPayload(SYS_ERR_BUSY);
-            if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_dest.parent_rights.has_object(ObjectRights::CNode::INSERT)) return IpcPayload(SYS_ERR_PERM);
 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
@@ -111,7 +111,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             ResolvedSlot res_dest = resolve_dest(args.payload[0]);
             if (res_dest.error != 0) return IpcPayload(res_dest.error);
             if (!res_dest.slot || !res_dest.slot->is_null()) return IpcPayload(SYS_ERR_BUSY);
-            if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_dest.parent_rights.has_object(ObjectRights::CNode::INSERT)) return IpcPayload(SYS_ERR_PERM);
 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
@@ -144,7 +144,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             ResolvedSlot res_dest = resolve_dest(args.payload[0]);
             if (res_dest.error != 0) return IpcPayload(res_dest.error);
             if (!res_dest.slot || !res_dest.slot->is_null()) return IpcPayload(SYS_ERR_BUSY);
-            if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_dest.parent_rights.has_object(ObjectRights::CNode::INSERT)) return IpcPayload(SYS_ERR_PERM);
 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
@@ -152,7 +152,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             if (!res_src.slot->has_rights(CapRights::TRANSFER) && !res_src.slot->has_rights(CapRights::WRITE)) {
                 return IpcPayload(SYS_ERR_PERM);
             }
-            if (!has_rights(res_src.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_src.parent_rights.has_object(ObjectRights::CNode::REMOVE)) return IpcPayload(SYS_ERR_PERM);
 
             if (!cdt_move_slot(res_dest.slot, res_src.slot)) return IpcPayload(SYS_ERR_INVALID);
             return IpcPayload(0);
@@ -163,7 +163,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             ResolvedSlot res_dest = resolve_dest(args.payload[0]);
             if (res_dest.error != 0) return IpcPayload(res_dest.error);
             if (!res_dest.slot || !res_dest.slot->is_null()) return IpcPayload(SYS_ERR_BUSY);
-            if (!has_rights(res_dest.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_dest.parent_rights.has_object(ObjectRights::CNode::INSERT)) return IpcPayload(SYS_ERR_PERM);
 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
@@ -171,7 +171,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             if (!res_src.slot->has_rights(CapRights::TRANSFER) && !res_src.slot->has_rights(CapRights::WRITE)) {
                 return IpcPayload(SYS_ERR_PERM);
             }
-            if (!has_rights(res_src.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_src.parent_rights.has_object(ObjectRights::CNode::REMOVE)) return IpcPayload(SYS_ERR_PERM);
 
             std::uint64_t badge = args.payload[2];
             if (badge != 0) {
@@ -202,7 +202,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res = resolve_dest(args.payload[0]);
             if (res.error != 0) return IpcPayload(res.error);
             if (!res.slot || res.slot->is_null()) return IpcPayload(SYS_ERR_INVALID);
-            if (!has_rights(res.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) return IpcPayload(SYS_ERR_PERM);
 
             cdt_remove_and_reparent(res.slot);
             return IpcPayload(0);
@@ -224,12 +224,12 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res_a = resolve_dest(args.payload[0]);
             if (res_a.error != 0) return IpcPayload(res_a.error);
             if (!res_a.slot) return IpcPayload(SYS_ERR_INVALID);
-            if (!has_rights(res_a.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_a.parent_rights.has_object(ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE)) return IpcPayload(SYS_ERR_PERM);
 
             auto res_b = resolve_dest(args.payload[1]);
             if (res_b.error != 0) return IpcPayload(res_b.error);
             if (!res_b.slot) return IpcPayload(SYS_ERR_INVALID);
-            if (!has_rights(res_b.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res_b.parent_rights.has_object(ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE)) return IpcPayload(SYS_ERR_PERM);
 
             if (!res_a.slot->is_null() && !res_a.slot->has_rights(CapRights::TRANSFER) && !res_a.slot->has_rights(CapRights::WRITE)) {
                 return IpcPayload(SYS_ERR_PERM);
@@ -250,7 +250,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res = resolve_dest(args.payload[0]);
             if (res.error != 0) return IpcPayload(res.error);
             if (!res.slot || res.slot->type() != CapType::CNode) return IpcPayload(SYS_ERR_INVALID_TYPE);
-            if (!has_rights(res.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE)) return IpcPayload(SYS_ERR_PERM);
             if (args.payload[2] > 64) return IpcPayload(SYS_ERR_INVALID);
 
             if (auto cnode_cap = TypedCap<CNodeData>::from(res.slot)) {
@@ -736,7 +736,7 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             auto target_res = resolve_cslot(ctx, args.payload[2]);
             if (target_res.error != 0) return IpcPayload(target_res.error);
             if (!target_res.slot || !target_res.slot->is_null()) return IpcPayload(SYS_ERR_BUSY);
-            if (!has_rights(target_res.parent_rights, CapRights::WRITE)) return IpcPayload(SYS_ERR_PERM);
+            if (!target_res.parent_rights.has_object(ObjectRights::CNode::INSERT)) return IpcPayload(SYS_ERR_PERM);
 
             if (type == ObjectType::CNode) {
                 if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) {
@@ -1247,7 +1247,7 @@ inline ResolvedSlot resolve_ipc_window_cptr(Thread* thread, std::uint64_t window
             return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
         }
         if (thread->root_cslot.type() == CapType::CNode) {
-            return resolve_cslot(thread->root_cslot, static_cast<std::uint64_t>(cptr30));
+            return resolve_cslot(thread->root_cslot, static_cast<std::uint64_t>(cptr30), CapRights::NONE);
         }
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
     }
@@ -1261,7 +1261,7 @@ inline ResolvedSlot resolve_ipc_window_cptr(Thread* thread, std::uint64_t window
         if (window_res.slot == &thread->root_cslot && window_res.slot->type() == CapType::CNode) {
             return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
         }
-        CapRights parent_rights = window_res.parent_cnode ? window_res.parent_rights : CapRights::ALL;
+        CapRights parent_rights = window_res.parent_cnode ? window_res.parent_rights : CapRights::NONE;
         return {window_res.parent_cnode, window_res.slot, parent_rights, 0};
     }
 
@@ -1269,11 +1269,11 @@ inline ResolvedSlot resolve_ipc_window_cptr(Thread* thread, std::uint64_t window
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
     }
 
-    if (!window_res.slot->has_rights(CapRights::READ)) {
+    if (!window_res.slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
     }
 
-    return resolve_cslot(*window_res.slot, static_cast<std::uint64_t>(cptr30));
+    return resolve_cslot(*window_res.slot, static_cast<std::uint64_t>(cptr30), window_res.parent_rights);
 }
 
 inline IpcPayload perform_hybrid_cap_and_data_transfer(
@@ -1313,7 +1313,8 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
             return IpcPayload(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID);
         }
 
-        if (!has_rights(src_res.parent_rights, CapRights::WRITE)) {
+        bool src_is_move = (src_res.slot->type() == CapType::UntypedMemory || !src_res.slot->rights().has(SlotRights::DUPLICATE));
+        if (src_is_move && !src_res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) {
             return IpcPayload(SYS_ERR_PERM);
         }
 
@@ -1326,7 +1327,7 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
         if (recv_cptr30 != COMPACT30_CPTR_NULL) {
             dest_res = resolve_ipc_window_cptr(receiver, receiver->recv_cnode_cptr, recv_cptr30);
             can_receive = (dest_res.error == 0 &&
-                           has_rights(dest_res.parent_rights, CapRights::WRITE) &&
+                           dest_res.parent_rights.has_object(ObjectRights::CNode::INSERT) &&
                            dest_res.slot &&
                            dest_res.slot->is_null());
         }
@@ -1837,6 +1838,9 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
         }
 
         case RecvEndpointOp::BindNotification: {
+            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+                return IpcPayload(SYS_ERR_PERM);
+            }
             std::uint64_t notif_cptr = args.payload[0];
             std::uint64_t badge = args.payload[1];
             if (notif_cptr == 0 || notif_cptr == INVALID_CAP_ID) {
@@ -1848,6 +1852,9 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
             if (!notif_res.slot || notif_res.slot->is_null() || notif_res.slot->type() != CapType::Notification) {
                 return IpcPayload(SYS_ERR_INVALID_TYPE);
             }
+            if (!notif_res.slot->has_rights(CapRights::WRITE)) {
+                return IpcPayload(SYS_ERR_PERM);
+            }
             auto notif_data = TypedCap<NotificationData>::from(notif_res.slot);
             if (!notif_data || !notif_data->notification) return IpcPayload(SYS_ERR_INVALID);
             ep->bind_notification(notif_data->notification, badge);
@@ -1855,6 +1862,9 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
         }
 
         case RecvEndpointOp::UnbindNotification: {
+            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+                return IpcPayload(SYS_ERR_PERM);
+            }
             ep->unbind_notification();
             return IpcPayload(0);
         }
@@ -1920,10 +1930,6 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
 
     if (resolved.slot->type() == CapType::SendEndpoint) {
         Capability* sender_ep_slot = resolved.slot;
-        if (!sender_ep_slot->has_rights(CapRights::WRITE)) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            return {cur, DispatchMode::Normal};
-        }
         auto ep_cap = TypedCap<SendEndpointData>::from(sender_ep_slot);
         if (!ep_cap || !ep_cap->endpoint) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
@@ -1953,7 +1959,9 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
                 return {cur, DispatchMode::Normal};
             }
-            if (!has_rights(src_res.parent_rights, CapRights::WRITE) || !src_res.slot->has_rights(CapRights::TRANSFER)) {
+            bool src_is_move = (src_res.slot->type() == CapType::UntypedMemory || !src_res.slot->rights().has(SlotRights::DUPLICATE));
+            if ((src_is_move && !src_res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) ||
+                !src_res.slot->has_rights(CapRights::TRANSFER)) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
                 return {cur, DispatchMode::Normal};
             }
@@ -1972,7 +1980,8 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         }
 
         std::uint64_t sender_badge = ep_cap->badge;
-        cur->reply_grant_allowed = sender_ep_slot->has_rights(CapRights::GRANT);
+        cur->reply_grant_allowed = sender_ep_slot->rights().has(CommRights::GRANT) ||
+                                   sender_ep_slot->rights().has(CommRights::GRANT_REPLY);
         cur->ipc_badge = sender_badge;
         cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
 

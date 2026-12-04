@@ -66,7 +66,8 @@ struct ResolvedSlot {
     int         error{0};
 };
 
-inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cptr) {
+inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cptr,
+                                  CapRights root_parent_rights = CapRights::NONE) {
     DecodedCptr decoded = decode_cptr(packed_cptr);
     if (!decoded.is_valid) {
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
@@ -74,7 +75,7 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
 
     // 1. Root CSlot 自体の直接参照 (depth = 0)
     if (decoded.is_root) {
-        return {nullptr, &root_slot, CapRights::ALL, 0};
+        return {nullptr, &root_slot, root_parent_rights, 0};
     }
 
     // 2. 階層走査: root_slot が CNode であることを検証
@@ -133,7 +134,7 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
         if (slot->type() != CapType::CNode) {
             return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
         }
-        if (!slot->has_rights(CapRights::READ)) {
+        if (!slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
             return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
         }
         current_cap = slot;

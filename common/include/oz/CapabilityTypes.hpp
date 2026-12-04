@@ -77,9 +77,10 @@ namespace ObjectRights {
     // CNode
     enum class CNode : std::uint16_t {
         NONE   = 0,
-        INSERT = 1 << 0,
-        REMOVE = 1 << 1,
-        REVOKE = 1 << 2,
+        LOOKUP = 1 << 0, // 階層 CNode の走査・参照許可（旧 CapRights::READ 互換ビット）
+        INSERT = 1 << 1, // 空スロットへの Cap 挿入許可（Copy / Mint / Derive / IPC Recv / Retype）
+        REMOVE = 1 << 2, // スロットからの Cap 削除・移動許可（Delete / Move / Swap / IPC CopyDelete）
+        REVOKE = 1 << 3, // 配下スロットの操作用（将来拡張）
         ALL    = 0xFFFF,
     };
     // Untyped (派生不可、Retype のみ許可)

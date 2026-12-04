@@ -56,7 +56,12 @@ inline int test_cnode_and_slotref_algorithms() {
     CNode* root_cnode = new (root_cnode_buf) CNode(4);
 
     Capability root_slot;
-    init_cnode_slot(&root_slot, root_cnode, CapRights::READ | CapRights::WRITE);
+    constexpr CapRights cnode_rw = CapRights::for_cnode(
+        SlotRights::NONE, CommRights::NONE,
+        ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE);
+    constexpr CapRights cnode_insert = CapRights::for_cnode(
+        SlotRights::NONE, CommRights::NONE, ObjectRights::CNode::INSERT);
+    init_cnode_slot(&root_slot, root_cnode, cnode_rw);
 
     // Initialize slot 7 in root_cnode
     Capability* s7 = root_cnode->getSlot(7);
@@ -65,7 +70,7 @@ inline int test_cnode_and_slotref_algorithms() {
     std::uint64_t target_cptr = encode_cptr(7, 4);
 
     // Extraction with matching rights
-    auto res_ok = SyscallArgExtractor<SlotRef<CapRights::READ, CapRights::WRITE>>::extract(root_slot, target_cptr);
+    auto res_ok = SyscallArgExtractor<SlotRef<CapRights::READ, cnode_insert>>::extract(root_slot, target_cptr);
     if (!res_ok.ok()) return 4;
     if (res_ok.value->parent() != root_cnode || res_ok.value->slot() != s7) return 5;
 
@@ -74,7 +79,7 @@ inline int test_cnode_and_slotref_algorithms() {
     if (res_bad_parent.ok() || res_bad_parent.error != SYS_ERR_PERM) return 6;
 
     // Extraction with required slot right missing
-    auto res_bad_slot = SyscallArgExtractor<SlotRef<CapRights::DUPLICATE, CapRights::WRITE>>::extract(root_slot, target_cptr);
+    auto res_bad_slot = SyscallArgExtractor<SlotRef<CapRights::DUPLICATE, cnode_insert>>::extract(root_slot, target_cptr);
     if (res_bad_slot.ok() || res_bad_slot.error != SYS_ERR_PERM) return 7;
 
     return 0;

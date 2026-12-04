@@ -274,9 +274,10 @@ static void run_capability_semantics_tests() {
         bool del_inv = (oz::sys_cap_delete(99999) != 0);
         TEST_REPORT("KTEST", "sys_cap_delete on non-existent slot rejected", del_inv);
 
-        // 2. Privilege escalation prevention on mint
+        // 2. Privilege escalation prevention on mint & SendEndpoint message without WRITE
         std::uint32_t ro_ep0 = 0, ro_ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_UNTYPED, &ro_ep0, &ro_ep1)) {
+        if (oz::sys_channel_create(oz::CAP_UNTYPED, &ro_ep0, &ro_ep1,
+                                   oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING)) {
             std::uint32_t ro_cap = oz::sys_cap_mint(ro_ep0, static_cast<std::uint32_t>(oz::CapRights::READ));
             if (ro_cap != oz::INVALID_CAP_ID) {
                 std::uint32_t escalated = oz::sys_cap_mint(ro_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
@@ -284,10 +285,11 @@ static void run_capability_semantics_tests() {
                 if (escalated != oz::INVALID_CAP_ID) {
                     oz::sys_cap_delete(escalated);
                 }
-                oz::IPCMessage bad_msg{};
-                oz::IPCMessage bad_rep{};
-                bool call_fail = !oz::sys_call(ro_cap, &bad_msg, &bad_rep);
-                TEST_REPORT("KTEST", "sys_call rejected on READ-only cap", call_fail);
+                // Message-only Call on SendEndpoint without WRITE/GRANT proceeds past permission check (WOULDBLOCK)
+                std::uint64_t msg_rax = oz::pack_ipc_rax(0, 0, oz::Syscall::Call, true);
+                auto msg_res = oz::sys_invoke_ipc(msg_rax, ro_cap, 1, 2, 3, 4, 5);
+                bool msg_allowed = (msg_res.code == oz::SYS_ERR_WOULDBLOCK);
+                TEST_REPORT("KTEST", "SendEndpoint Call without WRITE/GRANT allows message-only Call", msg_allowed);
 
                 oz::sys_cap_delete(ro_cap);
             }
@@ -2283,16 +2285,19 @@ static void run_cnode_and_cptr_tests() {
                     align_ok && meta_ok && slot0_ok && slot15_ok && slot16_null);
     }
 
-    // 4. resolve_cslot CPTR_ROOT bypass
+    // 4. resolve_cslot CPTR_ROOT bypass (defaults to CapRights::NONE, explicit when provided)
     {
         CNode* cnode = new (s_cnode_test_buf1) CNode(4);
 
         Capability root_slot;
         init_cnode_slot(&root_slot, cnode, CapRights::ALL);
 
-        ResolvedSlot res = resolve_cslot(root_slot, CPTR_ROOT);
-        bool bypass_ok = (res.error == 0 && res.parent_cnode == nullptr &&
-                          res.slot == &root_slot && res.parent_rights == CapRights::ALL);
+        ResolvedSlot res_def = resolve_cslot(root_slot, CPTR_ROOT);
+        ResolvedSlot res_exp = resolve_cslot(root_slot, CPTR_ROOT, CapRights::ALL);
+        bool bypass_ok = (res_def.error == 0 && res_def.parent_cnode == nullptr &&
+                          res_def.slot == &root_slot && res_def.parent_rights == CapRights::NONE &&
+                          res_exp.error == 0 && res_exp.parent_cnode == nullptr &&
+                          res_exp.slot == &root_slot && res_exp.parent_rights == CapRights::ALL);
 
         TEST_REPORT("KTEST", "resolve_cslot CPTR_ROOT bypass", bypass_ok);
     }
@@ -3192,7 +3197,7 @@ void run_transparent_interception_tests() {
     bool unknown_op_ok = (unknown_op_res == 0) && g_proxy_unknown_op_detected;
     TEST_REPORT("KTEST", "Transparent Proxy: Unknown operation delivery & policy inspection", unknown_op_ok);
 
-    // Abnormal Case 3: Permission error propagation (READ-only proxy capability rejected at kernel boundary)
+    // Abnormal Case 3: Permission error propagation (no-GRANT proxy cap rejects Cap Call at kernel boundary)
     std::uint32_t ep_srv_err = oz::g_slot_allocator.allocate_one();
     std::uint32_t ep_cli_err = oz::g_slot_allocator.allocate_one();
     oz::sys_channel_create(oz::CAP_UNTYPED, oz::CAP_SELF_CSPACE, ep_cli_err,
@@ -3201,12 +3206,15 @@ void run_transparent_interception_tests() {
     std::uint32_t v_tcb_ro = oz::g_slot_allocator.allocate_one();
     clear_slot(v_tcb_ro);
     oz::sys_cap_mint(oz::CAP_SELF_CSPACE, v_tcb_ro, ep_cli_err,
-                     static_cast<std::uint32_t>(oz::CapRights::READ), 0xBAD0ULL);
+                     oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::NONE).raw(), 0xBAD0ULL);
     oz::sys_cap_delete(ep_cli_err);
 
-    std::int64_t ro_res = oz::sys_invoke(v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x1, 0x2, 0x3, 0x4);
-    bool ro_perm_rejected = (ro_res == oz::SYS_ERR_PERM);
-    TEST_REPORT("KTEST", "Transparent Proxy: Permission error propagation (READ-only cap rejected with SYS_ERR_PERM)", ro_perm_rejected);
+    std::uint32_t dummy_cap = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint64_t ro_rax = oz::pack_ipc_rax(oz::encode_compact30_cptr(dummy_cap, 12), 0, oz::Syscall::Call, false);
+    auto ro_call_res = oz::sys_invoke_ipc(ro_rax, v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x1, 0x2, 0x3, 0x4);
+    bool ro_perm_rejected = (ro_call_res.code == oz::SYS_ERR_PERM);
+    TEST_REPORT("KTEST", "Transparent Proxy: Permission error propagation (no-GRANT cap rejected with SYS_ERR_PERM)", ro_perm_rejected);
+    oz::sys_cap_delete(dummy_cap);
 
     oz::sys_cap_delete(v_tcb_ro);
     oz::sys_cap_delete(ep_srv_err);
@@ -4388,17 +4396,19 @@ static void s2_drop_reply_server_worker() {
     worker_exit();
 }
 
+static std::uint32_t ktest_make_worker(void (*entry)(), std::uint64_t stack_va) {
+    std::uint32_t tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+    std::uint32_t stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, stk, stack_va, 0x03, 16384);
+    ktest_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                        reinterpret_cast<std::uint64_t>(entry), stack_va + 16384);
+    return tcb;
+}
+
 static void run_single_kernel_stack_tests() {
     oz::sys_debug_print("\n\r--- 16. Single Kernel Stack & Continuation-Passing Tests ---\n\r");
 
-    auto make_worker = [](void (*entry)(), std::uint64_t stack_va) -> std::uint32_t {
-        std::uint32_t tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
-        std::uint32_t stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, stk, stack_va, 0x03, 16384);
-        ktest_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
-                            reinterpret_cast<std::uint64_t>(entry), stack_va + 16384);
-        return tcb;
-    };
+    auto make_worker = ktest_make_worker;
 
     // 1. NotifOp::Wait destruction wakeup & self-bound UAF/reentrancy safety
     {
@@ -4630,6 +4640,212 @@ static void run_single_kernel_stack_tests() {
     }
 }
 
+static std::uint32_t g_cr_ep_cli = 0;
+static std::uint32_t g_cr_ep_srv = 0;
+static std::uint32_t g_cr_srv_recv_slot = 0;
+static std::uint32_t g_cr_srv_reply_notif = 0;
+static volatile bool g_cr_srv_got_msg = false;
+
+static void cr_echo_reply_worker() {
+    std::uint32_t recv_c = g_cr_srv_recv_slot ? oz::encode_compact30_cptr(g_cr_srv_recv_slot, 12) : 0;
+    std::uint64_t recv_rax = oz::pack_ipc_rax(0, recv_c, oz::Syscall::Recv, false);
+    auto req = oz::sys_invoke_ipc(recv_rax, g_cr_ep_srv, 0, 0, 0, 0, 0);
+    if (req.code == 0 && req.rsi == 0xCAFE) {
+        g_cr_srv_got_msg = true;
+    }
+    std::uint32_t send_c = g_cr_srv_reply_notif ? oz::encode_compact30_cptr(g_cr_srv_reply_notif, 12) : 0;
+    std::uint64_t rep_rax = oz::pack_ipc_rax(send_c, 0, oz::Syscall::Reply, false);
+    oz::sys_invoke_ipc(rep_rax, 0, 0xBEEF, 0, 0, 0, 0);
+    oz::sys_park();
+}
+
+void run_cnode_and_endpoint_rights_tests() {
+    oz::sys_debug_print("\n\r--- 17. CPTR_ROOT Protection & CNode/SendEP Rights Alignment Tests ---\n\r");
+
+    // 1. CPTR_ROOT protection on Delete / Move / Swap / SetGuard & Sub-CNode relative SetGuard(CPTR_ROOT)
+    {
+        std::int64_t del_root = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), oz::CPTR_ROOT);
+        std::uint32_t empty_s = oz::g_slot_allocator.allocate_one();
+        clear_slot(empty_s);
+        std::int64_t move_root = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Move),
+                                                oz::to_root_cptr(empty_s), oz::CPTR_ROOT);
+        std::int64_t swap_root = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Swap),
+                                                oz::CPTR_ROOT, oz::to_root_cptr(empty_s));
+        std::int64_t guard_root = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                                 oz::CPTR_ROOT, 0, 0);
+
+        std::uint32_t sub_cn = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        std::int64_t guard_sub_ok = oz::sys_invoke(sub_cn, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                                   oz::CPTR_ROOT, 1, 2);
+        std::int64_t guard_sub_reset = oz::sys_invoke(sub_cn, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                                      oz::CPTR_ROOT, 0, 0);
+
+        // Place target_sub inside a parent CNode minted with LOOKUP|INSERT (no REMOVE)
+        std::uint32_t parent_full = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        std::uint32_t target_sub = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        oz::sys_cspace_cap_insert(parent_full, 0, target_sub, oz::CapRights::ALL.raw(), 4);
+        std::uint32_t parent_no_rm = oz::sys_cap_mint(
+            parent_full, oz::CapRights::for_cnode(
+                oz::SlotRights::ALL, oz::CommRights::NONE,
+                oz::ObjectRights::CNode::LOOKUP | oz::ObjectRights::CNode::INSERT).raw());
+        std::uint64_t target_via_no_rm = oz::compose_cptr(parent_no_rm, 0, 4);
+        std::int64_t guard_sub_perm = oz::sys_invoke(target_via_no_rm, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                                     oz::CPTR_ROOT, 1, 2);
+
+        oz::sys_cap_delete(parent_no_rm);
+        oz::sys_cap_delete(target_sub);
+        oz::sys_cap_delete(parent_full);
+        oz::sys_cap_delete(sub_cn);
+        oz::g_slot_allocator.free(empty_s);
+
+        TEST_REPORT("KTEST", "CPTR_ROOT protected from Delete/Move/Swap/SetGuard & Sub-CNode SetGuard obeys INSERT|REMOVE",
+                    del_root == SYS_ERR_PERM && move_root == SYS_ERR_PERM &&
+                    swap_root == SYS_ERR_PERM && guard_root == SYS_ERR_PERM &&
+                    guard_sub_ok == 0 && guard_sub_reset == 0 && guard_sub_perm == SYS_ERR_PERM);
+    }
+
+    // 2. LOOKUP-only & INSERT-only CNode strict rights enforcement
+    {
+        std::uint32_t cn_full = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t sub_child = oz::sys_cnode_create(oz::CAP_UNTYPED, 4);
+        oz::sys_cspace_cap_insert(cn_full, 0, notif, oz::CapRights::ALL.raw(), 4);
+        oz::sys_cspace_cap_insert(cn_full, 3, sub_child, oz::CapRights::ALL.raw(), 4);
+
+        std::uint32_t cn_lookup = oz::sys_cap_mint(
+            cn_full, oz::CapRights::for_cnode(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::CNode::LOOKUP).raw());
+        std::uint32_t cn_insert = oz::sys_cap_mint(
+            cn_full, oz::CapRights::for_cnode(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::CNode::INSERT).raw());
+        std::uint32_t cn_lookup_insert = oz::sys_cap_mint(
+            cn_full, oz::CapRights::for_cnode(
+                oz::SlotRights::ALL, oz::CommRights::NONE,
+                oz::ObjectRights::CNode::LOOKUP | oz::ObjectRights::CNode::INSERT).raw());
+
+        std::uint32_t ep_recv = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::RecvEndpoint), 0);
+
+        // LOOKUP-only CNode rejects Derive / Copy / CreateSendEndpoint / IOPortOp::Create
+        std::int64_t d_res = oz::sys_invoke(cn_lookup, static_cast<std::uint64_t>(oz::CNodeOp::Derive),
+                                            oz::encode_cptr(0, 4), oz::encode_cptr(1, 4), oz::CapRights::ALL.raw());
+        std::int64_t c_res = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                                            oz::compose_cptr(cn_lookup, 1, 4), oz::to_root_cptr(notif), oz::CapRights::ALL.raw());
+        std::int64_t se_res = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+                                             oz::compose_cptr(cn_lookup, 2, 4), oz::CapRights::ALL.raw(), 0, 0);
+        std::int64_t io_res = oz::sys_invoke(oz::CAP_ROOT_IOPORT, static_cast<std::uint64_t>(oz::IOPortOp::Create),
+                                             0x80, 1, oz::to_root_cptr(cn_lookup), 4);
+
+        // Put a cap via LOOKUP|INSERT (no REMOVE) into slot 5, then verify Delete and SetGuard are rejected
+        std::int64_t ins_ok = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                                             oz::compose_cptr(cn_lookup_insert, 5, 4), oz::to_root_cptr(notif), oz::CapRights::ALL.raw());
+        std::int64_t del_no_rm = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+                                                oz::compose_cptr(cn_lookup_insert, 5, 4));
+        std::int64_t guard_no_rm = oz::sys_invoke(cn_lookup_insert, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                                  oz::encode_cptr(3, 4), 0, 0);
+
+        oz::sys_cap_delete(ep_recv);
+        oz::sys_cap_delete(cn_lookup_insert);
+        oz::sys_cap_delete(cn_insert);
+        oz::sys_cap_delete(cn_lookup);
+        oz::sys_cap_delete(sub_child);
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(cn_full);
+
+        TEST_REPORT("KTEST", "CNode LOOKUP-only and INSERT-only rights strictly enforced",
+                    d_res == SYS_ERR_PERM && c_res == SYS_ERR_PERM &&
+                    se_res == SYS_ERR_PERM && io_res == SYS_ERR_PERM &&
+                    ins_ok == 0 && del_no_rm == SYS_ERR_PERM && guard_no_rm == SYS_ERR_PERM);
+    }
+
+    // 3. SendEndpoint for_endpoint(ALL, NONE) message-only Call succeeds & GRANT_REPLY allows Reply Cap
+    {
+        std::uint32_t ep_cli = 0, ep_srv = 0;
+        oz::sys_channel_create(oz::CAP_UNTYPED, &ep_cli, &ep_srv);
+
+        std::uint32_t send_msg_only = oz::sys_cap_mint(
+            ep_cli, oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::NONE).raw());
+        std::uint32_t send_grant_reply = oz::sys_cap_mint(
+            ep_cli, oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::GRANT_REPLY).raw());
+
+        // (a) Cap Call on CommRights::NONE rejects with SYS_ERR_PERM
+        std::uint32_t tmp_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint64_t cap_call_rax = oz::pack_ipc_rax(oz::encode_compact30_cptr(tmp_notif, 12), 0, oz::Syscall::Call, false);
+        auto cap_call_res = oz::sys_invoke_ipc(cap_call_rax, send_msg_only, 1, 0, 0, 0, 0);
+
+        // (b) Message-only Call on CommRights::NONE succeeds
+        g_cr_ep_cli = send_msg_only;
+        g_cr_ep_srv = ep_srv;
+        g_cr_srv_recv_slot = 0;
+        g_cr_srv_reply_notif = 0;
+        g_cr_srv_got_msg = false;
+
+        std::uint32_t wtcb = ktest_make_worker(cr_echo_reply_worker, 0x70040C000000ULL);
+        std::uint32_t wbat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(wtcb, wbat);
+        oz::sys_baton_switch(wbat, 50000);
+
+        auto msg_ok_res = oz::sys_invoke_ipc(oz::pack_ipc_rax(0, 0, oz::Syscall::Call, false),
+                                             send_msg_only, 0xCAFE, 0, 0, 0, 0);
+        oz::sys_baton_switch(wbat, 50000);
+        oz::sys_cap_delete(wtcb);
+        oz::sys_cap_delete(wbat);
+
+        // (c) GRANT_REPLY-only SendEndpoint permits Reply Cap transfer
+        std::uint32_t cli_recv_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(cli_recv_slot);
+        g_cr_srv_reply_notif = tmp_notif;
+        g_cr_srv_got_msg = false;
+
+        std::uint32_t wtcb2 = ktest_make_worker(cr_echo_reply_worker, 0x70040D000000ULL);
+        std::uint32_t wbat2 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(wtcb2, wbat2);
+        oz::sys_baton_switch(wbat2, 50000);
+
+        std::uint64_t gr_call_rax = oz::pack_ipc_rax(0, oz::encode_compact30_cptr(cli_recv_slot, 12), oz::Syscall::Call, false);
+        auto gr_res = oz::sys_invoke_ipc(gr_call_rax, send_grant_reply, 0xCAFE, 0, 0, 0, 0);
+        oz::sys_baton_switch(wbat2, 50000);
+        oz::sys_cap_delete(wtcb2);
+        oz::sys_cap_delete(wbat2);
+
+        bool got_reply_cap = (gr_res.code == 0 && gr_res.has_cap && oz::sys_notification_signal(cli_recv_slot, 1) == 0);
+
+        oz::sys_cap_delete(cli_recv_slot);
+        oz::sys_cap_delete(tmp_notif);
+        oz::sys_cap_delete(send_msg_only);
+        oz::sys_cap_delete(send_grant_reply);
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_cap_delete(ep_srv);
+
+        TEST_REPORT("KTEST", "SendEndpoint for_endpoint(NONE) allows msg Call & GRANT_REPLY allows Reply Cap",
+                    cap_call_res.code == SYS_ERR_PERM && msg_ok_res.code == 0 &&
+                    msg_ok_res.rsi == 0xBEEF && g_cr_srv_got_msg && got_reply_cap);
+    }
+
+    // 4. RecvEndpointOp::BindNotification / UnbindNotification rights verification
+    {
+        std::uint32_t ep_recv = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::RecvEndpoint), 0);
+        std::uint32_t ep_ro = oz::sys_cap_mint(ep_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        std::uint32_t notif_ro = oz::sys_cap_mint(notif, static_cast<std::uint32_t>(oz::CapRights::READ));
+
+        std::int64_t bind_ep_ro = oz::sys_invoke(ep_ro, static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
+                                                 oz::to_root_cptr(notif), 1);
+        std::int64_t unbind_ep_ro = oz::sys_invoke(ep_ro, static_cast<std::uint64_t>(oz::RecvEndpointOp::UnbindNotification));
+        std::int64_t bind_notif_ro = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
+                                                    oz::to_root_cptr(notif_ro), 1);
+        std::int64_t bind_ok = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
+                                              oz::to_root_cptr(notif), 1);
+        std::int64_t unbind_ok = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::UnbindNotification));
+
+        oz::sys_cap_delete(notif_ro);
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(ep_ro);
+        oz::sys_cap_delete(ep_recv);
+
+        TEST_REPORT("KTEST", "RecvEndpoint BindNotification/UnbindNotification enforce WRITE rights",
+                    bind_ep_ro == SYS_ERR_PERM && unbind_ep_ro == SYS_ERR_PERM &&
+                    bind_notif_ro == SYS_ERR_PERM && bind_ok == 0 && unbind_ok == 0);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -4655,6 +4871,7 @@ extern "C" void _start() {
     oz::ktest::run_cnode_receiver_scope_and_hierarchy_tests();
     oz::ktest::run_state_machine_and_replyrecv_tests();
     oz::ktest::run_single_kernel_stack_tests();
+    oz::ktest::run_cnode_and_endpoint_rights_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

@@ -125,7 +125,10 @@ struct CapResult {
     constexpr T* get() const { return value; }
 };
 
-inline CNode* resolve_target_cnode(ExecutionContext* ctx, std::uint64_t target_cnode_cptr, CapRights rights = CapRights::WRITE) {
+inline CNode* resolve_target_cnode(
+    ExecutionContext* ctx,
+    std::uint64_t target_cnode_cptr,
+    CapRights rights = CapRights::for_cnode(SlotRights::NONE, CommRights::NONE, ObjectRights::CNode::INSERT)) {
     if (!ctx || target_cnode_cptr == CPTR_NULL) return nullptr;
     auto res = resolve_cslot(ctx, target_cnode_cptr);
     if (res.error != 0 || !res.slot) return nullptr;

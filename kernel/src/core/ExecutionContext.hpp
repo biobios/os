@@ -76,10 +76,10 @@ inline ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cp
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
     }
     if (packed_cptr == CPTR_ROOT) {
-        return {nullptr, &ctx->root_cslot, CapRights::ALL, 0};
+        return {nullptr, &ctx->root_cslot, CapRights::NONE, 0};
     }
     if (ctx->root_cslot.type() == CapType::CNode) {
-        return resolve_cslot(ctx->root_cslot, packed_cptr);
+        return resolve_cslot(ctx->root_cslot, packed_cptr, CapRights::NONE);
     }
     return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
 }
