@@ -195,6 +195,15 @@ Thread::~Thread() {
             if (is_self) {
                 sched->pending_destruction_decision = {next, DispatchMode::Normal};
             }
+        } else if (b && b->state == BatonState::RUNNING && sched->running_baton != b) {
+            if (Baton* frozen_root = find_frozen_root(b)) {
+                unwind_frozen_tail(frozen_root, b, SchedReason::ORPHANED, 0);
+            }
+            b->state = BatonState::IDLE;
+            b->thread = nullptr;
+            if (is_self) {
+                sched->pending_destruction_decision = {nullptr, DispatchMode::Normal};
+            }
         } else if (is_self) {
             sched->pending_destruction_decision = {nullptr, DispatchMode::Normal};
         }

@@ -22,6 +22,122 @@ Baton::Baton(bool untyped)
     s_baton_list_head = this;
 }
 
+Baton* find_frozen_root(Baton* b) {
+    Baton* curr = b ? b->caller_baton : nullptr;
+    while (curr) {
+        if (curr->state == BatonState::WAIT_START) {
+            return curr;
+        }
+        curr = curr->caller_baton;
+    }
+    return nullptr;
+}
+
+void remove_from_frozen_cartesian(Baton* root, Baton* target) {
+    if (!root || !target) return;
+    bool in_frozen_tree = (target->cartesian_parent != nullptr ||
+                           target->cartesian_left != nullptr ||
+                           target->cartesian_right != nullptr ||
+                           root->sub_min_baton == target);
+    if (!in_frozen_tree) return;
+
+    cartesianPushDown(target);
+    Baton* merged = cartesianZipMerge(target->cartesian_left, target->cartesian_right);
+    if (target->cartesian_parent) {
+        if (target->cartesian_parent->cartesian_left == target) {
+            target->cartesian_parent->cartesian_left = merged;
+        } else if (target->cartesian_parent->cartesian_right == target) {
+            target->cartesian_parent->cartesian_right = merged;
+        }
+    }
+    if (merged) {
+        merged->cartesian_parent = target->cartesian_parent;
+    }
+    if (root->sub_min_baton == target) {
+        root->sub_min_baton = merged;
+    }
+    target->resetCartesian();
+}
+
+void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint64_t detail) {
+    if (!root || !tail) return;
+    BatonNotifyTx root_tx(root);
+
+    remove_from_frozen_cartesian(root, tail);
+    Baton* prev = tail->caller_baton;
+    tail->caller_baton = nullptr;
+    tail->callee_baton = nullptr;
+    tail->state = BatonState::IDLE;
+
+    auto is_valid_parent_thread = [](const Baton* p) -> bool {
+        if (!p || !p->thread) return false;
+        const Thread* t = static_cast<const Thread*>(p->thread);
+        return !t->is_dead() &&
+               t->state == ThreadState::Runnable &&
+               t->pml4_phys.get() != 0 &&
+               t->pending_fault_vector == 0;
+    };
+
+    while (prev != nullptr && prev != root) {
+        if (is_valid_parent_thread(prev)) {
+            break;
+        }
+        Thread* pt = static_cast<Thread*>(prev->thread);
+        SchedReason next_reason = SchedReason::ORPHANED;
+        std::uint64_t next_detail = 0;
+        if (pt && pt->pending_fault_vector != 0) {
+            next_reason = SchedReason::FAULT;
+            next_detail = pt->pending_fault_vector;
+            pt->pending_fault_vector = 0;
+            pt->state = ThreadState::Dead;
+            prev->thread = nullptr;
+        } else if (pt && !pt->is_dead() && pt->pml4_phys.get() == 0) {
+            next_reason = SchedReason::FAULT;
+            pt->state = ThreadState::Unconfigured;
+        } else if (pt && !pt->is_dead() && pt->is_blocked()) {
+            next_reason = SchedReason::BLOCKED;
+        } else {
+            prev->thread = nullptr;
+        }
+        remove_from_frozen_cartesian(root, prev);
+        Baton* next_prev = prev->caller_baton;
+        prev->caller_baton = nullptr;
+        prev->callee_baton = nullptr;
+        prev->state = BatonState::IDLE;
+        if (prev->dispatch_state() == BatonDispatchState::Ready) {
+            prev->signal_bound_notif();
+        }
+        prev = next_prev;
+        reason = next_reason;
+        detail = next_detail;
+    }
+
+    if (prev == nullptr || prev == root) {
+        root->callee_baton = nullptr;
+        root->tail_baton = nullptr;
+        root->sub_min_baton = nullptr;
+        root->state = BatonState::IDLE;
+        if (root->thread) {
+            Thread* rt = static_cast<Thread*>(root->thread);
+            if (!rt->is_dead() && rt->pending_fault_vector == 0 &&
+                rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                set_baton_switch_result(rt, reason, detail);
+            }
+        }
+    } else {
+        prev->callee_baton = nullptr;
+        prev->state = BatonState::RUNNING;
+        root->tail_baton = prev;
+        if (prev->thread) {
+            Thread* pt = static_cast<Thread*>(prev->thread);
+            if (!pt->is_dead() && pt->pending_fault_vector == 0 &&
+                pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                set_baton_switch_result(pt, reason, detail);
+            }
+        }
+    }
+}
+
 Baton::~Baton() {
     if (reg_prev_) {
         reg_prev_->reg_next_ = reg_next_;
@@ -39,48 +155,83 @@ Baton::~Baton() {
     bool is_active_on_current = (cpu.current_thread != nullptr &&
                                  cpu.current_thread->get_active_baton() == this);
 
-    bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
-                         cartesian_right != nullptr || sched.cartesian_root == this);
-    if (in_cartesian) {
-        cartesianPushDown(this);
-        Baton* merged_child = cartesianZipMerge(cartesian_left, cartesian_right);
-        if (cartesian_parent) {
-            if (cartesian_parent->cartesian_left == this) {
-                cartesian_parent->cartesian_left = merged_child;
-            } else if (cartesian_parent->cartesian_right == this) {
-                cartesian_parent->cartesian_right = merged_child;
+    if (state == BatonState::WAIT_START) {
+        // Case A: Frozen root B is destroyed -> release all subordinate nodes in subchain
+        Baton* node = callee_baton;
+        while (node != nullptr) {
+            Baton* next_node = node->callee_baton;
+            cartesianPushDown(node);
+            node->resetCartesian();
+            node->caller_baton = nullptr;
+            node->callee_baton = nullptr;
+            node->tail_baton = nullptr;
+            node->sub_min_baton = nullptr;
+            node->state = BatonState::IDLE;
+            if (node->dispatch_state() == BatonDispatchState::Ready) {
+                node->signal_bound_notif();
+            }
+            node = next_node;
+        }
+        callee_baton = nullptr;
+        tail_baton = nullptr;
+        sub_min_baton = nullptr;
+    } else if (Baton* frozen_root = find_frozen_root(this)) {
+        // Case B: Node inside a frozen subchain is destroyed
+        remove_from_frozen_cartesian(frozen_root, this);
+        if (this == frozen_root->tail_baton) {
+            unwind_frozen_tail(frozen_root, this, SchedReason::ORPHANED, 0);
+        } else {
+            if (caller_baton) {
+                caller_baton->callee_baton = callee_baton;
+            }
+            if (callee_baton) {
+                callee_baton->caller_baton = caller_baton;
             }
         }
-        if (merged_child) {
-            merged_child->cartesian_parent = cartesian_parent;
+    } else {
+        bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
+                             cartesian_right != nullptr || sched.cartesian_root == this);
+        if (in_cartesian) {
+            cartesianPushDown(this);
+            Baton* merged_child = cartesianZipMerge(cartesian_left, cartesian_right);
+            if (cartesian_parent) {
+                if (cartesian_parent->cartesian_left == this) {
+                    cartesian_parent->cartesian_left = merged_child;
+                } else if (cartesian_parent->cartesian_right == this) {
+                    cartesian_parent->cartesian_right = merged_child;
+                }
+            }
+            if (merged_child) {
+                merged_child->cartesian_parent = cartesian_parent;
+            }
+            if (sched.cartesian_root == this) {
+                sched.cartesian_root = merged_child;
+            }
+            resetCartesian();
         }
-        if (sched.cartesian_root == this) {
-            sched.cartesian_root = merged_child;
-        }
-        resetCartesian();
-    }
 
-    if (caller_baton) {
-        caller_baton->callee_baton = callee_baton;
-    }
-    if (callee_baton) {
-        callee_baton->caller_baton = caller_baton;
-    }
+        if (caller_baton) {
+            caller_baton->callee_baton = callee_baton;
+        }
+        if (callee_baton) {
+            callee_baton->caller_baton = caller_baton;
+        }
 
-    if (sched.running_baton == this) {
-        std::uint64_t now = oz::x86_64::rdtsc();
-        std::uint64_t consumed_us = sched.computeAndDeductBatonBudget(
-            static_cast<Thread*>(thread), nullptr, now);
-        Baton* caller_b = caller_baton;
-        if (caller_b) {
-            caller_b->callee_baton = nullptr;
+        if (sched.running_baton == this) {
+            std::uint64_t now = oz::x86_64::rdtsc();
+            std::uint64_t consumed_us = sched.computeAndDeductBatonBudget(
+                static_cast<Thread*>(thread), nullptr, now);
+            Baton* caller_b = caller_baton;
+            if (caller_b) {
+                caller_b->callee_baton = nullptr;
+            }
+            Thread* next = sched.unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us);
+            if (is_active_on_current) {
+                sched.pending_destruction_decision = {next, DispatchMode::Normal};
+            }
+        } else if (is_irq_baton && is_active_on_current && cpu.current_thread) {
+            sched.pending_destruction_decision = sched.perform_irq_timeout_unwind(cpu.current_thread);
         }
-        Thread* next = sched.unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us);
-        if (is_active_on_current) {
-            sched.pending_destruction_decision = {next, DispatchMode::Normal};
-        }
-    } else if (is_irq_baton && is_active_on_current && cpu.current_thread) {
-        sched.pending_destruction_decision = sched.perform_irq_timeout_unwind(cpu.current_thread);
     }
 
     for_each_registered_thread([this](Thread* t) {

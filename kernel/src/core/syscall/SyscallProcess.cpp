@@ -44,27 +44,27 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         // 3. WAIT_START: validate tail_baton / actual_target
         Baton* true_target = baton->tail_baton ? baton->tail_baton : baton;
         actual_target = true_target->thread;
-        if (!actual_target || actual_target->is_dead()) {
-            return fail_self(static_cast<std::uint64_t>(SchedReason::ORPHANED));
-        }
         if (actual_target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
         }
-        if (actual_target->state == ThreadState::Unconfigured || actual_target->pml4_phys.get() == 0) {
-            return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
-        }
-        Thread* actual_t = static_cast<Thread*>(actual_target);
-        if (actual_t->pending_fault_vector != 0) {
-            // Cancelled #PF waiter in frozen subchain -> merge & unwind safely or report FAULT
-            std::uint8_t vec = actual_t->pending_fault_vector;
-            actual_t->pending_fault_vector = 0;
-            actual_t->state = ThreadState::Dead;
-            if (actual_t->own_baton == true_target) actual_t->own_baton = nullptr;
-            if (actual_t->borrowed_baton == true_target) actual_t->borrowed_baton = nullptr;
-            true_target->thread = nullptr;
+
+        auto unwind_frozen_invalid = [&](SchedReason reason, std::uint64_t detail,
+                                         bool use_detail, bool orphan_target) -> DispatchDecision {
+            Thread* actual_t = static_cast<Thread*>(actual_target);
             if (true_target == baton) {
-                set_baton_switch_result(cur, SchedReason::FAULT, vec);
+                baton->state = BatonState::IDLE;
+                baton->tail_baton = nullptr;
+                baton->sub_min_baton = nullptr;
+                if (orphan_target) {
+                    baton->thread = nullptr;
+                }
+                set_baton_switch_result(cur, reason, detail);
                 return {cur, DispatchMode::Normal};
+            }
+            if (quantum_us > 0) {
+                baton->quantum = quantum_us;
+                baton->remaining = quantum_us;
+                baton->lazy_delta = 0;
             }
             Scheduler& sched = Kernel::instance().getScheduler();
             Baton* cur_b = cur->get_active_baton();
@@ -79,13 +79,34 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             cartesianPush(sched.cartesian_root, cur_b, baton);
             sched.cartesian_root = cartesianZipMerge(sched.cartesian_root, baton->sub_min_baton);
             baton->sub_min_baton = nullptr;
+            baton->tail_baton = nullptr;
             sched.running_baton = true_target;
             Thread* next = sched.popBatonAndReturnToCaller(
-                actual_t, true_target, SchedReason::FAULT, oz::x86_64::rdtsc(), vec, true, true);
+                actual_t, true_target, reason, oz::x86_64::rdtsc(), detail, use_detail, orphan_target);
             return {next, DispatchMode::Normal};
+        };
+
+        if (!actual_target || actual_target->is_dead()) {
+            return unwind_frozen_invalid(SchedReason::ORPHANED, 0, true, true);
+        }
+        if (actual_target->state == ThreadState::Unconfigured || actual_target->pml4_phys.get() == 0) {
+            if (!actual_target->is_dead() && actual_target->pml4_phys.get() == 0) {
+                actual_target->state = ThreadState::Unconfigured;
+            }
+            return unwind_frozen_invalid(SchedReason::FAULT, 0, true, false);
+        }
+        Thread* actual_t = static_cast<Thread*>(actual_target);
+        if (actual_t->pending_fault_vector != 0) {
+            std::uint8_t vec = actual_t->pending_fault_vector;
+            actual_t->pending_fault_vector = 0;
+            actual_t->state = ThreadState::Dead;
+            if (actual_t->own_baton == true_target) actual_t->own_baton = nullptr;
+            if (actual_t->borrowed_baton == true_target) actual_t->borrowed_baton = nullptr;
+            true_target->thread = nullptr;
+            return unwind_frozen_invalid(SchedReason::FAULT, vec, true, true);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
-            return fail_self(static_cast<std::uint64_t>(SchedReason::BLOCKED));
+            return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
         }
     } else {
         // 4. IDLE: thread == nullptr or Dead

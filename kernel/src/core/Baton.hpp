@@ -119,4 +119,8 @@ public:
 void unbind_notification_from_all_batons(Notification* notif);
 void unbind_thread_from_all_batons(ExecutionContext* ctx);
 
+Baton* find_frozen_root(Baton* b);
+void remove_from_frozen_cartesian(Baton* root, Baton* target);
+void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint64_t detail = 0);
+
 } // namespace oz

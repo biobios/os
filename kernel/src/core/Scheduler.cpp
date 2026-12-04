@@ -246,15 +246,13 @@ DispatchDecision Scheduler::perform_irq_timeout_unwind(Thread* handler) {
 }
 
 Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
-    if (!rb || !rb->is_dispatch_ready() || !rb->has_budget()) return nullptr;
+    if (!rb || !rb->has_budget()) return nullptr;
+    if (rb->state != BatonState::IDLE && rb->state != BatonState::WAIT_START) return nullptr;
 
     Baton* true_target = (rb->state == BatonState::WAIT_START)
                              ? (rb->tail_baton ? rb->tail_baton : rb)
                              : rb;
-    Thread* actual_target = static_cast<Thread*>(true_target->thread ? true_target->thread : rb->thread);
-    if (!actual_target || actual_target->is_dead()) {
-        return nullptr;
-    }
+    Thread* actual_target = static_cast<Thread*>(true_target->thread);
 
     if (rb->state == BatonState::WAIT_START) {
         rb->caller_baton = nullptr;
@@ -264,6 +262,7 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
         cartesianPush(cartesian_root, nullptr, rb);
         cartesian_root = cartesianZipMerge(cartesian_root, rb->sub_min_baton);
         rb->sub_min_baton = nullptr;
+        rb->tail_baton = nullptr;
 
         if (true_target != rb) {
             Baton* ancestors[32];
@@ -278,20 +277,48 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
             }
         }
         running_baton = true_target;
-    } else {
-        rb->caller_baton = nullptr;
-        rb->state = BatonState::RUNNING;
-        cartesianPush(cartesian_root, nullptr, rb);
-        running_baton = rb;
+
+        if (!actual_target || actual_target->is_dead()) {
+            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::ORPHANED, now, 0, true, true);
+        }
+        if (actual_target->state == ThreadState::Unconfigured || actual_target->pml4_phys.get() == 0) {
+            if (!actual_target->is_dead() && actual_target->pml4_phys.get() == 0) {
+                actual_target->state = ThreadState::Unconfigured;
+            }
+            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, 0, true, false);
+        }
+        if (actual_target->pending_fault_vector != 0) {
+            std::uint8_t vec = actual_target->pending_fault_vector;
+            actual_target->pending_fault_vector = 0;
+            actual_target->state = ThreadState::Dead;
+            if (actual_target->own_baton == true_target) actual_target->own_baton = nullptr;
+            if (actual_target->borrowed_baton == true_target) actual_target->borrowed_baton = nullptr;
+            true_target->thread = nullptr;
+            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, vec, true, true);
+        }
+        if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
+            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::BLOCKED, now, 0, true, false);
+        }
+
+        rearmLapicTimerFromCartesianRoot();
+        return actual_target;
     }
+
+    if (!rb->is_dispatch_ready()) return nullptr;
+    if (!actual_target || actual_target->is_dead()) return nullptr;
+
+    rb->caller_baton = nullptr;
+    rb->state = BatonState::RUNNING;
+    cartesianPush(cartesian_root, nullptr, rb);
+    running_baton = rb;
 
     if (actual_target->pending_fault_vector != 0) {
         std::uint8_t vec = actual_target->pending_fault_vector;
         actual_target->pending_fault_vector = 0;
         actual_target->state = ThreadState::Dead;
-        if (actual_target->own_baton == true_target) actual_target->own_baton = nullptr;
-        if (actual_target->borrowed_baton == true_target) actual_target->borrowed_baton = nullptr;
-        return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, vec, true, true);
+        if (actual_target->own_baton == rb) actual_target->own_baton = nullptr;
+        if (actual_target->borrowed_baton == rb) actual_target->borrowed_baton = nullptr;
+        return popBatonAndReturnToCaller(actual_target, rb, SchedReason::FAULT, now, vec, true, true);
     }
 
     rearmLapicTimerFromCartesianRoot();

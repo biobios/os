@@ -5054,6 +5054,191 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
     }
 }
 
+static std::uint32_t g_fs_child_baton = 0;
+static volatile bool g_fs_c_ran_after_b_del = false;
+static volatile bool g_fs_b_entered = false;
+static volatile bool g_fs_c_entered = false;
+static volatile bool g_fs_c_spin = false;
+static volatile oz::SchedReason g_fs_b_sw_reason = oz::SchedReason::ORPHANED;
+
+static void fs_c_worker() {
+    g_fs_c_entered = true;
+    while (g_fs_c_spin) {
+        __asm__ volatile("pause");
+    }
+    g_fs_c_ran_after_b_del = true;
+    worker_exit();
+}
+
+static void fs_b_worker() {
+    g_fs_b_entered = true;
+    oz::SchedResult r = oz::sys_baton_switch(g_fs_child_baton, 50000);
+    g_fs_b_sw_reason = r.reason;
+    worker_exit();
+}
+
+static void fs_suicide_baton_worker() {
+    oz::sys_cap_delete(g_fs_child_baton);
+    worker_exit();
+}
+
+void run_frozen_subchain_lifecycle_tests() {
+    oz::sys_debug_print("\n\r--- 19. Frozen Subchain (WAIT_START) Lifecycle & Unwind Tests ---\n\r");
+
+    // 1. 3-level chain A->B->C: upper timeout on B (WAIT_START), destroy B -> C becomes IDLE and reusable
+    {
+        g_fs_b_entered = false;
+        g_fs_c_entered = false;
+        g_fs_c_ran_after_b_del = false;
+        g_fs_c_spin = true;
+
+        std::uint32_t c_tcb = ktest_make_worker(fs_c_worker, 0x700420000000ULL);
+        std::uint32_t c_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(c_tcb, c_bat);
+        g_fs_child_baton = c_bat;
+
+        std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700421000000ULL);
+        std::uint32_t b_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(b_tcb, b_bat);
+
+        // Switch to B with short quantum (10ms) while B switches to C (50ms) -> B times out -> WAIT_START!
+        oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+
+        // Destroy frozen root B while C is inside frozen subchain
+        oz::sys_cap_delete(b_bat);
+        oz::sys_cap_delete(b_tcb);
+
+        // Now C must be IDLE and directly switchable!
+        g_fs_c_spin = false;
+        oz::SchedResult r_c = oz::sys_baton_switch(c_bat, 50000);
+
+        oz::sys_cap_delete(c_bat);
+        oz::sys_cap_delete(c_tcb);
+
+        TEST_REPORT("KTEST", "Frozen subchain root B destruction releases C to IDLE and reusable",
+                    r_to.reason == oz::SchedReason::TIMEOUT &&
+                    g_fs_b_entered && g_fs_c_entered &&
+                    r_c.reason == oz::SchedReason::ORPHANED && g_fs_c_ran_after_b_del);
+    }
+
+    // 2. Destroy frozen tail C's Baton / TCB / VSpace -> A calls Switch(B) and B resumes cleanly
+    {
+        bool bat_del_ok = false, tcb_del_ok = false, vs_del_ok = false;
+
+        // (a) Destroy C's Baton while frozen under WAIT_START B
+        {
+            g_fs_c_spin = true;
+            std::uint32_t c_tcb = ktest_make_worker(fs_c_worker, 0x700422000000ULL);
+            std::uint32_t c_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(c_tcb, c_bat);
+            g_fs_child_baton = c_bat;
+
+            std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700423000000ULL);
+            std::uint32_t b_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(b_tcb, b_bat);
+
+            oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::sys_cap_delete(c_bat); // destroy frozen tail C's Baton
+            g_fs_b_sw_reason = oz::SchedReason::TIMEOUT;
+            oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
+
+            oz::sys_cap_delete(b_bat);
+            oz::sys_cap_delete(b_tcb);
+            oz::sys_cap_delete(c_tcb);
+            bat_del_ok = (r_to.reason == oz::SchedReason::TIMEOUT &&
+                          g_fs_b_sw_reason == oz::SchedReason::ORPHANED &&
+                          r_res.reason == oz::SchedReason::ORPHANED);
+        }
+
+        // (b) Destroy C's TCB while frozen under WAIT_START B
+        {
+            g_fs_c_spin = true;
+            std::uint32_t c_tcb = ktest_make_worker(fs_c_worker, 0x700424000000ULL);
+            std::uint32_t c_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(c_tcb, c_bat);
+            g_fs_child_baton = c_bat;
+
+            std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700425000000ULL);
+            std::uint32_t b_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(b_tcb, b_bat);
+
+            oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::sys_cap_delete(c_tcb); // destroy frozen tail C's TCB
+            g_fs_b_sw_reason = oz::SchedReason::TIMEOUT;
+            oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
+
+            oz::sys_cap_delete(b_bat);
+            oz::sys_cap_delete(b_tcb);
+            oz::sys_cap_delete(c_bat);
+            tcb_del_ok = (r_to.reason == oz::SchedReason::TIMEOUT &&
+                          g_fs_b_sw_reason == oz::SchedReason::ORPHANED &&
+                          r_res.reason == oz::SchedReason::ORPHANED);
+        }
+
+        // (c) Destroy C's VSpace while frozen under WAIT_START B
+        {
+            g_fs_c_spin = true;
+            std::uint32_t c_vs = oz::sys_vspace_create(oz::CAP_UNTYPED);
+            std::uint32_t c_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+            std::uint32_t c_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(c_tcb, c_bat);
+            // Configure C on c_vs; C runs from shared text/stack? Wait: C needs stack mapped in c_vs!
+            // Instead map a stack page in c_vs AND copy/alias code? Better: map shared code? No, just spin at user IP in c_vs?
+            // Actually, ktest code is at 0x400000; easiest is to map a small code/stack page in c_vs or map CAP_SELF_VSPACE?
+            // Wait: if we map a 1-page frame with `while (true);` (2 bytes: EB FE = jmp $) + any stack in c_vs, C executes EB FE in c_vs cleanly!
+            std::uint32_t code_fr = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+            constexpr std::uint64_t TMP_CODE_VA = 0x700426000000ULL;
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, code_fr, TMP_CODE_VA, 0x03, 4096);
+            volatile std::uint8_t* code_p = reinterpret_cast<volatile std::uint8_t*>(TMP_CODE_VA);
+            code_p[0] = 0xEB; // jmp short -2
+            code_p[1] = 0xFE;
+            std::uint32_t code_fr_ro = oz::sys_cap_mint(code_fr, oz::CapRights::ALL.raw());
+            oz::sys_vspace_map_with_pagetables(c_vs, oz::CAP_UNTYPED, code_fr_ro, 0x00400000ULL, 0x02, 4096);
+            std::uint32_t c_stk = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+            oz::sys_vspace_map_with_pagetables(c_vs, oz::CAP_UNTYPED, c_stk, 0x700427000000ULL, 0x03, 4096);
+            oz::sys_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, c_vs, 0x00400000ULL, 0x700427001000ULL);
+            g_fs_child_baton = c_bat;
+
+            std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700428000000ULL);
+            std::uint32_t b_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            oz::sys_tcb_bind_baton(b_tcb, b_bat);
+
+            oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::sys_cap_delete(c_vs); // evict C's VSpace while frozen under B
+            g_fs_b_sw_reason = oz::SchedReason::ORPHANED;
+            oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
+
+            oz::sys_cap_delete(b_bat);
+            oz::sys_cap_delete(b_tcb);
+            oz::sys_cap_delete(c_bat);
+            oz::sys_cap_delete(c_tcb);
+            oz::sys_cap_delete(code_fr_ro);
+            oz::sys_cap_unmap(code_fr);
+            oz::sys_cap_delete(code_fr);
+            vs_del_ok = (r_to.reason == oz::SchedReason::TIMEOUT &&
+                         g_fs_b_sw_reason == oz::SchedReason::FAULT &&
+                         r_res.reason == oz::SchedReason::ORPHANED);
+        }
+
+        TEST_REPORT("KTEST", "Frozen tail C Baton/TCB/VSpace destruction unwinds safely to B",
+                    bat_del_ok && tcb_del_ok && vs_del_ok);
+    }
+
+    // 3. Running child destroys its own Baton -> parent resumes with SchedReason::ORPHANED
+    {
+        std::uint32_t c_tcb = ktest_make_worker(fs_suicide_baton_worker, 0x700429000000ULL);
+        std::uint32_t c_bat = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(c_tcb, c_bat);
+        g_fs_child_baton = c_bat;
+
+        oz::SchedResult r = oz::sys_baton_switch(c_bat, 50000);
+        oz::sys_cap_delete(c_tcb);
+
+        TEST_REPORT("KTEST", "Running child Baton destruction returns SchedReason::ORPHANED to parent",
+                    r.reason == oz::SchedReason::ORPHANED);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -5081,6 +5266,7 @@ extern "C" void _start() {
     oz::ktest::run_single_kernel_stack_tests();
     oz::ktest::run_cnode_and_endpoint_rights_tests();
     oz::ktest::run_tcb_configure_and_bind_baton_safety_tests();
+    oz::ktest::run_frozen_subchain_lifecycle_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
