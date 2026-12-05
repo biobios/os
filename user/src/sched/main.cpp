@@ -35,7 +35,7 @@ static std::uint32_t alloc_baton() {
     if (g_baton_pool_count > 0) {
         return g_baton_pool[--g_baton_pool_count];
     }
-    return oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    return oz::sys_baton_create(oz::CAP_RAM);
 }
 
 static void free_baton(std::uint32_t baton_cap) {
@@ -364,7 +364,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     // Initialize Radix-64 Child Notifications for groups
     for (std::size_t g = 0; g < MAX_GROUPS; ++g) {
-        g_group_notifs[g] = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_group_notifs[g] = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_notification_bind_parent(g_group_notifs[g], CAP_SCHED_NOTIF, 1ULL << g);
     }
 
@@ -387,10 +387,10 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     }
 
     // Spawn passive worker thread for CAP_SCHED_RECV (Thread-per-Endpoint model)
-    std::uint32_t worker_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
-    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 2);
+    std::uint32_t worker_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_RAM, 2);
     static constexpr std::uint64_t WORKER_STACK_TOP = 0x700010000000ULL;
-    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
     oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(sched_ipc_worker), WORKER_STACK_TOP - 8);
 

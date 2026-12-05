@@ -97,7 +97,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_debug_print("xHCI Server started (Normal Thread)!\n\r");
 
     // Map shared Keyboard Ring Buffer Frame (slot 4)
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, CAP_KBD_RING_FRAME, KBD_RING_VIRT, 0x01, 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, CAP_KBD_RING_FRAME, KBD_RING_VIRT, 0x01, 4096) == 0) {
         g_kbd_ring = reinterpret_cast<volatile oz::WMInputRing*>(KBD_RING_VIRT);
         oz::sys_debug_print("[xHCI] Shared Keyboard Ring Buffer mapped successfully.\n\r");
     }
@@ -152,7 +152,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     // Map xHCI MMIO
     static constexpr std::uint64_t MMIO_VIRT = 0x200000000000;
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, mmio_cap, MMIO_VIRT, 0x10 | 0x01, 16 * 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, MMIO_VIRT, 0x10 | 0x01, 16 * 4096) != 0) {
         oz::sys_debug_print("Failed to map xHCI MMIO!\n\r");
         oz::sys_exit(1);
     }
@@ -171,14 +171,14 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     // Spawn dedicated Worker Thread (normal TCB) for hardware IRQ processing
     static constexpr std::uint64_t IRQ_STACK_TOP = 0x700020000000ULL;
-    std::uint32_t irq_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4); // 16KB stack
+    std::uint32_t irq_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4); // 16KB stack
     if (irq_stack == oz::INVALID_CAP_ID ||
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, irq_stack, IRQ_STACK_TOP - 16384, 0x03, 16384) != 0) {
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, irq_stack, IRQ_STACK_TOP - 16384, 0x03, 16384) != 0) {
         oz::sys_debug_print("[xHCI] Failed to allocate IRQ Worker stack!\n\r");
         oz::sys_exit(1);
     }
 
-    std::uint32_t ithread = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+    std::uint32_t ithread = oz::sys_tcb_create(oz::CAP_RAM);
     if (ithread == oz::INVALID_CAP_ID) {
         oz::sys_debug_print("[xHCI] Failed to create TCB object!\n\r");
         oz::sys_exit(1);
@@ -190,10 +190,10 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         oz::sys_exit(1);
     }
 
-    std::uint32_t own_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t own_baton = oz::sys_baton_create(oz::CAP_RAM);
     oz::sys_tcb_bind_baton(ithread, own_baton);
 
-    std::uint32_t inotif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
     oz::sys_irq_handler_set_notification(g_irq_handler_cap, inotif, BADGE_IRQ_REPLENISH);
 
     g_irq_recv_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);

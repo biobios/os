@@ -164,11 +164,11 @@ public:
     static EndpointHandle from(std::uint64_t cptr) { return EndpointHandle(cptr, false); }
 
     static bool create_pair(EndpointHandle& ep0, EndpointHandle& ep1,
-                            std::uint32_t untyped_cap = CAP_UNTYPED,
+                            std::uint32_t ram_cap = CAP_RAM,
                             ChannelMode mode0 = ChannelMode::BLOCKING,
                             ChannelMode mode1 = ChannelMode::BLOCKING) {
         std::uint32_t c0 = 0, c1 = 0;
-        if (!sys_channel_create(untyped_cap, &c0, &c1, mode0, mode1)) {
+        if (!sys_channel_create(ram_cap, &c0, &c1, mode0, mode1)) {
             return false;
         }
         ep0 = EndpointHandle(encode_cptr(c0, 12), true);
@@ -215,36 +215,35 @@ static_assert(sizeof(EndpointHandle) == sizeof(CapHandle), "Derived handle must 
 using ChannelEndpoint = EndpointHandle;
 
 // ============================================================================
-// UntypedHandle / UntypedMemory
+// RamHandle / SlabHandle
 // ============================================================================
 
-class UntypedHandle : public CapHandle {
+class RamHandle : public CapHandle {
 public:
     using CapHandle::CapHandle;
-    explicit UntypedHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static UntypedHandle borrow(std::uint64_t cptr) noexcept { return UntypedHandle(cptr, false); }
-    static UntypedHandle own(std::uint64_t cptr) noexcept { return UntypedHandle(cptr, true); }
+    explicit RamHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static RamHandle borrow(std::uint64_t cptr) noexcept { return RamHandle(cptr, false); }
+    static RamHandle own(std::uint64_t cptr) noexcept { return RamHandle(cptr, true); }
 
-    static UntypedHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return UntypedHandle(encode_cptr(slot, 12), false);
+    static RamHandle borrow_root_slot(std::uint32_t slot) noexcept {
+        return RamHandle(encode_cptr(slot, 12), false);
     }
-    static UntypedHandle own_root_slot(std::uint32_t slot) noexcept {
-        return UntypedHandle(encode_cptr(slot, 12), true);
+    static RamHandle own_root_slot(std::uint32_t slot) noexcept {
+        return RamHandle(encode_cptr(slot, 12), true);
     }
 
-    static UntypedHandle from(std::uint64_t cptr) { return UntypedHandle(cptr, false); }
-    static UntypedHandle root_untyped() { return UntypedHandle(encode_cptr(CAP_UNTYPED, 12), false); }
+    static RamHandle from(std::uint64_t cptr) { return RamHandle(cptr, false); }
+    static RamHandle root_ram() { return RamHandle(encode_cptr(CAP_RAM, 12), false); }
 
-    // 汎用 Retype (CNode の場合は size_or_bits = size_bits, Frame の場合はバイト数 4096)
-    Result<CapHandle> retype(ObjectType type, std::size_t size_or_bits) {
+    Result<CapHandle> retype(ObjectType type, std::uint64_t arg) {
         if (!is_valid()) return OzError::InvalidCptr;
         std::uint32_t slot = g_slot_allocator.allocate_one();
         if (slot == CSpaceSlotAllocator::INVALID_SLOT) {
             return OzError::OutOfSlots;
         }
         std::uint64_t target_cptr = encode_cptr(slot, 12);
-        std::int64_t res = sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::Retype),
-                                      static_cast<std::uint64_t>(type), size_or_bits, target_cptr);
+        std::int64_t res = sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Retype),
+                                      static_cast<std::uint64_t>(type), arg, target_cptr);
         if (res != 0) {
             g_slot_allocator.free(slot);
             return to_oz_error(res);
@@ -252,49 +251,54 @@ public:
         return CapHandle::own_root_slot(slot);
     }
 
+    Result<RamHandle> slice(std::uint64_t page_count) {
+        if (!is_valid()) return OzError::InvalidCptr;
+        std::uint32_t slot = g_slot_allocator.allocate_one();
+        if (slot == CSpaceSlotAllocator::INVALID_SLOT) {
+            return OzError::OutOfSlots;
+        }
+        std::uint64_t target_cptr = encode_cptr(slot, 12);
+        std::int64_t res = sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Slice),
+                                      page_count, target_cptr);
+        if (res != 0) {
+            g_slot_allocator.free(slot);
+            return to_oz_error(res);
+        }
+        return RamHandle::own_root_slot(slot);
+    }
+
+    std::int64_t reset_ram() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Reset));
+    }
+
     Result<CapHandle> retype_cnode(std::uint8_t size_bits) {
         return retype(ObjectType::CNode, size_bits);
     }
 
-    Result<std::uint64_t> retype_into_cnode(
-        const CapHandle& dest_cnode,
-        std::uint32_t dest_slot,
-        ObjectType type,
-        std::size_t size_or_bits,
-        std::uint8_t sub_depth = 0) {
-        if (!is_valid() || !dest_cnode.is_valid()) return OzError::InvalidCptr;
-
-        DecodedCptr dec = decode_cptr(dest_cnode.cptr());
-        std::uint64_t dest_packed = (dest_cnode.cptr() << 32) | dest_slot;
-        std::int64_t res = sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::RetypeBulk),
-                                      static_cast<std::uint64_t>(type), size_or_bits, dest_packed, 1);
-        if (res != 0) {
-            return to_oz_error(res);
-        }
-
-        // Sub-CNode 内の完全 cptr を算出
-        // dec.depth は通常 12 (Root CNode 直下)
-        // sub_depth が指定されていない場合のみ dest_slot から推測 (最低 3)
-        if (sub_depth == 0) {
-            sub_depth = 3;
-            while ((1ULL << sub_depth) <= dest_slot && sub_depth < 16) {
-                sub_depth++;
-            }
-        }
-        return encode_cptr((dec.address << sub_depth) | dest_slot, dec.depth + sub_depth);
-    }
-
-    std::int64_t retype(ObjectType type, std::uint64_t size_bits, std::uint64_t target_slot_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::Retype), static_cast<std::uint64_t>(type), size_bits, to_root_cptr(target_slot_cptr));
-    }
-
-    std::int64_t retype_bulk(ObjectType type, std::uint64_t size_or_arg, std::uint64_t dest_cnode_cptr, std::size_t count) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(type), size_or_arg, dest_cnode_cptr, count);
+    std::int64_t retype(ObjectType type, std::uint64_t arg, std::uint64_t target_slot_cptr) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Retype),
+                          static_cast<std::uint64_t>(type), arg, to_root_cptr(target_slot_cptr));
     }
 };
-static_assert(sizeof(UntypedHandle) == sizeof(CapHandle), "Derived handle must not add members");
+static_assert(sizeof(RamHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
-using UntypedMemory = UntypedHandle;
+class SlabHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit SlabHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static SlabHandle borrow(std::uint64_t cptr) noexcept { return SlabHandle(cptr, false); }
+    static SlabHandle own(std::uint64_t cptr) noexcept { return SlabHandle(cptr, true); }
+
+    std::int64_t create(ObjectType type, std::uint64_t target_slot_cptr) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(SlabOp::Create),
+                          static_cast<std::uint64_t>(type), to_root_cptr(target_slot_cptr));
+    }
+
+    std::int64_t reset_slab() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(SlabOp::Reset));
+    }
+};
+static_assert(sizeof(SlabHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 // ============================================================================
 // NotificationHandle / Notification
@@ -315,8 +319,8 @@ public:
     }
 
     static NotificationHandle from(std::uint64_t cptr) { return NotificationHandle(cptr, false); }
-    static NotificationHandle create(std::uint32_t untyped_cap = CAP_UNTYPED) {
-        std::uint32_t slot = sys_notification_create(untyped_cap);
+    static NotificationHandle create(std::uint32_t ram_cap = CAP_RAM) {
+        std::uint32_t slot = sys_notification_create(ram_cap);
         return NotificationHandle(encode_cptr(slot, 12), true);
     }
 
@@ -415,34 +419,28 @@ public:
     static PageTableHandle from(std::uint64_t cptr) { return PageTableHandle(cptr, false); }
     static PageTableHandle self_vspace() { return PageTableHandle(encode_cptr(CAP_SELF_VSPACE, 12), false); }
 
-    Result<void> map_frame(std::uint16_t index, const FrameHandle& frame, std::uint64_t flags) {
+    Result<void> map_frame(std::uint16_t index, const FrameHandle& frame, std::uint64_t flags, std::uint64_t page_offset = 0) {
         if (!is_valid() || !frame.is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), frame.cptr(), index, flags));
+        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), frame.cptr(), index, flags, page_offset));
         return res == 0 ? Result<void>() : OzError::SystemError;
     }
 
     Result<void> map_child(std::uint16_t index, const PageTableHandle& child) {
         if (!is_valid() || !child.is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapChild), child.cptr(), index));
+        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapTable), child.cptr(), index));
         return res == 0 ? Result<void>() : OzError::SystemError;
     }
 
-    Result<void> unmap(const CapHandle& mapped_cap) {
-        if (!is_valid() || !mapped_cap.is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::Unmap), mapped_cap.cptr()));
-        return res == 0 ? Result<void>() : OzError::SystemError;
-    }
-
-    std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), to_root_cptr(frame_cptr), vaddr_or_index, flags);
+    std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags, std::uint64_t page_offset = 0) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), to_root_cptr(frame_cptr), vaddr_or_index, flags, page_offset);
     }
 
     std::int64_t map_child(std::uint64_t vaddr_or_index, std::uint64_t child_pt_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapChild), to_root_cptr(child_pt_cptr), vaddr_or_index);
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapTable), to_root_cptr(child_pt_cptr), vaddr_or_index);
     }
 
-    std::int64_t unmap(std::uint64_t mapped_cptr) const {
-        return sys_cap_unmap(static_cast<std::uint32_t>(mapped_cptr));
+    std::int64_t unmap(std::uint64_t vaddr_or_index) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::Unmap), vaddr_or_index);
     }
 };
 static_assert(sizeof(PageTableHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -488,8 +486,8 @@ public:
     }
 
     static TCBHandle from(std::uint64_t cptr) { return TCBHandle(cptr, false); }
-    static TCBHandle create(std::uint32_t untyped_cap = CAP_UNTYPED) {
-        std::uint32_t slot = sys_untyped_retype(untyped_cap, static_cast<std::uint32_t>(ObjectType::TCB), 0);
+    static TCBHandle create(std::uint32_t ram_cap = CAP_RAM) {
+        std::uint32_t slot = sys_tcb_create(ram_cap);
         return TCBHandle(encode_cptr(slot, 12), true);
     }
 
@@ -554,8 +552,8 @@ public:
     }
 
     static BatonHandle from(std::uint64_t cptr) { return BatonHandle(cptr, false); }
-    static BatonHandle create(std::uint32_t untyped_cap = CAP_UNTYPED) {
-        std::uint32_t slot = sys_untyped_retype(untyped_cap, static_cast<std::uint32_t>(ObjectType::Baton), 0);
+    static BatonHandle create(std::uint32_t ram_cap = CAP_RAM) {
+        std::uint32_t slot = sys_baton_create(ram_cap);
         return BatonHandle(encode_cptr(slot, 12), true);
     }
 
@@ -596,8 +594,8 @@ public:
     static CNodeHandle from(std::uint64_t cptr) { return CNodeHandle(cptr, false); }
     static CNodeHandle root() { return CNodeHandle(CPTR_ROOT, false); }
 
-    static CNodeHandle create(std::uint8_t size_bits, std::uint32_t untyped_cap = CAP_UNTYPED) {
-        std::uint32_t slot = sys_cnode_create(untyped_cap, size_bits);
+    static CNodeHandle create(std::uint8_t size_bits, std::uint32_t ram_cap = CAP_RAM) {
+        std::uint32_t slot = sys_cnode_create(ram_cap, size_bits);
         return CNodeHandle(encode_cptr(slot, 12), true);
     }
 
@@ -609,24 +607,12 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::Mint), dest_cptr, src_cptr, rights, badge);
     }
 
-    std::int64_t move(std::uint64_t dest_cptr, std::uint64_t src_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::Move), dest_cptr, src_cptr);
-    }
-
-    std::int64_t mutate(std::uint64_t dest_cptr, std::uint64_t src_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::Mutate), dest_cptr, src_cptr, badge);
-    }
-
     std::int64_t delete_slot(std::uint64_t target_cptr) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::Delete), target_cptr);
     }
 
     std::int64_t revoke(std::uint64_t target_cptr) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::Revoke), target_cptr);
-    }
-
-    std::int64_t swap(std::uint64_t cptr_a, std::uint64_t cptr_b) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::Swap), cptr_a, cptr_b);
     }
 
     std::int64_t set_guard(std::uint64_t target_cptr, std::uint64_t guard_val, std::uint64_t guard_size) const {

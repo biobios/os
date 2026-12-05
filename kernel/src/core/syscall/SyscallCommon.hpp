@@ -22,7 +22,7 @@
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/CartesianTree.hpp"
-#include "core/UntypedMemory.hpp"
+#include "core/RamObject.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/IRQDispatch.hpp"
 #include "core/CNode.hpp"
@@ -104,7 +104,8 @@ inline bool is_user_buffer(std::uintptr_t addr, std::size_t size) {
 template <typename T>
 struct CapTraits;
 
-template <> struct CapTraits<UntypedMemory>   { static constexpr CapType type = CapType::UntypedMemory; };
+template <> struct CapTraits<RamObject>       { static constexpr CapType type = CapType::Ram; };
+template <> struct CapTraits<ObjectSlab>      { static constexpr CapType type = CapType::ObjectSlab; };
 template <> struct CapTraits<Endpoint>        { static constexpr CapType type = CapType::RecvEndpoint; };
 template <> struct CapTraits<Notification>    { static constexpr CapType type = CapType::Notification; };
 template <> struct CapTraits<TCB>             { static constexpr CapType type = CapType::TCB; };
@@ -161,88 +162,6 @@ inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,
     dst->trap_frame.r10 = payload.data[2];
     dst->trap_frame.r8  = payload.data[3];
     dst->trap_frame.r9  = payload.data[4];
-}
-
-// ===========================================================================
-// Untyped Allocation Simulation
-// ===========================================================================
-
-inline bool untyped_can_allocate_bulk(
-    const Capability* ut_slot,
-    ObjectType        target_type,
-    std::uint64_t     size_or_arg,
-    std::size_t       count
-) {
-    auto ut = TypedCap<UntypedData>::from(ut_slot);
-    if (!ut) return false;
-    std::uint64_t current_watermark = ut->watermark;
-    std::uint64_t total_size = ut->size_bytes;
-    std::uint64_t simulated_wm = current_watermark;
-
-    auto align_up = [](std::uint64_t val, std::uint64_t align) -> std::uint64_t {
-        return (val + align - 1) & ~(align - 1);
-    };
-
-    for (std::size_t i = 0; i < count; ++i) {
-        switch (target_type) {
-            case ObjectType::Frame: {
-                simulated_wm = align_up(simulated_wm, 4096);
-                if (simulated_wm + 4096 > total_size || simulated_wm + 4096 < simulated_wm) return false;
-                simulated_wm += 4096;
-                break;
-            }
-            case ObjectType::UntypedMemory: {
-                simulated_wm = align_up(simulated_wm, 4096);
-                if (simulated_wm + size_or_arg > total_size || simulated_wm + size_or_arg < simulated_wm) return false;
-                simulated_wm += size_or_arg;
-                break;
-            }
-            case ObjectType::TCB: {
-                simulated_wm = align_up(simulated_wm, TCB_BLOCK_ALIGN);
-                if (simulated_wm + TCB_BLOCK_SIZE > total_size || simulated_wm + TCB_BLOCK_SIZE < simulated_wm) return false;
-                simulated_wm += TCB_BLOCK_SIZE;
-                break;
-            }
-            case ObjectType::RecvEndpoint: {
-                constexpr std::size_t sz = sizeof(Endpoint);
-                constexpr std::size_t al = alignof(Endpoint);
-                simulated_wm = align_up(simulated_wm, al);
-                if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
-                simulated_wm += sz;
-                break;
-            }
-            case ObjectType::Notification: {
-                constexpr std::size_t sz = sizeof(Notification);
-                constexpr std::size_t al = alignof(Notification);
-                simulated_wm = align_up(simulated_wm, al);
-                if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
-                simulated_wm += sz;
-                break;
-            }
-            case ObjectType::Baton: {
-                constexpr std::size_t sz = sizeof(Baton);
-                constexpr std::size_t al = alignof(Baton);
-                simulated_wm = align_up(simulated_wm, al);
-                if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
-                simulated_wm += sz;
-                break;
-            }
-            case ObjectType::CNode: {
-                if (size_or_arg == 0 || size_or_arg > MAX_CNODE_SIZE_BITS) return false;
-                std::size_t count = 1ULL << size_or_arg;
-                if (count > (SIZE_MAX - sizeof(CNode)) / sizeof(Capability)) return false;
-                std::size_t sz = sizeof(CNode) + count * sizeof(Capability);
-                simulated_wm = align_up(simulated_wm, 64);
-                if (simulated_wm + sz > total_size || simulated_wm + sz < simulated_wm) return false;
-                simulated_wm += sz;
-                break;
-            }
-            default:
-                return false;
-        }
-    }
-
-    return true;
 }
 
 } // namespace oz

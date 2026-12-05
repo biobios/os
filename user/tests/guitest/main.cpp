@@ -35,7 +35,7 @@ static void run_display_tests(std::uint32_t cap_display_send) {
         std::uint32_t surf_id = static_cast<std::uint32_t>(resp_surf.data[1]);
         std::uint32_t surf_frame_cap = resp_surf.transferred_cap;
         static constexpr std::uint64_t TEST_SURF_VADDR = 0x700000000000ULL;
-        int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, surf_frame_cap, TEST_SURF_VADDR, 0x01, 160 * 120 * 4);
+        int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, surf_frame_cap, TEST_SURF_VADDR, 0x01, 160 * 120 * 4);
         TEST_REPORT("GUITEST", "Surface FrameCap mapping into client VSpace", map_res == 0);
 
         if (map_res == 0) {
@@ -99,7 +99,7 @@ static void run_wm_tests(std::uint32_t cap_wm_send) {
         oz::sys_call(cap_wm_send, &title_msg, &resp_title);
 
         static constexpr std::uint64_t WIN1_VADDR = 0x710000000000ULL;
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, win1_frame_cap, WIN1_VADDR, 0x01, 380 * 260 * 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, win1_frame_cap, WIN1_VADDR, 0x01, 380 * 260 * 4);
 
         // Test 2: Create Window 2 (Auto-Split)
         oz::IPCMessage req_win2{};
@@ -124,7 +124,7 @@ static void run_wm_tests(std::uint32_t cap_wm_send) {
             oz::sys_call(cap_wm_send, &title2_msg, &resp_title2);
 
             static constexpr std::uint64_t WIN2_VADDR = 0x720000000000ULL;
-            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, win2_frame_cap, WIN2_VADDR, 0x01, 380 * 260 * 4);
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, win2_frame_cap, WIN2_VADDR, 0x01, 380 * 260 * 4);
 
             auto query_win_info = [&](std::uint32_t wid, std::uint8_t& ws, bool& is_min, bool& is_foc) -> bool {
                 oz::IPCMessage qmsg{};
@@ -217,7 +217,7 @@ extern "C" void _start() {
     oz::sys_debug_print(" [OZ_OS] GUI & Window System Test Runner (guitest)\n\r");
     oz::sys_debug_print("========================================================\n\r");
 
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_BOOTINFO, oz::guitest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_BOOTINFO, oz::guitest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
         oz::test::report("GUITEST", "Map BootInfo", false);
         oz::test::exit_qemu();
     }
@@ -225,11 +225,11 @@ extern "C" void _start() {
     std::uint64_t initrd_size = boot_info->initrd_size;
 
     if (initrd_size > 0) {
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_INITRD, oz::guitest::INITRD_VADDR, 0x00, initrd_size);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, oz::guitest::INITRD_VADDR, 0x00, initrd_size);
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::guitest::INITRD_VADDR + boot_info->initrd_offset);
 
-    std::uint32_t init_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t init_baton = oz::sys_baton_create(oz::CAP_RAM);
 
     auto init_coroutine = [&](std::uint32_t tcb_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
@@ -239,7 +239,7 @@ extern "C" void _start() {
     };
 
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &cons_send, &cons_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     // 1. Spawn Display Server
     oz::loader::TarFile disp_file = oz::loader::tar_find_file(initrd_ptr, initrd_size, "display");
@@ -247,22 +247,23 @@ extern "C" void _start() {
         oz::test::report("GUITEST", "Find display in initrd", false);
         oz::test::exit_qemu();
     }
-    auto disp_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, disp_file.data, disp_file.size);
+    auto disp_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, disp_file.data, disp_file.size);
     if (!disp_proc.success) {
         oz::test::report("GUITEST", "Spawn display", false);
         oz::test::exit_qemu();
     }
 
     std::uint32_t init_disp_send = 0, disp_init_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &init_disp_send, &disp_init_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &init_disp_send, &disp_init_recv);
     std::uint32_t disp_cmd_send = 0, disp_cmd_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &disp_cmd_send, &disp_cmd_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &disp_cmd_send, &disp_cmd_recv);
 
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, 2, disp_init_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, 3, disp_cmd_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-    std::uint32_t disp_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 16 * 1024 * 1024);
-    oz::sys_cspace_cap_move(disp_proc.cspace_cap, oz::CAP_UNTYPED, disp_ut);
+    std::uint32_t disp_ut = oz::sys_ram_slice(oz::CAP_RAM, (16 * 1024 * 1024) / 4096);
+    oz::sys_cspace_cap_insert(disp_proc.cspace_cap, oz::CAP_RAM, disp_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+    oz::sys_cap_delete(disp_ut);
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, oz::CAP_FRAMEBUFFER, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
     init_coroutine(disp_proc.tcb_cap);
@@ -282,19 +283,19 @@ extern "C" void _start() {
         oz::test::report("GUITEST", "Find wm in initrd", false);
         oz::test::exit_qemu();
     }
-    auto wm_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, wm_file.data, wm_file.size);
+    auto wm_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, wm_file.data, wm_file.size);
     if (!wm_proc.success) {
         oz::test::report("GUITEST", "Spawn wm", false);
         oz::test::exit_qemu();
     }
 
     std::uint32_t wm_req_send = 0, wm_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &wm_req_send, &wm_req_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &wm_req_send, &wm_req_recv);
     std::uint32_t wm_disp_reply_send = 0, wm_disp_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &wm_disp_reply_send, &wm_disp_reply_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &wm_disp_reply_send, &wm_disp_reply_recv);
 
-    std::uint32_t notif_wm_kbd = oz::sys_notification_create(oz::CAP_UNTYPED);
-    std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
+    std::uint32_t notif_wm_kbd = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
 
     oz::sys_cspace_cap_insert(wm_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(wm_proc.cspace_cap, 2, disp_cmd_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
@@ -302,8 +303,9 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(wm_proc.cspace_cap, 4, wm_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(wm_proc.cspace_cap, 5, kbd_ring_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(wm_proc.cspace_cap, 6, notif_wm_kbd, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    std::uint32_t wm_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 16 * 1024 * 1024);
-    oz::sys_cspace_cap_move(wm_proc.cspace_cap, oz::CAP_UNTYPED, wm_ut);
+    std::uint32_t wm_ut = oz::sys_ram_slice(oz::CAP_RAM, (16 * 1024 * 1024) / 4096);
+    oz::sys_cspace_cap_insert(wm_proc.cspace_cap, oz::CAP_RAM, wm_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+    oz::sys_cap_delete(wm_ut);
 
     init_coroutine(wm_proc.tcb_cap);
 

@@ -58,18 +58,28 @@ void on_irq_handler_cap_created(Capability* slot) {
     }
 }
 
+static void clear_internal_node(CdtNode* node) {
+    node->cdt_parent       = nullptr;
+    node->cdt_next_child   = nullptr;
+    node->cdt_next_sibling = nullptr;
+    node->flags            = 0;
+}
+
+static void release_cdt_node(CdtNode* node) {
+    if (!node) return;
+    if (node->is_pt_shadow()) {
+        pt_shadow_release(node);
+        return;
+    }
+    if (node->is_ram_root() || node->is_slab_root()) {
+        clear_internal_node(node);
+        return;
+    }
+    static_cast<Capability*>(node)->release_and_clear();
+}
+
 void Capability::release_and_clear() {
     if (is_null()) return;
-
-    if (has_slot_flag(SLOT_FLAG_IS_MAPPED)) {
-        unmap_capability_slot(this);
-    } else if (type() == CapType::Frame && has_slot_flag(SLOT_FLAG_PT_BACKING)) {
-        if (auto frame = TypedCap<FrameData>::from(this)) {
-            if (frame->parent_pt) {
-                frame->parent_pt->detach_backing_frame();
-            }
-        }
-    }
 
     if (type() == CapType::IRQHandler) {
         if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
@@ -101,7 +111,7 @@ void Capability::release_and_clear() {
     clear_without_release();
 }
 
-void cdt_insert_child(Capability* parent, Capability* child) {
+void cdt_insert_child(CdtNode* parent, CdtNode* child) {
     if (!parent || !child) return;
     child->cdt_parent       = parent;
     child->cdt_next_child   = nullptr;
@@ -109,58 +119,18 @@ void cdt_insert_child(Capability* parent, Capability* child) {
     parent->cdt_next_child  = child;
 }
 
-bool cdt_move_slot(Capability* dest, Capability* src) {
-    if (!dest || !src || dest == src || !dest->is_null() || src->is_null()) {
-        return false;
-    }
+void cdt_remove_and_reparent(CdtNode* target) {
+    if (!target || target->is_null_node()) return;
 
-    __builtin_memcpy(dest->data, src->data, sizeof(dest->data));
-    dest->flags            = src->flags;
-    dest->cdt_parent       = src->cdt_parent;
-    dest->cdt_next_child   = src->cdt_next_child;
-    dest->cdt_next_sibling = src->cdt_next_sibling;
-
-    if (Capability* parent = dest->cdt_parent) {
-        if (parent->cdt_next_child == src) {
-            parent->cdt_next_child = dest;
-        } else {
-            Capability* prev = parent->cdt_next_child;
-            while (prev && prev->cdt_next_sibling != src) {
-                prev = prev->cdt_next_sibling;
-            }
-            if (prev) {
-                prev->cdt_next_sibling = dest;
-            }
-        }
-    }
-
-    for (Capability* c = dest->cdt_next_child; c != nullptr; c = c->cdt_next_sibling) {
-        c->cdt_parent = dest;
-    }
-
-    relocate_pagetable_links_on_move(dest, src);
-
-    src->clear_without_release();
-    return true;
-}
-
-void cdt_remove_and_reparent(Capability* target) {
-    if (!target || target->is_null()) return;
-
-    if (target->has_slot_flag(SLOT_FLAG_IN_REVOKE)) {
-        target->set_slot_flag(SLOT_FLAG_PENDING_DELETE);
+    if (target->has_node_flag(SLOT_FLAG_IN_REVOKE)) {
+        target->set_node_flag(SLOT_FLAG_PENDING_DELETE);
         return;
     }
 
-    if (target->type() == CapType::UntypedMemory && target->cdt_next_child != nullptr) {
-        cdt_revoke_subtree(target);
-        if (target->is_null()) return;
-    }
-
-    Capability* parent = target->cdt_parent;
-    Capability* first_child = target->cdt_next_child;
-    Capability* last_child = nullptr;
-    for (Capability* c = first_child; c != nullptr; c = c->cdt_next_sibling) {
+    CdtNode* parent = target->cdt_parent;
+    CdtNode* first_child = target->cdt_next_child;
+    CdtNode* last_child = nullptr;
+    for (CdtNode* c = first_child; c != nullptr; c = c->cdt_next_sibling) {
         c->cdt_parent = parent;
         last_child = c;
     }
@@ -174,7 +144,7 @@ void cdt_remove_and_reparent(Capability* target) {
                 parent->cdt_next_child = target->cdt_next_sibling;
             }
         } else {
-            Capability* prev = parent->cdt_next_child;
+            CdtNode* prev = parent->cdt_next_child;
             while (prev && prev->cdt_next_sibling != target) {
                 prev = prev->cdt_next_sibling;
             }
@@ -192,74 +162,62 @@ void cdt_remove_and_reparent(Capability* target) {
     target->cdt_parent       = nullptr;
     target->cdt_next_child   = nullptr;
     target->cdt_next_sibling = nullptr;
-    target->release_and_clear();
-
-    if (parent && parent->type() == CapType::UntypedMemory && parent->cdt_next_child == nullptr) {
-        if (auto ut = TypedCap<UntypedData>::from(parent)) {
-            ut->watermark = 0;
-        }
-    }
+    release_cdt_node(target);
 }
 
-void cdt_revoke_subtree(Capability* root) {
-    if (!root || root->is_null()) return;
+void cdt_revoke_subtree(CdtNode* root) {
+    if (!root || root->is_null_node()) return;
 
-    root->set_slot_flag(SLOT_FLAG_IN_REVOKE);
+    root->set_node_flag(SLOT_FLAG_IN_REVOKE);
 
-    while (Capability* curr = root->cdt_next_child) {
+    while (CdtNode* curr = root->cdt_next_child) {
         while (curr->cdt_next_child != nullptr) {
             curr = curr->cdt_next_child;
         }
-        Capability* p = curr->cdt_parent;
+        CdtNode* p = curr->cdt_parent;
         p->cdt_next_child = curr->cdt_next_sibling;
 
         curr->cdt_parent       = nullptr;
         curr->cdt_next_sibling = nullptr;
-        if (curr->has_slot_flag(SLOT_FLAG_IN_REVOKE)) {
-            curr->set_slot_flag(SLOT_FLAG_PENDING_DELETE);
+        if (curr->has_node_flag(SLOT_FLAG_IN_REVOKE)) {
+            curr->set_node_flag(SLOT_FLAG_PENDING_DELETE);
         } else {
-            curr->release_and_clear();
+            release_cdt_node(curr);
         }
     }
 
-    if (root->type() == CapType::UntypedMemory) {
-        if (auto ut = TypedCap<UntypedData>::from(root)) {
-            ut->watermark = 0;
-        }
-    }
+    root->clear_node_flag(SLOT_FLAG_IN_REVOKE);
 
-    root->clear_slot_flag(SLOT_FLAG_IN_REVOKE);
-
-    if (root->has_slot_flag(SLOT_FLAG_PENDING_DELETE)) {
-        root->clear_slot_flag(SLOT_FLAG_PENDING_DELETE);
+    if (root->has_node_flag(SLOT_FLAG_PENDING_DELETE)) {
+        root->clear_node_flag(SLOT_FLAG_PENDING_DELETE);
         cdt_remove_and_reparent(root);
     }
 }
 
-void cdt_revoke_children(Capability* root) {
+void cdt_revoke_children(CdtNode* root) {
     if (!root) return;
 
-    bool was_in_revoke = root->has_slot_flag(SLOT_FLAG_IN_REVOKE);
-    root->set_slot_flag(SLOT_FLAG_IN_REVOKE);
+    bool was_in_revoke = root->has_node_flag(SLOT_FLAG_IN_REVOKE);
+    root->set_node_flag(SLOT_FLAG_IN_REVOKE);
 
-    while (Capability* curr = root->cdt_next_child) {
+    while (CdtNode* curr = root->cdt_next_child) {
         while (curr->cdt_next_child != nullptr) {
             curr = curr->cdt_next_child;
         }
-        Capability* p = curr->cdt_parent;
+        CdtNode* p = curr->cdt_parent;
         p->cdt_next_child = curr->cdt_next_sibling;
 
         curr->cdt_parent       = nullptr;
         curr->cdt_next_sibling = nullptr;
-        if (curr->has_slot_flag(SLOT_FLAG_IN_REVOKE)) {
-            curr->set_slot_flag(SLOT_FLAG_PENDING_DELETE);
+        if (curr->has_node_flag(SLOT_FLAG_IN_REVOKE)) {
+            curr->set_node_flag(SLOT_FLAG_PENDING_DELETE);
         } else {
-            curr->release_and_clear();
+            release_cdt_node(curr);
         }
     }
 
     if (!was_in_revoke) {
-        root->clear_slot_flag(SLOT_FLAG_IN_REVOKE);
+        root->clear_node_flag(SLOT_FLAG_IN_REVOKE);
     }
 }
 

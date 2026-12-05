@@ -14,7 +14,7 @@
 namespace oz {
 
 PageTable* getMasterPML4();
-class UntypedMemory;
+class RamObject;
 
 class Kernel : public PhysicalAddressProvider {
 public:
@@ -37,9 +37,9 @@ private:
     void initSyscallAndStubs();
     BootDevices probeBootDevices();
     const oz_boot::BootModuleInfo* findBootModule(const char* name);
-    Thread* loadRootServerFromInitrd(UntypedMemory& boot_untyped, const oz_boot::BootModuleInfo* initrd_file);
-    Thread* loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std::uint8_t* file_buf, std::size_t file_size);
-    void setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untyped, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file);
+    Thread* loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
+    Thread* loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size);
+    void setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file);
 
     x86_64::FrameManager fm;
     PageTableManager pt_manager;

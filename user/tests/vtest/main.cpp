@@ -129,7 +129,7 @@ extern "C" void _start() {
     oz::sys_debug_print(" [OZ_OS] Storage & VFS Test Runner (vtest)\n\r");
     oz::sys_debug_print("========================================================\n\r");
 
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_BOOTINFO, oz::vtest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_BOOTINFO, oz::vtest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
         oz::test::report("VTEST", "Map BootInfo", false);
         oz::test::exit_qemu();
     }
@@ -138,11 +138,11 @@ extern "C" void _start() {
     std::uint64_t ahci_abar_phys = boot_info->ahci_abar_phys;
 
     if (initrd_size > 0) {
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_INITRD, oz::vtest::INITRD_VADDR, 0x00, initrd_size);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, oz::vtest::INITRD_VADDR, 0x00, initrd_size);
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::vtest::INITRD_VADDR + boot_info->initrd_offset);
 
-    std::uint32_t init_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t init_baton = oz::sys_baton_create(oz::CAP_RAM);
 
     auto init_coroutine = [&](std::uint32_t tcb_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
@@ -153,7 +153,7 @@ extern "C" void _start() {
 
     // Dummy console endpoints
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &cons_send, &cons_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     // 1. Spawn AHCI Driver
     oz::loader::TarFile ahci_file = oz::loader::tar_find_file(initrd_ptr, initrd_size, "ahci");
@@ -161,25 +161,25 @@ extern "C" void _start() {
         oz::test::report("VTEST", "Find ahci in initrd", false);
         oz::test::exit_qemu();
     }
-    auto ahci_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, ahci_file.data, ahci_file.size);
+    auto ahci_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, ahci_file.data, ahci_file.size);
     if (!ahci_proc.success) {
         oz::test::report("VTEST", "Spawn ahci", false);
         oz::test::exit_qemu();
     }
 
     std::uint32_t init_ahci_send = 0, ahci_init_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &init_ahci_send, &ahci_init_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &init_ahci_send, &ahci_init_recv);
     oz::vtest::CAP_AHCI_SEND = init_ahci_send;
 
     std::uint32_t vfs_ahci_send = 0, ahci_vfs_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &vfs_ahci_send, &ahci_vfs_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &vfs_ahci_send, &ahci_vfs_recv);
 
     std::uint32_t ahci_vfs_send = 0, vfs_ahci_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &ahci_vfs_send, &vfs_ahci_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &ahci_vfs_send, &vfs_ahci_recv);
 
-    std::uint32_t shared_buf_frame = oz::sys_alloc_shared_pt(oz::CAP_UNTYPED, 16, 0x01);
-    std::uint32_t notif_ahci = oz::sys_notification_create(oz::CAP_UNTYPED);
-    std::uint32_t notif_vfs = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t shared_buf_frame = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
+    std::uint32_t notif_ahci = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t notif_vfs = oz::sys_notification_create(oz::CAP_RAM);
 
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 2, ahci_init_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
@@ -187,8 +187,9 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 4, ahci_vfs_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 5, notif_ahci, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 6, notif_vfs, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-    std::uint32_t ahci_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 4 * 1024 * 1024);
-    oz::sys_cspace_cap_move(ahci_proc.cspace_cap, oz::CAP_UNTYPED, ahci_ut);
+    std::uint32_t ahci_ut = oz::sys_ram_slice(oz::CAP_RAM, (4 * 1024 * 1024) / 4096);
+    oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, oz::CAP_RAM, ahci_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+    oz::sys_cap_delete(ahci_ut);
     if (ahci_abar_phys != 0) {
         oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 241, oz::CAP_AHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL));
     }
@@ -210,34 +211,35 @@ extern "C" void _start() {
     }
     oz::ProcessStartupInfo vfs_startup_info{};
     vfs_startup_info.initrd_size = initrd_size;
-    auto vfs_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, vfs_file.data, vfs_file.size, &vfs_startup_info);
+    auto vfs_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, vfs_file.data, vfs_file.size, &vfs_startup_info);
     if (!vfs_proc.success) {
         oz::test::report("VTEST", "Spawn vfs", false);
         oz::test::exit_qemu();
     }
 
     std::uint32_t vfs_req_send = 0, vfs_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &vfs_req_send, &vfs_req_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &vfs_req_send, &vfs_req_recv);
     oz::vtest::CAP_VFS_SEND = vfs_req_send;
 
     std::uint32_t vfs_init_reply_send = 0, init_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &vfs_init_reply_send, &init_reply_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &vfs_init_reply_send, &init_reply_recv);
     oz::vtest::CAP_VFS_RECV = init_reply_recv;
 
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 4, vfs_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 5, vfs_init_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-    std::uint32_t vfs_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 16 * 1024 * 1024);
-    oz::sys_cspace_cap_move(vfs_proc.cspace_cap, oz::CAP_UNTYPED, vfs_ut);
+    std::uint32_t vfs_ut = oz::sys_ram_slice(oz::CAP_RAM, (16 * 1024 * 1024) / 4096);
+    oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, oz::CAP_RAM, vfs_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+    oz::sys_cap_delete(vfs_ut);
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, oz::CAP_INITRD, oz::CAP_INITRD, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-    std::uint32_t init_client_frame = oz::sys_alloc_shared_pt(oz::CAP_UNTYPED, 16, 0x01);
+    std::uint32_t init_client_frame = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 231, init_client_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-    std::uint32_t dummy_procman_frame = oz::sys_alloc_shared_pt(oz::CAP_UNTYPED, 16, 0x01);
+    std::uint32_t dummy_procman_frame = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 232, dummy_procman_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, init_client_frame,
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, init_client_frame,
                                        oz::vtest::CLIENT_SHARED_BUF_VIRT, 0x03, 64 * 1024);
     oz::vtest::g_shared_buf = reinterpret_cast<char*>(oz::vtest::CLIENT_SHARED_BUF_VIRT);
 

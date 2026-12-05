@@ -2,23 +2,8 @@
 
 #include "core/Capability.hpp"
 #include "core/Channel.hpp"
-#include "core/UntypedMemory.hpp"
 
 namespace oz {
-
-inline bool cdt_swap_slots(Capability* a, Capability* b) {
-    if (!a || !b || a == b) return false;
-    if (a->is_null() && b->is_null()) return true;
-    if (a->is_null()) return cdt_move_slot(a, b);
-    if (b->is_null()) return cdt_move_slot(b, a);
-
-    Capability scratch;
-    scratch.clear_without_release();
-    if (!cdt_move_slot(&scratch, a)) return false;
-    if (!cdt_move_slot(a, b)) return false;
-    if (!cdt_move_slot(b, &scratch)) return false;
-    return true;
-}
 
 // 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、KernelObject ポインタの一致検証）
 inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
@@ -30,7 +15,9 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
         case CapType::Frame: {
             auto fa = TypedCap<FrameData>::from(a);
             auto fb = TypedCap<FrameData>::from(b);
-            return fa && fb && (fa->phys_addr == fb->phys_addr);
+            return fa && fb && (fa->phys_base == fb->phys_base) &&
+                   (fa->page_count == fb->page_count) &&
+                   (fa->frame_flags == fb->frame_flags);
         }
         case CapType::IOPort: {
             auto ia = TypedCap<IOPortData>::from(a);
@@ -38,7 +25,7 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             return ia && ib && (ia->base_port == ib->base_port) && (ia->port_count == ib->port_count);
         }
         default:
-            // KernelObject 参照型（TCB, PageTable, Channel, Notification, CNode 等）
+            // KernelObject 参照型（Ram, ObjectSlab, TCB, PageTable, Channel, Notification, CNode 等）
             if (a->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
                 return a->object() != nullptr && (a->object() == b->object());
             }
@@ -63,17 +50,7 @@ inline bool cap_derive_slot(
     if (!arg1_cap || arg1_cap->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
 
-    // 2. UntypedMemory の複製禁止（二重割当防止のため Retype のみ許可）
-    if (arg1_cap->type() == CapType::UntypedMemory) {
-        return false;
-    }
-
-    // 3. PT裏付け中の Frame は複製不可
-    if (arg1_cap->type() == CapType::Frame && arg1_cap->has_slot_flag(SLOT_FLAG_PT_BACKING)) {
-        return false;
-    }
-
-    // 4. Lifecycle 検証: arg1_cap は複製権限（DUPLICATE）を保持しているか
+    // 2. Lifecycle 検証: arg1_cap は複製権限（DUPLICATE）を保持しているか
     if (!arg1_cap->rights().has(SlotRights::DUPLICATE)) {
         return false;
     }
@@ -173,26 +150,7 @@ inline bool cap_derive_slot(
         on_irq_handler_cap_created(dest_slot);
     }
 
-    // 11. 型固有ポインタ・メタデータの初期化（リンクリスト破壊防止）
-    if (dest_slot->type() == CapType::Frame) {
-        dest_slot->clear_slot_flag(SLOT_FLAG_ORIGINAL | SLOT_FLAG_IS_MAPPED | SLOT_FLAG_PT_BACKING);
-        dest_slot->set_map_entry_index(0);
-        if (auto frame = TypedCap<FrameData>::from(dest_slot)) {
-            frame->parent_pt = nullptr;
-            frame->map_next  = nullptr;
-            frame->map_prev  = nullptr;
-        }
-    } else if (dest_slot->type() == CapType::PageTable || dest_slot->type() == CapType::VSpace) {
-        dest_slot->clear_slot_flag(SLOT_FLAG_ORIGINAL | SLOT_FLAG_IS_MAPPED | SLOT_FLAG_PT_BACKING);
-        dest_slot->set_map_entry_index(0);
-        if (auto pt = TypedCap<PageTableData>::from(dest_slot)) {
-            pt->parent_pt       = nullptr;
-            pt->parent_map_next = nullptr;
-            pt->self_map_next   = nullptr;
-        }
-    }
-
-    // 12. CDT 派生ツリーへ挿入（親ノードは arg1_cap）
+    // 11. CDT 派生ツリーへ挿入（親ノードは arg1_cap）
     cdt_insert_child(arg1_cap, dest_slot);
 
     return true;

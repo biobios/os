@@ -51,12 +51,12 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
         startup_info.add_cap(delegated_slot, oz::CapRole::CUSTOM, "test.txt");
 
         std::uint32_t test_file_send = 0, test_file_recv = 0;
-        oz::sys_channel_create(oz::CAP_UNTYPED, &test_file_send, &test_file_recv);
+        oz::sys_channel_create(oz::CAP_RAM, &test_file_send, &test_file_recv);
 
         std::uint32_t dummy_stdout_send = 0, dummy_stdout_recv = 0;
-        oz::sys_channel_create(oz::CAP_UNTYPED, &dummy_stdout_send, &dummy_stdout_recv);
+        oz::sys_channel_create(oz::CAP_RAM, &dummy_stdout_send, &dummy_stdout_recv);
 
-        auto test_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, test_file.data, test_file.size, &startup_info);
+        auto test_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, test_file.data, test_file.size, &startup_info);
         TEST_REPORT("SANDBOX", "Spawn sandboxed process with LocalNamespace", test_proc.success);
 
         if (test_proc.success) {
@@ -70,7 +70,7 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
                                       static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
 
             // Bind baton and run sandboxed process to completion
-            std::uint32_t test_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+            std::uint32_t test_baton = oz::sys_baton_create(oz::CAP_RAM);
             oz::sys_baton_inject(test_baton, 100000);
             oz::sys_tcb_bind_baton(test_proc.tcb_cap, test_baton);
 
@@ -96,10 +96,10 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
     if (!cat_file.data) return;
 
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &cons_send, &cons_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     std::uint32_t dummy_file_send = 0, dummy_file_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &dummy_file_send, &dummy_file_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &dummy_file_send, &dummy_file_recv);
 
     oz::ProcessStartupInfo cat_startup{};
     cat_startup.add_cap(1, oz::CapRole::STDOUT, "stdout", oz::StartupNodeType::STREAM);
@@ -107,14 +107,14 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
     cat_startup.add_arg("cat");
     cat_startup.add_arg("test.txt");
 
-    auto cat_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, cat_file.data, cat_file.size, &cat_startup);
+    auto cat_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, cat_file.data, cat_file.size, &cat_startup);
     TEST_REPORT("SANDBOX", "Spawn sandboxed cat with FileCap", cat_proc.success);
 
     if (cat_proc.success) {
         oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
         oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 2, dummy_file_send, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
 
-        std::uint32_t cat_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t cat_baton = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_baton_inject(cat_baton, 100000);
         oz::sys_tcb_bind_baton(cat_proc.tcb_cap, cat_baton);
 
@@ -139,7 +139,7 @@ extern "C" void _start() {
     oz::sys_debug_print(" [OZ_OS] Sandboxing & Manifest Test Runner (sandboxtest)\n\r");
     oz::sys_debug_print("========================================================\n\r");
 
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_BOOTINFO, oz::sandboxtest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_BOOTINFO, oz::sandboxtest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
         oz::test::report("SANDBOX", "Map BootInfo", false);
         oz::test::exit_qemu();
     }
@@ -147,7 +147,7 @@ extern "C" void _start() {
     std::uint64_t initrd_size = boot_info->initrd_size;
 
     if (initrd_size > 0) {
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_INITRD, oz::sandboxtest::INITRD_VADDR, 0x00, initrd_size);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, oz::sandboxtest::INITRD_VADDR, 0x00, initrd_size);
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::sandboxtest::INITRD_VADDR + boot_info->initrd_offset);
 

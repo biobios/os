@@ -249,8 +249,8 @@ public:
         return EndpointHandle::borrow(get_cptr(name));
     }
 
-    static UntypedHandle get_untyped() {
-        return UntypedHandle::borrow(get_cptr(CapRole::UNTYPED, CAP_UNTYPED));
+    static RamHandle get_untyped() {
+        return RamHandle::borrow(get_cptr(CapRole::UNTYPED, CAP_RAM));
     }
 
     // 所有権の奪取 (以降プロセスローカルで排他管理する場合)

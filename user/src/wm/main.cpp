@@ -483,7 +483,7 @@ static void wm_cmd_worker() {
 
                     std::uint32_t input_send = 0;
                     std::uint32_t input_recv = 0;
-                    oz::sys_channel_create(oz::CAP_UNTYPED, &input_send, &input_recv);
+                    oz::sys_channel_create(oz::CAP_RAM, &input_send, &input_recv);
 
                     auto* win = g_wm.alloc_window(surf_id, input_send);
                     if (win) {
@@ -645,12 +645,12 @@ extern "C" void _start() {
     oz::sys_debug_print("[WM] Tiling Window Manager Server started (Ring 3)!\n\r");
 
     std::uint32_t t_ep0 = 0, t_ep1 = 0;
-    if (oz::sys_channel_create(oz::CAP_UNTYPED, &t_ep0, &t_ep1)) {
-        oz::sys_debug_print("[WM] CAP_UNTYPED is VALID!\n\r");
+    if (oz::sys_channel_create(oz::CAP_RAM, &t_ep0, &t_ep1)) {
+        oz::sys_debug_print("[WM] CAP_RAM is VALID!\n\r");
         oz::sys_cap_delete(t_ep0);
         oz::sys_cap_delete(t_ep1);
     } else {
-        oz::sys_debug_print("[WM] ERROR: CAP_UNTYPED is INVALID or EXHAUSTED!\n\r");
+        oz::sys_debug_print("[WM] ERROR: CAP_RAM is INVALID or EXHAUSTED!\n\r");
     }
 
     // 1. Query Display Server for Screen Dimensions
@@ -694,7 +694,7 @@ extern "C" void _start() {
         std::uint32_t bar_frame_cap = resp_bar.transferred_cap;
 
         std::size_t bar_size = (g_screen_width * oz::wm::STATUS_BAR_HEIGHT * sizeof(Pixel) + 4095) & ~4095ULL;
-        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, bar_frame_cap, BAR_SURF_VADDR, 0x01, bar_size) == 0) {
+        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, bar_frame_cap, BAR_SURF_VADDR, 0x01, bar_size) == 0) {
             g_bar_buffer = reinterpret_cast<Pixel*>(BAR_SURF_VADDR);
             oz::sys_debug_print("[WM] Status bar surface mapped successfully.\n\r");
 
@@ -721,7 +721,7 @@ extern "C" void _start() {
     }
 
     // 4. Map shared Keyboard Ring Buffer Frame (slot 5) if available
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, CAP_KBD_RING_FRAME, KBD_RING_VIRT, 0x01, 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, CAP_KBD_RING_FRAME, KBD_RING_VIRT, 0x01, 4096) == 0) {
         g_kbd_ring = reinterpret_cast<volatile oz::WMInputRing*>(KBD_RING_VIRT);
         oz::sys_debug_print("[WM] Shared Keyboard Ring Buffer mapped successfully.\n\r");
     }
@@ -729,10 +729,10 @@ extern "C" void _start() {
     oz::sys_debug_print("[WM] DEBUG: Step 5 starting...\n\r");
 
     // 5. Spawn passive command worker thread for CAP_WM_RECV
-    std::uint32_t worker_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
-    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 2);
+    std::uint32_t worker_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_RAM, 2);
     static constexpr std::uint64_t WORKER_STACK_TOP = 0x700010000000ULL;
-    int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x03, 8192);
+    int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, worker_stack, WORKER_STACK_TOP - 8192, 0x03, 8192);
     int cfg_res = oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(wm_cmd_worker), WORKER_STACK_TOP - 8);
 
@@ -752,7 +752,7 @@ extern "C" void _start() {
     print_val("[WM] cfg_res: ", (std::uint64_t)cfg_res);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
-    std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
     print_val("[WM] worker_baton: ", worker_baton);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
     oz::sys_baton_inject(worker_baton, 10000);

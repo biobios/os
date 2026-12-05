@@ -90,7 +90,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     
     // Map ABAR MMIO from device Frame cap
     static constexpr std::uint64_t ABAR_VIRT = 0x200000000000; // Fixed virtual address for MMIO
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, mmio_cap, ABAR_VIRT, 0x10 | 0x01, 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, ABAR_VIRT, 0x10 | 0x01, 4096) != 0) {
         // 0x10 = cache disable, 0x01 = writable
         oz::sys_write("Failed to map AHCI ABAR!\n\r");
         oz::sys_exit(1);
@@ -125,13 +125,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t shared_buf_pt_cap = oz::INVALID_CAP_ID;
 
     // Check if slot 242 is already present (e.g. in vtest)
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, 242, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, 242, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
         shared_buf_pt_cap = 242;
     } else {
-        // Allocate 16 pages for shared block buffer as a shared Level 1 PageTable
-        shared_buf_pt_cap = oz::sys_alloc_shared_pt(oz::CAP_UNTYPED, 16, 0x01);
+        // Allocate 16 pages for shared block buffer as a multi-page Frame
+        shared_buf_pt_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
         if (shared_buf_pt_cap != oz::INVALID_CAP_ID) {
-            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, shared_buf_pt_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096);
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, shared_buf_pt_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096);
         }
     }
 
@@ -139,7 +139,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t block_recv_cap = 3;
     if (vfs_cap != 0) {
         std::uint32_t blk_send = 0, blk_recv = 0;
-        if (oz::sys_channel_create(oz::CAP_UNTYPED, &blk_send, &blk_recv)) {
+        if (oz::sys_channel_create(oz::CAP_RAM, &blk_send, &blk_recv)) {
             block_recv_cap = blk_recv;
             oz::IPCMessage reg_req{};
             reg_req.data[0] = static_cast<std::uint64_t>(oz::ipc::VfsCmd::REGISTER_BLOCK_DEV);
@@ -168,7 +168,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     // Map shared Ring Buffer Frame (slot 244) if available
     static constexpr std::uint64_t RING_BUF_VIRT = 0x220000000000;
     volatile oz::BlockIORing* ring = nullptr;
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, 244, RING_BUF_VIRT, 0x01, 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, 244, RING_BUF_VIRT, 0x01, 4096) == 0) {
         ring = reinterpret_cast<volatile oz::BlockIORing*>(RING_BUF_VIRT);
         oz::sys_write("AHCI: Shared Ring Buffer mapped. Notification mode enabled.\n\r");
     }

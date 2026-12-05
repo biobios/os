@@ -16,39 +16,38 @@ public:
         std::uint64_t vaddr,
         const FrameHandle& frame,
         std::uint64_t flags = PTE_USER_RW,
-        UntypedHandle* pt_allocator = nullptr) {
+        RamHandle* pt_allocator = nullptr) {
 
         if (!frame.is_valid()) return OzError::InvalidCptr;
 
-        std::uint32_t ut_cap = (pt_allocator && pt_allocator->is_valid())
+        std::uint32_t ram_cap = (pt_allocator && pt_allocator->is_valid())
                                 ? static_cast<std::uint32_t>(pt_allocator->cap())
-                                : CAP_UNTYPED;
+                                : CAP_RAM;
 
-        std::uint32_t pt_cap = sys_ensure_intermediate_pt(CAP_SELF_VSPACE, ut_cap, vaddr, 1);
+        std::uint32_t pt_cap = sys_ensure_intermediate_pt(CAP_SELF_VSPACE, ram_cap, vaddr, 1);
         if (pt_cap == static_cast<std::uint32_t>(-1)) {
             return OzError::OutOfMemory;
         }
 
         std::uint16_t pt_idx = static_cast<std::uint16_t>((vaddr >> 12) & 0x1FFULL);
-        int res = sys_pagetable_map_frame(pt_cap, pt_idx, frame.cptr(), flags);
+        int res = sys_pagetable_map_frame(pt_cap, pt_idx, frame.cptr(), flags, 0);
         return (res == 0) ? Result<void>() : OzError::SystemError;
     }
 
-    static Result<void> unmap_frame(const FrameHandle& frame) {
-        if (!frame.is_valid()) return OzError::InvalidCptr;
-        int res = sys_cap_unmap(frame.cptr());
+    static Result<void> unmap_frame(std::uint64_t vaddr) {
+        int res = sys_vspace_unmap(CAP_SELF_VSPACE, vaddr);
         return (res == 0) ? Result<void>() : OzError::SystemError;
     }
 
     static Result<std::uint64_t> ensure_intermediate_pt(
         std::uint32_t vspace,
-        UntypedHandle* untyped,
+        RamHandle* ram,
         std::uint64_t vaddr,
         std::uint8_t target_level) {
-        std::uint32_t ut_cap = (untyped && untyped->is_valid())
-                                ? static_cast<std::uint32_t>(untyped->cap())
-                                : CAP_UNTYPED;
-        std::uint32_t pt = sys_ensure_intermediate_pt(vspace, ut_cap, vaddr, target_level);
+        std::uint32_t ram_cap = (ram && ram->is_valid())
+                                ? static_cast<std::uint32_t>(ram->cap())
+                                : CAP_RAM;
+        std::uint32_t pt = sys_ensure_intermediate_pt(vspace, ram_cap, vaddr, target_level);
         if (pt == static_cast<std::uint32_t>(-1)) {
             return OzError::OutOfMemory;
         }

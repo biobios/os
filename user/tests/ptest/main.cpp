@@ -17,7 +17,7 @@ extern "C" void _start() {
     oz::sys_debug_print(" [OZ_OS] Process & Memory Manager Test Runner (ptest)\n\r");
     oz::sys_debug_print("========================================================\n\r");
 
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_BOOTINFO, oz::ptest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_BOOTINFO, oz::ptest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
         oz::test::report("PTEST", "Map BootInfo", false);
         oz::test::exit_qemu();
     }
@@ -25,11 +25,11 @@ extern "C" void _start() {
     std::uint64_t initrd_size = boot_info->initrd_size;
 
     if (initrd_size > 0) {
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_INITRD, oz::ptest::INITRD_VADDR, 0x00, initrd_size);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, oz::ptest::INITRD_VADDR, 0x00, initrd_size);
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::ptest::INITRD_VADDR + boot_info->initrd_offset);
 
-    std::uint32_t init_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t init_baton = oz::sys_baton_create(oz::CAP_RAM);
     auto init_coroutine = [&](std::uint32_t tcb_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
         oz::sys_tcb_bind_baton(tcb_cap, init_baton);
@@ -39,7 +39,7 @@ extern "C" void _start() {
 
     // Dummy console endpoints
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &cons_send, &cons_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     // =========================================================================
     // 1. MemMan (Memory Manager) Tests
@@ -53,20 +53,21 @@ extern "C" void _start() {
         oz::test::exit_qemu();
     }
 
-    auto mem_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, mem_file.data, mem_file.size);
+    auto mem_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, mem_file.data, mem_file.size);
     TEST_REPORT("PTEST", "Spawn memman daemon process", mem_proc.success);
 
     std::uint32_t mem_req_send = 0, mem_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &mem_req_send, &mem_req_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &mem_req_send, &mem_req_recv);
 
     std::uint32_t mem_reply_send = 0, mem_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &mem_reply_send, &mem_reply_recv);
+    oz::sys_channel_create(oz::CAP_RAM, &mem_reply_send, &mem_reply_recv);
 
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, mem_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 3, mem_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-    std::uint32_t mem_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 16 * 1024 * 1024);
-    oz::sys_cspace_cap_move(mem_proc.cspace_cap, oz::CAP_UNTYPED, mem_ut);
+    std::uint32_t mem_ut = oz::sys_ram_slice(oz::CAP_RAM, (16 * 1024 * 1024) / 4096);
+    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, oz::CAP_RAM, mem_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+    oz::sys_cap_delete(mem_ut);
 
     init_coroutine(mem_proc.tcb_cap);
 
@@ -103,23 +104,23 @@ extern "C" void _start() {
     oz::loader::TarFile proc_file = oz::loader::tar_find_file(initrd_ptr, initrd_size, "procman");
     TEST_REPORT("PTEST", "Find procman binary in initrd", proc_file.data != nullptr);
     if (proc_file.data) {
-        auto procman_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, proc_file.data, proc_file.size);
+        auto procman_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, proc_file.data, proc_file.size);
         TEST_REPORT("PTEST", "Spawn procman daemon process", procman_proc.success);
 
         if (procman_proc.success) {
             std::uint32_t proc_req_send = 0, proc_req_recv = 0;
-            oz::sys_channel_create(oz::CAP_UNTYPED, &proc_req_send, &proc_req_recv);
+            oz::sys_channel_create(oz::CAP_RAM, &proc_req_send, &proc_req_recv);
 
             std::uint32_t proc_reply_send = 0, proc_reply_recv = 0;
-            oz::sys_channel_create(oz::CAP_UNTYPED, &proc_reply_send, &proc_reply_recv);
+            oz::sys_channel_create(oz::CAP_RAM, &proc_reply_send, &proc_reply_recv);
 
             std::uint32_t proc_mem_send = 0, proc_mem_recv = 0;
-            oz::sys_channel_create(oz::CAP_UNTYPED, &proc_mem_send, &proc_mem_recv);
+            oz::sys_channel_create(oz::CAP_RAM, &proc_mem_send, &proc_mem_recv);
 
             std::uint32_t dummy_vfs_send = 0, dummy_vfs_recv = 0;
-            oz::sys_channel_create(oz::CAP_UNTYPED, &dummy_vfs_send, &dummy_vfs_recv);
+            oz::sys_channel_create(oz::CAP_RAM, &dummy_vfs_send, &dummy_vfs_recv);
 
-            std::uint32_t dummy_shared_buf = oz::sys_frame_alloc(oz::CAP_UNTYPED, 16);
+            std::uint32_t dummy_shared_buf = oz::sys_frame_alloc(oz::CAP_RAM, 16);
 
             // ProcMan CSpace layout:
             // 1: Console, 2: ProcReq Recv, 3: ProcReply Send, 4: MemSend, 5: MemRecv, 6: VFSSend, 7: VFSRecv, 8: VFS SharedBuf

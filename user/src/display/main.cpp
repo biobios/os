@@ -46,21 +46,21 @@ public:
         size_ = size;
 
         // 1. Map physical FrameBuffer (VRAM)
-        int res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_FRAMEBUFFER, FB_VADDR, 0x01, size);
+        int res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_FRAMEBUFFER, FB_VADDR, 0x01, size);
         if (res != 0) {
             oz::sys_debug_print("[Display] ERROR: Failed to map FrameBuffer!\n\r");
             return false;
         }
         fb_ = reinterpret_cast<Pixel*>(FB_VADDR);
 
-        // 2. Allocate and map BackBuffer (RAM) via batch frame allocation
+        // 2. Allocate and map BackBuffer (RAM) as multi-page Frame
         std::uint64_t num_pages = (size + 4095) / 4096;
-        std::uint32_t start_frame = oz::sys_frame_alloc(oz::CAP_UNTYPED, 0, num_pages);
+        std::uint32_t start_frame = oz::sys_frame_alloc(oz::CAP_RAM, num_pages);
         if (start_frame == oz::INVALID_CAP_ID) {
             oz::sys_debug_print("[Display] ERROR: Failed to allocate BackBuffer frames!\n\r");
             return false;
         }
-        res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, start_frame, BACK_BUF_VADDR, 0x01, size);
+        res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, start_frame, BACK_BUF_VADDR, 0x01, size);
         if (res != 0) {
             oz::sys_debug_print("[Display] ERROR: Failed to map BackBuffer!\n\r");
             return false;
@@ -663,7 +663,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 size = static_cast<std::size_t>(res_resp.data[2]);
                 width = static_cast<std::uint32_t>(res_resp.data[3] >> 32);
                 height = static_cast<std::uint32_t>(res_resp.data[3] & 0xFFFFFFFFULL);
-                oz::sys_cap_move(oz::CAP_FRAMEBUFFER, res_resp.transferred_cap);
+                oz::sys_cap_copy(oz::CAP_FRAMEBUFFER, res_resp.transferred_cap, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+                oz::sys_cap_delete(res_resp.transferred_cap);
                 got_fb = true;
                 oz::sys_debug_print("[Display] Received FrameBuffer from DrivMan via session.\n\r");
             }
@@ -679,7 +680,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 width = static_cast<std::uint32_t>(fb_resp.data[1] >> 32);
                 height = static_cast<std::uint32_t>(fb_resp.data[1] & 0xFFFFFFFFULL);
                 size = static_cast<std::size_t>(fb_resp.data[2]);
-                oz::sys_cap_move(oz::CAP_FRAMEBUFFER, fb_resp.transferred_cap);
+                oz::sys_cap_copy(oz::CAP_FRAMEBUFFER, fb_resp.transferred_cap, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+                oz::sys_cap_delete(fb_resp.transferred_cap);
                 got_fb = true;
             } else {
                 oz::sys_debug_print("[Display] ERROR: Failed to get FrameBuffer from DrivMan!\n\r");
@@ -739,15 +741,15 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     g_display.flushAll();
 
     // Spawn passive worker thread for CAP_DISPLAY_RECV (Console text stream)
-    std::uint32_t worker_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
-    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 2);
+    std::uint32_t worker_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_RAM, 2);
     static constexpr std::uint64_t WORKER_STACK_TOP = 0x700010000000ULL;
-    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
     oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(display_console_worker), WORKER_STACK_TOP - 8);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
-    std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
     oz::sys_baton_inject(worker_baton, 10000);
     oz::SchedResult w_res = oz::sys_baton_switch(worker_baton);
@@ -789,11 +791,11 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                         if (slot >= 0 && w > 0 && h > 0) {
                             std::size_t surf_size = ((w * h * sizeof(Pixel)) + 4095) & ~4095ULL;
                             std::uint64_t num_pages = surf_size / 4096;
-                            std::uint32_t frame_cap = oz::sys_alloc_shared_pt(oz::CAP_UNTYPED, num_pages, 0x01);
+                            std::uint32_t frame_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, num_pages, 0x01);
 
                             if (frame_cap != oz::INVALID_CAP_ID) {
                                 std::uint64_t virt = SURFACE_BUF_BASE_VIRT + slot * 0x1000000ULL;
-                                if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, frame_cap, virt, 0x01, surf_size) == 0) {
+                                if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, frame_cap, virt, 0x01, surf_size) == 0) {
                                     g_surfaces[slot].id = slot + 1;
                                     g_surfaces[slot].width = w;
                                     g_surfaces[slot].height = h;

@@ -18,13 +18,13 @@ void init_default_heap_provider(const ProcessStartupInfo* info) {
     }
 
     if (info && info->has_cap(CapRole::UNTYPED)) {
-        g_untyped_provider.init(encode_cptr(CAP_UNTYPED, 12));
+        g_untyped_provider.init(encode_cptr(CAP_RAM, 12));
         set_heap_provider(&g_untyped_provider);
         return;
     }
 
-    // info が nullptr の場合やレガシー起動プロセスの場合は UntypedProvider (CAP_UNTYPED = 240) を使用
-    g_untyped_provider.init(encode_cptr(CAP_UNTYPED, 12));
+    // info が nullptr の場合やレガシー起動プロセスの場合は RamProvider (CAP_RAM = 240) を使用
+    g_untyped_provider.init(encode_cptr(CAP_RAM, 12));
     set_heap_provider(&g_untyped_provider);
 }
 
@@ -47,7 +47,7 @@ namespace {
     BlockHeader* block_list_tail = nullptr;
     
     static constexpr std::uint32_t CAP_SELF_VSPACE = 0;
-    static constexpr std::uint32_t CAP_UNTYPED = 240;
+    static constexpr std::uint32_t CAP_RAM_SLOT = 240;
 
     // Helper to check if block B immediately follows block A in virtual address space
     inline bool are_physically_adjacent(const BlockHeader* a, const BlockHeader* b) {

@@ -11,7 +11,7 @@
 #include "core/IRQHandler.hpp"
 #include "core/Syscall.hpp"
 #include "core/TCB.hpp"
-#include "core/UntypedMemory.hpp"
+#include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
 #include "drivers/pci/PCIUtils.hpp"
 #include "hardware/ACPIUtils.hpp"
@@ -144,7 +144,7 @@ const oz_boot::BootModuleInfo* Kernel::findBootModule(const char* name) {
     return nullptr;
 }
 
-Thread* Kernel::loadRootServerFromInitrd(UntypedMemory& boot_untyped, const oz_boot::BootModuleInfo* initrd_file) {
+Thread* Kernel::loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file) {
     if (!initrd_file || !initrd_file->base_address) return nullptr;
 
     const auto* tar_ptr = reinterpret_cast<const std::uint8_t*>(initrd_file->base_address);
@@ -172,7 +172,7 @@ Thread* Kernel::loadRootServerFromInitrd(UntypedMemory& boot_untyped, const oz_b
         }
         
         if (is_init) {
-            return loadProcessFromElfBuffer(boot_untyped, file_data, file_size);
+            return loadProcessFromElfBuffer(boot_ram, file_data, file_size);
         }
         
         offset += 512 + ((file_size + 511) & ~511ULL);
@@ -181,69 +181,19 @@ Thread* Kernel::loadRootServerFromInitrd(UntypedMemory& boot_untyped, const oz_b
     return nullptr;
 }
 
-// 16 ページの 4KB MMIO ページをマップした Level 1 PT
-static PageTableObject* create_mmio_pt(UntypedMemory& ut, std::uintptr_t phys_base, std::size_t num_pages) {
-    std::uintptr_t pt_frame_phys = 0;
-    void* pt_mem = ut.allocateBytes(4096, 4096, pt_frame_phys);
-    if (!pt_mem) return nullptr;
-    auto* pt_obj = ut.allocateObject<PageTableObject>(1);
-    if (!pt_obj) return nullptr;
-    pt_obj->bind_direct_phys(pt_frame_phys, 1);
-    PageTable* hw = pt_obj->hw_table();
-    hw->clear();
-
-    for (std::size_t i = 0; i < num_pages && i < 512; ++i) {
-        PageFlags pflags = PageFlags::Present | PageFlags::User | PageFlags::Writable | PageFlags::CacheDisable;
-        (*hw)[i].set(phys_base + i * 4096, pflags);
-    }
-    return pt_obj;
-}
-
-// 物理ページ群をマップした Level 2 PD
-static PageTableObject* create_shared_pd(UntypedMemory& ut, std::uintptr_t phys_base, std::size_t num_pages, bool writable, bool nocache) {
-    std::uintptr_t pd_frame_phys = 0;
-    void* pd_mem = ut.allocateBytes(4096, 4096, pd_frame_phys);
-    if (!pd_mem) return nullptr;
-    auto* pd_obj = ut.allocateObject<PageTableObject>(2);
-    if (!pd_obj) return nullptr;
-    pd_obj->bind_direct_phys(pd_frame_phys, 2);
-    PageTable* hw_pd = pd_obj->hw_table();
-    hw_pd->clear();
-
-    std::size_t pages_mapped = 0;
-    for (std::size_t pd_idx = 0; pages_mapped < num_pages && pd_idx < 512; ++pd_idx) {
-        std::uintptr_t pt_frame_phys = 0;
-        void* pt_mem = ut.allocateBytes(4096, 4096, pt_frame_phys);
-        if (!pt_mem) break;
-        auto* pt_obj = ut.allocateObject<PageTableObject>(1);
-        if (!pt_obj) break;
-        pt_obj->bind_direct_phys(pt_frame_phys, 1);
-        PageTable* hw_pt = pt_obj->hw_table();
-        hw_pt->clear();
-
-        for (std::size_t pt_idx = 0; pt_idx < 512 && pages_mapped < num_pages; ++pt_idx, ++pages_mapped) {
-            PageFlags pflags = PageFlags::Present | PageFlags::User;
-            if (writable) pflags = pflags | PageFlags::Writable;
-            if (nocache)  pflags = pflags | PageFlags::CacheDisable;
-            (*hw_pt)[pt_idx].set(phys_base + pages_mapped * 4096, pflags);
-        }
-
-        PageFlags pd_flags = PageFlags::Present | PageFlags::User;
-        if (writable) pd_flags = pd_flags | PageFlags::Writable;
-        (*hw_pd)[pd_idx].set(pt_frame_phys, pd_flags);
-    }
-    return pd_obj;
-}
-
-void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untyped, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file) {
+void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file) {
     auto root_cap = TypedCap<CNodeData>::from(&init_thread->root_cslot);
     if (!root_cap || !root_cap->cnode) return;
     CNode* init_root_cnode = root_cap->cnode;
 
-    // 2. Setup 64MB UntypedMemory for Init (Slot 240, for backwards compatibility)
+    // 2. Setup 64MB RAM for Init (Slot 240 CAP_RAM)
     auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
     std::uintptr_t ut_phys = fm.getPhysicalAddress(ut_block).get();
-    init_untyped_slot(init_root_cnode->getSlot(240), ut_phys, 16384 * 4096, false);
+    void* ram_meta = boot_ram.alloc_meta(sizeof(RamObject), alignof(RamObject));
+    if (ram_meta) {
+        auto* init_ram = new (ram_meta) RamObject(ut_phys, 16384);
+        init_ram_slot(init_root_cnode->getSlot(CAP_RAM), init_ram);
+    }
 
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
@@ -267,65 +217,71 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         bootinfo_virt->fb_height = platform_info_->frame_buffer_vertical;
     }
 
-    // 2.5 Transfer all remaining physical memory to Init as UntypedMemory capabilities (Slots 200..)
-    std::uint32_t untyped_start_slot = CAP_RESERVED_SYSTEM_START;
-    std::uint32_t untyped_count = 0;
+    // 2.5 Transfer all remaining physical memory to Init as Ram capabilities (Slots 200..)
+    std::uint32_t ram_start_slot = CAP_RESERVED_SYSTEM_START;
+    std::uint32_t ram_count = 0;
     fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
         if (size < 64 * 1024) return;
-        if (untyped_start_slot + untyped_count >= CAP_UNTYPED) return;
-        init_untyped_slot(init_root_cnode->getSlot(untyped_start_slot + untyped_count), base, size, false);
-        untyped_count++;
+        if (ram_start_slot + ram_count >= CAP_EXIT_NOTIF) return;
+        std::uintptr_t aligned_base = (base + 4095) & ~0xFFFULL;
+        std::uintptr_t aligned_end  = (base + size) & ~0xFFFULL;
+        if (aligned_end <= aligned_base) return;
+        std::size_t pages = (aligned_end - aligned_base) / 4096ULL;
+        if (pages < 16) return;
+        void* region_meta = boot_ram.alloc_meta(sizeof(RamObject), alignof(RamObject));
+        if (!region_meta) return;
+        auto* region_ram = new (region_meta) RamObject(aligned_base, pages);
+        init_ram_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), region_ram);
+        ram_count++;
     });
-    dprint("[Kernel] Transferred system physical memory to Init as UntypedMemory caps.\n\r");
+    dprint("[Kernel] Transferred system physical memory to Init as RAM caps.\n\r");
 
     if (bootinfo_virt) {
-        bootinfo_virt->untyped_cap_start = untyped_start_slot;
-        bootinfo_virt->untyped_cap_count = untyped_count;
+        bootinfo_virt->ram_cap_start = ram_start_slot;
+        bootinfo_virt->ram_cap_count = ram_count;
 
-        init_frame_slot(init_root_cnode->getSlot(CAP_BOOTINFO), bootinfo_phys, 4096, CapRights::ALL);
+        init_frame_slot(init_root_cnode->getSlot(CAP_BOOTINFO), bootinfo_phys, 1, CapRights::ALL, 0);
         dprint("[Kernel] BootInfo capability created.\n\r");
     }
 
-    // 3. AHCI MMIO Frame (Slot 241)
+    // 3. AHCI MMIO Device Frame (Slot 241)
     if (devices.ahci_abar_phys != 0) {
-        init_frame_slot(init_root_cnode->getSlot(CAP_AHCI_MMIO), devices.ahci_abar_phys, 4096, CapRights::ALL, true);
+        init_frame_slot(init_root_cnode->getSlot(CAP_AHCI_MMIO), devices.ahci_abar_phys, 1, CapRights::ALL, FRAME_FLAG_IS_DEVICE);
     }
 
-    // 4. xHCI MMIO PageTable (Slot 242, 64KB = 16 pages)
+    // 4. xHCI MMIO Multi-page Device Frame (Slot 242, 64KB = 16 pages)
     if (devices.xhci_bar_phys != 0) {
-        auto* xhci_pt = create_mmio_pt(boot_untyped, devices.xhci_bar_phys, 16);
-        if (xhci_pt) {
-            init_pagetable_object_slot(init_root_cnode->getSlot(CAP_XHCI_MMIO), xhci_pt, 1, CapRights::ALL);
-            dprint("[Kernel] xHCI MMIO PageTable capability created (Slot 242).\n\r");
-        }
+        init_frame_slot(init_root_cnode->getSlot(CAP_XHCI_MMIO), devices.xhci_bar_phys, 16, CapRights::ALL, FRAME_FLAG_IS_DEVICE);
+        dprint("[Kernel] xHCI MMIO Device Frame capability created (Slot 242).\n\r");
     }
 
-    // 6. Setup InitRD Level 2 PD capability (Slot 244)
+    // 6. Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
     if (initrd_file && initrd_file->base_address) {
         std::uintptr_t initrd_raw_phys = initrd_file->base_address - oz::DIRECT_MAP_OFFSET;
         std::uintptr_t initrd_aligned_phys = initrd_raw_phys & ~0xFFFULL;
         std::size_t initrd_pages = (initrd_file->size + initrd_offset + 4095) / 4096;
-        auto* initrd_pd = create_shared_pd(boot_untyped, initrd_aligned_phys, initrd_pages, /*writable=*/false, /*nocache=*/false);
-        if (initrd_pd) {
-            init_pagetable_object_slot(init_root_cnode->getSlot(CAP_INITRD), initrd_pd, 2, CapRights::ALL);
-            dprint("[Kernel] InitRD PD capability created (Slot 244).\n\r");
-        }
+        if (initrd_pages == 0) initrd_pages = 1;
+        CapRights ro_rights = CapRights::for_frame(
+            SlotRights::ALL,
+            CommRights::ALL,
+            ObjectRights::Memory::READ | ObjectRights::Memory::CACHED | ObjectRights::Memory::SUB_FRAME);
+        init_frame_slot(init_root_cnode->getSlot(CAP_INITRD), initrd_aligned_phys,
+                        static_cast<std::uint32_t>(initrd_pages), ro_rights, 0);
+        dprint("[Kernel] InitRD Frame capability created (Slot 244).\n\r");
     }
 
     // 7. Setup Self CNode capability (Slot 245)
     init_cnode_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), init_root_cnode, CapRights::ALL);
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
-    // 8. Setup FrameBuffer Level 2 PD capability (Slot 246)
+    // 8. Setup FrameBuffer Multi-page Device Frame capability (Slot 246)
     std::uintptr_t fb_phys = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
     std::uint64_t fb_size = platform_info_->frame_buffer_size;
     if (fb_phys != 0 && fb_size != 0) {
         std::size_t fb_pages = (fb_size + 4095) / 4096;
-        auto* fb_pd = create_shared_pd(boot_untyped, fb_phys, fb_pages, /*writable=*/true, /*nocache=*/true);
-        if (fb_pd) {
-            init_pagetable_object_slot(init_root_cnode->getSlot(CAP_FRAMEBUFFER), fb_pd, 2, CapRights::ALL);
-            dprint("[Kernel] FrameBuffer PD capability created (Slot 246).\n\r");
-        }
+        init_frame_slot(init_root_cnode->getSlot(CAP_FRAMEBUFFER), fb_phys,
+                        static_cast<std::uint32_t>(fb_pages), CapRights::ALL, FRAME_FLAG_IS_DEVICE);
+        dprint("[Kernel] FrameBuffer Device Frame capability created (Slot 246).\n\r");
     }
 
     // 9. Setup Root IOPort capability (Slot 247)
@@ -333,7 +289,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
     dprint("[Kernel] Root IOPort capability created (Slot 247).\n\r");
 
     // 10. Setup Root Baton capability (Slot 248)
-    auto* root_baton = boot_untyped.allocateObject<Baton>(true);
+    auto* root_baton = boot_ram.retype_boot_baton();
     if (root_baton) {
         root_baton->is_infinite = true;
         root_baton->remaining = ~0ULL;
@@ -348,7 +304,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
         // 11. Setup Root IRQ sub-CNode capability (Slot 249)
-        CNode* irq_cnode = boot_untyped.retypeCNode(8);
+        CNode* irq_cnode = boot_ram.retype_cnode(8);
         if (irq_cnode) {
             for (std::size_t v = 33; v < 255; ++v) {
                 g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
@@ -367,7 +323,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
             dprint("\n\r");
         }
 
-        int cap_test_res = test_capability_lifecycle_algorithms();
+        int cap_test_res = test_capability_lifecycle_algorithms(boot_ram);
         if (cap_test_res == 0) {
             dprint("[Kernel] Capability Lifecycle self-tests PASSED!\n\r");
         } else {
@@ -392,17 +348,17 @@ void Kernel::run() {
 
     BootDevices devices = probeBootDevices();
 
-    // Bootstrap UntypedMemory (4MB) for creating root server kernel objects
+    // Bootstrap RamObject (4MB) for creating root server kernel objects
     dprint("[Kernel] Loading init process from initrd...\n\r");
     PageBlock boot_ut_block = fm.allocateBlock(10); // 1024 pages = 4MB
     std::uintptr_t boot_ut_phys = fm.getPhysicalAddress(boot_ut_block).get();
-    UntypedMemory boot_untyped(boot_ut_phys, 1024 * 4096, nullptr, nullptr, false, true);
+    RamObject boot_ram(boot_ut_phys, 1024);
 
     const oz_boot::BootModuleInfo* initrd_file = findBootModule("initrd.tar");
-    Thread* init_thread = loadRootServerFromInitrd(boot_untyped, initrd_file);
+    Thread* init_thread = loadRootServerFromInitrd(boot_ram, initrd_file);
 
     if (init_thread) {
-        setupRootServerCaps(init_thread, boot_untyped, devices, initrd_file);
+        setupRootServerCaps(init_thread, boot_ram, devices, initrd_file);
         dprint("[Kernel] Init process loaded successfully (Root Scheduler).\n\r");
     } else {
         kernel_panic("Failed to load init process");
@@ -415,12 +371,12 @@ void Kernel::run() {
     dispatch_to_user(init_thread, DispatchMode::Normal);
 }
 
-Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std::uint8_t* file_buf, std::size_t file_size) {
+Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size) {
     (void)file_size;
 
-    std::uintptr_t init_pml4_phys = 0;
-    void* init_pml4_mem = boot_untyped.allocateBytes(4096, 4096, init_pml4_phys);
-    if (!init_pml4_mem) return nullptr;
+    VSpace* vspace = boot_ram.retype_pagetable(4);
+    if (!vspace) return nullptr;
+    std::uintptr_t init_pml4_phys = vspace->phys_addr();
 
     auto user_as = ProcessAddressSpace::createFromPhysical(
         createPhysicalAddress<PageTable>(init_pml4_phys), kernel_space);
@@ -429,11 +385,9 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     auto ensure_pt = [&](std::uintptr_t vaddr) -> bool {
         for (std::uint8_t lvl = 3; lvl >= 1; --lvl) {
             if (user_as.getMissingTableLevel(vaddr) == lvl) {
-                std::uintptr_t pt_phys = 0;
-                void* pt_mem = boot_untyped.allocateBytes(4096, 4096, pt_phys);
-                if (!pt_mem) return false;
-                utils::memset(pt_mem, 0, 4096);
-                if (!user_as.installPageTable(vaddr, createPhysicalAddress<PageTable>(pt_phys), lvl)) {
+                PageTableObject* pt = boot_ram.retype_pagetable(lvl);
+                if (!pt) return false;
+                if (!user_as.installPageTable(vaddr, createPhysicalAddress<PageTable>(pt->phys_addr()), lvl)) {
                     return false;
                 }
             }
@@ -462,7 +416,7 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
             
             for (std::uint64_t p = 0; p < map_size; p += 4096) {
                 std::uintptr_t paddr = 0;
-                void* virt_ptr = boot_untyped.allocateBytes(4096, 4096, paddr);
+                void* virt_ptr = boot_ram.alloc_pages(1, 1, paddr, true);
                 if (virt_ptr) {
                     MemoryFlags flags = MemoryFlags::Present | MemoryFlags::User;
                     if (phdr_table[i].p_flags & elf::PF_W) flags = flags | MemoryFlags::Writable;
@@ -470,8 +424,6 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
                     
                     if (!ensure_pt(vaddr_aligned + p)) return nullptr;
                     user_as.mapUser(vaddr_aligned + p, paddr, flags);
-                    
-                    utils::memset(virt_ptr, 0, 4096);
                     
                     std::uint64_t page_vaddr_start = vaddr_aligned + p;
                     std::uint64_t page_vaddr_end = page_vaddr_start + 4096;
@@ -493,9 +445,9 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     }
 
     std::uintptr_t stack_phys0 = 0;
-    void* stack_mem0 = boot_untyped.allocateBytes(4096, 4096, stack_phys0);
+    void* stack_mem0 = boot_ram.alloc_pages(1, 1, stack_phys0, true);
     std::uintptr_t stack_phys1 = 0;
-    void* stack_mem1 = boot_untyped.allocateBytes(4096, 4096, stack_phys1);
+    void* stack_mem1 = boot_ram.alloc_pages(1, 1, stack_phys1, true);
     if (!stack_mem0 || !stack_mem1) return nullptr;
 
     std::uintptr_t stack_virt = 0x700000000000 - 8192;
@@ -503,13 +455,14 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     user_as.mapUser(stack_virt, stack_phys0, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
     user_as.mapUser(stack_virt + 4096, stack_phys1, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
     
-    auto* as_obj = boot_untyped.allocateObject<ProcessAddressSpace>(std::move(user_as));
+    void* as_mem = boot_ram.alloc_meta(sizeof(ProcessAddressSpace), alignof(ProcessAddressSpace));
+    auto* as_obj = as_mem ? new (as_mem) ProcessAddressSpace(std::move(user_as)) : nullptr;
     if (!as_obj) return nullptr;
 
-    CNode* init_root_cnode = boot_untyped.retypeCNode(12);
+    CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
 
-    TCB* user_tcb = boot_untyped.retypeTCB(oz::unblock_thread);
+    TCB* user_tcb = boot_ram.retype_boot_tcb(oz::unblock_thread);
     if (!user_tcb) return nullptr;
     Thread* user_thread = user_tcb->getThread();
 
@@ -517,9 +470,6 @@ Thread* Kernel::loadProcessFromElfBuffer(UntypedMemory& boot_untyped, const std:
     init_tcb_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_tcb, CapRights::ALL);
 
     // Slot 0: VSpace (Level 4 PageTableObject)
-    auto* vspace = boot_untyped.allocateObject<VSpace>(4);
-    if (!vspace) return nullptr;
-    vspace->bind_direct_phys(init_pml4_phys, 4);
     init_pagetable_object_slot(init_root_cnode->getSlot(0), vspace, 4, CapRights::ALL);
 
     user_thread->pml4_phys = as_obj->getArchContext().getPhysicalPML4();

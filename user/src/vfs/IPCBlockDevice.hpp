@@ -69,7 +69,7 @@ public:
         // Map shared Ring Buffer Frame if explicitly provided
         static constexpr std::uint64_t RING_BUF_VIRT = 0x205000000000;
         if (ring_buf_cap != 0 && notif_ahci_cap != 0 && notif_vfs_cap != 0) {
-            if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, ring_buf_cap, RING_BUF_VIRT, 0x01, 4096) == 0) {
+            if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, ring_buf_cap, RING_BUF_VIRT, 0x01, 4096) == 0) {
                 ring_ = reinterpret_cast<volatile BlockIORing*>(RING_BUF_VIRT);
                 utils::memset(const_cast<void*>(reinterpret_cast<volatile void*>(ring_)), 0, sizeof(BlockIORing));
                 use_ring_ = true;
@@ -105,7 +105,7 @@ public:
                     if (sector_sz == 0) sector_sz = 512;
                 }
                 if (!shared_buf && resp.has_cap && resp.transferred_cap != oz::INVALID_CAP_ID) {
-                    if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, resp.transferred_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
+                    if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, resp.transferred_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
                         shared_buf = reinterpret_cast<void*>(SHARED_BUF_VIRT);
                         shared_buf_phys = sys_frame_phys_addr(resp.transferred_cap);
                     }

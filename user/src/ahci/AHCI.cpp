@@ -14,9 +14,9 @@ struct DmaBuffer {
 
 static DmaBuffer allocDmaPages(std::size_t num_pages) {
     static std::uint64_t bump_virt = 0x300000000000;
-    std::uint32_t cap = sys_frame_alloc(CAP_UNTYPED, num_pages);
+    std::uint32_t cap = sys_frame_alloc(CAP_RAM, num_pages);
     if (!cap) return {nullptr, 0};
-    if (sys_vspace_map_with_pagetables(CAP_SELF_VSPACE, CAP_UNTYPED, cap, bump_virt, 0x01, num_pages * 4096) != 0) {
+    if (sys_vspace_map_with_pagetables(CAP_SELF_VSPACE, CAP_RAM, cap, bump_virt, 0x01, num_pages * 4096) != 0) {
         return {nullptr, 0};
     }
     std::uint64_t phys = sys_frame_phys_addr(cap);

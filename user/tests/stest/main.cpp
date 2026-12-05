@@ -16,8 +16,8 @@ static void run_radix64_notification_tests() {
     oz::sys_debug_print("\n\r--- 1. Radix-64 Multi-stage Notification Tests ---\n\r");
 
     // 1.1 One-Hot Badge Invariant
-    std::uint32_t root_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
-    std::uint32_t child_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t root_notif = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t child_notif = oz::sys_notification_create(oz::CAP_RAM);
 
     int b_res = oz::sys_notification_bind_parent(child_notif, root_notif, 0);
     TEST_REPORT("STEST", "One-hot badge invariant (badge=0 rejected)", b_res == oz::SYS_ERR_INVALID);
@@ -35,17 +35,17 @@ static void run_radix64_notification_tests() {
     int cyc_direct = oz::sys_notification_bind_parent(root_notif, child_notif, 1ULL << 2);
     TEST_REPORT("STEST", "Acyclic invariant (direct cycle A->B->A returned SYS_ERR_DEADLK)", cyc_direct == oz::SYS_ERR_DEADLK);
 
-    std::uint32_t gc_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t gc_notif = oz::sys_notification_create(oz::CAP_RAM);
     oz::sys_notification_bind_parent(gc_notif, child_notif, 1ULL << 0);
     int cyc_indirect = oz::sys_notification_bind_parent(root_notif, gc_notif, 1ULL << 0);
     TEST_REPORT("STEST", "Acyclic invariant (indirect cycle A->B->C->A returned SYS_ERR_DEADLK)", cyc_indirect == oz::SYS_ERR_DEADLK);
 
     // 1.3 Max Depth Limit (Max 4 levels)
-    std::uint32_t l4_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t l4_notif = oz::sys_notification_create(oz::CAP_RAM);
     int d4_res = oz::sys_notification_bind_parent(l4_notif, gc_notif, 1ULL << 0);
     TEST_REPORT("STEST", "Binding Level 4 notification succeeded", d4_res == 0);
 
-    std::uint32_t l5_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t l5_notif = oz::sys_notification_create(oz::CAP_RAM);
     int d5_res = oz::sys_notification_bind_parent(l5_notif, l4_notif, 1ULL << 0);
     TEST_REPORT("STEST", "Max Depth limit (depth 5 rejected with SYS_ERR_INVALID)", d5_res == oz::SYS_ERR_INVALID);
 
@@ -54,8 +54,8 @@ static void run_radix64_notification_tests() {
     TEST_REPORT("STEST", "sys_notification_unbind_parent succeeded", unbind_res == 0);
 
     // 1.5 Edge-Triggered Cascading & Shortcut Optimization
-    std::uint32_t edge_p = oz::sys_notification_create(oz::CAP_UNTYPED);
-    std::uint32_t edge_c = oz::sys_notification_create(oz::CAP_UNTYPED);
+    std::uint32_t edge_p = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t edge_c = oz::sys_notification_create(oz::CAP_RAM);
     oz::sys_notification_bind_parent(edge_c, edge_p, 1ULL << 10);
 
     oz::sys_notification_signal(edge_c, 1ULL << 2);
@@ -100,7 +100,7 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
     }
     TEST_REPORT("STEST", "Find sched binary in initrd", true);
 
-    auto sched_proc = oz::loader::spawn_process(oz::CAP_UNTYPED, oz::CAP_SELF_VSPACE, sched_file.data, sched_file.size);
+    auto sched_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, sched_file.data, sched_file.size);
     if (!sched_proc.success) {
         TEST_REPORT("STEST", "Spawn sched daemon process", false);
         return;
@@ -109,25 +109,26 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
 
     std::uint32_t sched_send = 0;
     std::uint32_t sched_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &sched_send, &sched_recv);
-    std::uint32_t sched_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    oz::sys_channel_create(oz::CAP_RAM, &sched_send, &sched_recv);
+    std::uint32_t sched_notif = oz::sys_notification_create(oz::CAP_RAM);
 
     static constexpr std::uint64_t BADGE_SCHED_IPC = 1ULL << 63;
     oz::sys_channel_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
 
-    // Slot 2: sched IPC recv, Slot 3: sched notif, Slot 240: untyped
+    // Slot 2: sched IPC recv, Slot 3: sched notif, Slot 240: RAM
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 2, sched_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 3, sched_notif, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    std::uint32_t child_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 1024 * 1024);
-    oz::sys_cspace_cap_move(sched_proc.cspace_cap, oz::CAP_UNTYPED, child_ut);
+    std::uint32_t child_ut = oz::sys_ram_slice(oz::CAP_RAM, (1024 * 1024) / 4096);
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_RAM, child_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+    oz::sys_cap_delete(child_ut);
 
-    std::uint32_t sched_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t sched_baton = oz::sys_baton_create(oz::CAP_RAM);
     oz::sys_tcb_bind_baton(sched_proc.tcb_cap, sched_baton);
     oz::sys_baton_inject(sched_baton, 100000);
     oz::sys_baton_switch(sched_baton);
 
     // Test thread registration IPC
-    std::uint32_t dummy_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
+    std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     constexpr std::uint32_t COPY_SLOT = 500;
     oz::sys_cap_copy(COPY_SLOT, dummy_tcb, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
@@ -149,7 +150,7 @@ extern "C" void _start() {
     oz::sys_debug_print(" [OZ_OS] Scheduler & Notification Test Runner (stest)\n\r");
     oz::sys_debug_print("========================================================\n\r");
 
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_BOOTINFO, oz::stest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_BOOTINFO, oz::stest::BOOTINFO_VADDR, 0x00, 4096) != 0) {
         oz::test::report("STEST", "Map BootInfo", false);
         oz::test::exit_qemu();
     }
@@ -157,7 +158,7 @@ extern "C" void _start() {
     std::uint64_t initrd_size = boot_info->initrd_size;
 
     if (initrd_size > 0) {
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_INITRD, oz::stest::INITRD_VADDR, 0x00, initrd_size);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, oz::stest::INITRD_VADDR, 0x00, initrd_size);
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::stest::INITRD_VADDR + boot_info->initrd_offset);
 

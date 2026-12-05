@@ -527,7 +527,8 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                 if (irq_handler != oz::INVALID_CAP_ID) {
                     dev->irq_handler_cap = oz::INVALID_CAP_ID;
                     oz::sys_cap_delete(TEMP_XFER_SLOT);
-                    if (oz::sys_cap_move(TEMP_XFER_SLOT, irq_handler) == 0) {
+                    if (oz::sys_cap_copy(TEMP_XFER_SLOT, irq_handler, static_cast<std::uint32_t>(oz::CapRights::ALL.raw())) == 0) {
+                        oz::sys_cap_delete(irq_handler);
                         resp.data[0] = 0;
                         resp.has_cap = true;
                         resp.transferred_cap = TEMP_XFER_SLOT;
@@ -607,7 +608,8 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
             if (irq_handler != oz::INVALID_CAP_ID) {
                 if (xhci_dev) xhci_dev->irq_handler_cap = oz::INVALID_CAP_ID;
                 oz::sys_cap_delete(TEMP_XFER_SLOT);
-                if (oz::sys_cap_move(TEMP_XFER_SLOT, irq_handler) == 0) {
+                if (oz::sys_cap_copy(TEMP_XFER_SLOT, irq_handler, static_cast<std::uint32_t>(oz::CapRights::ALL.raw())) == 0) {
+                    oz::sys_cap_delete(irq_handler);
                     resp.data[0] = 0;
                     resp.has_cap = true;
                     resp.transferred_cap = TEMP_XFER_SLOT;
@@ -678,27 +680,27 @@ extern "C" void _start() {
     oz::sys_write("[DrivMan] Device Manager server started (Supervisor Model)!\n\r");
 
     // Map BootInfo Frame (slot 243) if present
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_BOOTINFO, BOOTINFO_VADDR, 0x00, 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_BOOTINFO, BOOTINFO_VADDR, 0x00, 4096) == 0) {
         g_boot_info = reinterpret_cast<const volatile oz::BootInfo*>(BOOTINFO_VADDR);
     }
 
     // Initialize Radix-64 Notification Tree
-    g_root_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    g_root_notif = oz::sys_notification_create(oz::CAP_RAM);
     for (std::size_t n = 0; n < MAX_TREE_NODES; ++n) {
-        g_tree_nodes[n] = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_tree_nodes[n] = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_notification_bind_parent(g_tree_nodes[n], g_root_notif, 1ULL << n);
     }
 
     // Spawn passive IPC worker thread for CAP_DRIVMAN_RECV (Driver IPC requests)
-    std::uint32_t worker_tcb = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
-    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 2);
+    std::uint32_t worker_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+    std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_RAM, 2);
     static constexpr std::uint64_t WORKER_STACK_TOP = 0x700010000000ULL;
-    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, worker_stack, WORKER_STACK_TOP - 8192, 0x01, 8192);
     oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(drivman_ipc_worker), WORKER_STACK_TOP - 8);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
-    std::uint32_t worker_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+    std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
     oz::sys_baton_inject(worker_baton, 10000);
     oz::SchedResult w_res = oz::sys_baton_switch(worker_baton);

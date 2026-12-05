@@ -46,37 +46,30 @@ extern "C" void _start() {
         if (cmd == oz::ipc::MemCmd::ALLOC_UNTYPED) {
             std::size_t size = static_cast<std::size_t>(req.data[1]);
             if (size == 0) size = 2 * 1024 * 1024;
+            std::uint64_t pages = (size + 4095) / 4096;
 
-            std::uint32_t child_untyped = oz::sys_untyped_retype(
-                oz::CAP_UNTYPED,
-                static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory),
-                size
-            );
+            std::uint32_t child_ram = oz::sys_ram_slice(oz::CAP_RAM, pages);
 
-            if (child_untyped == oz::INVALID_CAP_ID) {
-                for (std::uint32_t pool = 200; pool < 240; ++pool) {
-                    child_untyped = oz::sys_untyped_retype(
-                        pool,
-                        static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory),
-                        size
-                    );
-                    if (child_untyped != oz::INVALID_CAP_ID) break;
+            if (child_ram == oz::INVALID_CAP_ID) {
+                for (std::uint32_t pool = 200; pool < 238; ++pool) {
+                    child_ram = oz::sys_ram_slice(pool, pages);
+                    if (child_ram != oz::INVALID_CAP_ID) break;
                 }
             }
 
-            if (child_untyped != oz::INVALID_CAP_ID) {
+            if (child_ram != oz::INVALID_CAP_ID) {
                 resp.data[0] = 0; // Success
                 resp.has_cap = true;
-                resp.transferred_cap = child_untyped;
+                resp.transferred_cap = child_ram;
             } else {
                 resp.data[0] = 1; // Out of memory / failure
                 resp.has_cap = false;
-                oz::sys_write("[MemMan] ERROR: Failed to allocate child UntypedMemory!\n\r");
+                oz::sys_write("[MemMan] ERROR: Failed to slice child RAM!\n\r");
             }
 
         } else if (cmd == oz::ipc::MemCmd::REVOKE_UNTYPED) {
             if (req.has_cap && req.transferred_cap != oz::INVALID_CAP_ID) {
-                oz::sys_untyped_revoke(req.transferred_cap);
+                oz::sys_ram_reset(req.transferred_cap);
                 oz::sys_cap_delete(req.transferred_cap);
                 resp.data[0] = 0; // Success
             } else {
@@ -85,9 +78,11 @@ extern "C" void _start() {
             resp.has_cap = false;
 
         } else if (cmd == oz::ipc::MemCmd::GET_INFO) {
+            std::uint64_t total_pages = 0, rem_pages = 0;
+            oz::sys_ram_get_info(oz::CAP_RAM, &total_pages, &rem_pages);
             resp.data[0] = 0;
-            resp.data[1] = 0; // Total
-            resp.data[2] = 0; // Free
+            resp.data[1] = total_pages * 4096;
+            resp.data[2] = rem_pages * 4096;
             resp.has_cap = false;
 
         } else {

@@ -214,7 +214,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     static constexpr std::uint64_t INITRD_VADDR = 0x500000000000ULL;
     std::size_t initrd_sz = (info ? info->initrd_size : 0);
     if (initrd_sz > 0) {
-        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, oz::CAP_INITRD, INITRD_VADDR, 0x00, initrd_sz) == 0) {
+        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, INITRD_VADDR, 0x00, initrd_sz) == 0) {
             tar_fs = new oz::TarFileSystem(reinterpret_cast<const std::uint8_t*>(INITRD_VADDR), initrd_sz);
             vfs.mountRoot(tar_fs);
             oz::sys_write("VFS: Mounted InitRD (TarFS) as root filesystem.\n\r");
@@ -265,7 +265,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     for (std::uint32_t i = 0; i < MAX_CLIENTS; i++) {
         std::uint64_t virt = CLIENT_BUF_BASE_VIRT + static_cast<std::uint64_t>(i) * CLIENT_BUF_SIZE;
         std::uint32_t slot = CLIENT_BUF_SLOTS[i];
-        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, slot, virt, 0x01, 16 * 4096) == 0) {
+        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, slot, virt, 0x01, 16 * 4096) == 0) {
             client_bufs[i] = reinterpret_cast<char*>(virt);
             oz::sys_write("VFS: Client shared buffer mapped.\n\r");
         }
@@ -366,7 +366,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                         int handle = alloc_dir_handle(dir_first_cluster, dir.release());
                         if (handle >= 0) {
                             std::uint32_t vfs_ep = 0, client_ep = 0;
-                            if (oz::sys_channel_create(oz::CAP_UNTYPED, &vfs_ep, &client_ep)) {
+                            if (oz::sys_channel_create(oz::CAP_RAM, &vfs_ep, &client_ep)) {
                                 resp.data[0] = static_cast<std::uint64_t>(oz::ipc::VfsStatus::OK);
                                 resp.data[1] = static_cast<std::uint64_t>(handle);
                                 resp.transferred_cap = client_ep;
@@ -396,7 +396,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                             }
                             if (session_idx >= 0) {
                                 std::uint32_t vfs_ep = 0, client_ep = 0;
-                                if (oz::sys_channel_create(oz::CAP_UNTYPED, &vfs_ep, &client_ep)) {
+                                if (oz::sys_channel_create(oz::CAP_RAM, &vfs_ep, &client_ep)) {
                                     std::uint64_t badge = 1ULL << (1 + session_idx);
                                     file_sessions[session_idx].file = file.release();
                                     file_sessions[session_idx].vfs_ep = vfs_ep;

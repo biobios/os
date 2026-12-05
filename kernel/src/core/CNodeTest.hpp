@@ -8,9 +8,9 @@
 namespace oz {
 
 inline int test_cnode_and_slotref_algorithms() {
-    // 1. Basic CNode sizing and alignment
-    static_assert(sizeof(CNode) == 64, "CNode must be exactly 64 bytes");
-    static_assert(alignof(CNode) == 64, "CNode must be 64-byte aligned");
+    // 1. Basic CNode sizing
+    static_assert(sizeof(CNode) == 32, "CNode header must be exactly 32 bytes");
+    static_assert(alignof(CNode) == 8, "CNode must be 8-byte aligned");
 
     // 2. cptr encoding/decoding
     if (encode_cptr(0, 0) != CPTR_ROOT) return 1;
@@ -52,8 +52,9 @@ inline int test_cnode_and_slotref_algorithms() {
     if (compose_cptr(cptr_depth60, 5, 4) != CPTR_NULL) return 39; // 60 + 4 = 64 > 63
 
     // 3. SyscallArgExtractor with SlotRef
-    alignas(64) std::uint8_t root_cnode_buf[sizeof(CNode) + 16 * sizeof(Capability)];
-    CNode* root_cnode = new (root_cnode_buf) CNode(4);
+    alignas(64) Capability root_slots[16];
+    CNode root_cnode_obj(4, root_slots);
+    CNode* root_cnode = &root_cnode_obj;
 
     Capability root_slot;
     constexpr CapRights cnode_rw = CapRights::for_cnode(
@@ -65,7 +66,7 @@ inline int test_cnode_and_slotref_algorithms() {
 
     // Initialize slot 7 in root_cnode
     Capability* s7 = root_cnode->getSlot(7);
-    init_frame_slot(s7, 0x50000000, CapRights::READ | CapRights::WRITE);
+    init_frame_slot(s7, 0x50000000, 1, CapRights::READ | CapRights::WRITE);
 
     std::uint64_t target_cptr = encode_cptr(7, 4);
 

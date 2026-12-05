@@ -87,12 +87,125 @@ void sys_park(std::uint32_t tcb_cap) {
     }
 }
 
-int sys_untyped_retype_bulk(std::uint32_t untyped_cap, ObjectType target_type, std::uint64_t size_or_arg, std::uint32_t target_cspace, std::uint32_t start_slot, std::size_t count) {
-    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
-                       ? CPTR_ROOT
-                       : to_root_cptr(target_cspace);
-    std::uint64_t dest = (cs << 32) | static_cast<std::uint32_t>(start_slot);
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::RetypeBulk), static_cast<std::uint64_t>(target_type), size_or_arg, dest, count));
+namespace {
+struct SlabCacheEntry {
+    std::uint32_t ram_cap{INVALID_CAP_ID};
+    std::uint32_t slab_cap{INVALID_CAP_ID};
+    std::uint16_t slot_size{0};
+};
+constexpr std::size_t SLAB_CACHE_SIZE = 16;
+SlabCacheEntry g_slab_cache[SLAB_CACHE_SIZE];
+std::size_t g_slab_cache_evict_idx = 0;
+
+std::uint64_t make_target_cptr(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
+    bool is_self = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT);
+    return is_self ? to_root_cptr(target_slot) : compose_cptr(target_cspace, target_slot, child_size_bits);
+}
+} // namespace
+
+int sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, child_size_bits);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(ram_cap, static_cast<std::uint64_t>(RamOp::Retype), static_cast<std::uint64_t>(target_type), arg, dest_cptr));
+}
+
+int sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_count, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, child_size_bits);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(ram_cap, static_cast<std::uint64_t>(RamOp::Slice), page_count, dest_cptr));
+}
+
+int sys_ram_reset(std::uint32_t ram_cap) {
+    int res = static_cast<int>(sys_invoke(ram_cap, static_cast<std::uint64_t>(RamOp::Reset)));
+    if (res == 0) {
+        for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
+            if (g_slab_cache[i].ram_cap == ram_cap) {
+                if (g_slab_cache[i].slab_cap != INVALID_CAP_ID && g_slab_cache[i].slab_cap < CSpaceSlotAllocator::MAX_SLOTS) {
+                    g_slot_allocator.free(g_slab_cache[i].slab_cap);
+                }
+                g_slab_cache[i] = SlabCacheEntry{};
+            }
+        }
+    }
+    return res;
+}
+
+int sys_ram_get_info(std::uint32_t ram_cap, std::uint64_t* out_total_pages, std::uint64_t* out_remaining_pages) {
+    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+                              to_root_cptr(ram_cap),
+                              static_cast<std::uint64_t>(RamOp::GetInfo));
+    if (res.code != 0) return static_cast<int>(res.code);
+    if (res.rsi != 0) return static_cast<int>(res.rsi);
+    if (out_total_pages) *out_total_pages = res.rdx;
+    if (out_remaining_pages) *out_remaining_pages = res.r10;
+    return 0;
+}
+
+int sys_slab_create(std::uint32_t slab_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, child_size_bits);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(slab_cap, static_cast<std::uint64_t>(SlabOp::Create), static_cast<std::uint64_t>(target_type), dest_cptr));
+}
+
+int sys_slab_reset(std::uint32_t slab_cap) {
+    return static_cast<int>(sys_invoke(slab_cap, static_cast<std::uint64_t>(SlabOp::Reset)));
+}
+
+int sys_slab_alloc_from_ram(std::uint32_t ram_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
+    std::uint16_t slot_size = (target_type == ObjectType::TCB) ? 768 : 256;
+    SlabCacheEntry* entry = nullptr;
+    for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
+        if (g_slab_cache[i].ram_cap == ram_cap && g_slab_cache[i].slot_size == slot_size) {
+            entry = &g_slab_cache[i];
+            break;
+        }
+    }
+
+    if (entry && entry->slab_cap != INVALID_CAP_ID) {
+        int res = sys_slab_create(entry->slab_cap, target_type, target_cspace, target_slot, child_size_bits);
+        if (res == 0) return 0;
+        if (res == SYS_ERR_NO_MEMORY) {
+            sys_cap_delete(entry->slab_cap);
+            entry->slab_cap = INVALID_CAP_ID;
+        } else if (res == SYS_ERR_INVALID || res == SYS_ERR_INVALID_TYPE || res == SYS_ERR_INVALID_CPTR) {
+            g_slot_allocator.free(entry->slab_cap);
+            entry->slab_cap = INVALID_CAP_ID;
+        } else {
+            return res;
+        }
+    }
+
+    if (!entry) {
+        for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
+            if (g_slab_cache[i].ram_cap == INVALID_CAP_ID) {
+                entry = &g_slab_cache[i];
+                break;
+            }
+        }
+        if (!entry) {
+            entry = &g_slab_cache[g_slab_cache_evict_idx];
+            g_slab_cache_evict_idx = (g_slab_cache_evict_idx + 1) % SLAB_CACHE_SIZE;
+            if (entry->slab_cap != INVALID_CAP_ID) {
+                sys_cap_delete(entry->slab_cap);
+            }
+        }
+        entry->ram_cap = ram_cap;
+        entry->slot_size = slot_size;
+        entry->slab_cap = INVALID_CAP_ID;
+    }
+
+    std::uint32_t new_slab = sys_ram_retype(ram_cap, ObjectType::ObjectSlab, slot_size);
+    if (new_slab == INVALID_CAP_ID) {
+        return SYS_ERR_NO_MEMORY;
+    }
+    entry->slab_cap = new_slab;
+    return sys_slab_create(new_slab, target_type, target_cspace, target_slot, child_size_bits);
+}
+
+int sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_pages, std::uint64_t count_pages, std::uint32_t req_rights, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, 12);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(frame_cap, static_cast<std::uint64_t>(FrameOp::DeriveSubFrame), offset_pages, count_pages, req_rights, dest_cptr));
 }
 
 static inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
@@ -102,14 +215,14 @@ static inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
     return true;
 }
 
-int sys_channel_create(std::uint32_t untyped_cap,
+int sys_channel_create(std::uint32_t ram_cap,
                        std::uint32_t target_cs0, std::uint32_t slot0,
                        std::uint32_t target_cs1, std::uint32_t slot1,
                        ChannelMode mode0, ChannelMode mode1) {
     if (!is_valid_channel_pair(mode0, mode1)) return -1;
     (void)mode1;
     // slot0: sender, slot1: receiver
-    int res = sys_untyped_retype_bulk(untyped_cap, ObjectType::RecvEndpoint, 0, target_cs1, slot1, 1);
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, target_cs1, slot1);
     if (res != 0) return res;
 
     std::uint64_t cs0 = (target_cs0 == 0 || target_cs0 == CAP_SELF_CSPACE || target_cs0 == CPTR_ROOT)
@@ -289,74 +402,40 @@ static void cache_insert(std::uint32_t vspace_cap, std::uint8_t level, std::uint
     // Cache is full: never evict existing entries to avoid permanent SYS_ERR_BUSY map failures
 }
 
-int sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
-                       ? CPTR_ROOT
-                       : to_root_cptr(target_cspace);
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreatePageTable), to_root_cptr(frame_cap), level, cs, target_slot));
-}
-
 int sys_pagetable_map(std::uint32_t parent_pt_cap, std::uint32_t index, std::uint32_t child_pt_cap) {
     if (index >= 512) {
         return -1;
     }
-    return static_cast<int>(sys_invoke(parent_pt_cap, static_cast<std::uint64_t>(PTOp::MapChild), to_root_cptr(child_pt_cap), index));
+    return static_cast<int>(sys_invoke(parent_pt_cap, static_cast<std::uint64_t>(PTOp::MapTable), to_root_cptr(child_pt_cap), index));
 }
 
-int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint64_t frame_cap, std::uint64_t flags) {
+int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint64_t frame_cap, std::uint64_t flags, std::uint64_t page_offset) {
     if (index >= 512) {
         return -1;
     }
-    return static_cast<int>(sys_invoke(pt_cap, static_cast<std::uint64_t>(PTOp::MapFrame), to_root_cptr(frame_cap), index, flags));
+    return static_cast<int>(sys_invoke(pt_cap, static_cast<std::uint64_t>(PTOp::MapFrame), to_root_cptr(frame_cap), index, flags, page_offset));
 }
 
-int sys_cap_unmap(std::uint64_t mapped_cap) {
-    return static_cast<int>(sys_invoke(CAP_SELF_VSPACE, static_cast<std::uint64_t>(PTOp::Unmap), to_root_cptr(mapped_cap)));
+int sys_pt_unmap(std::uint32_t pt_cap, std::uint64_t vaddr_or_index) {
+    return static_cast<int>(sys_invoke(pt_cap, static_cast<std::uint64_t>(PTOp::Unmap), vaddr_or_index));
 }
 
 int sys_cap_identify(std::uint32_t cap_id, CapInfo* info) {
     return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Identify), to_root_cptr(cap_id), reinterpret_cast<std::uint64_t>(info)));
 }
 
-std::uint32_t sys_pagetable_alloc(std::uint32_t untyped_cap, std::uint32_t level) {
-    std::uint32_t frame_cap = sys_untyped_retype(untyped_cap, static_cast<std::uint32_t>(ObjectType::Frame), 4096);
-    if (frame_cap == static_cast<std::uint32_t>(-1)) return static_cast<std::uint32_t>(-1);
-    std::uint32_t pt_cap = sys_pagetable_create(untyped_cap, frame_cap, level);
-    if (pt_cap == static_cast<std::uint32_t>(-1)) {
-        sys_cap_delete(frame_cap);
-        return static_cast<std::uint32_t>(-1);
-    }
-    return pt_cap;
+std::uint32_t sys_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level) {
+    ObjectType t = (level == 4) ? ObjectType::VSpace : ObjectType::PageTable;
+    return sys_ram_retype(ram_cap, t, level);
 }
 
-std::uint32_t sys_alloc_shared_pt(std::uint32_t untyped_cap, std::size_t num_pages, std::uint64_t flags) {
-    if (num_pages == 0 || num_pages > 512) return static_cast<std::uint32_t>(-1);
-    std::uint32_t pt_cap = sys_pagetable_alloc(untyped_cap, 1);
-    if (pt_cap == static_cast<std::uint32_t>(-1)) return static_cast<std::uint32_t>(-1);
-
-    std::uint32_t start_frame = sys_frame_alloc(untyped_cap, 0, num_pages);
-    if (start_frame == static_cast<std::uint32_t>(-1)) {
-        sys_cap_delete(pt_cap);
-        return static_cast<std::uint32_t>(-1);
-    }
-
-    for (std::size_t i = 0; i < num_pages; ++i) {
-        int res = sys_pagetable_map_frame(pt_cap, static_cast<std::uint32_t>(i), start_frame + i, flags);
-        if (res != 0) {
-            for (std::size_t j = 0; j < i; ++j) {
-                sys_cap_unmap(start_frame + j);
-            }
-            for (std::size_t j = 0; j < num_pages; ++j) {
-                sys_cap_delete(start_frame + j);
-            }
-            sys_cap_delete(pt_cap);
-            return static_cast<std::uint32_t>(-1);
-        }
-    }
-    return pt_cap;
+std::uint32_t sys_alloc_shared_pt(std::uint32_t ram_cap, std::size_t num_pages, std::uint64_t flags) {
+    (void)flags;
+    if (num_pages == 0) return INVALID_CAP_ID;
+    return sys_frame_alloc(ram_cap, num_pages);
 }
 
-std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t untyped_cap, std::uint64_t virt_addr, std::uint32_t target_level) {
+std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t ram_cap, std::uint64_t virt_addr, std::uint32_t target_level) {
     if (target_level < 1 || target_level > 3) return static_cast<std::uint32_t>(-1);
 
     std::uint64_t pml4_idx = (virt_addr >> 39) & 0x1FFULL;
@@ -366,7 +445,7 @@ std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t
     // 1. Level 3 (PDPT)
     std::uint32_t pdpt_cap = cache_lookup(vspace_cap, 3, pml4_idx);
     if (pdpt_cap == 0) {
-        pdpt_cap = sys_pagetable_alloc(untyped_cap, 3);
+        pdpt_cap = sys_pagetable_alloc(ram_cap, 3);
         if (pdpt_cap == static_cast<std::uint32_t>(-1)) return static_cast<std::uint32_t>(-1);
         int res = sys_pagetable_map(vspace_cap, static_cast<std::uint32_t>(pml4_idx), pdpt_cap);
         if (res != 0) {
@@ -381,7 +460,7 @@ std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t
     std::uint64_t prefix_pd = (pml4_idx << 9) | pdpt_idx;
     std::uint32_t pd_cap = cache_lookup(vspace_cap, 2, prefix_pd);
     if (pd_cap == 0) {
-        pd_cap = sys_pagetable_alloc(untyped_cap, 2);
+        pd_cap = sys_pagetable_alloc(ram_cap, 2);
         if (pd_cap == static_cast<std::uint32_t>(-1)) return static_cast<std::uint32_t>(-1);
         int res = sys_pagetable_map(pdpt_cap, static_cast<std::uint32_t>(pdpt_idx), pd_cap);
         if (res != 0) {
@@ -396,7 +475,7 @@ std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t
     std::uint64_t prefix_pt = (prefix_pd << 9) | pd_idx;
     std::uint32_t pt_cap = cache_lookup(vspace_cap, 1, prefix_pt);
     if (pt_cap == 0) {
-        pt_cap = sys_pagetable_alloc(untyped_cap, 1);
+        pt_cap = sys_pagetable_alloc(ram_cap, 1);
         if (pt_cap == static_cast<std::uint32_t>(-1)) return static_cast<std::uint32_t>(-1);
         int res = sys_pagetable_map(pd_cap, static_cast<std::uint32_t>(pd_idx), pt_cap);
         if (res != 0) {
@@ -409,12 +488,12 @@ std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t
 }
 
 
-int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
+int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t ram_cap,
                                        std::uint64_t start_vaddr, std::uint64_t size) {
     std::uint64_t end_vaddr = start_vaddr + size;
     std::uint64_t cur = start_vaddr & ~0xFFFULL;
     while (cur < end_vaddr) {
-        if (sys_ensure_intermediate_pt(vspace_cap, untyped_cap, cur, 1) == static_cast<std::uint32_t>(-1)) {
+        if (sys_ensure_intermediate_pt(vspace_cap, ram_cap, cur, 1) == static_cast<std::uint32_t>(-1)) {
             return -1;
         }
         cur += 0x200000ULL;
@@ -422,32 +501,34 @@ int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t u
     return 0;
 }
 
-int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
+int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t ram_cap,
                                    std::uint32_t cap, std::uint64_t virt_addr,
                                    std::uint64_t flags, std::uint64_t size) {
     CapInfo info{};
     int id_res = sys_cap_identify(cap, &info);
     if (id_res != 0) {
-        info.type = CAP_TYPE_FRAME; // Fallback: Frame
+        info.type = CAP_TYPE_FRAME;
+        info.size = 4096;
     }
 
     if (info.type == CAP_TYPE_FRAME) {
-        std::uint64_t num_pages = (size > 0) ? ((size + 4095) / 4096) : 1;
+        std::uint64_t cap_pages = (info.size > 0) ? ((info.size + 4095) / 4096) : 1;
+        std::uint64_t req_pages = (size > 0) ? ((size + 4095) / 4096) : cap_pages;
+        std::uint64_t num_pages = (req_pages <= cap_pages) ? req_pages : cap_pages;
         for (std::uint64_t p = 0; p < num_pages; ++p) {
             std::uint64_t cur_virt = virt_addr + p * 4096;
-            std::uint32_t cur_cap = cap + static_cast<std::uint32_t>(p);
-            std::uint32_t pt_cap = sys_ensure_intermediate_pt(vspace_cap, untyped_cap, cur_virt, 1);
+            std::uint32_t pt_cap = sys_ensure_intermediate_pt(vspace_cap, ram_cap, cur_virt, 1);
             if (pt_cap == static_cast<std::uint32_t>(-1)) {
                 for (std::uint64_t r = 0; r < p; ++r) {
-                    sys_cap_unmap(cap + static_cast<std::uint32_t>(r));
+                    sys_vspace_unmap(vspace_cap, virt_addr + r * 4096);
                 }
                 return -1;
             }
             std::uint16_t pt_idx = static_cast<std::uint16_t>((cur_virt >> 12) & 0x1FFULL);
-            int res = sys_pagetable_map_frame(pt_cap, pt_idx, cur_cap, flags);
+            int res = sys_pagetable_map_frame(pt_cap, pt_idx, cap, flags, p);
             if (res != 0) {
                 for (std::uint64_t r = 0; r < p; ++r) {
-                    sys_cap_unmap(cap + static_cast<std::uint32_t>(r));
+                    sys_vspace_unmap(vspace_cap, virt_addr + r * 4096);
                 }
                 return res;
             }
@@ -455,12 +536,12 @@ int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t untyp
         return 0;
     } else if (info.type == CAP_TYPE_PAGETABLE) {
         if (info.level == 1) {
-            std::uint32_t pd_cap = sys_ensure_intermediate_pt(vspace_cap, untyped_cap, virt_addr, 2);
+            std::uint32_t pd_cap = sys_ensure_intermediate_pt(vspace_cap, ram_cap, virt_addr, 2);
             if (pd_cap == static_cast<std::uint32_t>(-1)) return -1;
             std::uint16_t pd_idx = static_cast<std::uint16_t>((virt_addr >> 21) & 0x1FFULL);
             return sys_pagetable_map(pd_cap, pd_idx, cap);
         } else if (info.level == 2) {
-            std::uint32_t pdpt_cap = sys_ensure_intermediate_pt(vspace_cap, untyped_cap, virt_addr, 3);
+            std::uint32_t pdpt_cap = sys_ensure_intermediate_pt(vspace_cap, ram_cap, virt_addr, 3);
             if (pdpt_cap == static_cast<std::uint32_t>(-1)) return -1;
             std::uint16_t pdpt_idx = static_cast<std::uint16_t>((virt_addr >> 30) & 0x1FFULL);
             return sys_pagetable_map(pdpt_cap, pdpt_idx, cap);
@@ -471,13 +552,25 @@ int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t untyp
 
 int sys_vspace_map(std::uint32_t vspace_cap, std::uint32_t frame_cap,
                    std::uint64_t virt_addr, std::uint64_t flags) {
-    return sys_vspace_map_with_pagetables(vspace_cap, CAP_UNTYPED, frame_cap, virt_addr, flags, 4096);
+    return sys_vspace_map_with_pagetables(vspace_cap, CAP_RAM, frame_cap, virt_addr, flags, 4096);
 }
 
-int sys_vspace_unmap(std::uint32_t vspace_cap, std::uint64_t virt_addr_or_cap) {
-    (void)vspace_cap;
-    if (virt_addr_or_cap >= 4096) return -1;
-    return sys_cap_unmap(static_cast<std::uint32_t>(virt_addr_or_cap));
+int sys_vspace_unmap(std::uint32_t vspace_cap, std::uint64_t virt_addr) {
+    if (virt_addr < 4096) return SYS_ERR_INVALID;
+    std::uint64_t prefix_pt = (virt_addr >> 21) & 0x7FFFFFFULL;
+    std::uint32_t pt_cap = cache_lookup(vspace_cap, 1, prefix_pt);
+    if (pt_cap == 0) return SYS_ERR_INVALID;
+    return sys_pt_unmap(pt_cap, virt_addr);
+}
+
+int sys_vspace_unmap_range(std::uint32_t vspace_cap, std::uint64_t start_virt_addr, std::uint64_t size) {
+    std::uint64_t num_pages = (size + 4095) / 4096;
+    int last_err = 0;
+    for (std::uint64_t p = 0; p < num_pages; ++p) {
+        int r = sys_vspace_unmap(vspace_cap, start_virt_addr + p * 4096);
+        if (r != 0 && last_err == 0) last_err = r;
+    }
+    return last_err;
 }
 
 std::uint64_t sys_frame_phys_addr(std::uint32_t frame_cap) {
@@ -568,8 +661,8 @@ int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
     return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Copy), dest_cptr, to_root_cptr(src_cap), rights));
 }
 
-std::uint32_t sys_vspace_create(std::uint32_t untyped_cap) {
-    return sys_pagetable_alloc(untyped_cap, 4);
+std::uint32_t sys_vspace_create(std::uint32_t ram_cap) {
+    return sys_pagetable_alloc(ram_cap, 4);
 }
 
 int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, std::uint32_t port_count, std::uint32_t target_cspace, std::uint32_t target_slot) {
@@ -587,21 +680,6 @@ std::uint64_t sys_ioport_read(std::uint32_t ioport_cap, std::uint16_t port, std:
 
 int sys_ioport_write(std::uint32_t ioport_cap, std::uint16_t port, std::uint64_t value, std::uint32_t width) {
     return static_cast<int>(sys_invoke(ioport_cap, static_cast<std::uint64_t>(IOPortOp::Out), port, value, width));
-}
-
-int sys_untyped_revoke(std::uint32_t untyped_cap) {
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::Revoke)));
-}
-
-int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot) {
-    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Move), to_root_cptr(dest_slot), to_root_cptr(src_slot)));
-}
-
-int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot, std::uint8_t child_size_bits) {
-    bool is_self = (target_cspace_cap == 0 || target_cspace_cap == CAP_SELF_CSPACE || target_cspace_cap == CPTR_ROOT);
-    std::uint64_t dest_cptr = is_self ? to_root_cptr(target_slot) : compose_cptr(target_cspace_cap, target_slot, child_size_bits);
-    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID;
-    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Move), dest_cptr, to_root_cptr(src_slot)));
 }
 
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights) {

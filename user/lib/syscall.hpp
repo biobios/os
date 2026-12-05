@@ -51,11 +51,18 @@ void sys_exit(int status);
 void sys_park(std::uint32_t tcb_cap = CAP_SELF_TCB);
 std::size_t sys_write(const char* str);
 
-// Bulk untyped retype (syscall 59)
-int sys_untyped_retype_bulk(std::uint32_t untyped_cap, ObjectType target_type, std::uint64_t size_or_arg, std::uint32_t target_cspace, std::uint32_t start_slot, std::size_t count);
+// RAM & ObjectSlab memory management
+int sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
+int sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_count, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
+int sys_ram_reset(std::uint32_t ram_cap);
+int sys_ram_get_info(std::uint32_t ram_cap, std::uint64_t* out_total_pages, std::uint64_t* out_remaining_pages);
+int sys_slab_create(std::uint32_t slab_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
+int sys_slab_reset(std::uint32_t slab_cap);
+int sys_slab_alloc_from_ram(std::uint32_t ram_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
+int sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_pages, std::uint64_t count_pages, std::uint32_t req_rights, std::uint32_t target_cspace, std::uint32_t target_slot);
 
-// Channel management (explicit slot syscall 3)
-int sys_channel_create(std::uint32_t untyped_cap,
+// Channel management (backed by ObjectSlab)
+int sys_channel_create(std::uint32_t ram_cap,
                        std::uint32_t target_cs0, std::uint32_t slot0,
                        std::uint32_t target_cs1, std::uint32_t slot1,
                        ChannelMode mode0 = ChannelMode::BLOCKING,
@@ -69,30 +76,27 @@ int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMes
 int sys_reply_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t recv_slot = 0);
 
 // Capability-based memory management
-int sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_pagetable_map(std::uint32_t parent_pt_cap, std::uint32_t index, std::uint32_t child_pt_cap);
-int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint64_t frame_cap, std::uint64_t flags);
-int sys_cap_unmap(std::uint64_t mapped_cap);
+int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint64_t frame_cap, std::uint64_t flags, std::uint64_t page_offset = 0);
+int sys_pt_unmap(std::uint32_t pt_cap, std::uint64_t vaddr_or_index);
 int sys_cap_identify(std::uint32_t cap_id, CapInfo* info);
 
 // Helper functions for hierarchical page table management
-std::uint32_t sys_pagetable_alloc(std::uint32_t untyped_cap, std::uint32_t level);
-std::uint32_t sys_alloc_shared_pt(std::uint32_t untyped_cap, std::size_t num_pages, std::uint64_t flags);
-std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t untyped_cap, std::uint64_t virt_addr, std::uint32_t target_level);
+std::uint32_t sys_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level);
+std::uint32_t sys_alloc_shared_pt(std::uint32_t ram_cap, std::size_t num_pages, std::uint64_t flags);
+std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t ram_cap, std::uint64_t virt_addr, std::uint32_t target_level);
 
 int sys_vspace_map(std::uint32_t vspace_cap, std::uint32_t frame_cap,
                    std::uint64_t virt_addr, std::uint64_t flags);
-int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
+int sys_vspace_ensure_pagetables_range(std::uint32_t vspace_cap, std::uint32_t ram_cap,
                                        std::uint64_t start_vaddr, std::uint64_t size);
-int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t untyped_cap,
+int sys_vspace_map_with_pagetables(std::uint32_t vspace_cap, std::uint32_t ram_cap,
                                    std::uint32_t frame_cap, std::uint64_t virt_addr,
                                    std::uint64_t flags, std::uint64_t size = 4096);
-[[deprecated("Use sys_cap_unmap(mapped_cap) instead")]]
 int sys_vspace_unmap(std::uint32_t vspace_cap, std::uint64_t virt_addr);
+int sys_vspace_unmap_range(std::uint32_t vspace_cap, std::uint64_t start_virt_addr, std::uint64_t size);
 std::uint64_t sys_frame_phys_addr(std::uint32_t frame_cap);
 std::uint64_t sys_frame_size(std::uint32_t frame_cap);
-
-int sys_untyped_revoke(std::uint32_t untyped_cap);
 
 void sys_debug_print(const char* str);
 
@@ -100,8 +104,6 @@ void sys_debug_print(const char* str);
 int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0, std::uint8_t child_size_bits = 12);
 int sys_cap_revoke(std::uint32_t cap_id);
 int sys_cap_delete(std::uint32_t cap_id);
-int sys_cap_move(std::uint32_t dest_slot, std::uint32_t src_slot);
-int sys_cspace_cap_move(std::uint32_t target_cspace_cap, std::uint32_t target_slot, std::uint32_t src_slot, std::uint8_t child_size_bits = 12);
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights);
 int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights);
 int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0);
@@ -177,22 +179,10 @@ inline int sys_recv(std::uint32_t ep_cap, IPCMessage* recv_msg, std::uint32_t fl
     return sys_reply_and_recv(ep_cap, nullptr, recv_msg, flags, recv_slot);
 }
 
-inline int sys_untyped_retype(std::uint32_t untyped_cap, ObjectType target_type, std::uint64_t size_or_arg, std::uint32_t target_cspace, std::uint32_t start_slot, std::size_t count) {
-    return sys_untyped_retype_bulk(untyped_cap, target_type, size_or_arg, target_cspace, start_slot, count);
-}
-
-inline std::uint32_t sys_untyped_retype(std::uint32_t untyped_cap, std::uint32_t target_type, std::uint64_t arg) {
+inline std::uint32_t sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-
-    int res = sys_untyped_retype_bulk(
-        untyped_cap,
-        static_cast<ObjectType>(target_type),
-        arg,
-        CPTR_ROOT,       // 自 CSpace
-        slot,
-        1        // count = 1
-    );
+    int res = sys_ram_retype(ram_cap, target_type, arg, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -200,7 +190,43 @@ inline std::uint32_t sys_untyped_retype(std::uint32_t untyped_cap, std::uint32_t
     return slot;
 }
 
-inline bool sys_channel_create(std::uint32_t untyped_cap, std::uint32_t* out_cap0, std::uint32_t* out_cap1, ChannelMode mode0 = ChannelMode::BLOCKING, ChannelMode mode1 = ChannelMode::BLOCKING) {
+inline std::uint32_t sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_count) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+    int res = sys_ram_slice(ram_cap, page_count, CPTR_ROOT, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
+}
+
+inline std::uint32_t sys_slab_create(std::uint32_t slab_cap, ObjectType target_type) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+    int res = sys_slab_create(slab_cap, target_type, CPTR_ROOT, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
+}
+
+inline std::uint32_t sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_pages,
+                                             std::uint64_t count_pages,
+                                             std::uint32_t req_rights = static_cast<std::uint32_t>(CapRights::ALL)) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+    int res = sys_frame_derive_subframe(frame_cap, offset_pages, count_pages, req_rights, CPTR_ROOT, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
+}
+
+inline bool sys_channel_create(std::uint32_t ram_cap, std::uint32_t* out_cap0, std::uint32_t* out_cap1,
+                               ChannelMode mode0 = ChannelMode::BLOCKING, ChannelMode mode1 = ChannelMode::BLOCKING) {
     if (!out_cap0 || !out_cap1) return false;
 
     std::uint32_t s0 = g_slot_allocator.allocate_one();
@@ -211,7 +237,7 @@ inline bool sys_channel_create(std::uint32_t untyped_cap, std::uint32_t* out_cap
         return false;
     }
 
-    int res = sys_channel_create(untyped_cap, CPTR_ROOT, s0, CPTR_ROOT, s1, mode0, mode1);
+    int res = sys_channel_create(ram_cap, CPTR_ROOT, s0, CPTR_ROOT, s1, mode0, mode1);
     if (res != 0) {
         g_slot_allocator.free(s0);
         g_slot_allocator.free(s1);
@@ -223,34 +249,9 @@ inline bool sys_channel_create(std::uint32_t untyped_cap, std::uint32_t* out_cap
     return true;
 }
 
-inline std::uint32_t sys_frame_alloc(std::uint32_t untyped_cap, std::uint32_t start_slot, std::uint64_t count) {
-    if (count == 0) return INVALID_CAP_ID;
-
-    bool allocated = false;
-    std::uint32_t target_slot = start_slot;
-    if (target_slot == 0) {
-        target_slot = g_slot_allocator.allocate_contiguous(count);
-        if (target_slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-        allocated = true;
-    }
-
-    int res = sys_untyped_retype_bulk(
-        untyped_cap,
-        ObjectType::Frame,
-        0,
-        CPTR_ROOT,          // 自 CSpace
-        target_slot,
-        count
-    );
-    if (res != 0) {
-        if (allocated) g_slot_allocator.free(target_slot, count);
-        return INVALID_CAP_ID;
-    }
-    return target_slot;
-}
-
-inline std::uint32_t sys_frame_alloc(std::uint32_t untyped_cap, std::uint64_t num_pages) {
-    return sys_frame_alloc(untyped_cap, 0, num_pages);
+inline std::uint32_t sys_frame_alloc(std::uint32_t ram_cap, std::uint64_t num_pages) {
+    if (num_pages == 0) return INVALID_CAP_ID;
+    return sys_ram_retype(ram_cap, ObjectType::Frame, num_pages);
 }
 
 inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0) {
@@ -269,12 +270,19 @@ inline int sys_cnode_derive(std::uint32_t src_cap, std::uint32_t dest_slot, std:
     return sys_cnode_derive(CAP_SELF_CSPACE, src_cap, dest_slot, rights);
 }
 
-// Retype a RecvEndpoint
-inline std::uint32_t sys_retype_recv_endpoint(std::uint32_t untyped_cap) {
-    return sys_untyped_retype(untyped_cap, static_cast<std::uint32_t>(ObjectType::RecvEndpoint), 0);
+// Retype / create a RecvEndpoint via ObjectSlab
+inline std::uint32_t sys_retype_recv_endpoint(std::uint32_t ram_cap) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, CPTR_ROOT, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
 }
-inline int sys_retype_recv_endpoint(std::uint32_t untyped_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_untyped_retype_bulk(untyped_cap, ObjectType::RecvEndpoint, 0, target_cspace, target_slot, 1);
+inline int sys_retype_recv_endpoint(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    return sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, target_cspace, target_slot);
 }
 
 // CreateSendEndpoint: create root send endpoint from recv_ep
@@ -323,16 +331,8 @@ inline int sys_cap_derive(std::uint32_t cap, std::uint32_t dest_slot, std::uint3
     return sys_cap_derive(cap, cap, dest_slot, rights, 0);
 }
 
-inline std::uint32_t sys_pagetable_create(std::uint32_t untyped_cap, std::uint32_t frame_cap, std::uint32_t level) {
-    std::uint32_t slot = g_slot_allocator.allocate_one();
-    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-
-    int res = sys_pagetable_create(untyped_cap, frame_cap, level, CPTR_ROOT, slot);
-    if (res != 0) {
-        g_slot_allocator.free(slot);
-        return INVALID_CAP_ID;
-    }
-    return slot;
+inline std::uint32_t sys_pagetable_create(std::uint32_t ram_cap, std::uint32_t level) {
+    return sys_pagetable_alloc(ram_cap, level);
 }
 
 inline std::uint32_t sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector) {
@@ -372,15 +372,15 @@ inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uin
     return slot;
 }
 
-inline int sys_cspace_create(std::uint32_t untyped_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_untyped_retype_bulk(untyped_cap, ObjectType::CNode, 12, target_cspace, target_slot, 1);
+inline int sys_cspace_create(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    return sys_ram_retype(ram_cap, ObjectType::CNode, 12, target_cspace, target_slot);
 }
 
-inline std::uint32_t sys_cspace_create(std::uint32_t untyped_cap) {
+inline std::uint32_t sys_cspace_create(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cspace_create(untyped_cap, CPTR_ROOT, slot);
+    int res = sys_cspace_create(ram_cap, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -388,15 +388,15 @@ inline std::uint32_t sys_cspace_create(std::uint32_t untyped_cap) {
     return slot;
 }
 
-inline int sys_notification_create(std::uint32_t untyped_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_untyped_retype_bulk(untyped_cap, ObjectType::Notification, 0, target_cspace, target_slot, 1);
+inline int sys_notification_create(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    return sys_slab_alloc_from_ram(ram_cap, ObjectType::Notification, target_cspace, target_slot);
 }
 
-inline std::uint32_t sys_notification_create(std::uint32_t untyped_cap) {
+inline std::uint32_t sys_notification_create(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_notification_create(untyped_cap, CPTR_ROOT, slot);
+    int res = sys_notification_create(ram_cap, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -404,15 +404,37 @@ inline std::uint32_t sys_notification_create(std::uint32_t untyped_cap) {
     return slot;
 }
 
-inline int sys_cnode_create(std::uint32_t untyped_cap, std::uint8_t size_bits, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_untyped_retype_bulk(untyped_cap, ObjectType::CNode, size_bits, target_cspace, target_slot, 1);
+inline std::uint32_t sys_tcb_create(std::uint32_t ram_cap) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::TCB, CPTR_ROOT, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
 }
 
-inline std::uint32_t sys_cnode_create(std::uint32_t untyped_cap, std::uint8_t size_bits) {
+inline std::uint32_t sys_baton_create(std::uint32_t ram_cap) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::Baton, CPTR_ROOT, slot);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
+}
+
+inline int sys_cnode_create(std::uint32_t ram_cap, std::uint8_t size_bits, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    return sys_ram_retype(ram_cap, ObjectType::CNode, size_bits, target_cspace, target_slot);
+}
+
+inline std::uint32_t sys_cnode_create(std::uint32_t ram_cap, std::uint8_t size_bits) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cnode_create(untyped_cap, size_bits, CPTR_ROOT, slot);
+    int res = sys_cnode_create(ram_cap, size_bits, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -469,11 +491,11 @@ public:
         slot_ = new_slot;
     }
 
-    // Move capability to another slot
+    // Relocate capability via Copy + Delete
     bool moveTo(std::uint32_t dest_slot) {
         if (!isValid()) return false;
-        if (sys_cap_move(dest_slot, slot_) == 0) {
-            g_slot_allocator.free(slot_);
+        if (sys_cap_copy(dest_slot, slot_, static_cast<std::uint32_t>(CapRights::ALL.raw())) == 0) {
+            sys_cap_delete(slot_);
             slot_ = dest_slot;
             return true;
         }

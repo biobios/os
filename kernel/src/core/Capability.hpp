@@ -8,6 +8,8 @@
 namespace oz {
 
 class PageTableObject;
+class RamObject;
+class ObjectSlab;
 class CNode;
 class IRQHandler;
 class Endpoint;
@@ -17,15 +19,19 @@ class TCB;
 class Notification;
 class Baton;
 #endif
+struct CdtNode;
 struct Capability;
-void relocate_pagetable_links_on_move(Capability* dest, Capability* src);
+class KernelObject;
+void release_slab_backed_object(KernelObject* obj);
+void pt_shadow_release(CdtNode* node);
 
+// Node / Slot flags stored in CdtNode::flags bits [15:8]
 constexpr std::uint8_t SLOT_FLAG_HAS_KERNEL_OBJECT = 1 << 0;
 constexpr std::uint8_t SLOT_FLAG_IN_REVOKE         = 1 << 1;
 constexpr std::uint8_t SLOT_FLAG_PENDING_DELETE    = 1 << 2;
-constexpr std::uint8_t SLOT_FLAG_IS_MAPPED         = 1 << 3;
-constexpr std::uint8_t SLOT_FLAG_PT_BACKING        = 1 << 4;
-constexpr std::uint8_t SLOT_FLAG_ORIGINAL          = 1 << 5;
+constexpr std::uint8_t NODE_FLAG_PT_SHADOW         = 1 << 3;
+constexpr std::uint8_t NODE_FLAG_RAM_ROOT          = 1 << 4;
+constexpr std::uint8_t NODE_FLAG_SLAB_ROOT         = 1 << 5;
 
 class KernelObject {
 protected:
@@ -33,16 +39,19 @@ protected:
     ObjectType    obj_type_{ObjectType::Unknown};
     bool          is_untyped_backed_{true};
     bool          is_revoked_{false};
+    bool          is_slab_backed_{false};
 
 public:
-    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool untyped = true)
-        : ref_count_(1), obj_type_(t), is_untyped_backed_(untyped), is_revoked_(false) {}
+    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool untyped = true, bool slab_backed = false)
+        : ref_count_(1), obj_type_(t), is_untyped_backed_(untyped), is_revoked_(false), is_slab_backed_(slab_backed) {}
 
     virtual ~KernelObject() = default;
 
     ObjectType objectType() const { return obj_type_; }
     bool isUntypedBacked() const { return is_untyped_backed_; }
     void setUntypedBacked(bool untyped) { is_untyped_backed_ = untyped; }
+    bool isSlabBacked() const { return is_slab_backed_; }
+    void setSlabBacked(bool slab_backed) { is_slab_backed_ = slab_backed; }
 
     bool isRevoked() const { return is_revoked_; }
     void markRevoked() { is_revoked_ = true; }
@@ -56,6 +65,10 @@ public:
     std::uint32_t get_ref_count() const { return ref_count_; }
 
     virtual void destroy() {
+        if (is_slab_backed_) {
+            release_slab_backed_object(this);
+            return;
+        }
         if (!is_untyped_backed_) {
             delete this;
         } else {
@@ -63,13 +76,51 @@ public:
         }
     }
 };
+static_assert(sizeof(KernelObject) == 16, "KernelObject must stay 16 bytes");
 
-struct alignas(64) Capability {
-    alignas(8) std::uint8_t data[32]{};       // 32 bytes
+struct alignas(8) CdtNode {
+    CdtNode*      cdt_parent{nullptr};       //  8 bytes
+    CdtNode*      cdt_next_child{nullptr};   //  8 bytes
+    CdtNode*      cdt_next_sibling{nullptr}; //  8 bytes
     std::uint64_t flags{0};                  //  8 bytes
-    Capability*   cdt_parent{nullptr};       //  8 bytes
-    Capability*   cdt_next_child{nullptr};   //  8 bytes
-    Capability*   cdt_next_sibling{nullptr}; //  8 bytes
+    //   [7:0]   CapType
+    //   [15:8]  node_flags (SLOT_FLAG_* / NODE_FLAG_*)
+    //   [31:16] reserved
+    //   [63:32] CapRights (Capability slots only)
+
+    std::uint8_t node_flags() const {
+        return static_cast<std::uint8_t>((flags >> 8) & 0xFF);
+    }
+    bool has_node_flag(std::uint8_t f) const {
+        return (node_flags() & f) != 0;
+    }
+    void set_node_flag(std::uint8_t f) {
+        flags |= (static_cast<std::uint64_t>(f) << 8);
+    }
+    void clear_node_flag(std::uint8_t f) {
+        flags &= ~(static_cast<std::uint64_t>(f) << 8);
+    }
+
+    bool is_pt_shadow() const { return has_node_flag(NODE_FLAG_PT_SHADOW); }
+    bool is_ram_root()  const { return has_node_flag(NODE_FLAG_RAM_ROOT); }
+    bool is_slab_root() const { return has_node_flag(NODE_FLAG_SLAB_ROOT); }
+    bool is_internal_cdt_node() const {
+        return has_node_flag(NODE_FLAG_PT_SHADOW | NODE_FLAG_RAM_ROOT | NODE_FLAG_SLAB_ROOT);
+    }
+    bool is_null_node() const {
+        return !is_internal_cdt_node() && static_cast<CapType>(flags & 0xFF) == CapType::Null;
+    }
+    void init_internal_node(std::uint8_t type_flag) {
+        cdt_parent = nullptr;
+        cdt_next_child = nullptr;
+        cdt_next_sibling = nullptr;
+        flags = static_cast<std::uint64_t>(type_flag) << 8;
+    }
+};
+static_assert(sizeof(CdtNode) == 32, "CdtNode must be exactly 32 bytes");
+
+struct alignas(64) Capability : public CdtNode {
+    alignas(8) std::uint8_t data[32]{};       // 32 bytes
 
     Capability() = default;
     Capability(const Capability&) = delete;
@@ -86,25 +137,10 @@ struct alignas(64) Capability {
         flags = (flags & ~0xFFULL) | static_cast<std::uint8_t>(t);
     }
 
-    std::uint8_t slot_flags() const {
-        return static_cast<std::uint8_t>((flags >> 8) & 0xFF);
-    }
-    bool has_slot_flag(std::uint8_t f) const {
-        return (slot_flags() & f) != 0;
-    }
-    void set_slot_flag(std::uint8_t f) {
-        flags |= (static_cast<std::uint64_t>(f) << 8);
-    }
-    void clear_slot_flag(std::uint8_t f) {
-        flags &= ~(static_cast<std::uint64_t>(f) << 8);
-    }
-
-    std::uint16_t map_entry_index() const {
-        return static_cast<std::uint16_t>((flags >> 16) & 0x1FFULL);
-    }
-    void set_map_entry_index(std::uint16_t idx) {
-        flags = (flags & ~(0x1FFULL << 16)) | ((static_cast<std::uint64_t>(idx) & 0x1FFULL) << 16);
-    }
+    std::uint8_t slot_flags() const { return node_flags(); }
+    bool has_slot_flag(std::uint8_t f) const { return has_node_flag(f); }
+    void set_slot_flag(std::uint8_t f) { set_node_flag(f); }
+    void clear_slot_flag(std::uint8_t f) { clear_node_flag(f); }
 
     CapRights rights() const {
         return CapRights::from_raw(static_cast<std::uint32_t>((flags >> 32) & 0xFFFFFFFF));
@@ -138,26 +174,29 @@ struct alignas(64) Capability {
 };
 static_assert(sizeof(Capability) == 64, "Capability slot must be exactly 64 bytes");
 
+constexpr std::uint32_t FRAME_FLAG_IS_DEVICE = 1u << 0;
+
 // Type-safe Capability Data Layouts (32 bytes each)
 struct FrameData {
-    std::uintptr_t   phys_addr;
-    PageTableObject* parent_pt;   // バインド中またはマップ先の親PT
-    Capability*      map_next;    // 双方向リスト next
-    Capability*      map_prev;    // 双方向リスト prev
+    std::uintptr_t phys_base;   // 8 bytes: 4KB aligned physical base address
+    std::uint32_t  page_count;  // 4 bytes: contiguous 4KB page count
+    std::uint32_t  frame_flags; // 4 bytes: bit0 = FRAME_FLAG_IS_DEVICE
+    std::uint64_t  reserved[2]; // 16 bytes
 };
 
 struct PageTableData {
-    PageTableObject* self_pt;         // 自身の PageTableObject
-    PageTableObject* parent_pt;       // 親 PageTableObject
-    Capability*      parent_map_next; // 親の mapped_slots_head_ リスト next
-    Capability*      self_map_next;   // 自身の self_mapped_slots_head_ リスト next
+    PageTableObject* self_pt;      // 8 bytes: PageTableObject*
+    std::uint64_t    reserved[3];  // 24 bytes
 };
 
-struct UntypedData {
-    std::uintptr_t phys_base;
-    std::size_t    size_bytes;
-    std::size_t    watermark;
-    std::uint64_t  is_device; // 0: 通常RAM, 1: デバイスメモリ
+struct RamData {
+    RamObject*    ram;          // 8 bytes: RamObject*
+    std::uint64_t reserved[3];  // 24 bytes
+};
+
+struct SlabData {
+    ObjectSlab*   slab;         // 8 bytes: ObjectSlab*
+    std::uint64_t reserved[3];  // 24 bytes
 };
 
 struct IOPortData {
@@ -219,7 +258,8 @@ struct BatonData {
 
 static_assert(sizeof(FrameData) == 32);
 static_assert(sizeof(PageTableData) == 32);
-static_assert(sizeof(UntypedData) == 32);
+static_assert(sizeof(RamData) == 32);
+static_assert(sizeof(SlabData) == 32);
 static_assert(sizeof(IOPortData) == 32);
 static_assert(sizeof(IRQHandlerData) == 32);
 static_assert(sizeof(CNodeData) == 32);
@@ -244,7 +284,8 @@ template <typename T>
 struct CapTraits;
 
 template <> struct CapTraits<FrameData>           : CapTraitsBase<CapType::Frame> {};
-template <> struct CapTraits<UntypedData>         : CapTraitsBase<CapType::UntypedMemory> {};
+template <> struct CapTraits<RamData>             : CapTraitsBase<CapType::Ram> {};
+template <> struct CapTraits<SlabData>            : CapTraitsBase<CapType::ObjectSlab> {};
 template <> struct CapTraits<IOPortData>          : CapTraitsBase<CapType::IOPort> {};
 template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHandler> {};
 template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode> {};
@@ -315,11 +356,10 @@ public:
 template <typename DataType>
 using ConstTypedCap = TypedCap<const DataType>;
 
-void cdt_insert_child(Capability* parent, Capability* child);
-bool cdt_move_slot(Capability* dest, Capability* src);
-void cdt_remove_and_reparent(Capability* target);
-void cdt_revoke_subtree(Capability* root);
-void cdt_revoke_children(Capability* root);
+void cdt_insert_child(CdtNode* parent, CdtNode* child);
+void cdt_remove_and_reparent(CdtNode* target);
+void cdt_revoke_subtree(CdtNode* root);
+void cdt_revoke_children(CdtNode* root);
 
 // Helper functions to initialize capability slots
 inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uint64_t badge = 0) {
@@ -384,43 +424,45 @@ inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = C
                 | (static_cast<std::uint64_t>(default_r.raw()) << 32);
 }
 
-inline void init_untyped_slot(Capability* slot, std::uintptr_t phys_base, std::size_t size_bytes, bool is_device = false) {
+inline void init_ram_slot(Capability* slot, RamObject* ram,
+                          CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
     slot->clear_without_release();
-    auto cap = TypedCap<UntypedData>(slot);
-    *cap = UntypedData{
-        .phys_base = phys_base,
-        .size_bytes = size_bytes,
-        .watermark = 0,
-        .is_device = is_device ? 1ULL : 0ULL
+    auto cap = TypedCap<RamData>(slot);
+    *cap = RamData{
+        .ram = ram,
+        .reserved = {0, 0, 0}
     };
-    CapRights r = CapRights(SlotRights::TRANSFER | SlotRights::REVOKE, CommRights::ALL, static_cast<std::uint16_t>(ObjectRights::Untyped::RETYPE)) | CapRights::WRITE;
-    slot->flags = static_cast<std::uint8_t>(CapType::UntypedMemory)
-                | (static_cast<std::uint64_t>(r.raw()) << 32);
+    slot->flags = static_cast<std::uint8_t>(CapType::Ram)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(rights.raw()) << 32);
 }
 
-inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, CapRights rights = CapRights::ALL, bool is_original = true) {
+inline void init_slab_slot(Capability* slot, ObjectSlab* slab,
+                           CapRights rights = CapRights::for_slab(SlotRights::ALL, CommRights::ALL, ObjectRights::Slab::ALL)) {
+    slot->clear_without_release();
+    auto cap = TypedCap<SlabData>(slot);
+    *cap = SlabData{
+        .slab = slab,
+        .reserved = {0, 0, 0}
+    };
+    slot->flags = static_cast<std::uint8_t>(CapType::ObjectSlab)
+                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
+                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+}
+
+inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
+                            CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0) {
     slot->clear_without_release();
     auto cap = TypedCap<FrameData>(slot);
     *cap = FrameData{
-        .phys_addr = phys_addr,
-        .parent_pt = nullptr,
-        .map_next = nullptr,
-        .map_prev = nullptr
+        .phys_base = phys_base,
+        .page_count = page_count,
+        .frame_flags = frame_flags,
+        .reserved = {0, 0}
     };
     CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
     slot->flags = static_cast<std::uint8_t>(CapType::Frame)
                 | (static_cast<std::uint64_t>(default_r.raw()) << 32);
-    if (is_original) {
-        slot->set_slot_flag(SLOT_FLAG_ORIGINAL);
-    }
-}
-
-inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, std::size_t /*size_bytes*/, CapRights rights = CapRights::ALL) {
-    init_frame_slot(slot, phys_addr, rights, true);
-}
-
-inline void init_frame_slot(Capability* slot, std::uintptr_t phys_addr, std::size_t /*size_bytes*/, CapRights rights, bool is_original) {
-    init_frame_slot(slot, phys_addr, rights, is_original);
 }
 
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level, CapRights rights = CapRights::ALL) {
@@ -428,9 +470,7 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
     auto cap = TypedCap<PageTableData>(slot);
     *cap = PageTableData{
         .self_pt = pt_obj,
-        .parent_pt = nullptr,
-        .parent_map_next = nullptr,
-        .self_map_next = nullptr
+        .reserved = {0, 0, 0}
     };
     CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
     CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
@@ -448,7 +488,7 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
         .port_count = port_count,
         .reserved64 = {0, 0, 0}
     };
-    CapRights r = CapRights(SlotRights::TRANSFER | SlotRights::REVOKE, CommRights::ALL,
+    CapRights r = CapRights(SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::ALL,
                             static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
     slot->flags = static_cast<std::uint8_t>(CapType::IOPort)
                 | (static_cast<std::uint64_t>(r.raw()) << 32);

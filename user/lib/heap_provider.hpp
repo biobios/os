@@ -51,62 +51,40 @@ private:
     std::size_t   bump_offset_{0};
 };
 
-// 2. 自律型 Untyped 駆動 (UntypedProvider: 特権・中核システムサーバー向け)
-class UntypedProvider : public IHeapBackingProvider {
+// 2. 自律型 RAM 駆動 (RamProvider: 特権・中核システムサーバー向け)
+class RamProvider : public IHeapBackingProvider {
 public:
-    constexpr UntypedProvider()
-        : untyped_(encode_cptr(CAP_UNTYPED, 12), false), heap_virt_(0x008000000000ULL) {}
+    constexpr RamProvider()
+        : ram_(encode_cptr(CAP_RAM, 12), false), heap_virt_(0x008000000000ULL) {}
 
-    void init(std::uint64_t untyped_cptr = encode_cptr(CAP_UNTYPED, 12),
+    void init(std::uint64_t ram_cptr = encode_cptr(CAP_RAM, 12),
               std::uint64_t heap_virt_start = 0x008000000000ULL) noexcept {
-        untyped_ = UntypedHandle::borrow(untyped_cptr);
+        ram_ = RamHandle::borrow(ram_cptr);
         heap_virt_ = heap_virt_start;
     }
 
     Result<void*> acquire_pages(std::size_t pages) override {
-        if (!untyped_.is_valid()) {
+        if (!ram_.is_valid() || pages == 0) {
             return OzError::OutOfMemory;
         }
 
-        std::uint32_t start_slot = g_slot_allocator.allocate_contiguous(pages);
-        if (start_slot == CSpaceSlotAllocator::INVALID_SLOT) {
-            return OzError::OutOfSlots;
-        }
-
-        int res = sys_untyped_retype_bulk(
-            static_cast<std::uint32_t>(untyped_.cap()),
-            ObjectType::Frame,
-            0,
-            0,
-            start_slot,
-            pages
-        );
-        if (res != 0) {
-            g_slot_allocator.free(start_slot, pages);
-            return to_oz_error(res);
+        std::uint32_t frame_slot = sys_frame_alloc(static_cast<std::uint32_t>(ram_.cap()), pages);
+        if (frame_slot == INVALID_CAP_ID) {
+            return OzError::OutOfMemory;
         }
 
         std::uint64_t allocated_base = heap_virt_;
-        for (std::size_t i = 0; i < pages; ++i) {
-            std::uint32_t cur_slot = start_slot + static_cast<std::uint32_t>(i);
-            int m_res = sys_vspace_map_with_pagetables(
-                CAP_SELF_VSPACE,
-                static_cast<std::uint32_t>(untyped_.cap()),
-                cur_slot,
-                allocated_base + i * 4096,
-                0x01,
-                4096
-            );
-            if (m_res != 0) {
-                for (std::size_t k = 0; k < i; ++k) {
-                    sys_cap_unmap(start_slot + static_cast<std::uint32_t>(k));
-                }
-                for (std::size_t k = 0; k < pages; ++k) {
-                    sys_cap_delete(start_slot + static_cast<std::uint32_t>(k));
-                }
-                g_slot_allocator.free(start_slot, pages);
-                return OzError::OutOfMemory;
-            }
+        int m_res = sys_vspace_map_with_pagetables(
+            CAP_SELF_VSPACE,
+            static_cast<std::uint32_t>(ram_.cap()),
+            frame_slot,
+            allocated_base,
+            0x01,
+            pages * 4096
+        );
+        if (m_res != 0) {
+            sys_cap_delete(frame_slot);
+            return OzError::OutOfMemory;
         }
 
         heap_virt_ += pages * 4096;
@@ -114,13 +92,13 @@ public:
     }
 
     void release_pages(void* /*vaddr*/, std::size_t /*pages*/) override {
-        // 必要に応じて将来のアンマップ・回収
     }
 
 private:
-    UntypedHandle untyped_{};
+    RamHandle     ram_{};
     std::uint64_t heap_virt_{0x008000000000ULL};
 };
+using UntypedProvider = RamProvider;
 
 // 3. 外部要求型 (ManagedProvider: MemMan / 親プロセスへの要求)
 class ManagedProvider : public IHeapBackingProvider {
@@ -146,11 +124,11 @@ class BudgetedArenaProvider : public IHeapBackingProvider {
 public:
     constexpr BudgetedArenaProvider() = default;
 
-    Result<void> init(UntypedHandle& untyped, std::size_t max_pages, std::uint64_t heap_virt = 0x008000000000ULL) {
+    Result<void> init(RamHandle& ram, std::size_t max_pages, std::uint64_t heap_virt = 0x008000000000ULL) {
         max_pages_ = max_pages;
         used_pages_ = 0;
         heap_virt_ = heap_virt;
-        provider_.init(untyped.cptr(), heap_virt);
+        provider_.init(ram.cptr(), heap_virt);
         return OzError::Success;
     }
 

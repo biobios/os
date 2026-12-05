@@ -847,7 +847,7 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
     // 2. Map surface frame into virtual memory
     static constexpr std::uint64_t SHELL_SURF_VADDR = 0x600000000000ULL;
     std::size_t surf_size = (640 * 384 * sizeof(Pixel) + 4095) & ~4095ULL;
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, surf_frame, SHELL_SURF_VADDR, 0x01, surf_size) != 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, surf_frame, SHELL_SURF_VADDR, 0x01, surf_size) != 0) {
         oz::sys_debug_print("[Shell] init_gui_terminal: sys_vspace_map_with_pagetables failed!\n\r");
         return false;
     }
@@ -865,13 +865,13 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
     oz::sys_call(cap_wm, &title_msg, &title_resp);
 
     // 5. Create Notification for asynchronous key events and bind to Window (required for GUI mode)
-    g_notif_gui_input = oz::sys_notification_create(oz::CAP_UNTYPED);
+    g_notif_gui_input = oz::sys_notification_create(oz::CAP_RAM);
     if (g_notif_gui_input == 0 || g_notif_gui_input == oz::INVALID_CAP_ID) {
         g_notif_gui_input = 0;
         oz::sys_debug_print("[Shell] ERROR: Failed to create GUI input Notification; falling back to Non-GUI mode\n\r");
         return false;
     }
-    std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::TRANSFER));
+    std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     if (notif_send == 0 || notif_send == oz::INVALID_CAP_ID) {
         oz::sys_cap_delete(g_notif_gui_input);
         g_notif_gui_input = 0;

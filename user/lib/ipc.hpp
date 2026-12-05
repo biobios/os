@@ -346,51 +346,33 @@ public:
     SharedBufferSession(SharedBufferSession&& other) noexcept = default;
     SharedBufferSession& operator=(SharedBufferSession&& other) noexcept = default;
 
-    Result<void> create(UntypedHandle& untyped, std::uint64_t target_vaddr, std::size_t size_bytes = 4096) {
+    Result<void> create(RamHandle& ram, std::uint64_t target_vaddr, std::size_t size_bytes = 4096) {
         release();
 
-        if (!untyped.is_valid()) {
+        if (!ram.is_valid()) {
             return OzError::InvalidCptr;
         }
 
         size_bytes_ = size_bytes;
         page_count_ = (size_bytes + 4095) / 4096;
+        if (page_count_ == 0) page_count_ = 1;
 
-        if (page_count_ <= 1) {
-            auto retype_res = untyped.retype(ObjectType::Frame, 4096);
-            if (!retype_res.is_ok()) return retype_res.error();
-            buffer_cap_ = std::move(retype_res.value());
-            is_bundle_ = false;
+        auto retype_res = ram.retype(ObjectType::Frame, page_count_);
+        if (!retype_res.is_ok()) return retype_res.error();
+        buffer_cap_ = std::move(retype_res.value());
+        is_bundle_ = false;
 
-            FrameHandle frame = FrameHandle::borrow(buffer_cap_.cptr());
-            auto map_res = VSpaceManager::map_frame(target_vaddr, frame, PTE_USER_RW, &untyped);
-            if (!map_res.is_ok()) {
-                buffer_cap_.reset();
-                return map_res.error();
-            }
-        } else {
-            is_bundle_ = true;
-            std::uint8_t radix_k = 0;
-            while ((1ULL << radix_k) < page_count_) radix_k++;
-            if (radix_k < 3) radix_k = 3;
-
-            auto cnode_res = untyped.retype(ObjectType::CNode, radix_k);
-            if (!cnode_res.is_ok()) return cnode_res.error();
-            buffer_cap_ = std::move(cnode_res.value());
-
-            for (std::size_t i = 0; i < page_count_; ++i) {
-                auto f_res = untyped.retype_into_cnode(buffer_cap_, static_cast<std::uint32_t>(i), ObjectType::Frame, 4096, radix_k);
-                if (!f_res.is_ok()) {
-                    release();
-                    return f_res.error();
-                }
-                FrameHandle f_handle = FrameHandle::borrow(f_res.value());
-                auto map_res = VSpaceManager::map_frame(target_vaddr + i * 4096, f_handle, PTE_USER_RW, &untyped);
-                if (!map_res.is_ok()) {
-                    release();
-                    return map_res.error();
-                }
-            }
+        int map_res = sys_vspace_map_with_pagetables(
+            CAP_SELF_VSPACE,
+            static_cast<std::uint32_t>(ram.cap()),
+            static_cast<std::uint32_t>(buffer_cap_.cap()),
+            target_vaddr,
+            PTE_USER_RW,
+            page_count_ * 4096
+        );
+        if (map_res != 0) {
+            buffer_cap_.reset();
+            return OzError::SystemError;
         }
 
         vaddr_ = reinterpret_cast<void*>(target_vaddr);
@@ -411,21 +393,7 @@ public:
 
     void release() {
         if (vaddr_ != nullptr && buffer_cap_.is_valid()) {
-            if (!is_bundle_) {
-                FrameHandle frame = FrameHandle::borrow(buffer_cap_.cptr());
-                VSpaceManager::unmap_frame(frame);
-            } else {
-                DecodedCptr root_dec = decode_cptr(buffer_cap_.cptr());
-                std::uint8_t sub_depth = 0;
-                while ((1ULL << sub_depth) < page_count_) sub_depth++;
-                if (sub_depth < 3) sub_depth = 3;
-
-                for (std::size_t i = 0; i < page_count_; ++i) {
-                    std::uint64_t frame_cptr = encode_cptr((root_dec.address << sub_depth) | i, root_dec.depth + sub_depth);
-                    FrameHandle f_handle = FrameHandle::borrow(frame_cptr);
-                    VSpaceManager::unmap_frame(f_handle);
-                }
-            }
+            sys_vspace_unmap_range(CAP_SELF_VSPACE, reinterpret_cast<std::uint64_t>(vaddr_), page_count_ * 4096);
         }
         buffer_cap_.reset();
         vaddr_ = nullptr;
@@ -454,37 +422,27 @@ public:
     BorrowedSharedBufferSession(BorrowedSharedBufferSession&&) noexcept = default;
     BorrowedSharedBufferSession& operator=(BorrowedSharedBufferSession&&) noexcept = default;
 
-    Result<void> attach(CapHandle cap, std::uint64_t target_vaddr, std::size_t size_bytes, bool is_bundle) {
+    Result<void> attach(CapHandle cap, std::uint64_t target_vaddr, std::size_t size_bytes, bool is_bundle = false) {
         release();
         if (!cap.is_valid()) return OzError::InvalidCptr;
 
         buffer_cap_ = std::move(cap);
         size_bytes_ = size_bytes;
         page_count_ = (size_bytes + 4095) / 4096;
+        if (page_count_ == 0) page_count_ = 1;
         is_bundle_ = is_bundle;
 
-        if (!is_bundle_) {
-            FrameHandle frame = FrameHandle::borrow(buffer_cap_.cptr());
-            auto res = VSpaceManager::map_frame(target_vaddr, frame, PTE_USER_RW);
-            if (!res.is_ok()) {
-                buffer_cap_.reset();
-                return res.error();
-            }
-        } else {
-            DecodedCptr root_dec = decode_cptr(buffer_cap_.cptr());
-            std::uint8_t sub_depth = 0;
-            while ((1ULL << sub_depth) < page_count_) sub_depth++;
-            if (sub_depth < 3) sub_depth = 3;
-
-            for (std::size_t i = 0; i < page_count_; ++i) {
-                std::uint64_t frame_cptr = encode_cptr((root_dec.address << sub_depth) | i, root_dec.depth + sub_depth);
-                FrameHandle f_handle = FrameHandle::borrow(frame_cptr);
-                auto res = VSpaceManager::map_frame(target_vaddr + i * 4096, f_handle, PTE_USER_RW);
-                if (!res.is_ok()) {
-                    release();
-                    return res.error();
-                }
-            }
+        int map_res = sys_vspace_map_with_pagetables(
+            CAP_SELF_VSPACE,
+            CAP_RAM,
+            static_cast<std::uint32_t>(buffer_cap_.cap()),
+            target_vaddr,
+            PTE_USER_RW,
+            page_count_ * 4096
+        );
+        if (map_res != 0) {
+            buffer_cap_.reset();
+            return OzError::SystemError;
         }
 
         vaddr_ = reinterpret_cast<void*>(target_vaddr);
@@ -497,21 +455,7 @@ public:
 
     void release() {
         if (vaddr_ != nullptr && buffer_cap_.is_valid()) {
-            if (!is_bundle_) {
-                FrameHandle frame = FrameHandle::borrow(buffer_cap_.cptr());
-                VSpaceManager::unmap_frame(frame);
-            } else {
-                DecodedCptr root_dec = decode_cptr(buffer_cap_.cptr());
-                std::uint8_t sub_depth = 0;
-                while ((1ULL << sub_depth) < page_count_) sub_depth++;
-                if (sub_depth < 3) sub_depth = 3;
-
-                for (std::size_t i = 0; i < page_count_; ++i) {
-                    std::uint64_t frame_cptr = encode_cptr((root_dec.address << sub_depth) | i, root_dec.depth + sub_depth);
-                    FrameHandle f_handle = FrameHandle::borrow(frame_cptr);
-                    VSpaceManager::unmap_frame(f_handle);
-                }
-            }
+            sys_vspace_unmap_range(CAP_SELF_VSPACE, reinterpret_cast<std::uint64_t>(vaddr_), page_count_ * 4096);
         }
         buffer_cap_.reset();
         vaddr_ = nullptr;

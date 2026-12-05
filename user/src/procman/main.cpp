@@ -45,12 +45,10 @@ static void to_hex_str(std::uint64_t val, char* out) {
     out[16] = '\0';
 }
 
-static void free_staging_frames(std::uint32_t start_cap, std::size_t pages) {
-    if (start_cap == oz::INVALID_CAP_ID || start_cap == 0) return;
-    for (std::size_t p = 0; p < pages; ++p) {
-        oz::sys_cap_unmap(start_cap + static_cast<std::uint32_t>(p));
-        oz::sys_cap_delete(start_cap + static_cast<std::uint32_t>(p));
-    }
+static void free_staging_frames(std::uint32_t frame_cap, std::size_t pages) {
+    if (frame_cap == oz::INVALID_CAP_ID || frame_cap == 0) return;
+    oz::sys_vspace_unmap_range(oz::CAP_SELF_VSPACE, STAGING_ADDR, pages * 4096);
+    oz::sys_cap_delete(frame_cap);
 }
 
 // ===== Helper: Memory Manager Client =====
@@ -367,9 +365,10 @@ static void check_dag_spawn() {
 
             if (has_manifest && manifest.needs_untyped) {
                 std::size_t ut_size = streq(name, "wm") ? (8 * 1024 * 1024) : (4 * 1024 * 1024);
-                std::uint32_t app_untyped = memman_alloc_untyped(ut_size);
-                if (app_untyped != oz::INVALID_CAP_ID) {
-                    oz::sys_cspace_cap_move(proc.cspace_cap, oz::CAP_UNTYPED, app_untyped);
+                std::uint32_t app_ram = memman_alloc_untyped(ut_size);
+                if (app_ram != oz::INVALID_CAP_ID) {
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_RAM, app_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+                    oz::sys_cap_delete(app_ram);
                 }
             }
 
@@ -539,7 +538,9 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
         std::size_t ut_size = streq(path, "display") ? (16 * 1024 * 1024) : (4 * 1024 * 1024);
         app_untyped = memman_alloc_untyped(ut_size);
         if (app_untyped != oz::INVALID_CAP_ID) {
-            oz::sys_cspace_cap_move(proc.cspace_cap, oz::CAP_UNTYPED, app_untyped);
+            oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_RAM, app_untyped, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+            oz::sys_cap_delete(app_untyped);
+            app_untyped = oz::INVALID_CAP_ID;
         }
     }
 
@@ -917,11 +918,12 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                     static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
             }
 
-            // If child needs UntypedMemory for mapping (e.g. Surface FrameCap), allocate and insert
+            // If child needs RAM for mapping (e.g. Surface FrameCap), allocate and insert
             if (has_manifest && manifest.needs_untyped) {
                 std::uint32_t app_untyped = memman_alloc_untyped(2 * 1024 * 1024);
                 if (app_untyped != oz::INVALID_CAP_ID) {
-                    oz::sys_cspace_cap_move(proc.cspace_cap, oz::CAP_UNTYPED, app_untyped);
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_RAM, app_untyped, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
+                    oz::sys_cap_delete(app_untyped);
                 }
             }
 

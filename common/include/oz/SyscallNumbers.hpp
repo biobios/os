@@ -19,11 +19,8 @@ enum class Syscall : std::uint64_t {
 enum class CNodeOp : std::uint32_t {
     Copy     = 1,
     Mint     = 2,
-    Move     = 3,
-    Mutate   = 4,
     Delete   = 5,
     Revoke   = 6,
-    Swap     = 7,
     SetGuard = 8,
     Identify = 9,
     Write    = 10,
@@ -63,7 +60,8 @@ enum class NotifOp : std::uint32_t {
 
 enum class PTOp : std::uint32_t {
     MapFrame = 1,
-    MapChild = 2,
+    MapTable = 2,
+    MapChild = MapTable,
     Unmap    = 3,
     Derive   = 4,
 };
@@ -75,11 +73,18 @@ enum class RecvEndpointOp : std::uint64_t {
     UnbindNotification = 4, // 通知オブジェクトのアンバインド
 };
 
-enum class UntypedOp : std::uint32_t {
-    Retype           = 1,
-    RetypeBulk       = 2,
-    CreatePageTable  = 4,
-    Revoke           = 7,
+enum class RamOp : std::uint32_t {
+    Retype  = 1,
+    Slice   = 2,
+    Reset   = 3,
+    GetInfo = 4,
+    Derive  = 5,
+};
+
+enum class SlabOp : std::uint32_t {
+    Create = 1,
+    Reset  = 2,
+    Derive = 3,
 };
 
 enum class BatonOp : std::uint32_t {
@@ -104,9 +109,10 @@ enum class IOPortOp : std::uint32_t {
 };
 
 enum class FrameOp : std::uint32_t {
-    GetPhys = 1,
-    GetSize = 2,
-    Derive  = 3,
+    GetPhys        = 1,
+    GetSize        = 2,
+    Derive         = 3,
+    DeriveSubFrame = 4,
 };
 
 enum class SysOp : std::uint32_t {

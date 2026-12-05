@@ -70,11 +70,7 @@ Notification::~Notification() {
 
 void Notification::destroy() {
     teardown();
-    if (!is_untyped_backed_) {
-        delete this;
-    } else {
-        this->~Notification();
-    }
+    KernelObject::destroy();
 }
 
 void Notification::teardown() {

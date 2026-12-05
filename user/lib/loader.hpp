@@ -209,12 +209,8 @@ inline SpawnedProcess spawn_process(
         return SpawnedProcess{};
     };
 
-    // 2. Retype a TCB from UntypedMemory
-    result.tcb_cap = sys_untyped_retype(
-        untyped_cap,
-        static_cast<std::uint32_t>(ObjectType::TCB),
-        0
-    );
+    // 2. Allocate a TCB via ObjectSlab
+    result.tcb_cap = sys_tcb_create(untyped_cap);
     if (result.tcb_cap == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
     // 3. Load PT_LOAD segments via staging buffer (1 page at a time)
@@ -239,7 +235,7 @@ inline SpawnedProcess spawn_process(
         if (phdr_entry->p_flags & elf::PF_X) flags |= 0x02; // Executable
 
         for (std::uint64_t p = 0; p < num_pages; ++p) {
-            std::uint32_t page_frame = sys_frame_alloc(untyped_cap, 0, 1);
+            std::uint32_t page_frame = sys_frame_alloc(untyped_cap, 1);
             if (page_frame == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
             // Map into parent's staging area (Read/Write = 0x01)
@@ -263,7 +259,7 @@ inline SpawnedProcess spawn_process(
             }
 
             // Unmap from parent staging area
-            sys_cap_unmap(page_frame);
+            sys_vspace_unmap(self_vspace_cap, staging_vaddr);
 
             // Map into child's VSpace
             if (sys_vspace_map_with_pagetables(result.vspace_cap, untyped_cap, page_frame, cur_vaddr, flags, 4096) != 0) {
@@ -280,7 +276,7 @@ inline SpawnedProcess spawn_process(
     result.stack_top = STACK_TOP_VADDR - 8;
 
     for (std::uint64_t p = 0; p < 2; ++p) {
-        std::uint32_t stack_frame = sys_frame_alloc(untyped_cap, 0, 1);
+        std::uint32_t stack_frame = sys_frame_alloc(untyped_cap, 1);
         if (stack_frame == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
         if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, stack_frame, staging_vaddr, 0x01, 4096) != 0) {
@@ -298,7 +294,7 @@ inline SpawnedProcess spawn_process(
             result.stack_top = stack_base_vaddr + 4096 + info_offset - 8;
         }
 
-        sys_cap_unmap(stack_frame);
+        sys_vspace_unmap(self_vspace_cap, staging_vaddr);
 
         if (sys_vspace_map_with_pagetables(result.vspace_cap, untyped_cap, stack_frame, stack_base_vaddr + p * 4096, 0x01, 4096) != 0) {
             sys_cap_delete(stack_frame);
@@ -310,7 +306,11 @@ inline SpawnedProcess spawn_process(
     std::uint32_t child_res_slot = CAP_PT_DELEGATE_START;
     for (std::size_t i = 0; i < PT_CACHE_SIZE && child_res_slot <= CAP_PT_DELEGATE_END; ++i) {
         if (g_pt_cache[i].valid && g_pt_cache[i].vspace_cap == result.vspace_cap) {
-            sys_cspace_cap_move(result.cspace_cap, child_res_slot++, g_pt_cache[i].pt_cap);
+            if (sys_cspace_cap_insert(result.cspace_cap, child_res_slot, g_pt_cache[i].pt_cap,
+                                      static_cast<std::uint32_t>(CapRights::ALL.raw())) == 0) {
+                child_res_slot++;
+                sys_cap_delete(g_pt_cache[i].pt_cap);
+            }
             g_pt_cache[i].valid = false;
         }
     }

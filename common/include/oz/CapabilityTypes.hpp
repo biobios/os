@@ -11,10 +11,9 @@ inline constexpr CapID INVALID_CAP_ID = 0xFFFFFFFF;
 // [1] Slot / Lifecycle Rights
 enum class SlotRights : std::uint8_t {
     NONE      = 0,
-    DUPLICATE = 1 << 0, // 複製許可（未設定時は Non-duplicable / Leaf Cap。旧 DERIVE を統合）
-    TRANSFER  = 1 << 1, // 移動（Move）許可
+    DUPLICATE = 1 << 0, // 複製許可（未設定時は Non-duplicable / Leaf Cap）
     REVOKE    = 1 << 2, // 失効操作（Revoke）許可
-    ALL       = DUPLICATE | TRANSFER | REVOKE,
+    ALL       = DUPLICATE | REVOKE,
 };
 
 inline constexpr SlotRights operator|(SlotRights a, SlotRights b) {
@@ -49,13 +48,14 @@ inline constexpr CommRights operator~(CommRights a) {
 namespace ObjectRights {
     // Frame
     enum class Memory : std::uint16_t {
-        NONE    = 0,
-        READ    = 1 << 0,
-        WRITE   = 1 << 1,
-        EXECUTE = 1 << 2,
-        CACHED  = 1 << 3,
-        NOCACHE = 1 << 4,
-        ALL     = 0xFFFF,
+        NONE      = 0,
+        READ      = 1 << 0,
+        WRITE     = 1 << 1,
+        EXECUTE   = 1 << 2,
+        CACHED    = 1 << 3,
+        NOCACHE   = 1 << 4,
+        SUB_FRAME = 1 << 5,
+        ALL       = 0xFFFF,
     };
     // PageTable
     enum class PageTable : std::uint16_t {
@@ -83,10 +83,19 @@ namespace ObjectRights {
         REVOKE = 1 << 3, // 配下スロットの操作用（将来拡張）
         ALL    = 0xFFFF,
     };
-    // Untyped (派生不可、Retype のみ許可)
-    enum class Untyped : std::uint16_t {
+    // Ram
+    enum class Ram : std::uint16_t {
         NONE   = 0,
         RETYPE = 1 << 0,
+        SLICE  = 1 << 1,
+        RESET  = 1 << 2,
+        ALL    = 0xFFFF,
+    };
+    // ObjectSlab
+    enum class Slab : std::uint16_t {
+        NONE   = 0,
+        CREATE = 1 << 0,
+        RESET  = 1 << 1,
         ALL    = 0xFFFF,
     };
     // IOPort
@@ -135,11 +144,17 @@ namespace ObjectRights {
     inline constexpr CNode operator&(CNode a, CNode b) {
         return static_cast<CNode>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
-    inline constexpr Untyped operator|(Untyped a, Untyped b) {
-        return static_cast<Untyped>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    inline constexpr Ram operator|(Ram a, Ram b) {
+        return static_cast<Ram>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
     }
-    inline constexpr Untyped operator&(Untyped a, Untyped b) {
-        return static_cast<Untyped>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    inline constexpr Ram operator&(Ram a, Ram b) {
+        return static_cast<Ram>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Slab operator|(Slab a, Slab b) {
+        return static_cast<Slab>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Slab operator&(Slab a, Slab b) {
+        return static_cast<Slab>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
     inline constexpr IOPort operator|(IOPort a, IOPort b) {
         return static_cast<IOPort>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
@@ -205,8 +220,17 @@ struct CapRights {
     constexpr bool has_object(ObjectRights::Memory m) const {
         return (object & static_cast<std::uint16_t>(m)) == static_cast<std::uint16_t>(m);
     }
+    constexpr bool has_object(ObjectRights::PageTable pt) const {
+        return (object & static_cast<std::uint16_t>(pt)) == static_cast<std::uint16_t>(pt);
+    }
     constexpr bool has_object(ObjectRights::RecvEndpoint r) const {
         return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
+    }
+    constexpr bool has_object(ObjectRights::Ram r) const {
+        return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
+    }
+    constexpr bool has_object(ObjectRights::Slab s) const {
+        return (object & static_cast<std::uint16_t>(s)) == static_cast<std::uint16_t>(s);
     }
 
     constexpr bool is_subset_of(const CapRights& parent) const {
@@ -231,11 +255,16 @@ struct CapRights {
     static constexpr CapRights for_cnode(SlotRights s, CommRights c, ObjectRights::CNode cn) {
         return CapRights(s, c, static_cast<std::uint16_t>(cn));
     }
+    static constexpr CapRights for_ram(SlotRights s, CommRights c, ObjectRights::Ram r) {
+        return CapRights(s, c, static_cast<std::uint16_t>(r));
+    }
+    static constexpr CapRights for_slab(SlotRights s, CommRights c, ObjectRights::Slab sb) {
+        return CapRights(s, c, static_cast<std::uint16_t>(sb));
+    }
 
     // 互換用静的定数の宣言
     static const CapRights NONE;
     static const CapRights DUPLICATE;
-    static const CapRights TRANSFER;
     static const CapRights REVOKE;
     static const CapRights DERIVE;
 
@@ -249,6 +278,7 @@ struct CapRights {
     static const CapRights EXEC;
     static const CapRights CACHED;
     static const CapRights NOCACHE;
+    static const CapRights SUB_FRAME;
     static const CapRights IN;
     static const CapRights OUT;
     static const CapRights BIND;
@@ -261,7 +291,6 @@ struct CapRights {
 // 互換用静的定数の実体
 inline constexpr CapRights CapRights::NONE{SlotRights::NONE, CommRights::NONE, 0};
 inline constexpr CapRights CapRights::DUPLICATE{SlotRights::DUPLICATE, CommRights::NONE, 0};
-inline constexpr CapRights CapRights::TRANSFER{SlotRights::TRANSFER, CommRights::NONE, 0};
 inline constexpr CapRights CapRights::REVOKE{SlotRights::REVOKE, CommRights::NONE, 0};
 inline constexpr CapRights CapRights::DERIVE{SlotRights::DUPLICATE, CommRights::NONE, 0};
 
@@ -275,6 +304,7 @@ inline constexpr CapRights CapRights::WRITE{SlotRights::NONE, CommRights::NONE, 
 inline constexpr CapRights CapRights::EXEC{SlotRights::NONE, CommRights::NONE, 1 << 2};
 inline constexpr CapRights CapRights::CACHED{SlotRights::NONE, CommRights::NONE, 1 << 3};
 inline constexpr CapRights CapRights::NOCACHE{SlotRights::NONE, CommRights::NONE, 1 << 4};
+inline constexpr CapRights CapRights::SUB_FRAME{SlotRights::NONE, CommRights::NONE, 1 << 5};
 inline constexpr CapRights CapRights::IN{SlotRights::NONE, CommRights::NONE, 1 << 0};
 inline constexpr CapRights CapRights::OUT{SlotRights::NONE, CommRights::NONE, 1 << 1};
 inline constexpr CapRights CapRights::BIND{SlotRights::NONE, CommRights::NONE, 1 << 2};
@@ -313,8 +343,9 @@ enum class CapType : std::uint8_t {
     Null            = 0,
     Unknown         = 0, // 互換用エイリアス
     // カテゴリ A: インライン型 / KernelObject 不要型
-    UntypedMemory   = 1,
+    Ram             = 1,
     IOPort          = 2,
+    ObjectSlab      = 3,
     IRQHandler      = 4,
     Frame           = 5,
     PageTable       = 6,
@@ -341,7 +372,7 @@ inline constexpr CapType to_cap_type(CapType t) {
 }
 
 inline constexpr CapType to_cap_type(std::uint32_t val) {
-    if (val >= 1 && val <= 13 && val != 3) {
+    if (val >= 1 && val <= 13) {
         return static_cast<CapType>(val);
     }
     return CapType::Null;
@@ -367,7 +398,7 @@ enum class WellKnownSlot : CapID {
     SelfVSpace   = 0,
     ExitNotif    = 238, // プロセス終了通知用 Notification (WRITE 権限のみ)
     SelfTCB      = 239,
-    Untyped      = 240,
+    Ram          = 240,
     AhciMmio     = 241,
     XhciMmio     = 242,
     BootInfo     = 243,
@@ -383,7 +414,7 @@ enum class WellKnownSlot : CapID {
 inline constexpr CapID CAP_SELF_VSPACE  = static_cast<CapID>(WellKnownSlot::SelfVSpace);
 inline constexpr CapID CAP_EXIT_NOTIF   = static_cast<CapID>(WellKnownSlot::ExitNotif);
 inline constexpr CapID CAP_SELF_TCB     = static_cast<CapID>(WellKnownSlot::SelfTCB);
-inline constexpr CapID CAP_UNTYPED      = static_cast<CapID>(WellKnownSlot::Untyped);
+inline constexpr CapID CAP_RAM          = static_cast<CapID>(WellKnownSlot::Ram);
 inline constexpr CapID CAP_AHCI_MMIO    = static_cast<CapID>(WellKnownSlot::AhciMmio);
 inline constexpr CapID CAP_XHCI_MMIO    = static_cast<CapID>(WellKnownSlot::XhciMmio);
 inline constexpr CapID CAP_BOOTINFO     = static_cast<CapID>(WellKnownSlot::BootInfo);

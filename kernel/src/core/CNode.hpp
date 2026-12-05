@@ -10,54 +10,53 @@
 
 namespace oz {
 
-class alignas(64) CNode : public KernelObject {
+class CNode : public KernelObject {
 private:
-    std::uint8_t size_bits_; // Radix k (スロット数 = 1 << size_bits_)
-
-    Capability* slots_base() {
-        return reinterpret_cast<Capability*>(this + 1);
-    }
-    const Capability* slots_base() const {
-        return reinterpret_cast<const Capability*>(this + 1);
-    }
+    Capability*  slots_{nullptr}; // 8 bytes: ページ単位で確保されたスロット配列先頭
+    std::uint8_t size_bits_{0};   // 1 byte: Radix k (スロット数 = 1 << size_bits_)
+    [[maybe_unused]] std::uint8_t pad_[7]{0}; // 7 bytes (計32バイト)
 
 public:
-    explicit CNode(std::uint8_t size_bits)
-        : KernelObject(ObjectType::CNode, true), size_bits_(size_bits) {
+    CNode(std::uint8_t size_bits, Capability* slots_buf)
+        : KernelObject(ObjectType::CNode, true), slots_(slots_buf), size_bits_(size_bits) {
         std::size_t count = slot_count();
-        Capability* slots = slots_base();
-        for (std::size_t i = 0; i < count; ++i) {
-            slots[i].clear_without_release();
+        if (slots_) {
+            for (std::size_t i = 0; i < count; ++i) {
+                slots_[i].clear_without_release();
+            }
         }
     }
 
     std::uint8_t size_bits() const { return size_bits_; }
     std::size_t slot_count() const { return 1ULL << size_bits_; }
+    Capability* slots_base() { return slots_; }
+    const Capability* slots_base() const { return slots_; }
 
     Capability* getSlot(std::size_t index) {
-        if (index < slot_count()) {
-            return &slots_base()[index];
+        if (slots_ && index < slot_count()) {
+            return &slots_[index];
         }
         return nullptr;
     }
 
     const Capability* getSlot(std::size_t index) const {
-        if (index < slot_count()) {
-            return &slots_base()[index];
+        if (slots_ && index < slot_count()) {
+            return &slots_[index];
         }
         return nullptr;
     }
 
     ~CNode() override {
+        if (!slots_) return;
         std::size_t count = slot_count();
-        Capability* slots = slots_base();
         for (std::size_t i = 0; i < count; ++i) {
-            if (!slots[i].is_null()) {
-                cdt_remove_and_reparent(&slots[i]);
+            if (!slots_[i].is_null()) {
+                cdt_remove_and_reparent(&slots_[i]);
             }
         }
     }
 };
+static_assert(sizeof(CNode) == 32, "CNode header must be exactly 32 bytes");
 
 struct ResolvedSlot {
     CNode*      parent_cnode{nullptr}; // 親 CNode (Root CSlot 指定時は nullptr)

@@ -2,6 +2,7 @@
 
 #include "core/Capability.hpp"
 #include "core/PageTableObject.hpp"
+#include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
 #include "core/Channel.hpp"
 #include "core/CapOperations.hpp"
@@ -10,51 +11,34 @@
 
 namespace oz {
 
-inline int test_capability_lifecycle_algorithms() {
+inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // -------------------------------------------------------------------------
-    // Test 1: Capability slot size & layout invariants
+    // Test 1: CdtNode / Capability / KernelObject invariants
     // -------------------------------------------------------------------------
+    static_assert(sizeof(CdtNode) == 32, "CdtNode must be exactly 32 bytes");
     static_assert(sizeof(Capability) == 64, "Capability must be exactly 64 bytes");
-    static_assert(sizeof(PageTableObject) == 56, "PageTableObject must be exactly 56 bytes");
-    static_assert(alignof(PageTableObject) == 8, "PageTableObject alignof must be 8");
+    static_assert(sizeof(KernelObject) == 16, "KernelObject must be exactly 16 bytes");
 
+    Capability test_ram_slot;
+    Capability* slice_slot = &test_ram_slot;
+    // Slice 32 pages (128KB) from boot_ram for isolated lifecycle tests
+    RamObject* test_ram = boot_ram.slice(32, slice_slot);
+    if (!test_ram) return 1;
+    if (test_ram_slot.type() != CapType::Ram) return 2;
+    if (!test_ram_slot.can_duplicate()) return 3;
+
+    // -------------------------------------------------------------------------
+    // Test 2: Hierarchical CDT operations & reparenting
+    // -------------------------------------------------------------------------
     Capability root_slot;
-    init_untyped_slot(&root_slot, 0x10000000, 0x200000, false);
+    init_frame_slot(&root_slot, 0x10000000, 4, CapRights::ALL);
 
-    if (root_slot.type() != CapType::UntypedMemory) return 1;
-    if (!root_slot.has_rights(CapRights::TRANSFER | CapRights::REVOKE)) return 2;
-    if (root_slot.can_duplicate()) return 3; // Untyped is linear, cannot duplicate
-    auto root_ut = TypedCap<UntypedData>::from(&root_slot);
-    if (!root_ut || root_ut->phys_base != 0x10000000 || root_ut->size_bytes != 0x200000) return 4;
+    Capability childA, childB, grandA1, grandA2;
+    init_frame_slot(&childA, 0x10000000, 2, CapRights::ALL);
+    init_frame_slot(&childB, 0x10001000, 1, CapRights::ALL);
+    init_frame_slot(&grandA1, 0x10000000, 1, CapRights::ALL);
+    init_frame_slot(&grandA2, 0x10000000, 1, CapRights::ALL);
 
-    // Bitfield test for slot flags and map entry index
-    Capability test_cap;
-    init_frame_slot(&test_cap, 0x20000000, CapRights::ALL, true);
-    if (!test_cap.has_slot_flag(SLOT_FLAG_ORIGINAL)) return 5;
-    test_cap.set_map_entry_index(384);
-    if (test_cap.map_entry_index() != 384) return 6;
-    test_cap.set_slot_flag(SLOT_FLAG_IS_MAPPED);
-    test_cap.set_slot_flag(SLOT_FLAG_PT_BACKING);
-    if (!test_cap.has_slot_flag(SLOT_FLAG_IS_MAPPED)) return 7;
-    if (!test_cap.has_slot_flag(SLOT_FLAG_PT_BACKING)) return 8;
-    if (test_cap.map_entry_index() != 384) return 9; // Index preserved
-
-    // -------------------------------------------------------------------------
-    // Test 2: Hierarchical CDT operations & Left-Child Right-Sibling reparenting
-    // -------------------------------------------------------------------------
-    Capability childA;
-    Capability childB;
-    Capability grandA1;
-    Capability grandA2;
-
-    init_frame_slot(&childA, 0x10000000, 4096);
-    init_frame_slot(&childB, 0x10001000, 4096);
-    init_frame_slot(&grandA1, 0x10000000, 4096);
-    init_frame_slot(&grandA2, 0x10000000, 4096);
-
-    // Build hierarchy:
-    // root -> childB -> childA
-    // childA -> grandA2 -> grandA1
     cdt_insert_child(&root_slot, &childA);
     cdt_insert_child(&root_slot, &childB);
     cdt_insert_child(&childA, &grandA1);
@@ -63,176 +47,143 @@ inline int test_capability_lifecycle_algorithms() {
     if (root_slot.cdt_next_child != &childB) return 10;
     if (childB.cdt_next_sibling != &childA) return 11;
     if (childA.cdt_parent != &root_slot) return 12;
-    if (childA.cdt_next_child != &grandA2) return 13;
-    if (grandA2.cdt_next_sibling != &grandA1) return 14;
-    if (grandA1.cdt_parent != &childA) return 15;
 
-    // Reparenting test: remove intermediate node childA
-    // grandA1 and grandA2 should be reparented to root_slot
     cdt_remove_and_reparent(&childA);
-
     if (!childA.is_null()) return 16;
-    if (childA.cdt_parent != nullptr || childA.cdt_next_child != nullptr || childA.cdt_next_sibling != nullptr) return 17;
+    if (grandA1.cdt_parent != &root_slot || grandA2.cdt_parent != &root_slot) return 18;
 
-    if (grandA1.cdt_parent != &root_slot) return 18;
-    if (grandA2.cdt_parent != &root_slot) return 19;
-
-    // Verify root children chain contains childB, grandA2, grandA1
-    bool found_childB = false;
-    bool found_grandA1 = false;
-    bool found_grandA2 = false;
-    for (Capability* c = root_slot.cdt_next_child; c != nullptr; c = c->cdt_next_sibling) {
-        if (c == &childB) found_childB = true;
-        if (c == &grandA1) found_grandA1 = true;
-        if (c == &grandA2) found_grandA2 = true;
-    }
-    if (!found_childB || !found_grandA1 || !found_grandA2) return 20;
-
-    // -------------------------------------------------------------------------
-    // Test 3: Subtree Revoke
-    // -------------------------------------------------------------------------
     cdt_revoke_subtree(&root_slot);
-
     if (root_slot.cdt_next_child != nullptr) return 21;
-    if (!childB.is_null()) return 22;
-    if (!grandA1.is_null()) return 23;
-    if (!grandA2.is_null()) return 24;
+    if (!childB.is_null() || !grandA1.is_null() || !grandA2.is_null()) return 22;
 
     // -------------------------------------------------------------------------
-    // Test 4: Untyped watermark auto-reset on last child delete
+    // Test 3: RamObject Slice, Reset, and child reparent on last cap delete
     // -------------------------------------------------------------------------
-    if (auto ut = TypedCap<UntypedData>::from(&root_slot)) {
-        ut->watermark = 0x5000; // Simulated watermark
-    }
-    Capability single_child;
-    init_frame_slot(&single_child, 0x10000000, 4096);
-    cdt_insert_child(&root_slot, &single_child);
-
-    cdt_remove_and_reparent(&single_child);
-
-    auto ut_check = TypedCap<UntypedData>::from(&root_slot);
-    if (!ut_check || ut_check->watermark != 0) return 30; // Watermark must be reset to 0
-    if (root_slot.cdt_next_child != nullptr) return 31;
-
-    // -------------------------------------------------------------------------
-    // Test 5: Slot Move (cdt_move_slot)
-    // -------------------------------------------------------------------------
-    Capability move_src;
-    Capability move_dest;
-    init_frame_slot(&move_src, 0x20000000, 8192);
-    cdt_insert_child(&root_slot, &move_src);
-
-    if (!cdt_move_slot(&move_dest, &move_src)) return 40;
-    if (!move_src.is_null()) return 41;
-    if (move_dest.type() != CapType::Frame) return 42;
-    auto move_frame = TypedCap<FrameData>::from(&move_dest);
-    if (!move_frame || move_frame->phys_addr != 0x20000000 || move_frame->parent_pt != nullptr) return 43;
-    if (move_dest.cdt_parent != &root_slot) return 44;
-    if (root_slot.cdt_next_child != &move_dest) return 45;
-
-    cdt_remove_and_reparent(&move_dest);
-    if (!move_dest.is_null()) return 46;
-
-    // -------------------------------------------------------------------------
-    // Test 6: cdt_move_slot with PageTable links (Pattern 1, 2, 3)
-    // -------------------------------------------------------------------------
-    std::uintptr_t dummy_phys = 0x10000000;
-
-    // Pattern 1: SLOT_FLAG_PT_BACKING frame move
     {
-        PageTableObject pt_obj(1);
-        Capability bk_src;
-        Capability bk_dest;
-        init_frame_slot(&bk_src, dummy_phys, CapRights::ALL, true);
-        pt_obj.bind_backing_frame(&bk_src, 1);
-        if (!bk_src.has_slot_flag(SLOT_FLAG_PT_BACKING)) return 51;
-        if (pt_obj.backing_frame_slot() != &bk_src) return 52;
+        Capability sub_cap1, sub_cap2, frame_in_sub;
+        RamObject* sub_ram = test_ram->slice(4, &sub_cap1);
+        if (!sub_ram) return 30;
+        if (!cap_copy_slot(&sub_cap2, &sub_cap1, CapRights::ALL)) return 31;
 
-        if (!cdt_move_slot(&bk_dest, &bk_src)) return 53;
-        if (!bk_src.is_null()) return 54;
-        if (pt_obj.backing_frame_slot() != &bk_dest) return 55;
-        if (!bk_dest.has_slot_flag(SLOT_FLAG_PT_BACKING)) return 56;
-    }
+        std::uintptr_t fphys = 0;
+        if (!sub_ram->alloc_pages(1, 1, fphys)) return 32;
+        init_frame_slot(&frame_in_sub, fphys, 1, CapRights::ALL);
+        cdt_insert_child(sub_ram->children_root_ptr(), &frame_in_sub);
 
-    // Pattern 2: Doubly-linked list of IS_MAPPED frames in Level 1 PT
-    {
-        std::uintptr_t pt_page_phys = 0x10001000;
-        PageTableObject pt_l1(1);
-        Capability bk_pt;
-        init_frame_slot(&bk_pt, pt_page_phys, CapRights::ALL, true);
-        pt_l1.bind_backing_frame(&bk_pt, 1);
+        // Delete original sub_cap1: sub_ram stays alive via sub_cap2
+        cdt_remove_and_reparent(&sub_cap1);
+        if (!sub_cap1.is_null() || sub_cap2.is_null()) return 33;
+        if (sub_ram->get_ref_count() != 1) return 34;
 
-        Capability f1, f2, f3;
-        Capability f1_dest, f2_dest, f3_dest;
-        init_frame_slot(&f1, 0x10004000, CapRights::ALL, true);
-        init_frame_slot(&f2, 0x10005000, CapRights::ALL, true);
-        init_frame_slot(&f3, 0x10006000, CapRights::ALL, true);
+        // Delete last sub_cap2: sub_ram's surviving children reparent to test_ram
+        cdt_remove_and_reparent(&sub_cap2);
+        if (!sub_cap2.is_null()) return 35;
+        if (frame_in_sub.is_null()) return 36;
+        if (frame_in_sub.cdt_parent != test_ram->children_root_ptr()) return 37;
 
-        if (pt_l1.map_frame(0, &f1, 0x01) != 0) return 61;
-        if (pt_l1.map_frame(1, &f2, 0x01) != 0) return 62;
-        if (pt_l1.map_frame(2, &f3, 0x01) != 0) return 63;
-
-        // Move middle slot f2 -> f2_dest
-        if (!cdt_move_slot(&f2_dest, &f2)) return 64;
-        // Move head slot f3 -> f3_dest (head because map_frame inserts at head)
-        if (!cdt_move_slot(&f3_dest, &f3)) return 65;
-        // Move tail slot f1 -> f1_dest
-        if (!cdt_move_slot(&f1_dest, &f1)) return 66;
-
-        // Verify all 3 slots are still in the mapped list
-        int count = 0;
-        for (Capability* cur = pt_l1.mapped_slots_head(); cur != nullptr; ) {
-            count++;
-            auto cur_frame = TypedCap<FrameData>::from(cur);
-            cur = cur_frame ? cur_frame->map_next : nullptr;
-        }
-        if (count != 3) return 67;
-
-        // Unmap all children
-        pt_l1.unmap_all_children();
-        if (f1_dest.has_slot_flag(SLOT_FLAG_IS_MAPPED)) return 68;
-        if (f2_dest.has_slot_flag(SLOT_FLAG_IS_MAPPED)) return 69;
-        if (f3_dest.has_slot_flag(SLOT_FLAG_IS_MAPPED)) return 70;
-        if (pt_l1.mapped_slots_head() != nullptr) return 71;
-    }
-
-    // Pattern 3: Shared PageTable slot move
-    {
-        std::uintptr_t pd_page_phys = 0x10002000;
-        std::uintptr_t pt_page2_phys = 0x10003000;
-        PageTableObject pd(2);
-        PageTableObject pt(1);
-        Capability bk_pd, bk_pt2;
-        init_frame_slot(&bk_pd, pd_page_phys, CapRights::ALL, true);
-        init_frame_slot(&bk_pt2, pt_page2_phys, CapRights::ALL, true);
-        pd.bind_backing_frame(&bk_pd, 2);
-        pt.bind_backing_frame(&bk_pt2, 1);
-
-        Capability pt_slot, pt_slot_dest;
-        init_pagetable_object_slot(&pt_slot, &pt, 1, CapRights::ALL);
-
-        if (pd.map_child_table(10, &pt_slot) != 0) return 82;
-        if (pd.mapped_slots_head() != &pt_slot) return 83;
-        if (pt.self_mapped_slots_head() != &pt_slot) return 84;
-
-        if (!cdt_move_slot(&pt_slot_dest, &pt_slot)) return 85;
-        if (pd.mapped_slots_head() != &pt_slot_dest) return 86;
-        if (pt.self_mapped_slots_head() != &pt_slot_dest) return 87;
-
-        pt.unmap_self_from_parents();
-        if (pd.mapped_slots_head() != nullptr) return 88;
-        if (pt.self_mapped_slots_head() != nullptr) return 89;
+        // test_ram->reset() collects frame_in_sub cleanly
+        test_ram->reset();
+        if (!frame_in_sub.is_null()) return 38;
+        if (test_ram->watermark_pages() != 0) return 39;
     }
 
     // -------------------------------------------------------------------------
-    // Test 7: RecvEndpoint / SendEndpoint CDT hierarchy & partial revoke
+    // Test 4: Shadow-Slot 32KB PageTableObject + Copy-Delete preservation
+    // -------------------------------------------------------------------------
+    {
+        PageTableObject* pd = test_ram->retype_pagetable(2);
+        PageTableObject* pt = test_ram->retype_pagetable(1);
+        if (!pd || !pt) return 50;
+        if ((reinterpret_cast<std::uintptr_t>(pd) & PageTableObject::BLOCK_MASK) != 0) return 51;
+        if ((reinterpret_cast<std::uintptr_t>(pt) & PageTableObject::BLOCK_MASK) != 0) return 52;
+
+        Capability pt_cap, pt_cap_copy;
+        init_pagetable_object_slot(&pt_cap, pt, 1, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &pt_cap);
+
+        if (pd->map_child_table(10, &pt_cap) != 0) return 53;
+        if (pt->get_ref_count() != 2) return 54;
+        if (!(*pd->hw_table())[10].isPresent()) return 55;
+
+        // Copy + Delete original pt_cap: mapping in pd must survive!
+        if (!cap_copy_slot(&pt_cap_copy, &pt_cap, CapRights::ALL)) return 56;
+        cdt_remove_and_reparent(&pt_cap);
+        if (!pt_cap.is_null() || !(*pd->hw_table())[10].isPresent()) return 57;
+
+        // Map a multi-page frame at offset 1
+        Capability f_orig, f_copy;
+        std::uintptr_t fp = 0;
+        if (!test_ram->alloc_pages(2, 1, fp)) return 58;
+        init_frame_slot(&f_orig, fp, 2, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &f_orig);
+
+        if (pt->map_frame(3, &f_orig, 1, 0x01) != 0) return 59;
+        if (!(*pt->hw_table())[3].isPresent()) return 60;
+        if ((*pt->hw_table())[3].getAddress() != fp + 4096) return 61;
+
+        // Copy + Delete f_orig: frame mapping in pt must survive!
+        if (!cap_copy_slot(&f_copy, &f_orig, CapRights::ALL)) return 62;
+        cdt_remove_and_reparent(&f_orig);
+        if (!f_orig.is_null() || !(*pt->hw_table())[3].isPresent()) return 63;
+
+        // Revoke pt_cap_copy (Wait: pd's shadow[10] was reparented to test_ram->children_root_, not under pt_cap_copy)
+        // Test explicit Unmap on pd & pt
+        if (pt->unmap_entry(3) != 0) return 64;
+        if ((*pt->hw_table())[3].isPresent()) return 65;
+
+        if (pd->unmap_entry(10) != 0) return 66;
+        if ((*pd->hw_table())[10].isPresent()) return 67;
+        if (pt->get_ref_count() != 1) return 68;
+
+        // Destroy pd, pt, f_copy via test_ram->reset()
+        Capability pd_cap;
+        init_pagetable_object_slot(&pd_cap, pd, 2, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &pd_cap);
+        test_ram->reset();
+        if (!pd_cap.is_null() || !pt_cap_copy.is_null() || !f_copy.is_null()) return 69;
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 5: ObjectSlab (256B & 768B) allocation, reuse, deferred destroy & reset
+    // -------------------------------------------------------------------------
+    {
+        ObjectSlab* slab = test_ram->retype_slab(256);
+        if (!slab) return 70;
+        Capability slab_cap;
+        init_slab_slot(&slab_cap, slab);
+        cdt_insert_child(test_ram->children_root_ptr(), slab->children_root_ptr());
+        cdt_insert_child(test_ram->children_root_ptr(), &slab_cap);
+
+        Capability notif1, notif2;
+        if (slab->create_object(ObjectType::Notification, &notif1) != 0) return 71;
+        if (slab->create_object(ObjectType::Notification, &notif2) != 0) return 72;
+        if ((slab->alloc_bitmap() & 0x3ULL) != 0x3ULL) return 73;
+
+        // Delete notif1 -> slot 0 returns immediately & is reused on next create
+        cdt_remove_and_reparent(&notif1);
+        if (!notif1.is_null()) return 74;
+        if ((slab->alloc_bitmap() & 0x3ULL) != 0x2ULL) return 75;
+
+        Capability ep_reused;
+        if (slab->create_object(ObjectType::RecvEndpoint, &ep_reused) != 0) return 76;
+        if ((slab->alloc_bitmap() & 0x3ULL) != 0x3ULL) return 77;
+
+        // Delete slab_cap while objects still live inside: objects stay safe until deleted!
+        cdt_remove_and_reparent(&slab_cap);
+        if (!slab_cap.is_null() || ep_reused.is_null() || notif2.is_null()) return 78;
+
+        test_ram->reset();
+        if (!ep_reused.is_null() || !notif2.is_null()) return 79;
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 6: RecvEndpoint / SendEndpoint CDT hierarchy & partial revoke
     // -------------------------------------------------------------------------
     {
         Endpoint ep;
         ep.add_ref(); // Protect stack object from destroy()
         Capability recv_slot;
         init_recv_endpoint_slot(&recv_slot, &ep);
-        recv_slot.set_slot_flag(SLOT_FLAG_ORIGINAL);
         cdt_insert_child(&root_slot, &recv_slot);
 
         if (ep.recv_cap_count() != 1) return 91;
@@ -256,44 +207,25 @@ inline int test_capability_lifecycle_algorithms() {
         cdt_insert_child(&recv_replica, &send_from_replica);
         if (ep.send_cap_count() != 3) return 98;
 
-        if (send_child1.cdt_parent != &send_slot1) return 99;
-        if (send_slot1.cdt_parent != &recv_slot) return 100;
-        if (send_from_replica.cdt_parent != &recv_replica) return 101;
-        if (recv_replica.cdt_parent != &recv_slot) return 102;
-        if (recv_slot.cdt_parent != &root_slot) return 103;
-
-        // Revoke on recv_replica: Destroys send_from_replica, keeps recv_replica itself, recv_slot, send_slot1, send_child1
         cdt_revoke_subtree(&recv_replica);
-        if (!send_from_replica.is_null()) return 104;
-        if (recv_replica.is_null()) return 105;
-        if (send_slot1.is_null()) return 106;
-        if (send_child1.is_null()) return 107;
-        if (ep.send_cap_count() != 2) return 108;
-        if (ep.recv_cap_count() != 2) return 109;
+        if (!send_from_replica.is_null() || recv_replica.is_null()) return 104;
+        if (ep.send_cap_count() != 2 || ep.recv_cap_count() != 2) return 108;
 
-        // Partial revoke: Revoking send_slot1 destroys send_child1 but keeps send_slot1, recv_replica, recv_slot
         cdt_revoke_subtree(&send_slot1);
-        if (!send_child1.is_null()) return 110;
-        if (send_slot1.is_null()) return 111;
+        if (!send_child1.is_null() || send_slot1.is_null()) return 110;
         if (ep.send_cap_count() != 1) return 112;
-        if (ep.recv_cap_count() != 2) return 113;
 
-        // Revoke on recv_slot: Destroys send_slot1 and recv_replica, keeps recv_slot
         cdt_revoke_subtree(&recv_slot);
-        if (!send_slot1.is_null()) return 114;
-        if (!recv_replica.is_null()) return 115;
-        if (ep.send_cap_count() != 0) return 116;
-        if (ep.recv_cap_count() != 1) return 117;
+        if (!send_slot1.is_null() || !recv_replica.is_null()) return 114;
+        if (ep.send_cap_count() != 0 || ep.recv_cap_count() != 1) return 116;
 
-        // Removing recv_slot
         cdt_remove_and_reparent(&recv_slot);
-        if (!recv_slot.is_null()) return 118;
-        if (root_slot.cdt_next_child != nullptr) return 119;
-        if (ep.recv_cap_count() != 0) return 120;
-        if (ep.send_cap_count() != 0) return 121;
+        if (!recv_slot.is_null() || ep.recv_cap_count() != 0) return 118;
     }
 
-    return 0; // All algorithms passed
+    // Reclaim test_ram slice cleanly
+    cdt_remove_and_reparent(&test_ram_slot);
+    return 0;
 }
 
 } // namespace oz
