@@ -118,6 +118,23 @@ public:
         cptr_ = new_cptr;
         owning_ = new_owning;
     }
+
+    std::int64_t derive(std::uint64_t dest_cptr, std::uint32_t rights,
+                        std::uint64_t badge = 0, std::uint64_t parent_cptr = 0) const {
+        if (!is_valid()) return SYS_ERR_INVALID_CPTR;
+        if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        bool is_self = (parent_cptr == 0 || parent_cptr == cptr_);
+        IpcSendCapMode mode = is_self ? IpcSendCapMode::NONE : IpcSendCapMode::COPY_REVOKE;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, mode),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(GENERIC_OP_DERIVE),
+                                  rights,
+                                  badge,
+                                  0, 0,
+                                  is_self ? 0 : to_root_cptr(parent_cptr),
+                                  to_root_cptr(dest_cptr));
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
 };
 
 static_assert(sizeof(CapHandle) == 24, "CapHandle size must match vptr + 16 bytes payload");
@@ -252,6 +269,18 @@ public:
     static RamHandle from(std::uint64_t cptr) { return RamHandle(cptr, false); }
     static RamHandle root_ram() { return RamHandle(encode_cptr(CAP_RAM, 12), false); }
 
+    std::int64_t retype(ObjectType type, std::uint64_t arg, std::uint64_t target_slot_cptr) const {
+        std::uint64_t dest = (target_slot_cptr != CPTR_NULL) ? to_root_cptr(target_slot_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RamOp::Retype),
+                                  static_cast<std::uint64_t>(type),
+                                  arg,
+                                  0, 0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
     Result<CapHandle> retype(ObjectType type, std::uint64_t arg) {
         if (!is_valid()) return OzError::InvalidCptr;
         std::uint32_t slot = g_slot_allocator.allocate_one();
@@ -259,13 +288,23 @@ public:
             return OzError::OutOfSlots;
         }
         std::uint64_t target_cptr = encode_cptr(slot, 12);
-        std::int64_t res = sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Retype),
-                                      static_cast<std::uint64_t>(type), arg, target_cptr);
+        std::int64_t res = retype(type, arg, target_cptr);
         if (res != 0) {
             g_slot_allocator.free(slot);
             return to_oz_error(res);
         }
         return CapHandle::own_root_slot(slot);
+    }
+
+    std::int64_t slice(std::uint64_t page_count, std::uint64_t target_slot_cptr) const {
+        std::uint64_t dest = (target_slot_cptr != CPTR_NULL) ? to_root_cptr(target_slot_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RamOp::Slice),
+                                  page_count,
+                                  0, 0, 0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     Result<RamHandle> slice(std::uint64_t page_count) {
@@ -275,8 +314,7 @@ public:
             return OzError::OutOfSlots;
         }
         std::uint64_t target_cptr = encode_cptr(slot, 12);
-        std::int64_t res = sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Slice),
-                                      page_count, target_cptr);
+        std::int64_t res = slice(page_count, target_cptr);
         if (res != 0) {
             g_slot_allocator.free(slot);
             return to_oz_error(res);
@@ -291,11 +329,6 @@ public:
     Result<CapHandle> retype_cnode(std::uint8_t size_bits) {
         return retype(ObjectType::CNode, size_bits);
     }
-
-    std::int64_t retype(ObjectType type, std::uint64_t arg, std::uint64_t target_slot_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(RamOp::Retype),
-                          static_cast<std::uint64_t>(type), arg, to_root_cptr(target_slot_cptr));
-    }
 };
 static_assert(sizeof(RamHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
@@ -307,8 +340,14 @@ public:
     static SlabHandle own(std::uint64_t cptr) noexcept { return SlabHandle(cptr, true); }
 
     std::int64_t create(ObjectType type, std::uint64_t target_slot_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(SlabOp::Create),
-                          static_cast<std::uint64_t>(type), to_root_cptr(target_slot_cptr));
+        std::uint64_t dest = (target_slot_cptr != CPTR_NULL) ? to_root_cptr(target_slot_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(SlabOp::Create),
+                                  static_cast<std::uint64_t>(type),
+                                  0, 0, 0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t reset_slab() const {
@@ -382,7 +421,17 @@ public:
     }
 
     std::int64_t bind_parent(std::uint64_t parent_notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::BindParent), parent_notif_cptr ? to_root_cptr(parent_notif_cptr) : 0, badge);
+        if (parent_notif_cptr == CPTR_NULL || parent_notif_cptr == INVALID_CAP_ID) {
+            return SYS_ERR_INVALID_CPTR;
+        }
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(NotifOp::BindParent),
+                                  badge,
+                                  0, 0, 0,
+                                  to_root_cptr(parent_notif_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t unbind_parent() const {
@@ -392,6 +441,66 @@ public:
 static_assert(sizeof(NotificationHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 using Notification = NotificationHandle;
+
+// ============================================================================
+// RecvEndpointHandle
+// ============================================================================
+
+class RecvEndpointHandle : public EndpointHandle {
+public:
+    using EndpointHandle::EndpointHandle;
+    explicit RecvEndpointHandle(CapHandle&& h) noexcept : EndpointHandle(std::move(h)) {}
+    static RecvEndpointHandle borrow(std::uint64_t cptr) noexcept { return RecvEndpointHandle(cptr, false); }
+    static RecvEndpointHandle own(std::uint64_t cptr) noexcept { return RecvEndpointHandle(cptr, true); }
+
+    std::int64_t create_send_endpoint(std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL,
+                                      std::uint64_t badge = 0, std::uint64_t mode = 0) const {
+        std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RecvEndpointOp::CreateSendEndpoint),
+                                  requested_rights.raw(),
+                                  badge,
+                                  mode,
+                                  0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t derive_send_endpoint(std::uint64_t parent_send_ep_cptr, std::uint64_t dest_cptr,
+                                      CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0) const {
+        if (parent_send_ep_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY_REVOKE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RecvEndpointOp::DeriveSendEndpoint),
+                                  requested_rights.raw(),
+                                  badge,
+                                  0, 0,
+                                  to_root_cptr(parent_send_ep_cptr),
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge = 0) const {
+        if (notif_cptr == CPTR_NULL || notif_cptr == INVALID_CAP_ID) {
+            return unbind_notification();
+        }
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RecvEndpointOp::BindNotification),
+                                  badge,
+                                  0, 0, 0,
+                                  to_root_cptr(notif_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t unbind_notification() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(RecvEndpointOp::UnbindNotification));
+    }
+};
+static_assert(sizeof(RecvEndpointHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 // ============================================================================
 // FrameHandle
@@ -409,6 +518,20 @@ public:
     }
     static FrameHandle own_root_slot(std::uint32_t slot) noexcept {
         return FrameHandle(encode_cptr(slot, 12), true);
+    }
+
+    std::int64_t derive_subframe(std::uint64_t offset_pages, std::uint64_t count_pages,
+                                 std::uint32_t req_rights, std::uint64_t dest_cptr) const {
+        std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(FrameOp::DeriveSubFrame),
+                                  offset_pages,
+                                  count_pages,
+                                  req_rights,
+                                  0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 };
 static_assert(sizeof(FrameHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -434,24 +557,42 @@ public:
     static PageTableHandle from(std::uint64_t cptr) { return PageTableHandle(cptr, false); }
     static PageTableHandle self_vspace() { return PageTableHandle(encode_cptr(CAP_SELF_VSPACE, 12), false); }
 
+    std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags, std::uint64_t page_offset = 0) const {
+        if (frame_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(PTOp::MapFrame),
+                                  vaddr_or_index,
+                                  page_offset,
+                                  flags,
+                                  0,
+                                  to_root_cptr(frame_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t map_child(std::uint64_t vaddr_or_index, std::uint64_t child_pt_cptr) const {
+        if (child_pt_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(PTOp::MapTable),
+                                  vaddr_or_index,
+                                  0, 0, 0,
+                                  to_root_cptr(child_pt_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
     Result<void> map_frame(std::uint16_t index, const FrameHandle& frame, std::uint64_t flags, std::uint64_t page_offset = 0) {
         if (!is_valid() || !frame.is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), frame.cptr(), index, flags, page_offset));
-        return res == 0 ? Result<void>() : OzError::SystemError;
+        std::int64_t res = map_frame(static_cast<std::uint64_t>(index), frame.cptr(), flags, page_offset);
+        return res == 0 ? Result<void>() : to_oz_error(res);
     }
 
     Result<void> map_child(std::uint16_t index, const PageTableHandle& child) {
         if (!is_valid() || !child.is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapTable), child.cptr(), index));
-        return res == 0 ? Result<void>() : OzError::SystemError;
-    }
-
-    std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags, std::uint64_t page_offset = 0) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapFrame), to_root_cptr(frame_cptr), vaddr_or_index, flags, page_offset);
-    }
-
-    std::int64_t map_child(std::uint64_t vaddr_or_index, std::uint64_t child_pt_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::MapTable), to_root_cptr(child_pt_cptr), vaddr_or_index);
+        std::int64_t res = map_child(static_cast<std::uint64_t>(index), child.cptr());
+        return res == 0 ? Result<void>() : to_oz_error(res);
     }
 
     std::int64_t unmap(std::uint64_t vaddr_or_index) const {
@@ -506,22 +647,84 @@ public:
         return TCBHandle(encode_cptr(slot, 12), true);
     }
 
-    Result<void> set_fault_handler(const EndpointHandle& fault_ep) {
-        if (!is_valid() || !fault_ep.is_valid()) return OzError::InvalidCptr;
-        int res = static_cast<int>(sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetFaultEp), fault_ep.cptr()));
-        return res == 0 ? Result<void>() : OzError::SystemError;
+    std::int64_t set_cspace(std::uint64_t cspace_cptr) const {
+        std::uint64_t cs = (cspace_cptr == 0 || cspace_cptr == CAP_SELF_CSPACE || cspace_cptr == CPTR_ROOT)
+                             ? to_root_cptr(CAP_SELF_CSPACE)
+                             : to_root_cptr(cspace_cptr);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::SetCSpace),
+                                  0, 0, 0, 0,
+                                  cs,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t set_vspace(std::uint64_t vspace_cptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::SetVSpace),
+                                  0, 0, 0, 0,
+                                  to_root_cptr(vspace_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t set_context(std::uint64_t rip, std::uint64_t user_rsp) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::SetContext),
+                                  rip,
+                                  user_rsp);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t configure(std::uint64_t cspace_cptr, std::uint64_t vspace_cptr, std::uint64_t rip, std::uint64_t user_rsp) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::Configure), to_root_cptr(cspace_cptr), to_root_cptr(vspace_cptr), rip, user_rsp);
+        std::int64_t err = set_cspace(cspace_cptr);
+        if (err != 0) return err;
+        err = set_vspace(vspace_cptr);
+        if (err != 0) return err;
+        return set_context(rip, user_rsp);
     }
 
     std::int64_t set_fault_ep(std::uint64_t ep_cptr) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetFaultEp), ep_cptr ? to_root_cptr(ep_cptr) : 0);
+        bool bind = (ep_cptr != 0 && ep_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::SetFaultEp),
+                                  0, 0, 0, 0,
+                                  bind ? to_root_cptr(ep_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    Result<void> set_fault_handler(const EndpointHandle& fault_ep) {
+        if (!is_valid() || !fault_ep.is_valid()) return OzError::InvalidCptr;
+        std::int64_t res = set_fault_ep(fault_ep.cptr());
+        return res == 0 ? Result<void>() : to_oz_error(res);
     }
 
     std::int64_t bind_sched_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindSchedNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
+        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::BindSchedNotif),
+                                  badge,
+                                  0, 0, 0,
+                                  bind ? to_root_cptr(notif_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t bind_baton(std::uint64_t baton_cptr) const {
+        bool bind = (baton_cptr != 0 && baton_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::BindBaton),
+                                  0, 0, 0, 0,
+                                  bind ? to_root_cptr(baton_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t set_channel_mode(std::uint64_t ep_cptr, ChannelMode mode) const {
@@ -537,7 +740,23 @@ public:
     }
 
     std::int64_t get_cpu_time(std::uint64_t* out_cycles) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::GetCPUTime), reinterpret_cast<std::uint64_t>(out_cycles));
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::GetCPUTime));
+        if (res.code < 0) return res.code;
+        if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
+        if (out_cycles) *out_cycles = res.rdx;
+        return 0;
+    }
+
+    std::int64_t get_id(std::uint64_t* out_id) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::GetId));
+        if (res.code < 0) return res.code;
+        if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
+        if (out_id) *out_id = res.rdx;
+        return 0;
     }
 };
 static_assert(sizeof(TCBHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -577,7 +796,15 @@ public:
     }
 
     std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::BindNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
+        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(BatonOp::BindNotif),
+                                  badge,
+                                  0, 0, 0,
+                                  bind ? to_root_cptr(notif_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 };
 static_assert(sizeof(BatonHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -629,6 +856,71 @@ public:
     std::int64_t set_guard(std::uint64_t target_cptr, std::uint64_t guard_val, std::uint64_t guard_size) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(CNodeOp::SetGuard), target_cptr, guard_val, guard_size);
     }
+
+    std::int64_t derive_slot(std::uint64_t src_cptr, std::uint64_t dest_cptr, std::uint32_t rights) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(CNodeOp::Derive),
+                                  src_cptr,
+                                  rights,
+                                  0, 0, 0,
+                                  (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t identify(std::uint64_t target_cptr, CapInfo* info) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(CNodeOp::Identify),
+                                  target_cptr);
+        if (res.code < 0) return res.code;
+        if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
+        if (info) {
+            info->type      = static_cast<std::uint8_t>(res.rdx & 0xFFULL);
+            info->level     = static_cast<std::uint8_t>((res.rdx >> 8) & 0xFFULL);
+            info->is_mapped = static_cast<std::uint8_t>((res.rdx >> 16) & 0xFFULL);
+            info->padding   = 0;
+            info->rights    = static_cast<std::uint32_t>((res.rdx >> 32) & 0xFFFFFFFFULL);
+            info->size      = res.r10;
+        }
+        return 0;
+    }
+
+    std::int64_t write(const char* buf, std::size_t len) const {
+        if (!buf || len == 0) {
+            auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                      cptr_,
+                                      static_cast<std::uint64_t>(CNodeOp::Write),
+                                      0);
+            return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+        }
+        std::size_t offset = 0;
+        while (offset < len) {
+            std::size_t chunk = (len - offset > 32) ? 32 : (len - offset);
+            std::uint64_t w[4] = {0, 0, 0, 0};
+            for (std::size_t i = 0; i < chunk; ++i) {
+                std::uint64_t byte = static_cast<std::uint8_t>(buf[offset + i]);
+                w[i / 8] |= (byte << ((i % 8) * 8));
+            }
+            auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                      cptr_,
+                                      static_cast<std::uint64_t>(CNodeOp::Write),
+                                      chunk,
+                                      w[0], w[1], w[2], w[3],
+                                      0);
+            if (res.code < 0) return res.code;
+            if (static_cast<std::int64_t>(res.rsi) < 0) return static_cast<std::int64_t>(res.rsi);
+            offset += chunk;
+        }
+        return 0;
+    }
+
+    std::int64_t write(const char* str) const {
+        if (!str) return 0;
+        std::size_t len = 0;
+        while (str[len] != '\0') ++len;
+        return write(str, len);
+    }
 };
 static_assert(sizeof(CNodeHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
@@ -646,13 +938,56 @@ public:
     static IRQHandler from(std::uint64_t cptr) { return IRQHandler(cptr, false); }
 
     std::int64_t set_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::SetNotification), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
+        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IRQOp::SetNotification),
+                                  badge,
+                                  0, 0, 0,
+                                  bind ? to_root_cptr(notif_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t configure_budget(std::uint64_t budget_us, std::uint64_t dest_cptr = 0) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::ConfigureBudget), budget_us, dest_cptr);
+        std::uint64_t dest = (dest_cptr != 0 && dest_cptr != INVALID_CAP_ID) ? to_root_cptr(dest_cptr) : 0;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IRQOp::ConfigureBudget),
+                                  budget_us,
+                                  0, 0, 0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 };
 static_assert(sizeof(IRQHandler) == sizeof(CapHandle), "Derived handle must not add members");
+
+// ============================================================================
+// IOPortHandle
+// ============================================================================
+
+class IOPortHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit IOPortHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static IOPortHandle from(std::uint64_t cptr) { return IOPortHandle(cptr, false); }
+
+    std::int64_t create(std::uint16_t base_port, std::uint32_t port_count, std::uint64_t dest_cptr) const {
+        std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IOPortOp::Create),
+                                  base_port,
+                                  port_count,
+                                  0, 0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t out(std::uint16_t port, std::uint32_t width, std::uint64_t value) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IOPortOp::Out), port, width, value);
+    }
+};
+static_assert(sizeof(IOPortHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 } // namespace oz

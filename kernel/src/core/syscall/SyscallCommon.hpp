@@ -81,23 +81,8 @@ struct SyscallArgs {
     Syscall number;
 };
 
-// ===========================================================================
-// Phase 5: Security & Pointer validation helpers
-// ===========================================================================
-
+// User virtual address upper bound
 inline constexpr std::uintptr_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
-
-inline bool is_user_address(std::uintptr_t addr) {
-    return addr != 0 && addr < USER_SPACE_LIMIT;
-}
-
-inline bool is_user_buffer(std::uintptr_t addr, std::size_t size) {
-    if (addr == 0 || size == 0) return false;
-    if (addr >= USER_SPACE_LIMIT) return false;
-    if (addr + size < addr) return false;  // overflow check
-    if (addr + size > USER_SPACE_LIMIT) return false;
-    return true;
-}
 
 // ===========================================================================
 // Capability Resolution & Type Traits (Refactoring Proposal 5)
@@ -128,28 +113,21 @@ struct CapResult {
     constexpr T* get() const { return value; }
 };
 
-inline CNode* resolve_target_cnode(
-    ExecutionContext* ctx,
-    std::uint64_t target_cnode_cptr,
-    CapRights rights = CapRights::for_cnode(SlotRights::NONE, CommRights::NONE, ObjectRights::CNode::INSERT)) {
-    if (!ctx || target_cnode_cptr == CPTR_NULL) return nullptr;
-    auto res = resolve_cslot(ctx, target_cnode_cptr);
-    if (res.error != 0 || !res.slot) return nullptr;
-    if (res.slot->type() != CapType::CNode || !res.slot->has_rights(rights)) {
-        return nullptr;
-    }
-    if (auto cnode_cap = TypedCap<CNodeData>::from(res.slot)) {
-        return cnode_cap->cnode;
-    }
-    return nullptr;
-}
-
 // ===========================================================================
 // TrapFrame Result Helpers (Tier 1 / Tier 2 ABI Separation)
 // ===========================================================================
 
-inline void set_invocation_result(Thread* t, const IpcPayload& p) {
-    set_invocation_result_words(t, p.data[0], p.data[1], p.data[2], p.data[3], p.data[4], p.data[5]);
+inline void set_invocation_result(Thread* t, const IpcPayload& p,
+                                  bool cap_attached = false, bool force_zero_r12 = false) {
+    if (!t) return;
+    t->trap_frame.rax = cap_attached ? IPC_FLAG_ATTACH_CAP : 0ULL;
+    t->trap_frame.rdi = 0;
+    t->trap_frame.rsi = p.data[0];
+    t->trap_frame.rdx = p.data[1];
+    t->trap_frame.r10 = p.data[2];
+    t->trap_frame.r8  = p.data[3];
+    t->trap_frame.r9  = p.data[4];
+    t->trap_frame.r12 = force_zero_r12 ? 0ULL : p.data[5];
 }
 
 inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,

@@ -12,8 +12,7 @@ void dprint_dec(std::uint64_t);
 
 namespace oz {
 
-inline std::int64_t validate_configure_execution_context(
-    ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
+inline std::int64_t validate_tcb_reconfig_guards(ExecutionContext* ctx) {
     if (!ctx) return SYS_ERR_INVALID;
     if (ctx->is_dead()) {
         return SYS_ERR_INVALID_STATE;
@@ -32,6 +31,13 @@ inline std::int64_t validate_configure_execution_context(
     if (t->state != ThreadState::Unconfigured && t->state != ThreadState::Runnable) {
         return SYS_ERR_INVALID_STATE;
     }
+    return 0;
+}
+
+inline std::int64_t validate_configure_execution_context(
+    ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
+    std::int64_t guard_err = validate_tcb_reconfig_guards(ctx);
+    if (guard_err != 0) return guard_err;
     constexpr std::uint64_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
     if (rip == 0 || rip >= USER_SPACE_LIMIT || user_rsp == 0 || user_rsp >= USER_SPACE_LIMIT) {
         return SYS_ERR_INVALID;

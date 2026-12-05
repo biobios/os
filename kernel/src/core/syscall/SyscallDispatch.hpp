@@ -33,26 +33,6 @@ concept KernelObjectCap = requires { CapTraits<T>::type; };
 // Argument Wrapper Types
 // ===========================================================================
 
-struct UserAddress {
-    std::uintptr_t value{0};
-
-    constexpr UserAddress() = default;
-    constexpr explicit UserAddress(std::uintptr_t val) : value(val) {}
-    constexpr operator std::uintptr_t() const { return value; }
-};
-
-template <typename T>
-struct UserPtr {
-    T* ptr{nullptr};
-
-    constexpr UserPtr() = default;
-    constexpr explicit UserPtr(std::uintptr_t addr) : ptr(reinterpret_cast<T*>(addr)) {}
-    constexpr T* operator->() const { return ptr; }
-    constexpr T& operator*() const { return *ptr; }
-    constexpr explicit operator bool() const { return ptr != nullptr; }
-    constexpr T* get() const { return ptr; }
-};
-
 template <typename T, CapRights Rights = CapRights::WRITE>
 struct CapRef {
     T* ptr{nullptr};
@@ -122,29 +102,7 @@ struct SyscallArgExtractor<T> {
     }
 };
 
-// 3. UserAddress (validated single user address)
-template <>
-struct SyscallArgExtractor<UserAddress> {
-    static ArgExtractResult<UserAddress> extract(std::uint64_t raw) {
-        if (!is_user_address(raw)) {
-            return ArgExtractResult<UserAddress>::failure(SYS_ERR_INVALID);
-        }
-        return ArgExtractResult<UserAddress>::success(UserAddress{raw});
-    }
-};
-
-// 4. UserPtr<T> (validated user pointer of sizeof(T) and aligned)
-template <typename T>
-struct SyscallArgExtractor<UserPtr<T>> {
-    static ArgExtractResult<UserPtr<T>> extract(std::uint64_t raw) {
-        if (!is_user_buffer(raw, sizeof(T)) || (raw % alignof(T) != 0)) {
-            return ArgExtractResult<UserPtr<T>>::failure(SYS_ERR_INVALID);
-        }
-        return ArgExtractResult<UserPtr<T>>::success(UserPtr<T>{raw});
-    }
-};
-
-// 5. SlotRef<SlotRights, ParentRights>
+// 3. SlotRef<SlotRights, ParentRights>
 template <CapRights SlotRights, CapRights ParentRights>
 struct SyscallArgExtractor<SlotRef<SlotRights, ParentRights>> {
     static ArgExtractResult<SlotRef<SlotRights, ParentRights>> extract(Capability& root_slot, std::uint64_t raw_cptr) {

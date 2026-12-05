@@ -28,7 +28,7 @@ enum class CNodeOp : std::uint32_t {
 };
 
 enum class TCBOp : std::uint32_t {
-    Configure        = 1,
+    // 1: reserved (eliminated: TCBOp::Configure; split into SetCSpace/SetVSpace/SetContext)
     // 2: reserved (eliminated: TCBOp::Resume)
     // 3: reserved (eliminated: TCBOp::Suspend)
     SetFaultEp       = 4,
@@ -44,6 +44,9 @@ enum class TCBOp : std::uint32_t {
     // 14: reserved (eliminated: TCBOp::Yield)
     // 15: reserved (eliminated: TCBOp::Exit)
     Derive           = 16,
+    SetCSpace        = 17,
+    SetVSpace        = 18,
+    SetContext       = 19,
 };
 
 enum class NotifOp : std::uint32_t {
@@ -64,9 +67,9 @@ enum class PTOp : std::uint32_t {
 };
 
 enum class RecvEndpointOp : std::uint64_t {
-    CreateSendEndpoint = 1, // 送信エンドポイント新規生成 (dest_cptr, requested_rights, badge)
-    DeriveSendEndpoint = 2, // 既存送信エンドポイントからの派生 (parent_send_ep_cptr, dest_cptr, requested_rights, badge)
-    BindNotification   = 3, // 通知オブジェクトのバインド (notif_cptr, badge)
+    CreateSendEndpoint = 1, // 送信エンドポイント新規生成 (rdx=requested_rights, r10=badge, r8=mode, r13=dest_cptr)
+    DeriveSendEndpoint = 2, // 既存送信エンドポイントからの派生 (rdx=requested_rights, r10=badge, r12=parent_send_ep_cptr, r13=dest_cptr)
+    BindNotification   = 3, // 通知オブジェクトのバインド (rdx=badge, r12=notif_cptr)
     UnbindNotification = 4, // 通知オブジェクトのアンバインド
 };
 

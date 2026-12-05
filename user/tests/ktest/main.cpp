@@ -1049,11 +1049,10 @@ static void run_baton_scheduling_tests() {
 
     // Reject CreateSendEndpoint on IRQ-issued RecvEndpoint
     std::uint32_t dummy_send_slot = oz::g_slot_allocator.allocate_one();
-    std::int64_t no_send_ep = oz::sys_invoke(
+    std::int64_t no_send_ep = oz::sys_recv_endpoint_create_sender(
         dummy_ep,
-        static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
-        oz::to_root_cptr(dummy_send_slot),
-        oz::CapRights::ALL.raw(),
+        dummy_send_slot,
+        oz::CapRights::ALL,
         0,
         static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING)
     );
@@ -2605,14 +2604,9 @@ void run_invocation_pipeline_tests() {
         );
         bool swap_ok = (ret_swap == oz::SYS_ERR_INVALID);
 
-        // CNodeOp::Identify: identify sub_slot2 inside sub-CNode
+        // CNodeOp::Identify: identify sub_slot2 inside sub-CNode (pointer-free register return)
         CapInfo id_info{};
-        std::int64_t ret_id = oz::sys_invoke(
-            cnode_cap,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            sub_slot2,
-            reinterpret_cast<std::uint64_t>(&id_info)
-        );
+        std::int64_t ret_id = oz::CNodeHandle::borrow(cnode_cap).identify(sub_slot2, &id_info);
         bool id_ok = (ret_id == 0 && id_info.type == static_cast<std::uint8_t>(CapType::Notification));
 
         // CNodeOp::Delete: delete sub_slot2 inside sub-CNode
@@ -2668,12 +2662,7 @@ void run_invocation_pipeline_tests() {
         std::uint64_t multi_cptr = oz::encode_cptr((2ULL << 3) | 5ULL, 7);
 
         CapInfo leaf_info{};
-        std::int64_t ret_multi_id = oz::sys_invoke(
-            root_cnode,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            multi_cptr,
-            reinterpret_cast<std::uint64_t>(&leaf_info)
-        );
+        std::int64_t ret_multi_id = oz::CNodeHandle::borrow(root_cnode).identify(multi_cptr, &leaf_info);
         bool multi_id_ok = (ret_multi_id == 0 && leaf_info.type == static_cast<std::uint8_t>(CapType::Notification));
 
         // Delete leaf via multi-level cptr traversal
@@ -2686,12 +2675,7 @@ void run_invocation_pipeline_tests() {
 
         // Verify leaf is no longer reachable
         CapInfo leaf_info_after{};
-        std::int64_t ret_multi_id2 = oz::sys_invoke(
-            root_cnode,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            multi_cptr,
-            reinterpret_cast<std::uint64_t>(&leaf_info_after)
-        );
+        std::int64_t ret_multi_id2 = oz::CNodeHandle::borrow(root_cnode).identify(multi_cptr, &leaf_info_after);
         bool multi_gone_ok = (ret_multi_id2 != 0);
 
         oz::sys_cap_delete(test_notif);
@@ -2736,43 +2720,40 @@ void run_invocation_pipeline_tests() {
         bool susp_rejected = (ret_susp == oz::SYS_ERR_INVALID);
 
         std::uint64_t tid = 0;
-        std::int64_t ret_id = oz::sys_invoke(
-            tcb_cap,
-            static_cast<std::uint64_t>(oz::TCBOp::GetId),
-            reinterpret_cast<std::uint64_t>(&tid)
-        );
-        bool id_ok = (ret_id == 0);
+        std::int64_t ret_id = oz::sys_tcb_get_id(tcb_cap, &tid);
+        bool id_ok = (ret_id == 0 && tid != 0);
 
         std::uint64_t cycles = 0;
-        std::int64_t ret_time = oz::sys_invoke(
-            tcb_cap,
-            static_cast<std::uint64_t>(oz::TCBOp::GetCPUTime),
-            reinterpret_cast<std::uint64_t>(&cycles)
-        );
+        std::int64_t ret_time = oz::sys_tcb_get_cpu_time(tcb_cap, &cycles);
         bool time_ok = (ret_time == 0);
 
         oz::sys_cap_delete(tcb_cap);
         TEST_REPORT("KTEST", "sys_invoke TCB operations", setup_ok && resume_rejected && susp_rejected && id_ok && time_ok);
     }
 
-    // 4. RAM Invocation (Retype -> ObjectSlab) & SlabOp::Create via sys_invoke
+    // 4. RAM Invocation (Retype -> ObjectSlab) & SlabOp::Create via sys_invoke_ipc (r13 output)
     {
         std::uint32_t slab_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t target_slot = oz::g_slot_allocator.allocate_one();
-        std::int64_t ret_retype = oz::sys_invoke(
+        auto ret_retype = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM,
             static_cast<std::uint64_t>(oz::RamOp::Retype),
             static_cast<std::uint64_t>(oz::ObjectType::ObjectSlab),
             256,
+            0, 0, 0,
             oz::to_root_cptr(slab_slot)
         );
-        std::int64_t ret_create = (ret_retype == 0) ? oz::sys_invoke(
+        auto ret_create = (ret_retype.code == 0 && ret_retype.has_cap && ret_retype.rsi == 0) ? oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
             slab_slot,
             static_cast<std::uint64_t>(oz::SlabOp::Create),
             static_cast<std::uint64_t>(oz::ObjectType::Notification),
+            0, 0, 0, 0,
             oz::to_root_cptr(target_slot)
-        ) : -1;
-        bool retype_ok = (ret_retype == 0 && ret_create == 0);
+        ) : oz::SysInvokeResult{-1};
+        bool retype_ok = (ret_retype.code == 0 && ret_retype.has_cap && ret_retype.rsi == 0 &&
+                          ret_create.code == 0 && ret_create.has_cap && ret_create.rsi == 0);
 
         // Verify the created object can be signalled
         std::int64_t ret_sig = oz::sys_invoke(
@@ -2787,18 +2768,12 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke RAM Retype (Slab) + SlabOp Create", retype_ok && sig_ok);
     }
 
-    // 5. PageTable / VSpace Invocation (MapFrame & Unmap) via sys_invoke
+    // 5. PageTable / VSpace Invocation (MapFrame via r12 & Unmap)
     {
         std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
         std::uint32_t frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
 
-        std::int64_t ret_map = oz::sys_invoke(
-            pt,
-            static_cast<std::uint64_t>(oz::PTOp::MapFrame),
-            oz::to_root_cptr(frame),
-            10, // index 10
-            0x03 // RW
-        );
+        int ret_map = oz::sys_pagetable_map_frame(pt, 10, frame, 0x03, 0);
         bool map_ok = (ret_map == 0);
 
         std::int64_t ret_unmap = oz::sys_invoke(
@@ -2813,18 +2788,13 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke PageTable MapFrame and Unmap", map_ok && unmap_ok);
     }
 
-    // 6. Baton Invocation (BindNotif) via sys_invoke
+    // 6. Baton Invocation (BindNotif via r12)
     {
         std::uint32_t baton = oz::sys_baton_create(oz::CAP_RAM);
         bool create_ok = (baton != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::int64_t ret_bind = oz::sys_invoke(
-            baton,
-            static_cast<std::uint64_t>(oz::BatonOp::BindNotif),
-            oz::to_root_cptr(notif),
-            0x777
-        );
+        int ret_bind = oz::sys_baton_bind_notification(baton, notif, 0x777);
         bool bind_ok = (ret_bind == 0);
 
         oz::sys_cap_delete(notif);
@@ -2832,18 +2802,13 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke Baton BindNotif", create_ok && bind_ok);
     }
 
-    // 7. IRQHandler Invocation (ConfigureBudget & SetNotification) via sys_invoke
+    // 7. IRQHandler Invocation (ConfigureBudget via r13 & SetNotification via r12)
     {
         std::uint32_t irq_slot = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x35);
         bool irq_create_ok = (irq_slot != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::int64_t ret_set_notif = oz::sys_invoke(
-            irq_slot,
-            static_cast<std::uint64_t>(oz::IRQOp::SetNotification),
-            oz::to_root_cptr(notif),
-            0x555
-        );
+        int ret_set_notif = oz::sys_irq_handler_set_notification(irq_slot, notif, 0x555);
         bool set_notif_ok = (ret_set_notif == 0);
 
         std::uint32_t ep_slot = oz::sys_irq_configure_budget_ep(irq_slot, 5000);
@@ -3163,13 +3128,13 @@ static volatile bool g_proxy_unknown_op_detected = false;
 static volatile std::uint32_t g_proxy_srv_ep = 0;
 
 static void proxy_server_thread() {
-    // 1. Wait for initial request (TCBOp::Configure)
+    // 1. Wait for initial request (TCBOp::SetContext)
     std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Recv);
 
     auto req1 = oz::sys_invoke_ipc(rax, g_proxy_srv_ep, 0, 0, 0, 0, 0);
     if (req1.code == 0) {
-        // Verify TCBOp::Configure in rsi (payload[0])
-        if (req1.rsi == static_cast<std::uint64_t>(oz::TCBOp::Configure)) {
+        // Verify TCBOp::SetContext in rsi (payload[0])
+        if (req1.rsi == static_cast<std::uint64_t>(oz::TCBOp::SetContext)) {
             g_proxy_zero_collision = true;
         }
         // Verify badge 0xCAFEBABE in req1.badge (rdi)
@@ -3200,7 +3165,7 @@ static void proxy_server_thread() {
                 // 4. Reply to 0xffff, and wait for request 3 (invalid parameters: rsp == 0)
                 auto req4 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, 0, 0, 0, 0, 0);
                 if (req4.code == 0) {
-                    if (req4.rsi == static_cast<std::uint64_t>(oz::TCBOp::Configure) &&
+                    if (req4.rsi == static_cast<std::uint64_t>(oz::TCBOp::SetContext) &&
                         req4.r9 == 0 /* user_rsp == 0 */) {
                         g_proxy_invalid_param_detected = true;
                     }
@@ -3263,10 +3228,10 @@ void run_transparent_interception_tests() {
     // Initial switch to server so it enters Recv
     oz::sys_baton_switch(srv_baton, 50000);
 
-    // c) Client issues regular sys_invoke(v_tcb, TCBOp::Configure, ...)
+    // c) Client issues regular sys_invoke(v_tcb, TCBOp::SetContext, ...)
     std::int64_t invoke_res = oz::sys_invoke(
         v_tcb,
-        static_cast<std::uint64_t>(oz::TCBOp::Configure),
+        static_cast<std::uint64_t>(oz::TCBOp::SetContext),
         0x1000, 0x2000, 0x400000, 0x7ffffff0000ULL
     );
 
@@ -3292,8 +3257,8 @@ void run_transparent_interception_tests() {
     bool real_tcb_rejected = (real_probe_res == oz::SYS_ERR_INVALID);
     TEST_REPORT("KTEST", "Probing Comparison: Real kernel TCB rejects 0xbeef at boundary", real_tcb_rejected);
 
-    // Abnormal Case 1: Invalid parameters (Configure with user_rsp == 0) delivered to proxy
-    std::int64_t invalid_param_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x1000, 0x2000, 0x400000, 0);
+    // Abnormal Case 1: Invalid parameters (SetContext with user_rsp == 0) delivered to proxy
+    std::int64_t invalid_param_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::SetContext), 0x1000, 0x2000, 0x400000, 0);
     bool invalid_param_ok = (invalid_param_res == 0) && g_proxy_invalid_param_detected;
     TEST_REPORT("KTEST", "Transparent Proxy: Invalid parameter delivery & policy inspection", invalid_param_ok);
 
@@ -3316,8 +3281,8 @@ void run_transparent_interception_tests() {
 
     std::uint32_t dummy_cap = oz::sys_notification_create(oz::CAP_RAM);
     std::uint64_t ro_rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
-    auto ro_call_res = oz::sys_invoke_ipc(ro_rax, v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::Configure),
-                                          0x1, 0x2, 0x3, 0x4, oz::to_root_cptr(dummy_cap), 0);
+    auto ro_call_res = oz::sys_invoke_ipc(ro_rax, v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::SetCSpace),
+                                          0, 0, 0, 0, oz::to_root_cptr(dummy_cap), 0);
     bool ro_perm_rejected = (ro_call_res.code == oz::SYS_ERR_PERM);
     TEST_REPORT("KTEST", "Transparent Proxy: Permission error propagation (no-GRANT cap rejected with SYS_ERR_PERM)", ro_perm_rejected);
     oz::sys_cap_delete(dummy_cap);
@@ -3331,7 +3296,7 @@ void run_transparent_interception_tests() {
     // Abnormal Case 4: Server teardown unblocking & error propagation
     // Deleting server endpoint closes the channel peer
     oz::sys_cap_delete(ep_proxy_srv);
-    std::int64_t dead_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x10, 0x20, 0x30, 0x40);
+    std::int64_t dead_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::SetContext), 0x10, 0x20, 0x30, 0x40);
     bool dead_handled = (dead_res == oz::SYS_ERR_INVALID);
     TEST_REPORT("KTEST", "Transparent Proxy: Server teardown unblocking & error propagation", dead_handled);
 
@@ -3498,12 +3463,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
 
         // Slot 2 inside cnode_cap must remain null (no capability copied)
         CapInfo info2{};
-        std::int64_t ret_id2 = oz::sys_invoke(
-            cnode_cap,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            oz::encode_cptr(2, 4),
-            reinterpret_cast<std::uint64_t>(&info2)
-        );
+        std::int64_t ret_id2 = oz::CNodeHandle::borrow(cnode_cap).identify(oz::encode_cptr(2, 4), &info2);
         bool slot2_empty = (ret_id2 != 0);
 
         // Passing caller's root CPtr directly to cnode_cap must also fail without fallback
@@ -3574,12 +3534,8 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         bool copy_ok = (res_copy == 0);
 
         CapInfo cinfo5{};
-        std::int64_t res_id5 = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            dest_2lvl_5,
-            reinterpret_cast<std::uint64_t>(&cinfo5)
-        );
+        std::int64_t res_id5 = oz::sys_cap_identify(0, nullptr); // replaced below
+        res_id5 = oz::CNodeHandle::root().identify(dest_2lvl_5, &cinfo5);
         bool id5_ok = (res_id5 == 0 && cinfo5.type == static_cast<std::uint8_t>(CapType::Notification));
 
         // Relocate test_notif -> child_cnode[6] via Insert + Delete
@@ -3595,12 +3551,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         // Child slot 6 must now contain the capability
         std::uint64_t dest_2lvl_6 = oz::compose_cptr(child_cnode, 6);
         CapInfo cinfo6{};
-        std::int64_t res_id6 = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            dest_2lvl_6,
-            reinterpret_cast<std::uint64_t>(&cinfo6)
-        );
+        std::int64_t res_id6 = oz::CNodeHandle::root().identify(dest_2lvl_6, &cinfo6);
         bool id6_ok = (res_id6 == 0 && cinfo6.type == static_cast<std::uint8_t>(CapType::Notification));
 
         oz::sys_cap_delete(child_cnode);
@@ -3649,28 +3600,13 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
 
         // child_a[3] must now be null
         CapInfo a_info{};
-        std::int64_t res_a = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            c2c_src,
-            reinterpret_cast<std::uint64_t>(&a_info)
-        );
+        std::int64_t res_a = oz::CNodeHandle::root().identify(c2c_src, &a_info);
         bool a_empty = (res_a != 0);
 
         // child_b[7] and child_b[8] must both be valid notifications
         CapInfo b_info7{}, b_info8{};
-        std::int64_t res_b7 = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            c2c_dest_copy,
-            reinterpret_cast<std::uint64_t>(&b_info7)
-        );
-        std::int64_t res_b8 = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            c2c_dest_move,
-            reinterpret_cast<std::uint64_t>(&b_info8)
-        );
+        std::int64_t res_b7 = oz::CNodeHandle::root().identify(c2c_dest_copy, &b_info7);
+        std::int64_t res_b8 = oz::CNodeHandle::root().identify(c2c_dest_move, &b_info8);
         bool b_ok = (res_b7 == 0 && b_info7.type == static_cast<std::uint8_t>(CapType::Notification) &&
                      res_b8 == 0 && b_info8.type == static_cast<std::uint8_t>(CapType::Notification));
 
@@ -3697,12 +3633,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
 
         // child_b[8] should now be null
         CapInfo b8_after{};
-        std::int64_t res_b8_after = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            c2c_dest_move,
-            reinterpret_cast<std::uint64_t>(&b8_after)
-        );
+        std::int64_t res_b8_after = oz::CNodeHandle::root().identify(c2c_dest_move, &b8_after);
         bool b8_empty = (res_b8_after != 0);
 
         oz::sys_cap_delete(ret_slot);
@@ -3723,12 +3654,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         std::uint32_t node_no_read = oz::sys_cap_mint(node_m, static_cast<std::uint32_t>(CapRights::WRITE));
         std::uint64_t path_no_read = oz::compose_cptr(node_no_read, 1, 4);
         CapInfo info_perm{};
-        std::int64_t res_no_read = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            path_no_read,
-            reinterpret_cast<std::uint64_t>(&info_perm)
-        );
+        std::int64_t res_no_read = oz::CNodeHandle::root().identify(path_no_read, &info_perm);
         bool no_read_rejected = (res_no_read == SYS_ERR_PERM);
 
         // Mint without WRITE (only READ)
@@ -3758,12 +3684,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         std::uint32_t frame_obj = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         std::uint64_t bad_type_cptr = oz::compose_cptr(frame_obj, 1, 4);
         CapInfo bad_info{};
-        std::int64_t res_bad = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            bad_type_cptr,
-            reinterpret_cast<std::uint64_t>(&bad_info)
-        );
+        std::int64_t res_bad = oz::CNodeHandle::root().identify(bad_type_cptr, &bad_info);
         bool not_cnode_rejected = (res_bad == SYS_ERR_LOOKUP_NOT_CNODE);
 
         oz::sys_cap_delete(frame_obj);
@@ -3782,12 +3703,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         std::uint64_t c60 = oz::encode_cptr(1, 60);
         bool b_depth_overflow = (oz::compose_cptr(c60, 5, 4) == oz::CPTR_NULL);
 
-        std::int64_t res_null_invoke = oz::sys_invoke(
-            oz::CPTR_ROOT,
-            static_cast<std::uint64_t>(oz::CNodeOp::Identify),
-            oz::CPTR_NULL,
-            0
-        );
+        std::int64_t res_null_invoke = oz::CNodeHandle::root().identify(oz::CPTR_NULL, nullptr);
         bool null_cptr_rejected = (res_null_invoke != 0);
 
         TEST_REPORT("KTEST", "Multi-level CPtr edge cases and bounds validation",
@@ -4842,14 +4758,14 @@ void run_cnode_and_endpoint_rights_tests() {
         std::uint32_t ep_recv = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
 
         // LOOKUP-only CNode rejects Derive / Copy / CreateSendEndpoint / IOPortOp::Create
-        std::int64_t d_res = oz::sys_invoke(cn_lookup, static_cast<std::uint64_t>(oz::CNodeOp::Derive),
-                                            oz::encode_cptr(0, 4), oz::encode_cptr(1, 4), oz::CapRights::ALL.raw());
+        std::int64_t d_res = oz::CNodeHandle::borrow(cn_lookup).derive_slot(
+            oz::encode_cptr(0, 4), oz::compose_cptr(cn_lookup, 1, 4), oz::CapRights::ALL.raw());
         std::int64_t c_res = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
                                             oz::compose_cptr(cn_lookup, 1, 4), oz::to_root_cptr(notif), oz::CapRights::ALL.raw());
-        std::int64_t se_res = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
-                                             oz::compose_cptr(cn_lookup, 2, 4), oz::CapRights::ALL.raw(), 0, 0);
-        std::int64_t io_res = oz::sys_invoke(oz::CAP_ROOT_IOPORT, static_cast<std::uint64_t>(oz::IOPortOp::Create),
-                                             0x80, 1, oz::to_root_cptr(cn_lookup), 4);
+        std::int64_t se_res = oz::RecvEndpointHandle::borrow(oz::to_root_cptr(ep_recv)).create_send_endpoint(
+            oz::compose_cptr(cn_lookup, 2, 4), oz::CapRights::ALL, 0, 0);
+        std::int64_t io_res = oz::IOPortHandle::from(oz::CAP_ROOT_IOPORT).create(
+            0x80, 1, oz::compose_cptr(cn_lookup, 4, 4));
 
         // Put a cap via LOOKUP|INSERT (no REMOVE) into slot 5, then verify Delete and SetGuard are rejected
         std::int64_t ins_ok = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
@@ -4944,14 +4860,11 @@ void run_cnode_and_endpoint_rights_tests() {
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t notif_ro = oz::sys_cap_mint(notif, static_cast<std::uint32_t>(oz::CapRights::READ));
 
-        std::int64_t bind_ep_ro = oz::sys_invoke(ep_ro, static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
-                                                 oz::to_root_cptr(notif), 1);
-        std::int64_t unbind_ep_ro = oz::sys_invoke(ep_ro, static_cast<std::uint64_t>(oz::RecvEndpointOp::UnbindNotification));
-        std::int64_t bind_notif_ro = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
-                                                    oz::to_root_cptr(notif_ro), 1);
-        std::int64_t bind_ok = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
-                                              oz::to_root_cptr(notif), 1);
-        std::int64_t unbind_ok = oz::sys_invoke(ep_recv, static_cast<std::uint64_t>(oz::RecvEndpointOp::UnbindNotification));
+        int bind_ep_ro = oz::sys_recv_endpoint_bind_notification(ep_ro, notif, 1);
+        int unbind_ep_ro = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(ep_ro));
+        int bind_notif_ro = oz::sys_recv_endpoint_bind_notification(ep_recv, notif_ro, 1);
+        int bind_ok = oz::sys_recv_endpoint_bind_notification(ep_recv, notif, 1);
+        int unbind_ok = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(ep_recv));
 
         oz::sys_cap_delete(notif_ro);
         oz::sys_cap_delete(notif);
@@ -5112,15 +5025,17 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(w_tcb, w_bat);
 
-        // (a) Invalid VSpace/RIP must fail with SYS_ERR_INVALID and MUST NOT overwrite root_cslot with cn_bad
-        std::int64_t bad_rip_res = oz::sys_tcb_configure(
-            w_tcb, cn_bad, oz::CAP_SELF_VSPACE, 0, 0x700414004000ULL);
+        // (a) Invalid RIP must fail with SYS_ERR_INVALID and eliminated op=1 returns SYS_ERR_INVALID;
+        //     original root_cslot (cn_good) MUST NOT be affected
+        std::int64_t bad_rip_res = oz::sys_tcb_set_context(w_tcb, 0, 0x700414004000ULL);
+        std::int64_t old_cfg_res = oz::sys_invoke(w_tcb, 1ULL); // eliminated TCBOp::Configure
 
-        // (b) Run w_tcb until Blocked on g_ts_block_notif, then try Configure(w_tcb, cn_bad, ...) -> SYS_ERR_INVALID_STATE
+        // (b) Run w_tcb until Blocked on g_ts_block_notif, then try SetCSpace/SetVSpace/SetContext -> SYS_ERR_INVALID_STATE
         oz::sys_baton_switch(w_bat, 50000);
-        std::int64_t blk_cfg_res = oz::sys_tcb_configure(
-            w_tcb, cn_bad, oz::CAP_SELF_VSPACE,
-            reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700414004000ULL);
+        std::int64_t blk_cs_res  = oz::sys_tcb_set_cspace(w_tcb, cn_bad);
+        std::int64_t blk_vs_res  = oz::sys_tcb_set_vspace(w_tcb, oz::CAP_SELF_VSPACE);
+        std::int64_t blk_ctx_res = oz::sys_tcb_set_context(
+            w_tcb, reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700414004000ULL);
 
         // Wake w_tcb and switch to it: if cn_good was preserved, it signals sig_notif with 0x777!
         oz::sys_notification_signal(g_ts_block_notif, 1);
@@ -5136,9 +5051,11 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::sys_cap_delete(g_ts_block_notif);
         g_ts_block_notif = 0;
 
-        TEST_REPORT("KTEST", "TCBOp::Configure atomicity preserves root_cslot and rejects Blocked with INVALID_STATE",
-                    bad_rip_res == oz::SYS_ERR_INVALID &&
-                    blk_cfg_res == oz::SYS_ERR_INVALID_STATE &&
+        TEST_REPORT("KTEST", "TCBOp::SetCSpace/SetVSpace/SetContext preserves root_cslot & rejects Blocked with INVALID_STATE",
+                    bad_rip_res == oz::SYS_ERR_INVALID && old_cfg_res == oz::SYS_ERR_INVALID &&
+                    blk_cs_res == oz::SYS_ERR_INVALID_STATE &&
+                    blk_vs_res == oz::SYS_ERR_INVALID_STATE &&
+                    blk_ctx_res == oz::SYS_ERR_INVALID_STATE &&
                     cslot_preserved);
     }
 
@@ -5916,15 +5833,12 @@ void run_irq_virtual_baton_tests() {
 
         std::uint32_t s_bad = oz::g_slot_allocator.allocate_one();
         std::uint32_t s_ok  = oz::g_slot_allocator.allocate_one();
-        std::int64_t irq_create_send = oz::sys_invoke(
-            irq_ep, static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
-            oz::to_root_cptr(s_bad), oz::CapRights::ALL.raw(), 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
+        int irq_create_send = oz::sys_recv_endpoint_create_sender(
+            irq_ep, s_bad, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
         std::int64_t irq_bind_notif = oz::sys_channel_bind_notification(irq_ep, notif, 0x123);
-        std::int64_t irq_unbind_notif = oz::sys_invoke(
-            irq_ep, static_cast<std::uint64_t>(oz::RecvEndpointOp::UnbindNotification));
-        std::int64_t norm_create_send = oz::sys_invoke(
-            norm_ep, static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
-            oz::to_root_cptr(s_ok), oz::CapRights::ALL.raw(), 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
+        int irq_unbind_notif = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(irq_ep));
+        int norm_create_send = oz::sys_recv_endpoint_create_sender(
+            norm_ep, s_ok, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
 
         oz::g_slot_allocator.free(s_bad);
         if (norm_create_send == 0) oz::sys_cap_delete(s_ok);
@@ -6059,8 +5973,11 @@ void run_irq_virtual_baton_tests() {
         bool copied = (oz::sys_cap_copy(ep_copy, g_vi_irq_ep, oz::CapRights::ALL.raw()) == 0);
 
         // Live budget update on existing RecvEndpoint
+        std::uint32_t empty_ep_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(empty_ep_slot);
         int upd_res = oz::sys_irq_configure_budget(irq, 4000, 0);
-        int dup_ep_err = oz::sys_irq_configure_budget(irq, 4000, ep_copy); // busy since dest!=0 & ep exists
+        int dup_ep_err = oz::sys_irq_configure_budget(irq, 4000, empty_ep_slot); // busy since dest!=0 & ep exists
+        oz::g_slot_allocator.free(empty_ep_slot);
 
         g_vi_spin_entered = false;
         g_vi_spin_stop = false;
@@ -6695,9 +6612,8 @@ static void run_ipc_recv_placeholder_tests() {
         std::int64_t mn_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Mint),
                                              oz::to_root_cptr(tmp_slot), oz::to_root_cptr(reserved_slot),
                                              oz::CapRights::ALL.raw(), 0);
-        std::int64_t dv_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Derive),
-                                             oz::to_root_cptr(reserved_slot), oz::to_root_cptr(tmp_slot),
-                                             oz::CapRights::ALL.raw());
+        std::int64_t dv_rej = oz::CNodeHandle::root().derive_slot(
+            oz::to_root_cptr(reserved_slot), oz::to_root_cptr(tmp_slot), oz::CapRights::ALL.raw());
         std::int64_t rv_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
                                              oz::to_root_cptr(reserved_slot));
         auto call_dest_rej = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), reserved_slot);
@@ -7987,6 +7903,461 @@ static void run_ipc_cap_transfer_semantics_tests() {
     }
 }
 
+// =============================================================================
+// 26. Kernel Invocation r12/r13 Unification & Pointer-Free ABI Tests (Milestone 11)
+// =============================================================================
+static volatile std::uint32_t g_m11_ep_srv = 0;
+static volatile std::uint32_t g_m11_real_pt = 0;
+static volatile std::uint32_t g_m11_real_tcb = 0;
+static volatile std::uint32_t g_m11_real_ram = 0;
+static volatile std::uint32_t g_m11_real_recvep = 0;
+static volatile std::uint32_t g_m11_real_notif = 0;
+static volatile std::uint32_t g_m11_srv_recv_slot = 0;
+static volatile std::uint32_t g_m11_srv_out_slot = 0;
+static char g_m11_proxy_log_buf[40]{};
+static volatile std::size_t g_m11_proxy_log_len = 0;
+
+enum M11ProxyKind : std::uint64_t {
+    M11_PROXY_PT     = 1,
+    M11_PROXY_TCB    = 2,
+    M11_PROXY_RAM    = 3,
+    M11_PROXY_RECVEP = 4,
+    M11_PROXY_DERIVE = 5,
+    M11_PROXY_CNODE  = 6,
+};
+
+static void m11_proxy_server_worker() {
+    auto recv_raw = [&](std::uint64_t recv_cptr) {
+        return oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_m11_ep_srv,
+                                  0, 0, 0, 0, 0, 0, recv_cptr);
+    };
+    auto reply_recv_raw = [&](std::int64_t status, std::uint64_t rdx_val, std::uint64_t r10_val,
+                              std::uint64_t reply_cap_cptr, oz::IpcSendCapMode rep_mode,
+                              std::uint64_t next_recv_cptr) {
+        return oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv, false, rep_mode),
+                                  g_m11_ep_srv,
+                                  static_cast<std::uint64_t>(status),
+                                  rdx_val, r10_val, 0, 0,
+                                  reply_cap_cptr, next_recv_cptr);
+    };
+
+    std::uint64_t in_cptr = oz::to_root_cptr(g_m11_srv_recv_slot);
+    std::uint64_t out_cptr = oz::to_root_cptr(g_m11_srv_out_slot);
+    auto req = recv_raw(in_cptr);
+
+    while (req.code == 0) {
+        std::int64_t status = oz::SYS_ERR_INVALID;
+        std::uint64_t out_rdx = 0;
+        std::uint64_t out_r10 = 0;
+        bool attach_out = false;
+
+        if (req.badge == M11_PROXY_PT && req.rsi == static_cast<std::uint64_t>(oz::PTOp::MapFrame)) {
+            if (req.has_cap) {
+                status = oz::PageTableHandle::borrow(g_m11_real_pt).map_frame(
+                    req.rdx, g_m11_srv_recv_slot, req.r8, req.r10);
+                oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
+            }
+        } else if (req.badge == M11_PROXY_TCB) {
+            if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::SetCSpace)) {
+                if (req.has_cap) {
+                    status = oz::TCBHandle::borrow(g_m11_real_tcb).set_cspace(g_m11_srv_recv_slot);
+                    oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
+                }
+            } else if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::SetVSpace)) {
+                if (req.has_cap) {
+                    status = oz::TCBHandle::borrow(g_m11_real_tcb).set_vspace(g_m11_srv_recv_slot);
+                    oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
+                }
+            } else if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::SetContext)) {
+                status = oz::TCBHandle::borrow(g_m11_real_tcb).set_context(req.rdx, req.r10);
+            } else if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::BindBaton)) {
+                if (req.has_cap) {
+                    status = oz::TCBHandle::borrow(g_m11_real_tcb).bind_baton(g_m11_srv_recv_slot);
+                    oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
+                } else {
+                    status = oz::TCBHandle::borrow(g_m11_real_tcb).bind_baton(0);
+                }
+            }
+        } else if (req.badge == M11_PROXY_RAM && req.rsi == static_cast<std::uint64_t>(oz::RamOp::Retype)) {
+            status = oz::RamHandle::borrow(g_m11_real_ram).retype(
+                static_cast<oz::ObjectType>(req.rdx), req.r10, out_cptr);
+            if (status == 0) attach_out = true;
+        } else if (req.badge == M11_PROXY_RECVEP &&
+                   req.rsi == static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint)) {
+            status = oz::RecvEndpointHandle::borrow(oz::to_root_cptr(g_m11_real_recvep)).create_send_endpoint(
+                out_cptr, oz::CapRights::from_raw(static_cast<std::uint32_t>(req.rdx)), req.r10, req.r8);
+            if (status == 0) attach_out = true;
+        } else if (req.badge == M11_PROXY_DERIVE && req.rsi == static_cast<std::uint64_t>(oz::GENERIC_OP_DERIVE)) {
+            if (req.has_cap) {
+                status = oz::CapHandle::borrow(oz::to_root_cptr(g_m11_real_notif)).derive(
+                    out_cptr, static_cast<std::uint32_t>(req.rdx), req.r10, in_cptr);
+                oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
+            } else {
+                status = oz::CapHandle::borrow(oz::to_root_cptr(g_m11_real_notif)).derive(
+                    out_cptr, static_cast<std::uint32_t>(req.rdx), req.r10, 0);
+            }
+            if (status == 0) attach_out = true;
+        } else if (req.badge == M11_PROXY_CNODE) {
+            if (req.rsi == static_cast<std::uint64_t>(oz::CNodeOp::Identify)) {
+                auto id_res = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call),
+                                                 oz::CPTR_ROOT,
+                                                 static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+                                                 req.rdx);
+                status = (id_res.code < 0) ? id_res.code : static_cast<std::int64_t>(id_res.rsi);
+                out_rdx = id_res.rdx;
+                out_r10 = id_res.r10;
+            } else if (req.rsi == static_cast<std::uint64_t>(oz::CNodeOp::Write)) {
+                if (req.rdx > 32) {
+                    status = oz::SYS_ERR_INVALID;
+                } else {
+                    std::uint64_t w[4] = {req.r10, req.r8, req.r9, req.r12};
+                    g_m11_proxy_log_len = req.rdx;
+                    for (std::size_t i = 0; i < req.rdx; ++i) {
+                        g_m11_proxy_log_buf[i] = static_cast<char>((w[i / 8] >> ((i % 8) * 8)) & 0xFFULL);
+                    }
+                    g_m11_proxy_log_buf[req.rdx] = '\0';
+                    status = 0;
+                }
+            }
+        } else {
+            if (req.has_cap) {
+                oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
+            }
+            status = oz::SYS_ERR_INVALID;
+        }
+
+        req = reply_recv_raw(status, out_rdx, out_r10,
+                             attach_out ? out_cptr : 0ULL,
+                             attach_out ? oz::IpcSendCapMode::COPY_DELETE : oz::IpcSendCapMode::NONE,
+                             in_cptr);
+    }
+    worker_exit();
+}
+
+static void m11_dummy_tcb_target() {
+    worker_exit();
+}
+
+static void run_kernel_invocation_unification_tests() {
+    oz::sys_debug_print("\n\r--- 26. Kernel Invocation r12/r13 Unification & Pointer-Free ABI Tests (Milestone 11) ---\n\r");
+
+    // 1. Identical Client Code Transparent Emulation (Real Kernel Objects vs SendEndpoint Virtual Proxy)
+    {
+        std::uint32_t frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 16);
+        std::uint32_t recvep = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
+        std::uint32_t base_notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t baton = oz::sys_baton_create(oz::CAP_RAM);
+
+        auto run_client_sequence = [&](std::uint64_t h_pt, std::uint64_t h_tcb, std::uint64_t h_ram,
+                                       std::uint64_t h_rep, std::uint64_t h_deriv, std::uint64_t h_cnode,
+                                       std::uint32_t id_target_slot, std::uint32_t parent_notif_slot) -> bool {
+            std::int64_t r_map = oz::PageTableHandle::borrow(h_pt).map_frame(5, oz::to_root_cptr(frame), 0x03, 0);
+            std::int64_t r_cs  = oz::TCBHandle::borrow(h_tcb).set_cspace(oz::CAP_SELF_CSPACE);
+            std::int64_t r_vs  = oz::TCBHandle::borrow(h_tcb).set_vspace(oz::CAP_SELF_VSPACE);
+            std::int64_t r_ctx = oz::TCBHandle::borrow(h_tcb).set_context(
+                reinterpret_cast<std::uint64_t>(m11_dummy_tcb_target), 0x700800004000ULL);
+            std::int64_t r_bb1 = oz::TCBHandle::borrow(h_tcb).bind_baton(baton);
+            std::int64_t r_bb0 = oz::TCBHandle::borrow(h_tcb).bind_baton(0);
+
+            std::uint32_t s_fr = oz::g_slot_allocator.allocate_one();
+            std::uint32_t s_se = oz::g_slot_allocator.allocate_one();
+            std::uint32_t s_d1 = oz::g_slot_allocator.allocate_one();
+            std::uint32_t s_d2 = oz::g_slot_allocator.allocate_one();
+            clear_slot(s_fr);
+            clear_slot(s_se);
+            clear_slot(s_d1);
+            clear_slot(s_d2);
+
+            std::int64_t r_ret = oz::RamHandle::borrow(h_ram).retype(oz::ObjectType::Frame, 1, s_fr);
+            std::int64_t r_cse = oz::RecvEndpointHandle::borrow(h_rep).create_send_endpoint(s_se, oz::CapRights::ALL, 0x321, 0);
+            std::uint32_t d1_rights = oz::CapRights(oz::SlotRights::ALL, oz::CommRights::ALL, oz::CapRights::READ.object).raw();
+            std::uint32_t d2_rights = oz::CapRights(oz::SlotRights::ALL, oz::CommRights::ALL, oz::CapRights::WRITE.object).raw();
+            std::int64_t r_d1  = oz::CapHandle::borrow(h_deriv).derive(s_d1, d1_rights, 0, 0);
+            auto res_d2 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+                h_deriv,
+                static_cast<std::uint64_t>(oz::GENERIC_OP_DERIVE),
+                d2_rights,
+                0x11ULL,
+                0, 0,
+                oz::to_root_cptr(parent_notif_slot),
+                oz::to_root_cptr(s_d2));
+            std::int64_t r_d2 = (res_d2.code < 0) ? res_d2.code : static_cast<std::int64_t>(res_d2.rsi);
+
+            oz::CapInfo id_info{};
+            std::int64_t r_id = oz::CNodeHandle::borrow(h_cnode).identify(oz::to_root_cptr(id_target_slot), &id_info);
+            static constexpr const char MSG32[] = "0123456789ABCDEF0123456789abcdef";
+            std::int64_t r_wr = oz::CNodeHandle::borrow(h_cnode).write(MSG32, 32);
+            auto res_wr_bad = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call),
+                h_cnode,
+                static_cast<std::uint64_t>(oz::CNodeOp::Write),
+                33ULL, 0, 0, 0, 0, 0);
+            std::int64_t r_wr_bad = (res_wr_bad.code < 0) ? res_wr_bad.code : static_cast<std::int64_t>(res_wr_bad.rsi);
+
+            bool frame_works = (oz::sys_frame_size(s_fr) == 4096);
+            bool ep_works    = (oz::sys_call_ext(s_se, nullptr, nullptr, oz::IPC_FLAG_NONBLOCK, 0) == oz::SYS_ERR_WOULDBLOCK);
+            bool d1_works    = (oz::sys_notification_poll(s_d1, nullptr) == oz::SYS_ERR_WOULDBLOCK &&
+                                oz::sys_notification_signal(s_d1, 1) == oz::SYS_ERR_PERM);
+            bool d2_works    = (oz::sys_notification_signal(s_d2, 0x22) == 0);
+            std::uint64_t badge = 0;
+            bool poll_ok     = (oz::sys_notification_poll(base_notif, &badge) == 0 && badge == 0x22);
+
+            oz::sys_cap_delete(s_fr);
+            oz::sys_cap_delete(s_se);
+            oz::sys_cap_delete(s_d1);
+            oz::sys_cap_delete(s_d2);
+
+            return (r_map == 0 && r_cs == 0 && r_vs == 0 && r_ctx == 0 && r_bb1 == 0 && r_bb0 == 0 &&
+                    r_ret == 0 && r_cse == 0 && r_d1 == 0 && r_d2 == 0 && res_d2.has_cap &&
+                    r_id == 0 && id_info.type == static_cast<std::uint8_t>(oz::CapType::Frame) && id_info.size == 4096 &&
+                    r_wr == 0 && r_wr_bad == oz::SYS_ERR_INVALID &&
+                    frame_works && ep_works && d1_works && d2_works && poll_ok);
+        };
+
+        std::uint32_t parent_notif_copy = oz::g_slot_allocator.allocate_one();
+        oz::sys_cap_copy(parent_notif_copy, base_notif, oz::CapRights::ALL.raw());
+
+        // Run A: Direct real kernel objects
+        std::uint32_t tcb_direct = oz::sys_tcb_create(oz::CAP_RAM);
+        bool direct_ok = run_client_sequence(
+            oz::to_root_cptr(pt), oz::to_root_cptr(tcb_direct), oz::to_root_cptr(ram),
+            oz::to_root_cptr(recvep), oz::to_root_cptr(base_notif), oz::CPTR_ROOT, frame, parent_notif_copy);
+        oz::sys_cap_delete(tcb_direct);
+
+        // Run B: Same exact client sequence through SendEndpoint virtual proxy!
+        std::uint32_t ep_cli = 0, ep_srv = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_cli, &ep_srv);
+        std::uint32_t tcb_proxied = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t srv_recv_slot = oz::g_slot_allocator.allocate_one();
+        std::uint32_t srv_out_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(srv_recv_slot);
+        clear_slot(srv_out_slot);
+
+        g_m11_ep_srv = ep_srv;
+        g_m11_real_pt = pt;
+        g_m11_real_tcb = tcb_proxied;
+        g_m11_real_ram = ram;
+        g_m11_real_recvep = recvep;
+        g_m11_real_notif = base_notif;
+        g_m11_srv_recv_slot = srv_recv_slot;
+        g_m11_srv_out_slot = srv_out_slot;
+        g_m11_proxy_log_len = 0;
+
+        std::uint32_t srv_tcb = ktest_make_worker(m11_proxy_server_worker, 0x700801000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        // Unmap pt entry 5 from earlier direct test before proxy repeats MapFrame(5)
+        oz::PageTableHandle::borrow(oz::to_root_cptr(pt)).unmap(5);
+
+        std::uint32_t v_pt     = oz::sys_cap_mint(ep_cli, oz::CapRights::ALL.raw(), M11_PROXY_PT);
+        std::uint32_t v_tcb    = oz::sys_cap_mint(ep_cli, oz::CapRights::ALL.raw(), M11_PROXY_TCB);
+        std::uint32_t v_ram    = oz::sys_cap_mint(ep_cli, oz::CapRights::ALL.raw(), M11_PROXY_RAM);
+        std::uint32_t v_rep    = oz::sys_cap_mint(ep_cli, oz::CapRights::ALL.raw(), M11_PROXY_RECVEP);
+        std::uint32_t v_deriv  = oz::sys_cap_mint(ep_cli, oz::CapRights::ALL.raw(), M11_PROXY_DERIVE);
+        std::uint32_t v_cnode  = oz::sys_cap_mint(ep_cli, oz::CapRights::ALL.raw(), M11_PROXY_CNODE);
+
+        bool proxy_ok = run_client_sequence(
+            oz::to_root_cptr(v_pt), oz::to_root_cptr(v_tcb), oz::to_root_cptr(v_ram),
+            oz::to_root_cptr(v_rep), oz::to_root_cptr(v_deriv), oz::to_root_cptr(v_cnode), frame, parent_notif_copy);
+        oz::sys_cap_delete(parent_notif_copy);
+
+        oz::sys_cap_delete(v_cnode);
+        oz::sys_cap_delete(v_deriv);
+        oz::sys_cap_delete(v_rep);
+        oz::sys_cap_delete(v_ram);
+        oz::sys_cap_delete(v_tcb);
+        oz::sys_cap_delete(v_pt);
+
+        bool proxy_log_ok = (g_m11_proxy_log_len == 32);
+        for (std::size_t i = 0; i < 32 && proxy_log_ok; ++i) {
+            if (g_m11_proxy_log_buf[i] != "0123456789ABCDEF0123456789abcdef"[i]) {
+                proxy_log_ok = false;
+            }
+        }
+
+        oz::sys_cap_delete(ep_srv);
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::g_slot_allocator.free(srv_recv_slot);
+        oz::g_slot_allocator.free(srv_out_slot);
+        oz::sys_cap_delete(tcb_proxied);
+        oz::sys_cap_delete(baton);
+        oz::sys_cap_delete(base_notif);
+        oz::sys_cap_delete(recvep);
+        oz::sys_cap_delete(ram);
+        oz::sys_cap_delete(pt);
+        oz::sys_cap_delete(frame);
+
+        TEST_REPORT("KTEST", "Unified ABI: identical client code works on Real Objects & SendEndpoint Proxy",
+                    direct_ok && proxy_ok && proxy_log_ok);
+    }
+
+    // 2. Non-GRANT input Cap leak prevention (Real object accepts non-GRANT; Proxy rejects with SYS_ERR_PERM)
+    {
+        std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        std::uint32_t frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t frame_nogrant = oz::sys_cap_mint(
+            frame,
+            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ).raw());
+
+        std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t bat_nogrant = oz::sys_cap_mint(
+            bat,
+            oz::CapRights(oz::SlotRights::ALL, oz::CommRights::NONE, oz::CapRights::ALL.object).raw());
+
+        int real_map_ok = oz::sys_pagetable_map_frame(pt, 0, frame_nogrant, 0x00, 0);
+        int real_bat_ok = oz::sys_tcb_bind_baton(tcb, bat_nogrant);
+        int real_bat_unbind = oz::sys_tcb_bind_baton(tcb, 0);
+
+        std::uint32_t ep_cli = 0, ep_srv = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_cli, &ep_srv);
+        auto proxy_map_res = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_cli,
+            static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0,
+            oz::to_root_cptr(frame_nogrant),
+            0);
+        auto proxy_bat_res = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_cli,
+            static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            0, 0, 0, 0,
+            oz::to_root_cptr(bat_nogrant),
+            0);
+
+        oz::sys_cap_delete(ep_cli);
+        oz::sys_cap_delete(ep_srv);
+        oz::sys_cap_delete(bat_nogrant);
+        oz::sys_cap_delete(bat);
+        oz::sys_cap_delete(tcb);
+        oz::sys_cap_delete(frame_nogrant);
+        oz::sys_cap_delete(frame);
+        oz::sys_cap_delete(pt);
+
+        TEST_REPORT("KTEST", "Non-GRANT input Cap succeeds on Real Objects & blocked at SendEndpoint IPC boundary",
+                    real_map_ok == 0 && real_bat_ok == 0 && real_bat_unbind == 0 &&
+                    proxy_map_res.code == oz::SYS_ERR_PERM && proxy_bat_res.code == oz::SYS_ERR_PERM);
+    }
+
+    // 3. Tier 1 / Tier 2 error symmetry, r13 output guards & r12 zeroing anti-leak
+    {
+        std::uint32_t occ = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t cnode_full = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t cnode_ro = oz::sys_cap_mint(
+            cnode_full, oz::CapRights::for_cnode(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::CNode::LOOKUP).raw());
+        std::uint32_t recvep = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
+        std::uint32_t sendep = oz::g_slot_allocator.allocate_one();
+        oz::sys_recv_endpoint_create_sender(recvep, sendep, oz::CapRights::ALL, 0, 0);
+
+        // Tier 1 failures on output r13 (with r12 input untouched on Tier 1 error)
+        std::uint64_t s_cptr = oz::to_root_cptr(sendep);
+        auto t1_occ = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+            recvep, static_cast<std::uint64_t>(oz::RecvEndpointOp::DeriveSendEndpoint),
+            oz::CapRights::ALL.raw(), 0, 0, 0, s_cptr, oz::to_root_cptr(occ));
+        auto t1_no_ins = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::CAP_RAM, static_cast<std::uint64_t>(oz::RamOp::Retype),
+            static_cast<std::uint64_t>(oz::ObjectType::Frame), 1, 0, 0, 0,
+            oz::compose_cptr(cnode_ro, 1, 4));
+        auto t1_root = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::CAP_RAM, static_cast<std::uint64_t>(oz::RamOp::Retype),
+            static_cast<std::uint64_t>(oz::ObjectType::Frame), 1, 0, 0, 0, oz::CPTR_ROOT);
+        auto t1_null = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::CAP_RAM, static_cast<std::uint64_t>(oz::RamOp::Retype),
+            static_cast<std::uint64_t>(oz::ObjectType::Frame), 1, 0, 0, 0, 0);
+
+        // Tier 2 method error with CapMode != NONE must zero r12 on return
+        std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        auto t2_badtype = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            pt, static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(occ), 0);
+
+        // Output-producing success sets has_cap (IPC_FLAG_ATTACH_CAP), rsi==0, r12==0
+        std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 2);
+        std::uint32_t sub_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(sub_slot);
+        auto out_sub = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            fr, static_cast<std::uint64_t>(oz::FrameOp::DeriveSubFrame),
+            1, 1, oz::CapRights::ALL.raw(), 0, 0, oz::to_root_cptr(sub_slot));
+        std::uint32_t drv_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(drv_slot);
+        auto out_cn_drv = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Derive),
+            oz::to_root_cptr(occ), oz::CapRights::ALL.raw(), 0, 0, 0, oz::to_root_cptr(drv_slot));
+
+        // Ensure occ remained untouched across T1 error
+        oz::CapInfo occ_chk{};
+        bool occ_intact = (oz::sys_cap_identify(occ, &occ_chk) == 0 &&
+                           occ_chk.type == static_cast<std::uint8_t>(oz::CapType::Notification));
+
+        oz::sys_cap_delete(drv_slot);
+        oz::sys_cap_delete(sub_slot);
+        oz::sys_cap_delete(fr);
+        oz::sys_cap_delete(pt);
+        oz::sys_cap_delete(sendep);
+        oz::sys_cap_delete(recvep);
+        oz::sys_cap_delete(cnode_ro);
+        oz::sys_cap_delete(cnode_full);
+        oz::sys_cap_delete(occ);
+
+        TEST_REPORT("KTEST", "Tier 1 r13 errors, Tier 2 r12 zeroing anti-leak & IPC_FLAG_ATTACH_CAP",
+                    t1_occ.code == oz::SYS_ERR_SLOT_OCCUPIED && t1_occ.r12 == s_cptr && occ_intact &&
+                    t1_no_ins.code == oz::SYS_ERR_PERM && t1_root.code == oz::SYS_ERR_PERM &&
+                    t1_null.code == oz::SYS_ERR_INVALID_CPTR &&
+                    t2_badtype.code == 0 && static_cast<std::int64_t>(t2_badtype.rsi) < 0 && t2_badtype.r12 == 0 &&
+                    out_sub.code == 0 && out_sub.has_cap && out_sub.rsi == 0 && out_sub.r12 == 0 &&
+                    out_cn_drv.code == 0 && out_cn_drv.has_cap && out_cn_drv.rsi == 0 && out_cn_drv.r12 == 0);
+    }
+
+    // 4. Pointer-Free Register-Only Operations & Eliminated TCBOp::Configure
+    {
+        std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint64_t tid = 0, cycles = 12345;
+        int id_ok = oz::sys_tcb_get_id(tcb, &tid);
+        int cpu_ok = oz::sys_tcb_get_cpu_time(tcb, &cycles);
+        std::int64_t cfg_dead = oz::sys_invoke(tcb, 1ULL); // eliminated TCBOp::Configure
+
+        std::uint32_t f2 = oz::sys_frame_alloc(oz::CAP_RAM, 2);
+        std::uint32_t pt3 = oz::sys_pagetable_alloc(oz::CAP_RAM, 3);
+        oz::CapInfo f_info{}, pt_info{}, ram_info{};
+        int id_f = oz::sys_cap_identify(f2, &f_info);
+        int id_pt = oz::sys_cap_identify(pt3, &pt_info);
+        int id_ram = oz::sys_cap_identify(oz::CAP_RAM, &ram_info);
+
+        std::int64_t wr0 = oz::CNodeHandle::root().write("", 0);
+        std::int64_t wr32 = oz::CNodeHandle::root().write("[M11:32B_INLINE_WRITE_TEST_OK!]\n", 32);
+        std::int64_t wr33 = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Write),
+                                           33ULL, 0, 0, 0, 0);
+        int wr_long = oz::sys_debug_write("[M11:chunked>32B_write_0123456789ABCDEFGH]\n", 43);
+
+        oz::sys_cap_delete(pt3);
+        oz::sys_cap_delete(f2);
+        oz::sys_cap_delete(tcb);
+
+        TEST_REPORT("KTEST", "Pointer-free GetId/GetCPUTime/Identify/Write(0,32,33,>32B) & eliminated Configure",
+                    id_ok == 0 && tid != 0 && cpu_ok == 0 && cfg_dead == oz::SYS_ERR_INVALID &&
+                    id_f == 0 && f_info.type == static_cast<std::uint8_t>(oz::CapType::Frame) && f_info.size == 8192 &&
+                    id_pt == 0 && pt_info.type == static_cast<std::uint8_t>(oz::CapType::PageTable) && pt_info.level == 3 &&
+                    id_ram == 0 && ram_info.type == static_cast<std::uint8_t>(oz::CapType::Ram) && ram_info.size > 0 &&
+                    wr0 == 0 && wr32 == 0 && wr33 == oz::SYS_ERR_INVALID && wr_long == 0);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -8021,6 +8392,7 @@ extern "C" void _start() {
     oz::ktest::run_ipc_64bit_cptr_abi_tests();
     oz::ktest::run_ipc_recv_placeholder_tests();
     oz::ktest::run_ipc_cap_transfer_semantics_tests();
+    oz::ktest::run_kernel_invocation_unification_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

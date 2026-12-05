@@ -227,7 +227,7 @@ IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
     return IpcPayload(0);
 }
 
-IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability* slot, std::uint64_t notif_cptr, std::uint64_t badge) {
+IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge) {
     if (!slot || slot->type() != CapType::Baton) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
@@ -240,17 +240,18 @@ IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability
     Baton* baton = baton_cap->baton;
 
     Notification* notif = nullptr;
-    if (notif_cptr != 0) {
-        ResolvedSlot notif_res = resolve_cslot(ctx, notif_cptr);
-        if (notif_res.error != 0 || !notif_res.slot || notif_res.slot->type() != CapType::Notification) {
-            return IpcPayload(SYS_ERR_INVALID);
+    if (notif_slot != nullptr) {
+        if (notif_slot->type() != CapType::Notification) {
+            return IpcPayload(SYS_ERR_INVALID_TYPE);
         }
-        if (!notif_res.slot->has_rights(CapRights::WRITE)) {
+        if (!notif_slot->has_rights(CapRights::WRITE)) {
             return IpcPayload(SYS_ERR_PERM);
         }
-        if (auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot)) {
-            notif = notif_cap->notification;
+        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
+        if (!notif_cap || !notif_cap->notification) {
+            return IpcPayload(SYS_ERR_INVALID);
         }
+        notif = notif_cap->notification;
     }
 
     baton->bound_notif = notif;
