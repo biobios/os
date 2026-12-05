@@ -339,17 +339,6 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
         }
 
-        case TCBOp::SetIpcWindows: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (args.flags & TCB_SET_SEND_WINDOW) {
-                target_thread->send_cnode_cptr = args.payload[0];
-            }
-            if (args.flags & TCB_SET_RECV_WINDOW) {
-                target_thread->recv_cnode_cptr = args.payload[1];
-            }
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
-        }
-
         case TCBOp::CancelIPC: {
             if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (target_thread->state == ThreadState::BlockedOnCall && target_thread->call_next != nullptr) {
@@ -992,56 +981,17 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
 }
 
 // ===========================================================================
-// Hybrid Capability Transfer & Zero-Copy IPC Helpers
+// Hybrid Capability Transfer & Zero-Copy IPC Helpers (9-Register 64-bit ABI)
 // ===========================================================================
-
-inline ResolvedSlot resolve_ipc_window_cptr(Thread* thread, std::uint64_t window_cptr, std::uint32_t cptr30) {
-    if (cptr30 == COMPACT30_CPTR_NULL) {
-        return {};
-    }
-
-    if (window_cptr == CPTR_ROOT) {
-        if (cptr30 == COMPACT30_CPTR_ROOT) {
-            // Root CNode itself cannot be moved via compact cptr
-            return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
-        }
-        if (thread->root_cslot.type() == CapType::CNode) {
-            return resolve_cslot(thread->root_cslot, static_cast<std::uint64_t>(cptr30), CapRights::NONE);
-        }
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
-    }
-
-    ResolvedSlot window_res = resolve_cslot(static_cast<ExecutionContext*>(thread), window_cptr);
-    if (window_res.error != 0 || !window_res.slot) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
-    }
-
-    if (cptr30 == COMPACT30_CPTR_ROOT) {
-        if (window_res.slot == &thread->root_cslot && window_res.slot->type() == CapType::CNode) {
-            return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
-        }
-        CapRights parent_rights = window_res.parent_cnode ? window_res.parent_rights : CapRights::NONE;
-        return {window_res.parent_cnode, window_res.slot, parent_rights, 0};
-    }
-
-    if (window_res.slot->type() != CapType::CNode) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
-    }
-
-    if (!window_res.slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
-    }
-
-    return resolve_cslot(*window_res.slot, static_cast<std::uint64_t>(cptr30), window_res.parent_rights);
-}
 
 inline IpcPayload perform_hybrid_cap_and_data_transfer(
     Thread* sender,
     Thread* receiver,
     Capability* sender_ep_cap,
     bool is_reply,
-    std::uint32_t send_cptr30,
-    std::uint32_t recv_cptr30,
+    IpcSendCapMode send_cap_mode,
+    std::uint64_t send_cptr,
+    std::uint64_t recv_cptr,
     const IpcPayload& in_payload,
     IpcPayload& out_payload,
     bool& cap_transferred,
@@ -1050,10 +1000,12 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
 {
     cap_transferred = false;
 
-    if (send_cptr30 != COMPACT30_CPTR_NULL) {
-        DecodedCptr dec = decode_compact30_cptr(send_cptr30);
-        if (!dec.is_valid) {
-            return IpcPayload(SYS_ERR_INVALID);
+    if (send_cap_mode != IpcSendCapMode::NONE) {
+        if (send_cptr == CPTR_NULL) {
+            return IpcPayload(SYS_ERR_INVALID_CPTR);
+        }
+        if (send_cptr == CPTR_ROOT) {
+            return IpcPayload(SYS_ERR_PERM);
         }
 
         if (is_reply) {
@@ -1067,7 +1019,7 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
             }
         }
 
-        ResolvedSlot src_res = resolve_ipc_window_cptr(sender, sender->send_cnode_cptr, send_cptr30);
+        ResolvedSlot src_res = resolve_cslot(sender, send_cptr);
         if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
             return IpcPayload(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID);
         }
@@ -1082,8 +1034,8 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
 
         bool can_receive = false;
         ResolvedSlot dest_res{};
-        if (recv_cptr30 != COMPACT30_CPTR_NULL) {
-            dest_res = resolve_ipc_window_cptr(receiver, receiver->recv_cnode_cptr, recv_cptr30);
+        if (recv_cptr != CPTR_NULL && recv_cptr != CPTR_ROOT) {
+            dest_res = resolve_cslot(receiver, recv_cptr);
             can_receive = (dest_res.error == 0 &&
                            dest_res.parent_rights.has_object(ObjectRights::CNode::INSERT) &&
                            dest_res.slot &&
@@ -1126,6 +1078,9 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
     }
 
     out_payload = in_payload;
+    if (send_cap_mode != IpcSendCapMode::NONE) {
+        out_payload.data[5] = 0; // Never leak sender's CPTR into receiver's r12
+    }
     return IpcPayload(0);
 }
 
@@ -1161,10 +1116,13 @@ static DispatchDecision handle_reply_recv_internal(
 
     std::uint64_t rdi = tf->rdi;
     std::uint64_t raw_rax = tf->rax;
-    IpcPayload in_payload{tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9};
-
-    std::uint32_t send_cptr30 = get_send_cptr(raw_rax);
-    std::uint32_t recv_cptr30 = get_recv_cptr(raw_rax);
+    IpcSendCapMode cap_mode = get_ipc_cap_mode(raw_rax);
+    std::uint64_t send_cptr = (cap_mode != IpcSendCapMode::NONE) ? tf->r12 : CPTR_NULL;
+    std::uint64_t recv_cptr = tf->r13;
+    IpcPayload in_payload{
+        tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9,
+        (cap_mode == IpcSendCapMode::NONE) ? tf->r12 : 0ULL
+    };
     bool nonblock = is_nonblock(raw_rax);
 
     std::uint64_t now = oz::x86_64::rdtsc();
@@ -1179,12 +1137,22 @@ static DispatchDecision handle_reply_recv_internal(
         Thread* client = as_thread(prev_node);
         Baton* b_baton = (prev_node != nullptr) ? get_call_chain_baton(cur) : nullptr;
 
-        if (sys_type == Syscall::Reply && prev_node == nullptr) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-            return {cur, DispatchMode::Normal};
+        if (prev_node == nullptr) {
+            if (sys_type == Syscall::Reply) {
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
+                return {cur, DispatchMode::Normal};
+            }
+            if (cap_mode != IpcSendCapMode::NONE) {
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
+                return {cur, DispatchMode::Normal};
+            }
         }
 
         if (prev_node != nullptr && prev_node->is_virtual_irq) {
+            if (cap_mode != IpcSendCapMode::NONE) {
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                return {cur, DispatchMode::Normal};
+            }
             IRQHandler* irq = b_baton ? b_baton->bound_irq_handler : nullptr;
             if (b_baton) {
                 std::uint32_t cur_ticks = oz::x86_64::getLAPICCurrentCount();
@@ -1272,14 +1240,14 @@ static DispatchDecision handle_reply_recv_internal(
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now);
             } else {
-                std::uint32_t client_recv_cptr30 = (client->trap_frame.trap_num == TRAP_NUM_SYSCALL)
-                                                       ? get_recv_cptr(client->trap_frame.rax)
-                                                       : 0;
+                std::uint64_t client_recv_cptr = (client->trap_frame.trap_num == TRAP_NUM_SYSCALL)
+                                                     ? client->trap_frame.r13
+                                                     : CPTR_NULL;
                 IpcPayload out_payload{};
                 bool cap_transferred = false;
                 Capability* slot_to_delete = nullptr;
                 auto res = perform_hybrid_cap_and_data_transfer(
-                    cur, client, nullptr, true, send_cptr30, client_recv_cptr30,
+                    cur, client, nullptr, true, cap_mode, send_cptr, client_recv_cptr,
                     in_payload, out_payload, cap_transferred, false, &slot_to_delete
                 );
                 if (res.data[0] != 0) {
@@ -1348,8 +1316,13 @@ static DispatchDecision handle_reply_recv_internal(
     }
 
     // Phase 2: Recv Phase (ReplyRecv or Recv)
+    bool reply_done = (sys_type == Syscall::ReplyRecv && phase1_relinquished);
     auto return_phase2_error = [&](std::int64_t err) -> DispatchDecision {
-        set_ipc_status_only(cur, static_cast<std::uint64_t>(err));
+        cur->ipc_reply_completed = false;
+        std::int64_t out_err = reply_done
+            ? static_cast<std::int64_t>(make_recv_phase_error(static_cast<int>(err)))
+            : err;
+        set_ipc_status_only(cur, static_cast<std::uint64_t>(out_err));
         if (phase1_was_irq) {
             commit_own_if_alive();
             return sched.resumeInterruptedContext(phase1_irq_sf, oz::x86_64::rdtsc());
@@ -1403,17 +1376,24 @@ static DispatchDecision handle_reply_recv_internal(
         sender->blocking_ep = nullptr;
 
         bool is_fault_sender = (sender->trap_frame.trap_num != TRAP_NUM_SYSCALL);
-        std::uint32_t sender_send_cptr30 = is_fault_sender ? 0 : get_send_cptr(sender->trap_frame.rax);
+        IpcSendCapMode sender_cap_mode = is_fault_sender
+            ? IpcSendCapMode::NONE
+            : get_ipc_cap_mode(sender->trap_frame.rax);
+        std::uint64_t sender_send_cptr = (sender_cap_mode != IpcSendCapMode::NONE)
+            ? sender->trap_frame.r12
+            : CPTR_NULL;
         bool sender_has_grant = is_fault_sender ? false : sender->ipc_has_grant;
         std::uint64_t sender_badge = is_fault_sender ? sender->fault_badge : sender->ipc_badge;
         IpcPayload s_in_payload = is_fault_sender
-            ? IpcPayload(0, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp)
-            : IpcPayload(sender->trap_frame.rsi, sender->trap_frame.rdx, sender->trap_frame.r10, sender->trap_frame.r8, sender->trap_frame.r9);
+            ? IpcPayload(0, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp, 0)
+            : IpcPayload(sender->trap_frame.rsi, sender->trap_frame.rdx, sender->trap_frame.r10,
+                         sender->trap_frame.r8, sender->trap_frame.r9,
+                         (sender_cap_mode == IpcSendCapMode::NONE) ? sender->trap_frame.r12 : 0ULL);
 
         IpcPayload s_out_payload{};
         bool cap_transferred = false;
         auto res = perform_hybrid_cap_and_data_transfer(
-            sender, cur, nullptr, false, sender_send_cptr30, recv_cptr30,
+            sender, cur, nullptr, false, sender_cap_mode, sender_send_cptr, recv_cptr,
             s_in_payload, s_out_payload, cap_transferred, sender_has_grant
         );
         if (res.data[0] != 0) {
@@ -1463,6 +1443,7 @@ static DispatchDecision handle_reply_recv_internal(
         return return_phase2_error(SYS_ERR_WOULDBLOCK);
     }
 
+    cur->ipc_reply_completed = reply_done;
     cur->state = ThreadState::BlockedOnRecv;
     cur->blocking_ep = ep;
     ep->add_recv_waiter(cur);
@@ -1815,7 +1796,10 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     std::uint64_t r10 = tf->r10;
     std::uint64_t r8  = tf->r8;
     std::uint64_t r9  = tf->r9;
+    std::uint64_t r12 = tf->r12;
     std::uint64_t raw_rax = tf->rax;
+    IpcSendCapMode cap_mode = get_ipc_cap_mode(raw_rax);
+    std::uint64_t send_cptr = (cap_mode != IpcSendCapMode::NONE) ? r12 : CPTR_NULL;
 
     ResolvedSlot resolved = resolve_cslot(cur, rdi);
     if (resolved.error != 0) {
@@ -1842,18 +1826,20 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
 
         Baton* baton_to_lend = cur_baton;
 
-        std::uint32_t send_cptr30 = get_send_cptr(raw_rax);
-        if (send_cptr30 != COMPACT30_CPTR_NULL) {
+        if (cap_mode != IpcSendCapMode::NONE) {
             if (!sender_ep_slot->has_rights(CapRights::GRANT)) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
                 return {cur, DispatchMode::Normal};
             }
-            DecodedCptr dec = decode_compact30_cptr(send_cptr30);
-            if (!dec.is_root && dec.address == 0) {
-                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
+            if (send_cptr == CPTR_NULL) {
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
                 return {cur, DispatchMode::Normal};
             }
-            ResolvedSlot src_res = resolve_ipc_window_cptr(cur, cur->send_cnode_cptr, send_cptr30);
+            if (send_cptr == CPTR_ROOT) {
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                return {cur, DispatchMode::Normal};
+            }
+            ResolvedSlot src_res = resolve_cslot(cur, send_cptr);
             if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
                 return {cur, DispatchMode::Normal};
@@ -1884,14 +1870,14 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
 
         if (receiver) {
             receiver->blocking_ep = nullptr;
-            std::uint32_t receiver_recv_cptr30 = (receiver->trap_frame.trap_num == TRAP_NUM_SYSCALL)
-                                                     ? get_recv_cptr(receiver->trap_frame.rax)
-                                                     : 0;
-            IpcPayload in_payload{rsi, rdx, r10, r8, r9};
+            std::uint64_t receiver_recv_cptr = (receiver->trap_frame.trap_num == TRAP_NUM_SYSCALL)
+                                                   ? receiver->trap_frame.r13
+                                                   : CPTR_NULL;
+            IpcPayload in_payload{rsi, rdx, r10, r8, r9, (cap_mode == IpcSendCapMode::NONE) ? r12 : 0ULL};
             IpcPayload out_payload{};
             bool cap_transferred = false;
             auto res = perform_hybrid_cap_and_data_transfer(
-                cur, receiver, sender_ep_slot, false, send_cptr30, receiver_recv_cptr30,
+                cur, receiver, sender_ep_slot, false, cap_mode, send_cptr, receiver_recv_cptr,
                 in_payload, out_payload, cap_transferred
             );
             if (res.rax != 0) {
@@ -1940,7 +1926,11 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     }
 
     // Kernel Object Invocation
-    InvocationArgs args = make_invocation_args(rdi, rsi, rdx, r10, r8, r9, raw_rax);
+    if (cap_mode != IpcSendCapMode::NONE) {
+        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
+        return {cur, DispatchMode::Normal};
+    }
+    InvocationArgs args = make_invocation_args(rdi, rsi, rdx, r10, r8, r9, r12, raw_rax);
     InvocationOutcome outcome = dispatch_kernel_invocation(cur, resolved, args);
 
     Scheduler& sched = Kernel::instance().getScheduler();

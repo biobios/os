@@ -34,20 +34,12 @@ Endpoint::~Endpoint() {
 
     while (Thread* t = pop_recv_waiter()) {
         t->blocking_ep = nullptr;
-        if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-            set_ipc_status_only(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-        } else {
-            t->pending_fault_vector = 14;
-        }
+        complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
         oz::unblock_thread(t);
     }
     while (Thread* t = pop_send_waiter()) {
         t->blocking_ep = nullptr;
-        if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-            set_ipc_status_only(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-        } else {
-            t->pending_fault_vector = 14;
-        }
+        complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
         oz::unblock_thread(t);
     }
 
@@ -68,18 +60,12 @@ void Endpoint::on_recv_cap_destroyed() {
         }
         while (Thread* t = pop_send_waiter()) {
             t->blocking_ep = nullptr;
-            if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-                set_ipc_status_only(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-            } else {
-                t->pending_fault_vector = 14;
-            }
+            complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(t);
         }
         while (Thread* rt = pop_recv_waiter()) {
             rt->blocking_ep = nullptr;
-            if (rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-                set_ipc_status_only(rt, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-            }
+            complete_ipc_cancel_status(rt, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(rt);
         }
         if (bound_notification_) {

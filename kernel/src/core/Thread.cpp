@@ -456,11 +456,7 @@ bool Thread::cancel_ipc_raw() {
     if (!detach_ipc_wait_state()) {
         return false;
     }
-    if (trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-        set_ipc_status_only(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-    } else {
-        pending_fault_vector = 14;
-    }
+    complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
     oz::unblock_thread_raw(this);
     return true;
 }
@@ -469,11 +465,7 @@ bool Thread::cancel_ipc() {
     if (!detach_ipc_wait_state()) {
         return false;
     }
-    if (trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-        set_ipc_status_only(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-    } else {
-        pending_fault_vector = 14;
-    }
+    complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
     oz::unblock_thread(this);
     return true;
 }

@@ -24,10 +24,27 @@ enum class OzError : std::int32_t {
     SystemError,
 };
 
+// ReplyRecv Phase 2 error offset contract
+constexpr int SYS_ERR_RECV_PHASE_OFFSET = -100;
+
+inline constexpr int make_recv_phase_error(int err) noexcept {
+    return (err < 0) ? (err + SYS_ERR_RECV_PHASE_OFFSET) : err;
+}
+
+inline constexpr bool is_reply_completed_error(std::int64_t code) noexcept {
+    return code < SYS_ERR_RECV_PHASE_OFFSET;
+}
+
+inline constexpr int unwrap_recv_phase_error(std::int64_t code) noexcept {
+    return is_reply_completed_error(code)
+        ? static_cast<int>(code - SYS_ERR_RECV_PHASE_OFFSET)
+        : static_cast<int>(code);
+}
+
 // カーネル負数エラーコード (SYS_ERR_*) から OzError への統一マッピングヘルパー
 inline constexpr OzError to_oz_error(std::int64_t sys_ret) noexcept {
     if (sys_ret >= 0) return OzError::Success;
-    switch (sys_ret) {
+    switch (unwrap_recv_phase_error(sys_ret)) {
         case -1:  return OzError::InvalidArgument;   // SYS_ERR_INVALID
         case -2:  return OzError::WouldBlock;        // SYS_ERR_WOULDBLOCK
         case -3:  return OzError::ChannelClosed;     // SYS_ERR_CANCELLED

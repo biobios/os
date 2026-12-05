@@ -47,7 +47,7 @@ struct SyscallResult {
 
 struct IpcPayload {
     union {
-        std::uint64_t data[5]{0, 0, 0, 0, 0};
+        std::uint64_t data[6]{0, 0, 0, 0, 0, 0};
         struct {
             union {
                 std::uint64_t rsi;
@@ -57,16 +57,18 @@ struct IpcPayload {
             std::uint64_t r10;
             std::uint64_t r8;
             std::uint64_t r9;
+            std::uint64_t r12;
         };
     };
 
-    constexpr IpcPayload() : data{0, 0, 0, 0, 0} {}
-    constexpr IpcPayload(std::uint64_t d0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0)
-        : data{d0, d1, d2, d3, d4} {}
+    constexpr IpcPayload() : data{0, 0, 0, 0, 0, 0} {}
+    constexpr IpcPayload(std::uint64_t d0, std::uint64_t d1 = 0, std::uint64_t d2 = 0,
+                         std::uint64_t d3 = 0, std::uint64_t d4 = 0, std::uint64_t d5 = 0)
+        : data{d0, d1, d2, d3, d4, d5} {}
     constexpr IpcPayload(std::int64_t status)
-        : data{static_cast<std::uint64_t>(status), 0, 0, 0, 0} {}
+        : data{static_cast<std::uint64_t>(status), 0, 0, 0, 0, 0} {}
     constexpr IpcPayload(int status)
-        : data{static_cast<std::uint64_t>(static_cast<std::int64_t>(status)), 0, 0, 0, 0} {}
+        : data{static_cast<std::uint64_t>(static_cast<std::int64_t>(status)), 0, 0, 0, 0, 0} {}
 };
 
 struct SyscallArgs {
@@ -147,12 +149,14 @@ inline CNode* resolve_target_cnode(
 // ===========================================================================
 
 inline void set_invocation_result(Thread* t, const IpcPayload& p) {
-    set_invocation_result_words(t, p.data[0], p.data[1], p.data[2], p.data[3], p.data[4]);
+    set_invocation_result_words(t, p.data[0], p.data[1], p.data[2], p.data[3], p.data[4], p.data[5]);
 }
 
 inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,
                                    std::uint64_t badge_rdi, const IpcPayload& payload) {
-    if (!dst || dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+    if (!dst) return;
+    dst->ipc_reply_completed = false;
+    if (dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
         return; // Protect user registers of #PF Fault IPC waiter
     }
     dst->trap_frame.rax = rax_status;
@@ -162,6 +166,7 @@ inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,
     dst->trap_frame.r10 = payload.data[2];
     dst->trap_frame.r8  = payload.data[3];
     dst->trap_frame.r9  = payload.data[4];
+    dst->trap_frame.r12 = payload.data[5];
 }
 
 } // namespace oz

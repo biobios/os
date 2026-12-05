@@ -7,55 +7,12 @@ namespace oz {
 constexpr std::uint64_t CPTR_NULL = 0x0ULL;
 constexpr std::uint64_t CPTR_ROOT = 0x1ULL;
 
-
-// 30-bit Compact cptr definitions (for 30-bit Hybrid Cap Transfer)
-constexpr std::uint32_t COMPACT30_CPTR_NULL = 0x00000000U;
-constexpr std::uint32_t COMPACT30_CPTR_ROOT = 0x00000001U;
-
-inline constexpr std::uint32_t encode_compact30_cptr(std::uint32_t address, std::uint8_t depth) {
-    if (depth == 0) return COMPACT30_CPTR_ROOT;
-    if (depth > 29) return COMPACT30_CPTR_NULL;
-    return (1U << depth) | (address & ((1U << depth) - 1U));
-}
-
-inline constexpr std::uint32_t normalize_to_compact30(std::uint32_t slot) {
-    if (slot == 0) return encode_compact30_cptr(0, 12);
-    if (slot == 1) return COMPACT30_CPTR_ROOT;
-    if (slot < (1U << 12)) {
-        return encode_compact30_cptr(slot, 12);
-    }
-    if (slot > 0x3FFFFFFFU) {
-        return COMPACT30_CPTR_NULL;
-    }
-    return slot;
-}
-
 struct DecodedCptr {
     std::uint64_t address{0};
     std::uint8_t  depth{0};
     bool          is_root{false};
     bool          is_valid{false};
 };
-
-inline constexpr DecodedCptr decode_compact30_cptr(std::uint32_t packed_cptr) {
-    if (packed_cptr == COMPACT30_CPTR_NULL) return {0, 0, false, false};
-    if (packed_cptr == COMPACT30_CPTR_ROOT) return {0, 0, true, true};
-    std::uint8_t depth = static_cast<std::uint8_t>(31 - __builtin_clz(packed_cptr));
-    if (depth > 29) return {0, 0, false, false};
-    std::uint32_t mask = (1U << depth) - 1U;
-    return {packed_cptr & mask, depth, false, true};
-}
-
-// 16-bit Compact cptr definitions & backwards compatibility aliases
-constexpr std::uint16_t COMPACT_CPTR_NULL = 0x0000;
-constexpr std::uint16_t COMPACT_CPTR_ROOT = 0x0001;
-
-inline constexpr std::uint16_t encode_compact_cptr(std::uint16_t address, std::uint8_t depth) {
-    if (depth == 0) return COMPACT_CPTR_ROOT;
-    if (depth > 15) return COMPACT_CPTR_NULL;
-    return static_cast<std::uint16_t>((1U << depth) | (address & ((1U << depth) - 1U)));
-}
-
 
 inline constexpr DecodedCptr decode_cptr(std::uint64_t packed_cptr) {
     if (packed_cptr == CPTR_NULL) {

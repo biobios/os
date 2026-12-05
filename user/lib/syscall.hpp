@@ -20,6 +20,50 @@ struct PtCacheEntry {
 };
 static constexpr std::size_t PT_CACHE_SIZE = 1024;
 
+struct alignas(8) IpcRegs {
+    std::uint64_t rax;
+    std::uint64_t rdi;
+    std::uint64_t rsi;
+    std::uint64_t rdx;
+    std::uint64_t r10;
+    std::uint64_t r8;
+    std::uint64_t r9;
+    std::uint64_t r12;
+    std::uint64_t r13;
+};
+static_assert(sizeof(IpcRegs) == 72, "IpcRegs must be packed 9 words (72 bytes)");
+
+// Single unified 9-register syscall instruction primitive in userspace
+inline void sys_raw_ipc(IpcRegs* regs) {
+    register std::uint64_t r_rax __asm__("rax") = regs->rax;
+    register std::uint64_t r_rdi __asm__("rdi") = regs->rdi;
+    register std::uint64_t r_rsi __asm__("rsi") = regs->rsi;
+    register std::uint64_t r_rdx __asm__("rdx") = regs->rdx;
+    register std::uint64_t r_r10 __asm__("r10") = regs->r10;
+    register std::uint64_t r_r8  __asm__("r8")  = regs->r8;
+    register std::uint64_t r_r9  __asm__("r9")  = regs->r9;
+    register std::uint64_t r_r12 __asm__("r12") = regs->r12;
+    register std::uint64_t r_r13 __asm__("r13") = regs->r13;
+
+    __asm__ volatile (
+        "syscall"
+        : "+a"(r_rax), "+D"(r_rdi), "+S"(r_rsi), "+d"(r_rdx),
+          "+r"(r_r10), "+r"(r_r8), "+r"(r_r9), "+r"(r_r12), "+r"(r_r13)
+        :
+        : "rcx", "r11", "memory"
+    );
+
+    regs->rax = r_rax;
+    regs->rdi = r_rdi;
+    regs->rsi = r_rsi;
+    regs->rdx = r_rdx;
+    regs->r10 = r_r10;
+    regs->r8  = r_r8;
+    regs->r9  = r_r9;
+    regs->r12 = r_r12;
+    regs->r13 = r_r13;
+}
+
 struct SysInvokeResult {
     std::int64_t  code{0};        // システムコール成否 (0=成功 / 負数=エラー)
     bool          has_cap{false}; // Capability 受信フラグ (rax の bit 16)
@@ -29,14 +73,16 @@ struct SysInvokeResult {
     std::uint64_t r10{0};         // payload[2] (戻り値データ2)
     std::uint64_t r8{0};          // payload[3] (戻り値データ3)
     std::uint64_t r9{0};          // payload[4] (戻り値データ4)
+    std::uint64_t r12{0};         // payload[5] (戻り値データ5 / Capモード時は0)
 
     bool is_ok() const { return code >= 0; }
 };
 
-SysInvokeResult sys_invoke_ipc(std::uint64_t packed_rax, std::uint64_t ep_cptr,
+SysInvokeResult sys_invoke_ipc(std::uint64_t ctrl_rax, std::uint64_t ep_cptr,
                                std::uint64_t data0 = 0, std::uint64_t data1 = 0,
                                std::uint64_t data2 = 0, std::uint64_t data3 = 0,
-                               std::uint64_t data4 = 0);
+                               std::uint64_t data4 = 0, std::uint64_t data5_or_send_cptr = 0,
+                               std::uint64_t recv_cptr = 0);
 
 extern "C" {
 
@@ -46,7 +92,8 @@ extern PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6);
 std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
                         std::uint64_t arg1 = 0, std::uint64_t arg2 = 0,
-                        std::uint64_t arg3 = 0, std::uint64_t arg4 = 0);
+                        std::uint64_t arg3 = 0, std::uint64_t arg4 = 0,
+                        std::uint64_t arg5 = 0);
 void sys_exit(int status);
 void sys_park(std::uint32_t tcb_cap = CAP_SELF_TCB);
 std::size_t sys_write(const char* str);
@@ -125,7 +172,6 @@ inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
 }
 int sys_tcb_set_channel_mode(std::uint32_t tcb_cap, std::uint32_t ep_cap, ChannelMode mode);
 int sys_tcb_bind_channel_notification(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge);
-int sys_tcb_set_ipc_windows(std::uint32_t tcb_cap, std::uint64_t send_cnode_cptr, std::uint64_t recv_cnode_cptr, std::uint32_t flags = TCB_SET_SEND_WINDOW | TCB_SET_RECV_WINDOW);
 int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
 #pragma GCC diagnostic push
@@ -287,7 +333,7 @@ inline int sys_retype_recv_endpoint(std::uint32_t ram_cap, std::uint32_t target_
 
 // CreateSendEndpoint: create root send endpoint from recv_ep
 inline int sys_recv_endpoint_create_sender(std::uint64_t recv_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0, std::uint64_t mode = 0) {
-    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               to_root_cptr(recv_ep_cptr),
                               static_cast<std::uint64_t>(RecvEndpointOp::CreateSendEndpoint),
                               to_root_cptr(dest_cptr),
@@ -299,7 +345,7 @@ inline int sys_recv_endpoint_create_sender(std::uint64_t recv_ep_cptr, std::uint
 
 // DeriveSendEndpoint: derive sub-sender from existing send_ep using recv_ep authority
 inline int sys_recv_endpoint_derive_sender(std::uint64_t recv_ep_cptr, std::uint64_t parent_send_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0) {
-    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               to_root_cptr(recv_ep_cptr),
                               static_cast<std::uint64_t>(RecvEndpointOp::DeriveSendEndpoint),
                               to_root_cptr(parent_send_ep_cptr),
@@ -311,7 +357,7 @@ inline int sys_recv_endpoint_derive_sender(std::uint64_t recv_ep_cptr, std::uint
 
 // BindNotification to RecvEndpoint
 inline int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::uint64_t notif_cptr, std::uint64_t badge = 0) {
-    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               to_root_cptr(recv_ep_cptr),
                               static_cast<std::uint64_t>(RecvEndpointOp::BindNotification),
                               notif_cptr ? to_root_cptr(notif_cptr) : 0,
@@ -321,7 +367,7 @@ inline int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::
 
 // UnbindNotification from RecvEndpoint
 inline int sys_recv_endpoint_unbind_notification(std::uint64_t recv_ep_cptr) {
-    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               to_root_cptr(recv_ep_cptr),
                               static_cast<std::uint64_t>(RecvEndpointOp::UnbindNotification));
     return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);

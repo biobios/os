@@ -17,41 +17,11 @@
 
 namespace oz::ipc {
 
-// 低レベル IPC 実行ヘルパー (レジスタ完結インラインアセンブリラッパー)
-struct alignas(8) IpcRegisterState {
-    std::uint64_t rax;
-    std::uint64_t rdi;
-    std::uint64_t rsi;
-    std::uint64_t rdx;
-    std::uint64_t r10;
-    std::uint64_t r8;
-    std::uint64_t r9;
-};
-static_assert(sizeof(IpcRegisterState) == 56, "IpcRegisterState must be packed 7 words (56 bytes)");
+// 低レベル IPC 実行ヘルパー (9レジスタ統合プリミティブ)
+using IpcRegisterState = oz::IpcRegs;
 
 inline void sys_invoke_ipc_regs(IpcRegisterState* state) {
-    register std::uint64_t r_rax __asm__("rax") = state->rax;
-    register std::uint64_t r_rdi __asm__("rdi") = state->rdi;
-    register std::uint64_t r_rsi __asm__("rsi") = state->rsi;
-    register std::uint64_t r_rdx __asm__("rdx") = state->rdx;
-    register std::uint64_t r_r10 __asm__("r10") = state->r10;
-    register std::uint64_t r_r8  __asm__("r8")  = state->r8;
-    register std::uint64_t r_r9  __asm__("r9")  = state->r9;
-
-    __asm__ volatile (
-        "syscall"
-        : "+a"(r_rax), "+D"(r_rdi), "+S"(r_rsi), "+d"(r_rdx), "+r"(r_r10), "+r"(r_r8), "+r"(r_r9)
-        :
-        : "rcx", "r11", "memory"
-    );
-
-    state->rax = r_rax;
-    state->rdi = r_rdi;
-    state->rsi = r_rsi;
-    state->rdx = r_rdx;
-    state->r10 = r_r10;
-    state->r8  = r_r8;
-    state->r9  = r_r9;
+    oz::sys_raw_ipc(state);
 }
 
 // ============================================================================
@@ -61,22 +31,24 @@ inline void sys_invoke_ipc_regs(IpcRegisterState* state) {
 // 1. 標準 RPC 用リクエスト / レスポンス
 template <typename CmdType, typename Payload = void>
 struct Request {
-    static_assert(sizeof(Payload) <= 32, "Payload must fit within 32 bytes register transfer (data[1..4])");
+    static_assert(sizeof(Payload) <= 40, "Payload must fit within 40 bytes register transfer (data[1..5])");
     static_assert(__is_trivially_copyable(Payload), "Payload must be trivially copyable for register transfer");
     CmdType cmd{};
     Payload payload{};
-    std::uint32_t send_compact_cptr{0}; // 転送する Compact Capability (0 の場合はなし)
+    std::uint64_t  send_cptr{CPTR_NULL};               // 転送元 64bit CPTR (CPTR_NULL ならなし)
+    IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
 };
 
 template <typename CmdType>
 struct Request<CmdType, void> {
     CmdType cmd{};
-    std::uint32_t send_compact_cptr{0};
+    std::uint64_t  send_cptr{CPTR_NULL};
+    IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
 };
 
 template <typename StatusType, typename Payload = void>
 struct Response {
-    static_assert(sizeof(Payload) <= 32, "Payload must fit within 32 bytes register transfer (data[1..4])");
+    static_assert(sizeof(Payload) <= 40, "Payload must fit within 40 bytes register transfer (data[1..5])");
     static_assert(__is_trivially_copyable(Payload), "Payload must be trivially copyable for register transfer");
     StatusType status{};
     Payload payload{};
@@ -91,15 +63,57 @@ struct Response<StatusType, void> {
     std::uint64_t badge{0};
 };
 
-// 2. 40 バイトフルレジスタ転送用メッセージ
+// 2. 最大 48 バイトフルレジスタ転送用メッセージ (Cap添付時は 40 バイトまで)
 template <typename T>
 struct RawMessage {
-    static_assert(sizeof(T) <= 40, "Raw message must fit within 40 bytes register transfer (data[0..4])");
+    static_assert(sizeof(T) <= 48, "Raw message must fit within 48 bytes register transfer (data[0..5])");
     static_assert(__is_trivially_copyable(T), "Raw message must be trivially copyable");
     T data{};
-    std::uint32_t send_compact_cptr{0};
-    std::uint64_t badge{0};
+    std::uint64_t  send_cptr{CPTR_NULL};
+    IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
+    std::uint64_t  badge{0};
 };
+
+namespace detail {
+
+template <typename ReqType>
+inline bool populate_call_state(
+    IpcRegisterState& state,
+    const EndpointHandle& dest_ep,
+    const ReqType& req,
+    std::uint64_t recv_cptr)
+{
+    IpcSendCapMode eff_mode = req.cap_mode;
+    if (eff_mode == IpcSendCapMode::NONE && req.send_cptr != CPTR_NULL) {
+        eff_mode = IpcSendCapMode::COPY;
+    }
+    state.rax = pack_ipc_ctrl(Syscall::Call, false, eff_mode);
+    state.rdi = to_root_cptr(dest_ep.cptr());
+    state.rsi = static_cast<std::uint64_t>(req.cmd);
+    state.r13 = recv_cptr;
+
+    if constexpr (requires { req.payload; }) {
+        if (eff_mode != IpcSendCapMode::NONE && sizeof(req.payload) > 32) {
+            return false;
+        }
+        std::uint64_t words[5]{0, 0, 0, 0, 0};
+        std::memcpy(words, &req.payload, sizeof(req.payload));
+        state.rdx = words[0];
+        state.r10 = words[1];
+        state.r8  = words[2];
+        state.r9  = words[3];
+        state.r12 = (eff_mode != IpcSendCapMode::NONE)
+            ? ((req.send_cptr != CPTR_NULL) ? to_root_cptr(req.send_cptr) : CPTR_NULL)
+            : words[4];
+    } else {
+        state.r12 = (eff_mode != IpcSendCapMode::NONE && req.send_cptr != CPTR_NULL)
+            ? to_root_cptr(req.send_cptr)
+            : CPTR_NULL;
+    }
+    return true;
+}
+
+} // namespace detail
 
 // 通常の同期 RPC (Capability 授受なし: 高速パス)
 template <typename CmdType, typename ReqPayload, typename StatusType = std::uint64_t, typename RespPayload = void>
@@ -112,12 +126,8 @@ inline Result<Response<StatusType, RespPayload>> call(
     }
 
     IpcRegisterState state{};
-    std::uint32_t send_cptr30 = (req.send_compact_cptr != 0) ? normalize_to_compact30(req.send_compact_cptr) : COMPACT30_CPTR_NULL;
-    state.rax = pack_ipc_rax(send_cptr30, 0, Syscall::Call, false);
-    state.rdi = to_root_cptr(dest_ep.cptr());
-    state.rsi = static_cast<std::uint64_t>(req.cmd);
-    if constexpr (!std::is_void_v<ReqPayload>) {
-        std::memcpy(&state.rdx, &req.payload, sizeof(ReqPayload));
+    if (!detail::populate_call_state(state, dest_ep, req, CPTR_NULL)) {
+        return OzError::BufferTooSmall;
     }
 
     sys_invoke_ipc_regs(&state);
@@ -129,7 +139,8 @@ inline Result<Response<StatusType, RespPayload>> call(
     Response<StatusType, RespPayload> resp{};
     resp.status = static_cast<StatusType>(state.rsi);
     if constexpr (!std::is_void_v<RespPayload>) {
-        std::memcpy(&resp.payload, &state.rdx, sizeof(RespPayload));
+        std::uint64_t words[5]{state.rdx, state.r10, state.r8, state.r9, state.r12};
+        std::memcpy(&resp.payload, words, sizeof(RespPayload));
     }
     resp.badge = state.rdi;
     return resp;
@@ -152,12 +163,9 @@ inline Result<Response<StatusType, RespPayload>> call_recv_cap(
     }
 
     IpcRegisterState state{};
-    std::uint32_t send_cptr30 = (req.send_compact_cptr != 0) ? normalize_to_compact30(req.send_compact_cptr) : COMPACT30_CPTR_NULL;
-    state.rax = pack_ipc_rax(send_cptr30, normalize_to_compact30(recv_slot), Syscall::Call, false);
-    state.rdi = to_root_cptr(dest_ep.cptr());
-    state.rsi = static_cast<std::uint64_t>(req.cmd);
-    if constexpr (!std::is_void_v<ReqPayload>) {
-        std::memcpy(&state.rdx, &req.payload, sizeof(ReqPayload));
+    if (!detail::populate_call_state(state, dest_ep, req, to_root_cptr(recv_slot))) {
+        g_slot_allocator.free(recv_slot);
+        return OzError::BufferTooSmall;
     }
 
     sys_invoke_ipc_regs(&state);
@@ -170,7 +178,8 @@ inline Result<Response<StatusType, RespPayload>> call_recv_cap(
     Response<StatusType, RespPayload> resp{};
     resp.status = static_cast<StatusType>(state.rsi);
     if constexpr (!std::is_void_v<RespPayload>) {
-        std::memcpy(&resp.payload, &state.rdx, sizeof(RespPayload));
+        std::uint64_t words[5]{state.rdx, state.r10, state.r8, state.r9, state.r12};
+        std::memcpy(&resp.payload, words, sizeof(RespPayload));
     }
     resp.badge = state.rdi;
 
@@ -188,12 +197,12 @@ inline Result<Response<StatusType, RespPayload>> call_recv_cap(
 struct ServerContext {
     std::uint64_t  badge{0};
     std::uint64_t  cmd{0};
-    std::uint64_t  data[4]{0}; // rdx, r10, r8, r9 (32バイト)
+    std::uint64_t  data[5]{0}; // rdx, r10, r8, r9, r12 (40バイト; Cap受信時 data[4] == 0)
     CapHandle      received_cap{};
 
     template <typename T>
     const T& get_payload() const {
-        static_assert(sizeof(T) <= 32, "Payload exceeds 32 bytes");
+        static_assert(sizeof(T) <= 40, "Payload exceeds 40 bytes");
         return *reinterpret_cast<const T*>(data);
     }
 };
@@ -206,34 +215,51 @@ struct PageFaultMessage {
 };
 
 struct ServerReply {
-    std::uint32_t send_compact_cptr{0};
-    std::uint64_t data[5]{0}; // rsi, rdx, r10, r8, r9
+    std::uint64_t  send_cptr{CPTR_NULL};
+    IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
+    std::uint64_t  data[6]{0}; // rsi, rdx, r10, r8, r9, r12
 
     template <typename T>
-    static ServerReply from_raw(const T& val, std::uint32_t send_cptr = 0) {
-        static_assert(sizeof(T) <= 40, "Reply data exceeds 40 bytes register transfer");
+    static ServerReply from_raw(const T& val, std::uint64_t send_cptr = CPTR_NULL,
+                                IpcSendCapMode mode = IpcSendCapMode::NONE) {
+        static_assert(sizeof(T) <= 48, "Reply data exceeds 48 bytes register transfer");
         static_assert(__is_trivially_copyable(T), "Reply data must be trivially copyable");
         ServerReply r{};
-        r.send_compact_cptr = send_cptr;
+        if (mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
+            mode = IpcSendCapMode::COPY;
+        }
+        r.send_cptr = send_cptr;
+        r.cap_mode  = mode;
         std::memcpy(r.data, &val, sizeof(T));
         return r;
     }
 
     template <typename StatusType, typename Payload = void>
-    static ServerReply from_response(StatusType status, const Payload& payload, std::uint32_t send_cptr = 0) {
-        static_assert(sizeof(Payload) <= 32, "Response payload exceeds 32 bytes (data[1..4])");
+    static ServerReply from_response(StatusType status, const Payload& payload,
+                                     std::uint64_t send_cptr = CPTR_NULL,
+                                     IpcSendCapMode mode = IpcSendCapMode::NONE) {
+        static_assert(sizeof(Payload) <= 40, "Response payload exceeds 40 bytes (data[1..5])");
         static_assert(__is_trivially_copyable(Payload), "Payload must be trivially copyable");
         ServerReply r{};
-        r.send_compact_cptr = send_cptr;
+        if (mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
+            mode = IpcSendCapMode::COPY;
+        }
+        r.send_cptr = send_cptr;
+        r.cap_mode  = mode;
         r.data[0] = static_cast<std::uint64_t>(status);
         std::memcpy(&r.data[1], &payload, sizeof(Payload));
         return r;
     }
 
     template <typename StatusType>
-    static ServerReply from_response(StatusType status, std::uint32_t send_cptr = 0) {
+    static ServerReply from_response(StatusType status, std::uint64_t send_cptr = CPTR_NULL,
+                                     IpcSendCapMode mode = IpcSendCapMode::NONE) {
         ServerReply r{};
-        r.send_compact_cptr = send_cptr;
+        if (mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
+            mode = IpcSendCapMode::COPY;
+        }
+        r.send_cptr = send_cptr;
+        r.cap_mode  = mode;
         r.data[0] = static_cast<std::uint64_t>(status);
         return r;
     }
@@ -264,33 +290,68 @@ public:
 
         IpcRegisterState state{};
         RecvSlotGuard slot_guard{};
-        std::uint32_t recv_cptr30 = 0;
+        std::uint64_t recv_cptr = CPTR_NULL;
 
         if (accept_cap_) {
             slot_guard.slot = g_slot_allocator.allocate_one();
             if (slot_guard.slot == CSpaceSlotAllocator::INVALID_SLOT) return OzError::OutOfSlots;
-            recv_cptr30 = normalize_to_compact30(slot_guard.slot);
+            recv_cptr = to_root_cptr(slot_guard.slot);
         }
 
-        // 初回は受信のみ (Syscall::Recv)
-        state.rax = pack_ipc_rax(0, recv_cptr30, Syscall::Recv, false);
-        state.rdi = to_root_cptr(ep_.cptr());
+        auto setup_recv = [&]() {
+            state = IpcRegisterState{};
+            state.rax = pack_ipc_ctrl(Syscall::Recv);
+            state.rdi = to_root_cptr(ep_.cptr());
+            state.r13 = recv_cptr;
+        };
+
+        setup_recv();
+        bool in_reply_recv = false;
 
         while (true) {
             sys_invoke_ipc_regs(&state);
             if (static_cast<std::int64_t>(state.rax) < 0) {
-                auto err = to_oz_error(static_cast<std::int64_t>(state.rax));
-                if (err == OzError::InvalidArgument || err == OzError::PermissionDenied) {
-                    state.rax = pack_ipc_rax(0, recv_cptr30, Syscall::Recv, false);
-                    state.rdi = to_root_cptr(ep_.cptr());
-                    continue;
+                std::int64_t raw_err = static_cast<std::int64_t>(state.rax);
+                if (!in_reply_recv || is_reply_completed_error(raw_err)) {
+                    // Phase 2 failure (or standalone Recv): Baton already returned; recover via Recv
+                    int unwrapped = unwrap_recv_phase_error(raw_err);
+                    auto err = to_oz_error(unwrapped);
+                    if (accept_cap_ && (unwrapped == SYS_ERR_BUSY || unwrapped == SYS_ERR_INVALID_CPTR)) {
+                        if (slot_guard.slot != CSpaceSlotAllocator::INVALID_SLOT) {
+                            g_slot_allocator.free(slot_guard.slot);
+                            slot_guard.slot = CSpaceSlotAllocator::INVALID_SLOT;
+                        }
+                        slot_guard.slot = g_slot_allocator.allocate_one();
+                        if (slot_guard.slot == CSpaceSlotAllocator::INVALID_SLOT) {
+                            return OzError::OutOfSlots;
+                        }
+                        recv_cptr = to_root_cptr(slot_guard.slot);
+                    }
+                    if (err == OzError::InvalidArgument || err == OzError::PermissionDenied ||
+                        err == OzError::AlreadyExists || err == OzError::InvalidCptr) {
+                        setup_recv();
+                        in_reply_recv = false;
+                        continue;
+                    }
+                    return err;
                 }
-                return err;
+                // Phase 1 failure: borrowed Baton still held; retry ReplyRecv without cap to release client
+                state = IpcRegisterState{};
+                state.rax = pack_ipc_ctrl(Syscall::ReplyRecv, false, IpcSendCapMode::NONE);
+                state.rdi = to_root_cptr(ep_.cptr());
+                state.rsi = static_cast<std::uint64_t>(raw_err);
+                state.r13 = recv_cptr;
+                in_reply_recv = false; // If next fails, avoid infinite Phase 1 retry loop
+                continue;
             }
 
             ServerContext ctx{};
             ctx.cmd = state.rsi;
-            std::memcpy(ctx.data, &state.rdx, sizeof(ctx.data));
+            ctx.data[0] = state.rdx;
+            ctx.data[1] = state.r10;
+            ctx.data[2] = state.r8;
+            ctx.data[3] = state.r9;
+            ctx.data[4] = state.r12;
             ctx.badge = state.rdi;
 
             if (accept_cap_) {
@@ -303,22 +364,28 @@ public:
                     if (slot_guard.slot == CSpaceSlotAllocator::INVALID_SLOT) {
                         return OzError::OutOfSlots;
                     }
-                    recv_cptr30 = normalize_to_compact30(slot_guard.slot);
+                    recv_cptr = to_root_cptr(slot_guard.slot);
                 }
             }
 
             ServerReply reply_msg = handler(ctx);
 
-            std::uint32_t reply_send_cptr30 = (reply_msg.send_compact_cptr != 0)
-                ? normalize_to_compact30(reply_msg.send_compact_cptr)
-                : COMPACT30_CPTR_NULL;
-            state.rax = pack_ipc_rax(reply_send_cptr30, recv_cptr30, Syscall::ReplyRecv, false);
+            IpcSendCapMode eff_mode = reply_msg.cap_mode;
+            if (eff_mode == IpcSendCapMode::NONE && reply_msg.send_cptr != CPTR_NULL) {
+                eff_mode = IpcSendCapMode::COPY;
+            }
+            state.rax = pack_ipc_ctrl(Syscall::ReplyRecv, false, eff_mode);
             state.rdi = to_root_cptr(ep_.cptr());
             state.rsi = reply_msg.data[0];
             state.rdx = reply_msg.data[1];
             state.r10 = reply_msg.data[2];
             state.r8  = reply_msg.data[3];
             state.r9  = reply_msg.data[4];
+            state.r12 = (eff_mode != IpcSendCapMode::NONE)
+                ? ((reply_msg.send_cptr != CPTR_NULL) ? to_root_cptr(reply_msg.send_cptr) : CPTR_NULL)
+                : reply_msg.data[5];
+            state.r13 = recv_cptr;
+            in_reply_recv = true;
         }
     }
 };
@@ -379,11 +446,8 @@ public:
         return OzError::Success;
     }
 
-    std::uint32_t get_compact_cptr() const {
-        if (!buffer_cap_.is_valid()) return 0;
-        DecodedCptr decoded = decode_cptr(buffer_cap_.cptr());
-        if (decoded.depth > 29) return 0;
-        return encode_compact30_cptr(static_cast<std::uint32_t>(decoded.address), decoded.depth);
+    std::uint64_t get_cptr() const {
+        return buffer_cap_.is_valid() ? buffer_cap_.cptr() : CPTR_NULL;
     }
 
     void*        get_ptr() const { return vaddr_; }

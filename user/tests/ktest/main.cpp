@@ -305,7 +305,7 @@ static void run_capability_semantics_tests() {
                     oz::sys_cap_delete(escalated);
                 }
                 // Message-only Call on SendEndpoint without WRITE/GRANT proceeds past permission check (WOULDBLOCK)
-                std::uint64_t msg_rax = oz::pack_ipc_rax(0, 0, oz::Syscall::Call, true);
+                std::uint64_t msg_rax = oz::pack_ipc_ctrl(oz::Syscall::Call, true);
                 auto msg_res = oz::sys_invoke_ipc(msg_rax, ro_cap, 1, 2, 3, 4, 5);
                 bool msg_allowed = (msg_res.code == oz::SYS_ERR_WOULDBLOCK);
                 TEST_REPORT("KTEST", "SendEndpoint Call without WRITE/GRANT allows message-only Call", msg_allowed);
@@ -687,7 +687,7 @@ static void test_nb_rpc_worker() {
     if (res == 0) {
         rep.data[0] = req.data[0] + 1;
         int rep_res = oz::sys_reply_and_recv(g_nb_srv_ep, &rep, &req, oz::IPC_FLAG_NONBLOCK);
-        if (rep_res == oz::SYS_ERR_WOULDBLOCK) {
+        if (rep_res == oz::make_recv_phase_error(oz::SYS_ERR_WOULDBLOCK)) {
             g_nb_worker_ran = true;
         }
     }
@@ -2867,10 +2867,10 @@ static volatile std::uint32_t g_step3_srv_dest_slot = 0;
 static volatile std::uint32_t g_step3_srv_reply_cap = 0;
 
 static void step3_ipc_server_thread() {
-    std::uint32_t recv_cptr = oz::encode_compact30_cptr(g_step3_srv_dest_slot, 12);
-    std::uint64_t rax = oz::pack_ipc_rax(0, recv_cptr, oz::Syscall::Recv, false);
+    std::uint64_t recv_cptr = oz::to_root_cptr(g_step3_srv_dest_slot);
+    std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Recv);
 
-    auto req = oz::sys_invoke_ipc(rax, g_step3_srv_ep, 0, 0, 0, 0, 0);
+    auto req = oz::sys_invoke_ipc(rax, g_step3_srv_ep, 0, 0, 0, 0, 0, 0, recv_cptr);
     if (req.code == 0) {
         if (req.rsi == 0x1111 && req.rdx == 0x2222 && req.r10 == 0x3333 && req.r8 == 0x4444 && req.r9 == 0x5555) {
             g_step3_server_got_data = true;
@@ -2880,11 +2880,11 @@ static void step3_ipc_server_thread() {
         }
 
         // Server replies with Reply, sending g_step3_srv_reply_cap back to client
-        std::uint32_t send_cptr = (g_step3_srv_reply_cap != 0)
-            ? oz::encode_compact30_cptr(g_step3_srv_reply_cap, 12)
-            : oz::COMPACT30_CPTR_NULL;
-        std::uint64_t rep_rax = oz::pack_ipc_rax(send_cptr, 0, oz::Syscall::Reply, false);
-        auto rep_res = oz::sys_invoke_ipc(rep_rax, 0, 0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD, 0xEEEE);
+        bool has_rep_cap = (g_step3_srv_reply_cap != 0);
+        std::uint64_t send_cptr = has_rep_cap ? oz::to_root_cptr(g_step3_srv_reply_cap) : oz::CPTR_NULL;
+        std::uint64_t rep_rax = oz::pack_ipc_ctrl(oz::Syscall::Reply, false,
+                                                  has_rep_cap ? oz::IpcSendCapMode::COPY : oz::IpcSendCapMode::NONE);
+        auto rep_res = oz::sys_invoke_ipc(rep_rax, 0, 0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD, 0xEEEE, send_cptr, 0);
         if (rep_res.code == 0) {
             g_step3_server_replied = true;
         }
@@ -2893,36 +2893,16 @@ static void step3_ipc_server_thread() {
 }
 
 void run_step3_ipc_tests() {
-    oz::sys_debug_print("\n\r--- 9. Hybrid Capability Transfer & Zero-Copy IPC Tests ---\n\r");
+    oz::sys_debug_print("\n\r--- 9. 9-Register 64-bit CPTR & Zero-Copy IPC Tests ---\n\r");
 
-    // 1. TCBOp::SetIpcWindows configure send and recv windows
+    // 1. Eliminated TCBOp::SetIpcWindows (9) returns SYS_ERR_INVALID
     {
         std::uint32_t test_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-        std::uint32_t cn_send = oz::sys_cnode_create(oz::CAP_RAM, 4);
-        std::uint32_t cn_recv = oz::sys_cnode_create(oz::CAP_RAM, 4);
-
-        std::int64_t ret = oz::sys_invoke(
-            test_tcb,
-            static_cast<std::uint64_t>(oz::TCBOp::SetIpcWindows) | oz::TCB_SET_SEND_WINDOW | oz::TCB_SET_RECV_WINDOW,
-            cn_send,
-            cn_recv
-        );
-        bool set_both_ok = (ret == 0);
-
-        // Reset to default root
-        std::int64_t ret_reset = oz::sys_invoke(
-            test_tcb,
-            static_cast<std::uint64_t>(oz::TCBOp::SetIpcWindows) | oz::TCB_SET_SEND_WINDOW | oz::TCB_SET_RECV_WINDOW,
-            oz::CPTR_ROOT,
-            oz::CPTR_ROOT
-        );
-        bool reset_ok = (ret_reset == 0);
-
-        oz::sys_cap_delete(cn_send);
-        oz::sys_cap_delete(cn_recv);
+        std::int64_t ret = oz::sys_invoke(test_tcb, 9ULL, oz::CPTR_ROOT, oz::CPTR_ROOT);
         oz::sys_cap_delete(test_tcb);
 
-        TEST_REPORT("KTEST", "TCBOp::SetIpcWindows configure send and recv windows", set_both_ok && reset_ok);
+        TEST_REPORT("KTEST", "Eliminated TCBOp::SetIpcWindows (9) rejected with SYS_ERR_INVALID",
+                    ret == oz::SYS_ERR_INVALID);
     }
 
     // 2. Hybrid Cap Transfer & 4-word Zero-Copy Register IPC (Call & Reply)
@@ -2962,11 +2942,11 @@ void run_step3_ipc_tests() {
         oz::sys_baton_switch(srv_baton, 50000);
 
         // Client issues Call: sends client_send_cap, expects reply into client_recv_slot
-        std::uint32_t send_cptr = oz::encode_compact30_cptr(client_send_cap, 12);
-        std::uint32_t recv_cptr = oz::encode_compact30_cptr(client_recv_slot, 12);
-        std::uint64_t rax = oz::pack_ipc_rax(send_cptr, recv_cptr, oz::Syscall::Call, false);
+        std::uint64_t send_cptr = oz::to_root_cptr(client_send_cap);
+        std::uint64_t recv_cptr = oz::to_root_cptr(client_recv_slot);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
 
-        auto call_res = oz::sys_invoke_ipc(rax, ep_cli, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555);
+        auto call_res = oz::sys_invoke_ipc(rax, ep_cli, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555, send_cptr, recv_cptr);
 
         // Switch back to server so it returns from Reply and exits cleanly
         oz::sys_baton_switch(srv_baton, 50000);
@@ -3011,10 +2991,10 @@ void run_step3_ipc_tests() {
         int notif_err = oz::sys_notification_create(oz::CAP_RAM, oz::CPTR_ROOT, notif_slot);
         std::uint32_t notif = (notif_err == 0) ? notif_slot : oz::INVALID_CAP_ID;
 
-        std::uint32_t send_cptr = oz::encode_compact30_cptr(notif, 12);
-        std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0, oz::Syscall::Call, false);
+        std::uint64_t send_cptr = oz::to_root_cptr(notif);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
 
-        auto res = oz::sys_invoke_ipc(rax, ep_no_grant, 1, 2, 3, 4, 5);
+        auto res = oz::sys_invoke_ipc(rax, ep_no_grant, 1, 2, 3, 4, 5, send_cptr, 0);
         bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
 
         // Verify source cap not destroyed
@@ -3041,10 +3021,10 @@ void run_step3_ipc_tests() {
         clear_slot(notif_no_dup);
         oz::sys_cap_mint(oz::CAP_SELF_CSPACE, notif_no_dup, notif, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE), 0);
 
-        std::uint32_t send_cptr = oz::encode_compact30_cptr(notif_no_dup, 12);
-        std::uint64_t rax = oz::pack_ipc_rax(send_cptr, 0, oz::Syscall::Call, false);
+        std::uint64_t send_cptr = oz::to_root_cptr(notif_no_dup);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
 
-        auto res = oz::sys_invoke_ipc(rax, ep_cli, 1, 2, 3, 4, 5);
+        auto res = oz::sys_invoke_ipc(rax, ep_cli, 1, 2, 3, 4, 5, send_cptr, 0);
         bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
 
         oz::sys_cap_delete(notif_no_dup);
@@ -3062,7 +3042,7 @@ void run_step3_ipc_tests() {
         oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_nb_cli, oz::CAP_SELF_CSPACE, ep_nb_srv,
                                oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
 
-        std::uint64_t rax = oz::pack_ipc_rax(0, 0, oz::Syscall::Call, false);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call);
 
         auto res = oz::sys_invoke_ipc(rax, ep_nb_cli, 10, 20, 30, 40, 50);
         bool wouldblock_ok = (res.code == oz::SYS_ERR_WOULDBLOCK);
@@ -3073,25 +3053,24 @@ void run_step3_ipc_tests() {
         TEST_REPORT("KTEST", "CALL_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK", wouldblock_ok);
     }
 
-    // 6. Compact cptr COMPACT30_CPTR_ROOT resolution & Root CNode protection
+    // 6. CPTR_ROOT transfer prevention via r12
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
         oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
-        std::uint32_t root_cptr30 = oz::COMPACT30_CPTR_ROOT; // 0x0001
-        std::uint64_t rax = oz::pack_ipc_rax(root_cptr30, 0, oz::Syscall::Call, false);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
 
-        auto res = oz::sys_invoke_ipc(rax, ep_cli, 1, 2, 3, 4, 5);
+        auto res = oz::sys_invoke_ipc(rax, ep_cli, 1, 2, 3, 4, 5, oz::CPTR_ROOT, 0);
         bool root_move_rejected = (res.code == oz::SYS_ERR_PERM);
 
         oz::sys_cap_delete(ep_cli);
         oz::sys_cap_delete(ep_srv);
 
-        TEST_REPORT("KTEST", "Root CNode move prevention via Compact cptr 0x0001", root_move_rejected);
+        TEST_REPORT("KTEST", "Root CNode transfer prevention via 64-bit CPTR_ROOT in r12", root_move_rejected);
     }
 
-    // 7. 30-bit Compact CPTR capability transfer across 2-level CNode without IPC Window
+    // 7. Direct 64-bit CPTR capability transfer across 2-level CNode via r12
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
@@ -3128,11 +3107,10 @@ void run_step3_ipc_tests() {
         // Switch to server so it waits in Recv
         oz::sys_baton_switch(srv_baton, 50000);
 
-        // Send leaf_2lvl directly as 30-bit Compact CPTR
-        std::uint32_t send_cptr30 = static_cast<std::uint32_t>(leaf_2lvl);
-        std::uint64_t rax = oz::pack_ipc_rax(send_cptr30, 0, oz::Syscall::Call, false);
+        // Send 64-bit 2-level leaf_2lvl directly via r12
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
 
-        auto call_res = oz::sys_invoke_ipc(rax, ep_cli, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555);
+        auto call_res = oz::sys_invoke_ipc(rax, ep_cli, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555, leaf_2lvl, 0);
 
         // Switch to server to let it exit
         oz::sys_baton_switch(srv_baton, 50000);
@@ -3149,14 +3127,14 @@ void run_step3_ipc_tests() {
         oz::sys_cap_delete(srv_tcb);
         oz::sys_cap_delete(srv_baton);
 
-        TEST_REPORT("KTEST", "30-bit Compact CPTR capability transfer across 2-level CNode without IPC Window",
+        TEST_REPORT("KTEST", "64-bit 2-level CPTR capability transfer via r12 without IPC Window",
                     call_ok && srv_cap_valid && g_step3_server_got_cap);
     }
 
     // 8. Kernel Invocation 5-word return emulation & tier-1 status
     {
         std::uint32_t frame_cap = oz::sys_frame_alloc(oz::CAP_RAM, 1);
-        std::uint64_t rax = oz::pack_ipc_rax(0, 0, oz::Syscall::Call, false);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call);
         auto res = oz::sys_invoke_ipc(rax, frame_cap, static_cast<std::uint64_t>(oz::FrameOp::GetSize));
         bool tier1_ok = (res.code == 0);
         bool tier2_ok = (res.rsi == 0);
@@ -3183,7 +3161,7 @@ static volatile std::uint32_t g_proxy_srv_ep = 0;
 
 static void proxy_server_thread() {
     // 1. Wait for initial request (TCBOp::Configure)
-    std::uint64_t rax = oz::pack_ipc_rax(0, 0, oz::Syscall::Recv, false);
+    std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Recv);
 
     auto req1 = oz::sys_invoke_ipc(rax, g_proxy_srv_ep, 0, 0, 0, 0, 0);
     if (req1.code == 0) {
@@ -3202,7 +3180,7 @@ static void proxy_server_thread() {
         }
 
         // 2. Policy inspection & Reply with status 0, and wait for probing request 1 (0xbeef)
-        std::uint64_t rep_rax = oz::pack_ipc_rax(0, 0, oz::Syscall::ReplyRecv, false);
+        std::uint64_t rep_rax = oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv);
         auto req2 = oz::sys_invoke_ipc(rep_rax, g_proxy_srv_ep, 0, 0, 0, 0, 0);
         if (req2.code == 0) {
             if (req2.rsi == 0xBEEFULL && req2.badge == 0xCAFEBABEULL) {
@@ -3232,7 +3210,7 @@ static void proxy_server_thread() {
                         }
 
                         // 6. Final reply
-                        std::uint64_t final_rep_rax = oz::pack_ipc_rax(0, 0, oz::Syscall::Reply, false);
+                        std::uint64_t final_rep_rax = oz::pack_ipc_ctrl(oz::Syscall::Reply);
                         oz::sys_invoke_ipc(final_rep_rax, 0, 0, 0, 0, 0, 0);
                     }
                 }
@@ -3334,8 +3312,9 @@ void run_transparent_interception_tests() {
     oz::sys_cap_delete(ep_cli_err);
 
     std::uint32_t dummy_cap = oz::sys_notification_create(oz::CAP_RAM);
-    std::uint64_t ro_rax = oz::pack_ipc_rax(oz::encode_compact30_cptr(dummy_cap, 12), 0, oz::Syscall::Call, false);
-    auto ro_call_res = oz::sys_invoke_ipc(ro_rax, v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::Configure), 0x1, 0x2, 0x3, 0x4);
+    std::uint64_t ro_rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
+    auto ro_call_res = oz::sys_invoke_ipc(ro_rax, v_tcb_ro, static_cast<std::uint64_t>(oz::TCBOp::Configure),
+                                          0x1, 0x2, 0x3, 0x4, oz::to_root_cptr(dummy_cap), 0);
     bool ro_perm_rejected = (ro_call_res.code == oz::SYS_ERR_PERM);
     TEST_REPORT("KTEST", "Transparent Proxy: Permission error propagation (no-GRANT cap rejected with SYS_ERR_PERM)", ro_perm_rejected);
     oz::sys_cap_delete(dummy_cap);
@@ -3443,7 +3422,7 @@ static void run_tier0_libozipc_tests() {
 
         oz::ipc::Request<std::uint32_t, TestPayload> req{0x1234, {10, 20}, 42};
         bool req_ok = (req.cmd == 0x1234 && req.payload.a == 10 && req.payload.b == 20 &&
-                       req.send_compact_cptr == 42);
+                       req.send_cptr == 42);
 
         oz::ipc::Response<std::uint64_t, TestPayload> resp{0, {100, 200}, oz::CapHandle{}, 99};
         bool resp_ok = (resp.status == 0 && resp.payload.a == 100 && resp.payload.b == 200 &&
@@ -4013,7 +3992,9 @@ static void run_state_machine_and_replyrecv_tests() {
             oz::sys_cap_delete(b2);
         }
 
-        bool ok = (g_rr_cli_ok && notif_ok && g_rr_phase2_err < 0 &&
+        bool ok = (g_rr_cli_ok && notif_ok &&
+                   oz::is_reply_completed_error(g_rr_phase2_err) &&
+                   oz::unwrap_recv_phase_error(g_rr_phase2_err) == oz::SYS_ERR_LOOKUP_NOT_CNODE &&
                    (cres.reason == oz::SchedReason::ORPHANED));
 
         oz::sys_cap_delete(srv_notif);
@@ -4780,15 +4761,17 @@ static std::uint32_t g_cr_srv_reply_notif = 0;
 static volatile bool g_cr_srv_got_msg = false;
 
 static void cr_echo_reply_worker() {
-    std::uint32_t recv_c = g_cr_srv_recv_slot ? oz::encode_compact30_cptr(g_cr_srv_recv_slot, 12) : 0;
-    std::uint64_t recv_rax = oz::pack_ipc_rax(0, recv_c, oz::Syscall::Recv, false);
-    auto req = oz::sys_invoke_ipc(recv_rax, g_cr_ep_srv, 0, 0, 0, 0, 0);
+    std::uint64_t recv_c = g_cr_srv_recv_slot ? oz::to_root_cptr(g_cr_srv_recv_slot) : oz::CPTR_NULL;
+    std::uint64_t recv_rax = oz::pack_ipc_ctrl(oz::Syscall::Recv);
+    auto req = oz::sys_invoke_ipc(recv_rax, g_cr_ep_srv, 0, 0, 0, 0, 0, 0, recv_c);
     if (req.code == 0 && req.rsi == 0xCAFE) {
         g_cr_srv_got_msg = true;
     }
-    std::uint32_t send_c = g_cr_srv_reply_notif ? oz::encode_compact30_cptr(g_cr_srv_reply_notif, 12) : 0;
-    std::uint64_t rep_rax = oz::pack_ipc_rax(send_c, 0, oz::Syscall::Reply, false);
-    oz::sys_invoke_ipc(rep_rax, 0, 0xBEEF, 0, 0, 0, 0);
+    bool has_sc = (g_cr_srv_reply_notif != 0);
+    std::uint64_t send_c = has_sc ? oz::to_root_cptr(g_cr_srv_reply_notif) : oz::CPTR_NULL;
+    std::uint64_t rep_rax = oz::pack_ipc_ctrl(oz::Syscall::Reply, false,
+                                              has_sc ? oz::IpcSendCapMode::COPY : oz::IpcSendCapMode::NONE);
+    oz::sys_invoke_ipc(rep_rax, 0, 0xBEEF, 0, 0, 0, 0, send_c, 0);
     oz::sys_park();
 }
 
@@ -4900,8 +4883,8 @@ void run_cnode_and_endpoint_rights_tests() {
 
         // (a) Cap Call on CommRights::NONE rejects with SYS_ERR_PERM
         std::uint32_t tmp_notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint64_t cap_call_rax = oz::pack_ipc_rax(oz::encode_compact30_cptr(tmp_notif, 12), 0, oz::Syscall::Call, false);
-        auto cap_call_res = oz::sys_invoke_ipc(cap_call_rax, send_msg_only, 1, 0, 0, 0, 0);
+        std::uint64_t cap_call_rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
+        auto cap_call_res = oz::sys_invoke_ipc(cap_call_rax, send_msg_only, 1, 0, 0, 0, 0, oz::to_root_cptr(tmp_notif), 0);
 
         // (b) Message-only Call on CommRights::NONE succeeds
         g_cr_ep_cli = send_msg_only;
@@ -4915,7 +4898,7 @@ void run_cnode_and_endpoint_rights_tests() {
         oz::sys_tcb_bind_baton(wtcb, wbat);
         oz::sys_baton_switch(wbat, 50000);
 
-        auto msg_ok_res = oz::sys_invoke_ipc(oz::pack_ipc_rax(0, 0, oz::Syscall::Call, false),
+        auto msg_ok_res = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call),
                                              send_msg_only, 0xCAFE, 0, 0, 0, 0);
         oz::sys_baton_switch(wbat, 50000);
         oz::sys_cap_delete(wtcb);
@@ -4932,8 +4915,8 @@ void run_cnode_and_endpoint_rights_tests() {
         oz::sys_tcb_bind_baton(wtcb2, wbat2);
         oz::sys_baton_switch(wbat2, 50000);
 
-        std::uint64_t gr_call_rax = oz::pack_ipc_rax(0, oz::encode_compact30_cptr(cli_recv_slot, 12), oz::Syscall::Call, false);
-        auto gr_res = oz::sys_invoke_ipc(gr_call_rax, send_grant_reply, 0xCAFE, 0, 0, 0, 0);
+        std::uint64_t gr_call_rax = oz::pack_ipc_ctrl(oz::Syscall::Call);
+        auto gr_res = oz::sys_invoke_ipc(gr_call_rax, send_grant_reply, 0xCAFE, 0, 0, 0, 0, 0, oz::to_root_cptr(cli_recv_slot));
         oz::sys_baton_switch(wbat2, 50000);
         oz::sys_cap_delete(wtcb2);
         oz::sys_cap_delete(wbat2);
@@ -6230,6 +6213,278 @@ static void run_ram_slab_shadow_pt_tests() {
     }
 }
 
+// =============================================================================
+// 23. IPC 64-bit CPTR 9-Register ABI & ReplyRecv 2-Phase Error Contract Tests
+// =============================================================================
+static volatile std::uint32_t g_abi_ep_srv = 0;
+static volatile std::uint32_t g_abi_ep_cli = 0;
+static volatile std::uint64_t g_abi_srv_recv_cptr = 0;
+static volatile bool g_abi_6word_ok = false;
+static volatile bool g_abi_cap64_ok = false;
+static volatile bool g_abi_cap64_r12_zero = false;
+static volatile bool g_abi_reply_r12_preserved = false;
+static volatile std::int64_t g_abi_p2_cancel_err = 0;
+
+static void abi_6word_echo_worker() {
+    auto req = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_abi_ep_srv);
+    if (req.code == 0 &&
+        req.rsi == 0x1111ULL && req.rdx == 0x2222ULL && req.r10 == 0x3333ULL &&
+        req.r8  == 0x4444ULL && req.r9  == 0x5555ULL && req.r12 == 0x6666ULL) {
+        g_abi_6word_ok = true;
+    }
+    // Reply with 6 words AND test that standalone Reply preserves caller r12 if we check raw IpcRegs
+    oz::IpcRegs rep{};
+    rep.rax = oz::pack_ipc_ctrl(oz::Syscall::Reply, true /* ignored NONBLOCK */);
+    rep.rsi = 0xAAAAULL;
+    rep.rdx = 0xBBBBULL;
+    rep.r10 = 0xCCCCULL;
+    rep.r8  = 0xDDDDULL;
+    rep.r9  = 0xEEEEULL;
+    rep.r12 = 0xFFFFULL;
+    oz::sys_raw_ipc(&rep);
+    g_abi_reply_r12_preserved = (rep.rax == 0 && rep.r12 == 0xFFFFULL);
+    oz::sys_park();
+}
+
+static void abi_cap64_receiver_worker() {
+    auto req = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_abi_ep_srv,
+                                  0, 0, 0, 0, 0, 0, g_abi_srv_recv_cptr);
+    if (req.code == 0 && req.has_cap &&
+        req.rsi == 0x101ULL && req.rdx == 0x202ULL && req.r10 == 0x303ULL &&
+        req.r8  == 0x404ULL && req.r9  == 0x505ULL) {
+        g_abi_cap64_ok = true;
+    }
+    // Sender used CapMode != NONE -> receiver r12 MUST be cleared to 0 (no CPTR leak!)
+    g_abi_cap64_r12_zero = (req.r12 == 0);
+
+    // ReplyRecv while no client waiting? First do standalone Reply with sentinel r12 to finish client Call
+    oz::IpcRegs rep{};
+    rep.rax = oz::pack_ipc_ctrl(oz::Syscall::Reply);
+    rep.rsi = 0x7777ULL;
+    rep.r12 = 0x123456789ABCDEF0ULL; // Not returned to client since client just checks r12=0x1234...; Wait: NONE sends data[5]!
+    rep.r13 = 0;
+    oz::sys_raw_ipc(&rep);
+    if (rep.r12 == 0x123456789ABCDEF0ULL) {
+        g_abi_reply_r12_preserved = g_abi_reply_r12_preserved && true;
+    } else {
+        g_abi_reply_r12_preserved = false;
+    }
+    oz::sys_park();
+}
+
+static void abi_phase2_client_worker() {
+    oz::IPCMessage req{}, rep{};
+    req.data[0] = 0x4242ULL;
+    oz::sys_call(g_abi_ep_cli, &req, &rep);
+    oz::sys_park();
+}
+
+static void abi_phase2_async_cancel_server_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_reply_and_recv(g_abi_ep_srv, nullptr, &req, 0) != 0) {
+        oz::sys_park();
+    }
+    oz::IPCMessage ok_rep{};
+    ok_rep.data[0] = 0x9999ULL;
+    // Completes Phase 1 Reply to client, then blocks on Recv with ipc_reply_completed == true
+    g_abi_p2_cancel_err = oz::sys_reply_and_recv(g_abi_ep_srv, &ok_rep, &req, 0);
+    oz::sys_park();
+}
+
+static void run_ipc_64bit_cptr_abi_tests() {
+    oz::sys_debug_print("\n\r--- 23. IPC 64-bit CPTR 9-Register ABI Tests (Milestone 8) ---\n\r");
+
+    // 1. 6-word (48B) payload transfer when CapMode == NONE (Call & Reply)
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        g_abi_ep_srv = ep_s;
+        g_abi_6word_ok = false;
+        g_abi_reply_r12_preserved = false;
+
+        std::uint32_t srv_tcb = ktest_make_worker(abi_6word_echo_worker, 0x700500000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
+                                      0x1111ULL, 0x2222ULL, 0x3333ULL, 0x4444ULL, 0x5555ULL, 0x6666ULL, 0);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        bool rep_6word_ok = (rep.code == 0 &&
+                             rep.rsi == 0xAAAAULL && rep.rdx == 0xBBBBULL && rep.r10 == 0xCCCCULL &&
+                             rep.r8  == 0xDDDDULL && rep.r9  == 0xEEEEULL && rep.r12 == 0xFFFFULL);
+
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "9-Register ABI: 6-word (48B) Call & Reply payload transfer (r12 preserved on Reply)",
+                    g_abi_6word_ok && rep_6word_ok && g_abi_reply_r12_preserved);
+    }
+
+    // 2. 64-bit multi-level Guarded CPTR (>30 bits) transfer + 5-word payload + r12=0 anti-leak
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t cn1 = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t cn2 = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t cn3 = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t test_notif = oz::sys_notification_create(oz::CAP_RAM);
+
+        // Relocate cn2 -> cn1[3], cn3 -> cn2[5], notif -> cn3[9] BEFORE applying guards
+        std::uint64_t p_cn2 = oz::compose_cptr(cn1, 3, 4);
+        std::uint64_t p_cn3 = oz::compose_cptr(p_cn2, 5, 4);
+        std::uint64_t p_notif_pre = oz::compose_cptr(p_cn3, 9, 4);
+
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       p_cn2, oz::to_root_cptr(cn2), oz::CapRights::ALL.raw());
+        oz::sys_cap_delete(cn2);
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       p_cn3, oz::to_root_cptr(cn3), oz::CapRights::ALL.raw());
+        oz::sys_cap_delete(cn3);
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       p_notif_pre, oz::to_root_cptr(test_notif), oz::CapRights::ALL.raw());
+        oz::sys_cap_delete(test_notif);
+
+        // Apply Guard(0x55, 8) to cn3 at p_cn3, THEN Guard(0x123, 10) to cn2 at p_cn2
+        int g3 = static_cast<int>(oz::sys_invoke(p_cn3, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard), oz::CPTR_ROOT, 0x55ULL, 8ULL));
+        int g2 = static_cast<int>(oz::sys_invoke(p_cn2, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard), oz::CPTR_ROOT, 0x123ULL, 10ULL));
+
+        // Construct 42-bit guarded CPTRs: root(12) | cn1[3](4) | g2(10) | cn2[5](4) | g3(8) | cn3[slot](4)
+        std::uint64_t prefix = (static_cast<std::uint64_t>(cn1) << 26)
+                             | (3ULL << 22)
+                             | (0x123ULL << 12)
+                             | (5ULL << 8)
+                             | (0x55ULL);
+        std::uint64_t cptr_send42 = oz::encode_cptr((prefix << 4) | 9ULL, 42);
+        std::uint64_t cptr_recv42 = oz::encode_cptr((prefix << 4) | 10ULL, 42);
+
+        g_abi_ep_srv = ep_s;
+        g_abi_srv_recv_cptr = cptr_recv42;
+        g_abi_cap64_ok = false;
+        g_abi_cap64_r12_zero = false;
+        g_abi_reply_r12_preserved = true;
+
+        std::uint32_t srv_tcb = ktest_make_worker(abi_cap64_receiver_worker, 0x700501000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        auto rep = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_c, 0x101ULL, 0x202ULL, 0x303ULL, 0x404ULL, 0x505ULL, cptr_send42, 0);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        // Verify capability arrived at 42-bit guarded slot cn3[10] and works!
+        int sig_ok = static_cast<int>(oz::sys_invoke(cptr_recv42, static_cast<std::uint64_t>(oz::NotifOp::Signal), 0x88ULL));
+
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(cn1);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "64-bit 42-bit Guarded CPTR transfer via r12/r13 + r12 zeroed anti-leak",
+                    g3 == 0 && g2 == 0 && g_abi_cap64_ok && g_abi_cap64_r12_zero &&
+                    rep.code == 0 && rep.rsi == 0x7777ULL && sig_ok == 0 && g_abi_reply_r12_preserved);
+    }
+
+    // 3. Control-word validation & Kernel Object Invocation ABI rules (§2.2 & §3.3)
+    {
+        std::uint32_t f = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+
+        // Reserved bits in rax[63:6] -> SYS_ERR_INVALID
+        auto r_resv = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call) | (1ULL << 6), f,
+                                         static_cast<std::uint64_t>(oz::FrameOp::GetSize));
+        // IpcSendCapMode::RESERVED (3) -> SYS_ERR_INVALID
+        auto r_mode3 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::RESERVED), f,
+                                          static_cast<std::uint64_t>(oz::FrameOp::GetSize), 0, 0, 0, 0, oz::to_root_cptr(f), 0);
+        // CapMode != NONE with r12 == 0 -> SYS_ERR_INVALID_CPTR
+        auto r_null_cptr = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+                                              ep_c, 0, 0, 0, 0, 0, 0, 0);
+        // Syscall::Recv with CapMode != NONE -> SYS_ERR_INVALID
+        auto r_recv_capmode = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, false, oz::IpcSendCapMode::COPY),
+                                                 ep_s, 0, 0, 0, 0, 0, oz::to_root_cptr(f), 0);
+        // Syscall::Reply with r13 != 0 -> SYS_ERR_INVALID
+        auto r_reply_r13 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0, 0, 0, 0, 0, 0, oz::to_root_cptr(f));
+        // Syscall::ReplyRecv with no caller (Reply skipped) and CapMode != NONE -> SYS_ERR_INVALID
+        auto r_rr_skip_cap = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv, false, oz::IpcSendCapMode::COPY),
+                                                ep_s, 0, 0, 0, 0, 0, oz::to_root_cptr(f), 0);
+
+        // Kernel Object Invocation: CapMode == NONE with r12(arg4) + nonzero r13 tolerated (IPC_FLAG_ATTACH_CAP == 0)
+        auto k_ok = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), f,
+                                       static_cast<std::uint64_t>(oz::FrameOp::GetSize), 0, 0, 0, 0,
+                                       0xDEADBEEFULL, oz::to_root_cptr(f));
+        // Kernel Object Invocation: CapMode != NONE rejected with SYS_ERR_INVALID (before Milestone 11)
+        auto k_cap_rej = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY), f,
+                                            static_cast<std::uint64_t>(oz::FrameOp::GetSize), 0, 0, 0, 0,
+                                            oz::to_root_cptr(f), 0);
+
+        oz::sys_cap_delete(f);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "Control-word validation & Kernel Invocation r12/r13 ABI rules",
+                    r_resv.code == oz::SYS_ERR_INVALID && r_mode3.code == oz::SYS_ERR_INVALID &&
+                    r_null_cptr.code == oz::SYS_ERR_INVALID_CPTR && r_recv_capmode.code == oz::SYS_ERR_INVALID &&
+                    r_reply_r13.code == oz::SYS_ERR_INVALID && r_rr_skip_cap.code == oz::SYS_ERR_INVALID &&
+                    k_ok.code == 0 && k_ok.rsi == 0 && k_ok.rdx == 4096 && !k_ok.has_cap &&
+                    k_cap_rej.code == oz::SYS_ERR_INVALID);
+    }
+
+    // 4. ReplyRecv Phase 2 async cancellation (-103) via CancelIPC and Endpoint destruction
+    {
+        for (int via_destroy = 0; via_destroy <= 1; ++via_destroy) {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            g_abi_ep_cli = ep_c;
+            g_abi_ep_srv = ep_s;
+            g_abi_p2_cancel_err = 0;
+
+            std::uint32_t srv_tcb = ktest_make_worker(abi_phase2_async_cancel_server_worker,
+                                                      via_destroy ? 0x700502000000ULL : 0x700503000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000); // Server blocks on initial Recv
+
+            std::uint32_t cli_tcb = ktest_make_worker(abi_phase2_client_worker,
+                                                      via_destroy ? 0x700504000000ULL : 0x700505000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            oz::sys_baton_switch(cli_bat, 50000); // Client calls -> Server completes Phase 1 -> blocks on Phase 2 Recv
+
+            if (via_destroy) {
+                oz::sys_cap_delete(ep_s);
+                oz::sys_cap_delete(ep_c);
+            } else {
+                oz::sys_tcb_cancel_ipc(srv_tcb);
+            }
+            oz::sys_baton_switch(srv_bat, 50000); // Dispatch woken server so g_abi_p2_cancel_err settles
+
+            bool ok = (oz::is_reply_completed_error(g_abi_p2_cancel_err) &&
+                       oz::unwrap_recv_phase_error(g_abi_p2_cancel_err) == oz::SYS_ERR_CANCELLED);
+
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            if (!via_destroy) {
+                oz::sys_cap_delete(ep_s);
+                oz::sys_cap_delete(ep_c);
+            }
+
+            TEST_REPORT("KTEST",
+                        via_destroy ? "ReplyRecv Phase 2 async Endpoint destruction returns -103"
+                                    : "ReplyRecv Phase 2 async CancelIPC returns -103",
+                        ok);
+        }
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -6261,6 +6516,7 @@ extern "C" void _start() {
     oz::ktest::run_ipc_call_chain_tests();
     oz::ktest::run_irq_virtual_baton_tests();
     oz::ktest::run_ram_slab_shadow_pt_tests();
+    oz::ktest::run_ipc_64bit_cptr_abi_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

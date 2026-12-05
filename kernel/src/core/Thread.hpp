@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <oz/Cptr.hpp>
+#include <oz/ErrorCodes.hpp>
 #include "core/ExecutionContext.hpp"
 #include "core/Channel.hpp"
 #include "core/SavedInterruptFrame.hpp"
@@ -33,10 +34,9 @@ public:
     Notification* sched_notif{nullptr};
     std::uint64_t sched_badge{0};
 
-    // IPC CNode Windows (Hybrid Cap Transfer ABI)
-    std::uint64_t send_cnode_cptr{CPTR_ROOT};
-    std::uint64_t recv_cnode_cptr{CPTR_ROOT};
+    // IPC reply authorization & Phase 2 continuation state
     bool reply_grant_allowed{false};
+    bool ipc_reply_completed{false};
 
     // Minimal continuation / fault state (all registers live directly in trap_frame)
     std::uint64_t fault_addr{0};
@@ -113,7 +113,8 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr, DispatchDe
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
 
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,
-                                        std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0) {
+                                        std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
+                                        std::uint64_t d5 = 0) {
     if (!t) return;
     t->trap_frame.rax = 0;
     t->trap_frame.rdi = 0;
@@ -122,6 +123,7 @@ inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::ui
     t->trap_frame.r10 = d2;
     t->trap_frame.r8  = d3;
     t->trap_frame.r9  = d4;
+    t->trap_frame.r12 = d5;
 }
 
 inline void set_baton_switch_result(Thread* caller, SchedReason reason, std::uint64_t detail_rdx = 0) {
@@ -133,6 +135,18 @@ inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
         return; // Protect user registers of #PF Fault IPC waiter
     }
     dst->trap_frame.rax = rax_status;
+}
+
+inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<int>(SYS_ERR_CANCELLED)) {
+    if (!dst) return;
+    bool apply_offset = dst->ipc_reply_completed;
+    dst->ipc_reply_completed = false;
+    if (dst->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+        int code = apply_offset ? make_recv_phase_error(base_err) : base_err;
+        dst->trap_frame.rax = static_cast<std::uint64_t>(static_cast<std::int64_t>(code));
+    } else {
+        dst->pending_fault_vector = 14;
+    }
 }
 
 void register_thread(Thread* t);

@@ -177,29 +177,46 @@ public:
     }
 
     SysInvokeResult call(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
-                         std::uint32_t send_cptr30 = 0, std::uint32_t recv_cptr30 = 0) const {
+                         std::uint64_t send_cptr = CPTR_NULL, std::uint64_t recv_cptr = CPTR_NULL,
+                         IpcSendCapMode cap_mode = IpcSendCapMode::NONE) const {
         if (!is_valid()) return SysInvokeResult{static_cast<std::int64_t>(SYS_ERR_INVALID_CPTR)};
-        std::uint64_t packed_rax = pack_ipc_rax(send_cptr30, recv_cptr30, Syscall::Call, false);
-        return sys_invoke_ipc(packed_rax, cptr_, d0, d1, d2, d3, d4);
+        if (cap_mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
+            cap_mode = IpcSendCapMode::COPY;
+        }
+        std::uint64_t s_cptr = (cap_mode != IpcSendCapMode::NONE && send_cptr != CPTR_NULL) ? to_root_cptr(send_cptr) : send_cptr;
+        std::uint64_t r_cptr = (recv_cptr != CPTR_NULL) ? to_root_cptr(recv_cptr) : CPTR_NULL;
+        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Call, false, cap_mode);
+        return sys_invoke_ipc(ctrl_rax, cptr_, d0, d1, d2, d3, d4, s_cptr, r_cptr);
     }
 
     SysInvokeResult reply_recv(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
-                               std::uint32_t send_cptr30 = 0, std::uint32_t recv_cptr30 = 0) const {
+                               std::uint64_t send_cptr = CPTR_NULL, std::uint64_t recv_cptr = CPTR_NULL,
+                               IpcSendCapMode cap_mode = IpcSendCapMode::NONE) const {
         if (!is_valid()) return SysInvokeResult{static_cast<std::int64_t>(SYS_ERR_INVALID_CPTR)};
-        std::uint64_t packed_rax = pack_ipc_rax(send_cptr30, recv_cptr30, Syscall::ReplyRecv, false);
-        return sys_invoke_ipc(packed_rax, cptr_, d0, d1, d2, d3, d4);
+        if (cap_mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
+            cap_mode = IpcSendCapMode::COPY;
+        }
+        std::uint64_t s_cptr = (cap_mode != IpcSendCapMode::NONE && send_cptr != CPTR_NULL) ? to_root_cptr(send_cptr) : send_cptr;
+        std::uint64_t r_cptr = (recv_cptr != CPTR_NULL) ? to_root_cptr(recv_cptr) : CPTR_NULL;
+        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::ReplyRecv, false, cap_mode);
+        return sys_invoke_ipc(ctrl_rax, cptr_, d0, d1, d2, d3, d4, s_cptr, r_cptr);
     }
 
-    SysInvokeResult recv(std::uint32_t recv_cptr30 = 0) const {
+    SysInvokeResult recv(std::uint64_t recv_cptr = CPTR_NULL) const {
         if (!is_valid()) return SysInvokeResult{static_cast<std::int64_t>(SYS_ERR_INVALID_CPTR)};
-        std::uint64_t packed_rax = pack_ipc_rax(0, recv_cptr30, Syscall::Recv, false);
-        return sys_invoke_ipc(packed_rax, cptr_, 0, 0, 0, 0, 0);
+        std::uint64_t r_cptr = (recv_cptr != CPTR_NULL) ? to_root_cptr(recv_cptr) : CPTR_NULL;
+        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Recv);
+        return sys_invoke_ipc(ctrl_rax, cptr_, 0, 0, 0, 0, 0, 0, r_cptr);
     }
 
     SysInvokeResult reply(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
-                          std::uint32_t send_cptr30 = 0) const {
-        std::uint64_t packed_rax = pack_ipc_rax(send_cptr30, 0, Syscall::Reply, false);
-        return sys_invoke_ipc(packed_rax, 0, d0, d1, d2, d3, d4);
+                          std::uint64_t send_cptr = CPTR_NULL, IpcSendCapMode cap_mode = IpcSendCapMode::NONE) const {
+        if (cap_mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
+            cap_mode = IpcSendCapMode::COPY;
+        }
+        std::uint64_t s_cptr = (cap_mode != IpcSendCapMode::NONE && send_cptr != CPTR_NULL) ? to_root_cptr(send_cptr) : send_cptr;
+        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Reply, false, cap_mode);
+        return sys_invoke_ipc(ctrl_rax, 0, d0, d1, d2, d3, d4, s_cptr, 0);
     }
 
     bool call_msg(const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t recv_slot = 0) const {
@@ -329,8 +346,7 @@ public:
     }
 
     Result<std::uint64_t> wait() const {
-        std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-        auto res = sys_invoke_ipc(packed_rax, cptr_, static_cast<std::uint64_t>(NotifOp::Wait));
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Wait));
         if (res.code == 0 && res.rsi == 0) {
             return res.rdx;
         }
@@ -338,8 +354,7 @@ public:
     }
 
     Result<std::uint64_t> poll() const {
-        std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-        auto res = sys_invoke_ipc(packed_rax, cptr_, static_cast<std::uint64_t>(NotifOp::Poll));
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Poll));
         if (res.code == 0 && res.rsi == 0) {
             return res.rdx;
         }
@@ -515,10 +530,6 @@ public:
 
     std::int64_t bind_channel_notification(std::uint64_t ep_cptr, std::uint64_t notif_cptr, std::uint64_t badge) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindChannelNotif), to_root_cptr(ep_cptr), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
-    }
-
-    std::int64_t set_ipc_windows(std::uint64_t send_cnode_cptr, std::uint64_t recv_cnode_cptr, std::uint32_t flags = TCB_SET_SEND_WINDOW | TCB_SET_RECV_WINDOW) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetIpcWindows) | flags, send_cnode_cptr, recv_cnode_cptr);
     }
 
     std::int64_t cancel_ipc() const {

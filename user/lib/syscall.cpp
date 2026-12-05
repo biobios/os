@@ -2,72 +2,72 @@
 
 namespace oz {
 
-SysInvokeResult sys_invoke_ipc(std::uint64_t packed_rax, std::uint64_t ep_cptr,
+SysInvokeResult sys_invoke_ipc(std::uint64_t ctrl_rax, std::uint64_t ep_cptr,
                                std::uint64_t data0, std::uint64_t data1,
                                std::uint64_t data2, std::uint64_t data3,
-                               std::uint64_t data4) {
+                               std::uint64_t data4, std::uint64_t data5_or_send_cptr,
+                               std::uint64_t recv_cptr) {
     if (ep_cptr != CPTR_ROOT) {
-        auto sys_num = static_cast<Syscall>(packed_rax & SYSCALL_NUM_MASK);
+        auto sys_num = static_cast<Syscall>(ctrl_rax & SYSCALL_NUM_MASK);
         if (sys_num != Syscall::Reply) {
             ep_cptr = to_root_cptr(ep_cptr);
         }
     }
+    IpcRegs regs{};
+    regs.rax = ctrl_rax;
+    regs.rdi = ep_cptr;
+    regs.rsi = data0;
+    regs.rdx = data1;
+    regs.r10 = data2;
+    regs.r8  = data3;
+    regs.r9  = data4;
+    regs.r12 = data5_or_send_cptr;
+    regs.r13 = recv_cptr;
+
+    sys_raw_ipc(&regs);
+
     SysInvokeResult res{};
-    register std::uint64_t r_rax __asm__("rax") = packed_rax;
-    register std::uint64_t r_rdi __asm__("rdi") = ep_cptr;
-    register std::uint64_t r_rsi __asm__("rsi") = data0;
-    register std::uint64_t r_rdx __asm__("rdx") = data1;
-    register std::uint64_t r_r10 __asm__("r10") = data2;
-    register std::uint64_t r_r8  __asm__("r8")  = data3;
-    register std::uint64_t r_r9  __asm__("r9")  = data4;
-
-    __asm__ volatile (
-        "syscall"
-        : "+a"(r_rax), "+D"(r_rdi), "+S"(r_rsi), "+d"(r_rdx), "+r"(r_r10), "+r"(r_r8), "+r"(r_r9)
-        :
-        : "rcx", "r11", "memory"
-    );
-
-    std::int64_t raw_rax = static_cast<std::int64_t>(r_rax);
+    std::int64_t raw_rax = static_cast<std::int64_t>(regs.rax);
     if (raw_rax < 0) {
         res.code = raw_rax;
         res.has_cap = false;
     } else {
         res.code = 0;
-        res.has_cap = (r_rax & IPC_FLAG_ATTACH_CAP) != 0;
+        res.has_cap = (regs.rax & IPC_FLAG_ATTACH_CAP) != 0;
     }
-    res.badge = r_rdi;
-    res.rsi = r_rsi;
-    res.rdx = r_rdx;
-    res.r10 = r_r10;
-    res.r8  = r_r8;
-    res.r9  = r_r9;
+    res.badge = regs.rdi;
+    res.rsi   = regs.rsi;
+    res.rdx   = regs.rdx;
+    res.r10   = regs.r10;
+    res.r8    = regs.r8;
+    res.r9    = regs.r9;
+    res.r12   = regs.r12;
     return res;
 }
 
 extern "C" {
 
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6) {
-    std::uint64_t ret;
-    register std::uint64_t r10 __asm__("r10") = arg4;
-    register std::uint64_t r8  __asm__("r8")  = arg5;
-    register std::uint64_t r9  __asm__("r9")  = arg6;
-    register std::uint64_t rdx __asm__("rdx") = arg3;
-    
-    __asm__ volatile (
-        "syscall"
-        : "=a"(ret), "+d"(rdx)
-        : "a"(number), "D"(arg1), "S"(arg2), "r"(r10), "r"(r8), "r"(r9)
-        : "rcx", "r11", "memory"
-    );
-    return ret;
+    IpcRegs regs{};
+    regs.rax = number;
+    regs.rdi = arg1;
+    regs.rsi = arg2;
+    regs.rdx = arg3;
+    regs.r10 = arg4;
+    regs.r8  = arg5;
+    regs.r9  = arg6;
+    regs.r12 = 0;
+    regs.r13 = 0;
+    sys_raw_ipc(&regs);
+    return regs.rax;
 }
 
 std::int64_t sys_invoke(std::uint64_t receiver_cptr, std::uint64_t op_and_flags,
                         std::uint64_t arg1, std::uint64_t arg2,
-                        std::uint64_t arg3, std::uint64_t arg4) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    SysInvokeResult res = sys_invoke_ipc(packed_rax, receiver_cptr, op_and_flags, arg1, arg2, arg3, arg4);
+                        std::uint64_t arg3, std::uint64_t arg4,
+                        std::uint64_t arg5) {
+    std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::NONE);
+    SysInvokeResult res = sys_invoke_ipc(ctrl_rax, receiver_cptr, op_and_flags, arg1, arg2, arg3, arg4, arg5, 0);
     if (res.code < 0) return res.code;
     return static_cast<std::int64_t>(res.rsi);
 }
@@ -131,7 +131,7 @@ int sys_ram_reset(std::uint32_t ram_cap) {
 }
 
 int sys_ram_get_info(std::uint32_t ram_cap, std::uint64_t* out_total_pages, std::uint64_t* out_remaining_pages) {
-    auto res = sys_invoke_ipc(pack_ipc_rax(0, 0, Syscall::Call, false),
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               to_root_cptr(ram_cap),
                               static_cast<std::uint64_t>(RamOp::GetInfo));
     if (res.code != 0) return static_cast<int>(res.code);
@@ -266,15 +266,17 @@ bool sys_call_recv_cap(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMess
 
 int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t flags, std::uint32_t recv_slot) {
     std::uint32_t effective_slot = (recv_slot == IPC_RECV_SLOT_NONE) ? 0 : recv_slot;
-    std::uint32_t send_cptr30 = (send_msg && send_msg->has_cap)
-        ? normalize_to_compact30(send_msg->transferred_cap)
-        : COMPACT30_CPTR_NULL;
-    std::uint32_t recv_cptr30 = (effective_slot != 0)
-        ? normalize_to_compact30(effective_slot)
-        : COMPACT30_CPTR_NULL;
+    bool has_send_cap = (send_msg && send_msg->has_cap);
+    IpcSendCapMode cap_mode = has_send_cap ? IpcSendCapMode::COPY : IpcSendCapMode::NONE;
+    std::uint64_t send_cptr = (has_send_cap && send_msg->transferred_cap != 0)
+        ? to_root_cptr(send_msg->transferred_cap)
+        : CPTR_NULL;
+    std::uint64_t recv_cptr = (effective_slot != 0)
+        ? to_root_cptr(effective_slot)
+        : CPTR_NULL;
 
     bool nonblock = (flags & IPC_FLAG_NONBLOCK) != 0;
-    std::uint64_t packed_rax = pack_ipc_rax(send_cptr30, recv_cptr30, Syscall::Call, nonblock);
+    std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Call, nonblock, cap_mode);
 
     std::uint64_t d0 = send_msg ? send_msg->data[0] : 0;
     std::uint64_t d1 = send_msg ? send_msg->data[1] : 0;
@@ -282,7 +284,7 @@ int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* r
     std::uint64_t d3 = send_msg ? send_msg->data[3] : 0;
     std::uint64_t d4 = send_msg ? send_msg->data[4] : 0;
 
-    SysInvokeResult res = sys_invoke_ipc(packed_rax, cap_id, d0, d1, d2, d3, d4);
+    SysInvokeResult res = sys_invoke_ipc(ctrl_rax, cap_id, d0, d1, d2, d3, d4, send_cptr, recv_cptr);
     if (res.code == 0) {
         if (recv_msg) {
             recv_msg->data[0] = res.rsi;
@@ -301,12 +303,14 @@ int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* r
 
 int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t flags, std::uint32_t recv_slot) {
     std::uint32_t effective_slot = (recv_slot == IPC_RECV_SLOT_NONE) ? 0 : recv_slot;
-    std::uint32_t send_cptr30 = (reply_msg && reply_msg->has_cap)
-        ? normalize_to_compact30(reply_msg->transferred_cap)
-        : COMPACT30_CPTR_NULL;
-    std::uint32_t recv_cptr30 = (effective_slot != 0)
-        ? normalize_to_compact30(effective_slot)
-        : COMPACT30_CPTR_NULL;
+    bool has_reply_cap = (reply_msg && reply_msg->has_cap);
+    IpcSendCapMode cap_mode = has_reply_cap ? IpcSendCapMode::COPY : IpcSendCapMode::NONE;
+    std::uint64_t send_cptr = (has_reply_cap && reply_msg->transferred_cap != 0)
+        ? to_root_cptr(reply_msg->transferred_cap)
+        : CPTR_NULL;
+    std::uint64_t recv_cptr = (effective_slot != 0)
+        ? to_root_cptr(effective_slot)
+        : CPTR_NULL;
 
     bool nonblock = (flags & IPC_FLAG_NONBLOCK) != 0;
     Syscall sys_num;
@@ -318,7 +322,7 @@ int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMes
         sys_num = Syscall::Recv;
     }
 
-    std::uint64_t packed_rax = pack_ipc_rax(send_cptr30, recv_cptr30, sys_num, nonblock);
+    std::uint64_t ctrl_rax = pack_ipc_ctrl(sys_num, nonblock, cap_mode);
 
     std::uint64_t d0 = reply_msg ? reply_msg->data[0] : 0;
     std::uint64_t d1 = reply_msg ? reply_msg->data[1] : 0;
@@ -326,7 +330,7 @@ int sys_reply_and_recv(std::uint32_t ep_cap, const IPCMessage* reply_msg, IPCMes
     std::uint64_t d3 = reply_msg ? reply_msg->data[3] : 0;
     std::uint64_t d4 = reply_msg ? reply_msg->data[4] : 0;
 
-    SysInvokeResult res = sys_invoke_ipc(packed_rax, ep_cap, d0, d1, d2, d3, d4);
+    SysInvokeResult res = sys_invoke_ipc(ctrl_rax, ep_cap, d0, d1, d2, d3, d4, send_cptr, recv_cptr);
     if (res.code == 0) {
         if (recv_msg) {
             recv_msg->data[0] = res.rsi;
@@ -574,14 +578,12 @@ int sys_vspace_unmap_range(std::uint32_t vspace_cap, std::uint64_t start_virt_ad
 }
 
 std::uint64_t sys_frame_phys_addr(std::uint32_t frame_cap) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    auto res = sys_invoke_ipc(packed_rax, frame_cap, static_cast<std::uint64_t>(FrameOp::GetPhys));
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), frame_cap, static_cast<std::uint64_t>(FrameOp::GetPhys));
     return (res.code == 0 && res.rsi == 0) ? res.rdx : 0;
 }
 
 std::uint64_t sys_frame_size(std::uint32_t frame_cap) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    auto res = sys_invoke_ipc(packed_rax, frame_cap, static_cast<std::uint64_t>(FrameOp::GetSize));
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), frame_cap, static_cast<std::uint64_t>(FrameOp::GetSize));
     return (res.code == 0 && res.rsi == 0) ? res.rdx : 0;
 }
 
@@ -649,10 +651,6 @@ int sys_tcb_bind_channel_notification(std::uint32_t tcb_cap, std::uint32_t ep_ca
     return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::BindChannelNotif), to_root_cptr(ep_cap), notif_cap ? to_root_cptr(notif_cap) : 0, badge));
 }
 
-int sys_tcb_set_ipc_windows(std::uint32_t tcb_cap, std::uint64_t send_cnode_cptr, std::uint64_t recv_cnode_cptr, std::uint32_t flags) {
-    return static_cast<int>(sys_invoke(tcb_cap, static_cast<std::uint64_t>(TCBOp::SetIpcWindows) | flags, send_cnode_cptr, recv_cnode_cptr));
-}
-
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits) {
     bool is_self = (cspace_cap == 0 || cspace_cap == CAP_SELF_CSPACE || cspace_cap == CPTR_ROOT);
@@ -673,8 +671,7 @@ int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, 
 }
 
 std::uint64_t sys_ioport_read(std::uint32_t ioport_cap, std::uint16_t port, std::uint32_t width) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    auto res = sys_invoke_ipc(packed_rax, ioport_cap, static_cast<std::uint64_t>(IOPortOp::In), port, width);
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), ioport_cap, static_cast<std::uint64_t>(IOPortOp::In), port, width);
     return (res.code == 0 && res.rsi == 0) ? res.rdx : 0;
 }
 
@@ -691,8 +688,7 @@ int sys_notification_signal(std::uint32_t notif_cap, std::uint64_t badge) {
 }
 
 int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    auto res = sys_invoke_ipc(packed_rax, notif_cap, static_cast<std::uint64_t>(NotifOp::Wait));
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), notif_cap, static_cast<std::uint64_t>(NotifOp::Wait));
     if (res.code == 0 && res.rsi == 0) {
         if (out_badge) *out_badge = res.rdx;
         return 0;
@@ -709,8 +705,7 @@ int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap,
 }
 
 int sys_notification_poll(std::uint32_t notif_cap, std::uint64_t* out_badge) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    auto res = sys_invoke_ipc(packed_rax, notif_cap, static_cast<std::uint64_t>(NotifOp::Poll));
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), notif_cap, static_cast<std::uint64_t>(NotifOp::Poll));
     if (res.code == 0 && res.rsi == 0) {
         if (out_badge) *out_badge = res.rdx;
         return 0;
@@ -750,29 +745,20 @@ int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t no
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us) {
-    std::uint64_t packed_rax = pack_ipc_rax(0, 0, Syscall::Call, false);
-    register std::uint64_t rax __asm__("rax") = packed_rax;
-    register std::uint64_t rdi __asm__("rdi") = to_root_cptr(target_baton_cap);
-    register std::uint64_t rsi __asm__("rsi") = static_cast<std::uint64_t>(BatonOp::Switch);
-    register std::uint64_t rdx __asm__("rdx") = quantum_us;
-    register std::uint64_t r10 __asm__("r10") = 0;
-    register std::uint64_t r8  __asm__("r8")  = 0;
-    register std::uint64_t r9  __asm__("r9")  = 0;
-
-    __asm__ volatile(
-        "syscall"
-        : "+a"(rax), "+D"(rdi), "+S"(rsi), "+d"(rdx), "+r"(r10), "+r"(r8), "+r"(r9)
-        :
-        : "rcx", "r11", "memory"
-    );
+    IpcRegs regs{};
+    regs.rax = pack_ipc_ctrl(Syscall::Call);
+    regs.rdi = to_root_cptr(target_baton_cap);
+    regs.rsi = static_cast<std::uint64_t>(BatonOp::Switch);
+    regs.rdx = quantum_us;
+    sys_raw_ipc(&regs);
 
     SchedResult res;
-    if (static_cast<std::int64_t>(rax) < 0) {
-        res.reason = static_cast<SchedReason>(rax);
+    if (static_cast<std::int64_t>(regs.rax) < 0) {
+        res.reason = static_cast<SchedReason>(regs.rax);
         res.consumed_cycles = 0;
     } else {
-        res.reason = static_cast<SchedReason>(rsi);
-        res.consumed_cycles = rdx;
+        res.reason = static_cast<SchedReason>(regs.rsi);
+        res.consumed_cycles = regs.rdx;
     }
     return res;
 }
