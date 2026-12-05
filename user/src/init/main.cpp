@@ -211,7 +211,7 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 11, drivman_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 12, sched_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 13, shell_client_pt_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, oz::CAP_IRQ_CONTROL, oz::CAP_IRQ_CONTROL, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 4, procman_req_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 6, vfs_req_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] ProcMan configured.\n\r");
@@ -247,7 +247,7 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_dm_slot, drivman_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_pm_slot, procman_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_move(sched_proc.cspace_cap, oz::CAP_UNTYPED, sched_untyped);
-    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_IRQ_CONTROL, oz::CAP_IRQ_CONTROL, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] Sched configured with pre-wired Core 5 TCBs.\n\r");
 
     // Delegate remaining primary UntypedMemory (Slot 240) to MemMan

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Capability.hpp"
+#include "core/SavedInterruptFrame.hpp"
 #include <oz/SchedTypes.hpp>
 #include <cstdint>
 
@@ -51,8 +52,10 @@ public:
     // --- Metadata & Notification ---
     Notification* bound_notif{nullptr};          // 再開通知用 Notification
     std::uint64_t bound_badge{0};                // 再開通知用 Badge
-    bool is_irq_baton{false};                    // 割り込みハンドラ専用バトンの印
-    IRQHandler* bound_irq_handler{nullptr};      // 次回割り込み待機中の IRQHandler
+    bool is_irq_baton{false};                    // Embedded virtual IRQ baton flag
+    IRQHandler* bound_irq_handler{nullptr};      // Owning IRQHandler for virtual IRQ baton
+    SavedInterruptFrame saved_frame{};           // Preempted context frame while IRQ active
+    Baton* prev_nested_irq_baton{nullptr};       // Nested IRQ virtual baton stack link
 
     // Global registry intrusive list
     Baton* reg_prev_{nullptr};

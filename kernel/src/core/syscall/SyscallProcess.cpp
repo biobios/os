@@ -224,24 +224,6 @@ IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
     baton->remaining = budget_us;
     baton->lazy_delta = 0;
 
-    if (budget_us > 0) {
-        IRQHandler* h = baton->bound_irq_handler;
-        if (!h) {
-            for (int v = 0; v < 256; ++v) {
-                IRQHandler* cand = oz::irq::getHandler(v);
-                if (cand && cand->assigned_irq_baton == baton) {
-                    h = cand;
-                    break;
-                }
-            }
-        }
-        if (h && h->assigned_irq_baton == baton && h->hasPending()) {
-            h->clearPending();
-            h->unmask();
-            oz::x86_64::sendLAPICIPI(h->vector);
-        }
-    }
-
     return IpcPayload(0);
 }
 
@@ -276,53 +258,6 @@ IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability
     if (baton->dispatch_state() == BatonDispatchState::Ready) {
         baton->signal_bound_notif();
     }
-    return IpcPayload(0);
-}
-
-IpcPayload sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_us) {
-    if (!slot || slot->type() != CapType::Baton) {
-        return IpcPayload(SYS_ERR_INVALID_TYPE);
-    }
-    if (!slot->has_rights(CapRights::WRITE)) {
-        return IpcPayload(SYS_ERR_PERM);
-    }
-
-    auto baton_cap = TypedCap<BatonData>::from(slot);
-    if (!baton_cap || !baton_cap->baton) {
-        return IpcPayload(SYS_ERR_INVALID);
-    }
-    Baton* baton = baton_cap->baton;
-
-    if (!baton->is_irq_baton) {
-        return IpcPayload(SYS_ERR_INVALID_TYPE);
-    }
-
-    if (baton->state == BatonState::RUNNING) {
-        return IpcPayload(SYS_ERR_BUSY);
-    }
-
-    baton->remaining = budget_us;
-    baton->quantum = budget_us;
-    baton->lazy_delta = 0;
-
-    if (budget_us > 0) {
-        IRQHandler* h = baton->bound_irq_handler;
-        if (!h) {
-            for (int v = 0; v < 256; ++v) {
-                IRQHandler* cand = oz::irq::getHandler(v);
-                if (cand && cand->assigned_irq_baton == baton) {
-                    h = cand;
-                    break;
-                }
-            }
-        }
-        if (h && h->assigned_irq_baton == baton && h->hasPending()) {
-            h->clearPending();
-            h->unmask();
-            oz::x86_64::sendLAPICIPI(h->vector);
-        }
-    }
-
     return IpcPayload(0);
 }
 

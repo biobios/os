@@ -567,10 +567,6 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::Inject), budget_us);
     }
 
-    std::int64_t set_budget(std::uint64_t budget_us) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::SetBudget), budget_us);
-    }
-
     std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::BindNotif), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
@@ -656,8 +652,8 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::SetNotification), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
     }
 
-    std::int64_t acknowledge() const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::Ack));
+    std::int64_t configure_budget(std::uint64_t budget_us, std::uint64_t dest_cptr = 0) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::ConfigureBudget), budget_us, dest_cptr);
     }
 };
 static_assert(sizeof(IRQHandler) == sizeof(CapHandle), "Derived handle must not add members");

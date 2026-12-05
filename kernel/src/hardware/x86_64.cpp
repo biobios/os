@@ -241,58 +241,64 @@ namespace {
         handler->mask();
         oz::x86_64::notifyEndOfInterrupt();
 
-        oz::Thread* handler_thread = handler->handler_thread;
-        if (!handler_thread) {
-            handler->onInterrupt();
-            return {current, oz::DispatchMode::Normal};
-        }
-
-        if (handler_thread->is_dead() || handler_thread->pml4_phys.get() == 0) {
-            return {current, oz::DispatchMode::Normal};
-        }
-
-        oz::Baton* irq_baton = handler->assigned_irq_baton;
-        if (!irq_baton) {
-            return {current, oz::DispatchMode::Normal};
-        }
-
-        if (irq_baton->remaining == 0) {
+        if (handler->virtual_baton.remaining == 0) {
             handler->setPending(true);
-            if (handler_thread->bound_notification) {
-                handler_thread->bound_notification->signal(
-                    handler_thread->sched_badge ? handler_thread->sched_badge : (1ULL << 62));
-            }
+            oz::cdt_revoke_children(&handler->ep_cap_root);
+            handler->notifyBudgetExhausted();
             return {current, oz::DispatchMode::Normal};
         }
 
-        handler->handler_thread = nullptr;
-        handler_thread->bound_irq_handler = nullptr;
+        if (handler->inflight_handler != nullptr) {
+            handler->setPending(true);
+            return {current, oz::DispatchMode::Normal};
+        }
+
+        oz::Thread* handler_thread = handler->irq_endpoint.pop_recv_waiter();
+        if (!handler_thread || handler_thread->is_dead() || handler_thread->pml4_phys.get() == 0) {
+            if (handler_thread) {
+                handler_thread->blocking_ep = nullptr;
+            }
+            handler->setPending(true);
+            return {current, oz::DispatchMode::Normal};
+        }
+
+        handler_thread->blocking_ep = nullptr;
+        handler->inflight_handler = handler_thread;
 
         std::uint32_t rem_ticks = oz::x86_64::getLAPICCurrentCount();
         std::uint64_t entry_tsc = oz::x86_64::rdtsc();
         std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
         if (ticks_per_us == 0) ticks_per_us = 1;
 
-        handler_thread->saved_frame.interrupted_context = current;
-        handler_thread->saved_frame.lapic_remaining_ticks = rem_ticks;
+        oz::Baton* irq_baton = &handler->virtual_baton;
+        irq_baton->saved_frame.interrupted_context = current;
+        irq_baton->saved_frame.lapic_remaining_ticks = rem_ticks;
         std::uint64_t init_ticks = irq_baton->remaining * ticks_per_us;
         if (init_ticks > 0xFFFFFFFFULL) init_ticks = 0xFFFFFFFFULL;
-        handler_thread->saved_frame.lapic_initial_ticks = static_cast<std::uint32_t>(init_ticks);
-        handler_thread->saved_frame.entry_tsc = entry_tsc;
-        handler_thread->saved_frame.irq_vector = vector;
-        handler_thread->saved_frame.target_replaced = false;
+        irq_baton->saved_frame.lapic_initial_ticks = static_cast<std::uint32_t>(init_ticks);
+        irq_baton->saved_frame.entry_tsc = entry_tsc;
+        irq_baton->saved_frame.irq_vector = vector;
+        irq_baton->saved_frame.target_replaced = false;
 
-        handler_thread->next_nested_irq = oz::g_current_irq_thread;
-        oz::g_current_irq_thread = handler_thread;
+        irq_baton->prev_nested_irq_baton = oz::g_current_irq_baton;
+        oz::g_current_irq_baton = irq_baton;
 
-        handler_thread->active_irq_baton = irq_baton;
+        handler->virtual_root.is_virtual_irq = true;
+        handler->virtual_root.own_baton = irq_baton;
+        handler->virtual_root.call_root = &handler->virtual_root;
+        handler->virtual_root.call_next = handler_thread;
+
+        handler_thread->call_prev = &handler->virtual_root;
+        handler_thread->call_next = nullptr;
+        handler_thread->call_root = &handler->virtual_root;
+
         irq_baton->thread = handler_thread;
         irq_baton->state = oz::BatonState::RUNNING;
 
         oz::x86_64::setLAPICOneShot(irq_baton->remaining, oz::x86_64::APIC_TIMER_VECTOR);
 
         handler_thread->state = oz::ThreadState::Runnable;
-        oz::set_invocation_result_words(handler_thread, 0);
+        oz::set_ipc_message_result(handler_thread, 0, vector, oz::IpcPayload(vector));
 
         return {handler_thread, oz::DispatchMode::IrqPreempt};
     }
@@ -307,18 +313,24 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
     std::uint64_t now = oz::x86_64::rdtsc();
     cur->state = ThreadState::Dead;
 
-    if (cur->is_irq_handling()) {
-        return sched.perform_irq_timeout_unwind(cur);
+    for (std::size_t i = 0; i < 256; ++i) {
+        if (g_irq_handlers[i].inflight_handler == cur) {
+            g_irq_handlers[i].inflight_handler = nullptr;
+        }
     }
 
     if (cur->call_prev != nullptr || cur->call_next != nullptr) {
         if (teardown_call_chain_on_death(cur, true)) {
             DispatchDecision dec = sched.takePendingDestructionDecision();
-            if (dec.next) {
+            if (dec.next || g_current_irq_baton != nullptr || dec.mode == DispatchMode::IrqResume) {
                 return dec;
             }
         }
         dumpTrapAndHalt(exceptionName(vec), &cur->trap_frame);
+    }
+
+    if (cur->is_irq_handling()) {
+        return sched.perform_irq_timeout_unwind(cur->get_active_baton());
     }
 
     Baton* b = cur->get_active_baton();
@@ -344,7 +356,7 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
     } else if (vec == oz::x86_64::APIC_TIMER_VECTOR) {
         oz::x86_64::notifyEndOfInterrupt();
         dec = Kernel::instance().getScheduler().tick();
-    } else if (vec >= 0x30 && vec <= 0x4F) {
+    } else if (vec >= 33 && vec <= 254) {
         dec = handleIRQTrap(static_cast<std::uint8_t>(vec));
     } else if (vec >= 32) {
         oz::x86_64::notifyEndOfInterrupt();

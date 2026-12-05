@@ -229,30 +229,21 @@ Baton::~Baton() {
             if (is_active_on_current) {
                 sched.pending_destruction_decision = {next, DispatchMode::Normal};
             }
-        } else if (is_irq_baton && is_active_on_current && cpu.current_thread) {
-            sched.pending_destruction_decision = sched.perform_irq_timeout_unwind(cpu.current_thread);
+        } else if (is_irq_baton && g_current_irq_baton == this) {
+            sched.pending_destruction_decision = sched.perform_irq_timeout_unwind(this);
         }
     }
 
     for_each_registered_thread([this](Thread* t) {
         if (!t) return;
         if (t->own_baton == this) t->own_baton = nullptr;
-        if (t->active_irq_baton == this) t->active_irq_baton = nullptr;
     });
 
-    for (std::size_t i = 0; i < 256; ++i) {
-        if (g_irq_handlers[i].assigned_irq_baton == this) {
-            g_irq_handlers[i].assigned_irq_baton = nullptr;
-        }
-    }
-
-    if (bound_irq_handler && bound_irq_handler->assigned_irq_baton == this) {
-        bound_irq_handler->assigned_irq_baton = nullptr;
-    }
     if (sched.root_baton == this) {
         sched.root_baton = nullptr;
     }
     bound_irq_handler = nullptr;
+    prev_nested_irq_baton = nullptr;
     thread = nullptr;
     caller_baton = nullptr;
     callee_baton = nullptr;

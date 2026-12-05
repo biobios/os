@@ -41,16 +41,9 @@ Notification::~Notification() {
             t->sched_notif = nullptr;
             t->sched_badge = 0;
         }
-        if (t->bound_notification == this) {
-            t->bound_notification = nullptr;
-        }
         if (t->own_baton && t->own_baton->bound_notif == this) {
             t->own_baton->bound_notif = nullptr;
             t->own_baton->bound_badge = 0;
-        }
-        if (t->active_irq_baton && t->active_irq_baton->bound_notif == this) {
-            t->active_irq_baton->bound_notif = nullptr;
-            t->active_irq_baton->bound_badge = 0;
         }
         if (Baton* ab = t->get_active_baton(); ab && ab->bound_notif == this) {
             ab->bound_notif = nullptr;

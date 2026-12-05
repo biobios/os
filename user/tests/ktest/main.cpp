@@ -600,15 +600,13 @@ static void test_pf_client_thread() {
 }
 
 static volatile int g_irq_replenish_step = 0;
-static std::uint32_t g_test_irq_handler_cap = 0;
-static std::uint32_t g_test_irq_baton_a = 0;
-static std::uint32_t g_test_irq_baton_b = 0;
+static std::uint32_t g_test_irq_ep = 0;
+static volatile int g_test_irq_recv_res = 0;
 
 static void test_irq_replenish_handler_entry() {
     g_irq_replenish_step = 1;
-    oz::sys_irq_wait(g_test_irq_handler_cap, g_test_irq_baton_a);
-    g_irq_replenish_step = 2;
-    oz::sys_irq_wait(g_test_irq_handler_cap, g_test_irq_baton_b);
+    oz::IPCMessage msg{};
+    g_test_irq_recv_res = oz::sys_recv(g_test_irq_ep, &msg);
     g_irq_replenish_step = 3;
     worker_exit();
 }
@@ -1011,49 +1009,34 @@ static void run_baton_scheduling_tests() {
     oz::sys_cap_delete(ep_p);
     oz::sys_cap_delete(g_pf_frame_cap);
 
-    // 6. Test IRQ Handler & IRQ Baton Separation Architecture
-    std::uint32_t dummy_ch_send = 0, dummy_ch_recv = 0;
-    oz::sys_channel_create(oz::CAP_UNTYPED, &dummy_ch_send, &dummy_ch_recv);
-    std::uint32_t dummy_irq = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x45, dummy_ch_send);
+    // 6. Test IRQHandler & Boot CAP_IRQ_CNODE / RecvEndpoint Lifecycle
+    std::uint32_t dummy_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x45);
+    std::uint32_t dummy_ep = oz::sys_irq_configure_budget_ep(dummy_irq, 50000);
+    TEST_REPORT("KTEST", "Acquire IRQHandler from CAP_IRQ_CNODE & issue RecvEndpoint",
+                dummy_irq != oz::INVALID_CAP_ID && dummy_ep != oz::INVALID_CAP_ID);
 
-    // Test sys_baton_create_irq without IRQBatonControl -> SYS_ERR_PERM
-    std::uint32_t unpriv_irq_baton = oz::sys_baton_create_irq(dummy_irq, oz::CAP_UNTYPED, 50000);
-    TEST_REPORT("KTEST", "sys_baton_create_irq privilege enforcement", unpriv_irq_baton == oz::INVALID_CAP_ID);
-
-    // Create valid IRQ batons with CAP_IRQ_CONTROL
-    std::uint32_t irq_baton_a = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, 50000);
-    std::uint32_t irq_baton_b = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, 50000);
-    TEST_REPORT("KTEST", "sys_baton_create_irq with IRQBatonControl", irq_baton_a != oz::INVALID_CAP_ID && irq_baton_b != oz::INVALID_CAP_ID);
-
-    // Normal baton for type-check and invariant tests
     std::uint32_t normal_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
 
-    // Capability Type Safety: sys_irq_wait rejecting normal baton
-    int type_safety_res = oz::sys_irq_wait(dummy_irq, normal_baton);
-    TEST_REPORT("KTEST", "Capability Type Safety (sys_irq_wait rejects normal baton)", type_safety_res == oz::SYS_ERR_INVALID_TYPE);
-
-    // Invariant 1: sys_tcb_bind_baton rejects irq_baton
-    std::uint32_t ithread = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
-    int inv1_res = oz::sys_tcb_bind_baton(ithread, irq_baton_a);
-    TEST_REPORT("KTEST", "Invariant 1: sys_tcb_bind_baton rejects irq_baton", inv1_res == oz::SYS_ERR_INVALID);
-
-    // Invariant 2: sys_baton_switch rejects irq_baton
-    oz::SchedResult inv2_res = oz::sys_baton_switch(irq_baton_a);
-    TEST_REPORT("KTEST", "Invariant 2: sys_baton_switch rejects irq_baton", inv2_res.reason == oz::SYS_BATON_SWITCH_INVALID);
-
-    // sys_baton_set_budget tests
-    int set_budget_normal = oz::sys_baton_set_budget(normal_baton, 60000);
-    TEST_REPORT("KTEST", "sys_baton_set_budget rejects normal baton", set_budget_normal == oz::SYS_ERR_INVALID_TYPE);
-    int set_budget_ok = oz::sys_baton_set_budget(irq_baton_a, 60000);
-    TEST_REPORT("KTEST", "sys_baton_set_budget succeeds on irq_baton", set_budget_ok == 0);
+    // Reject CreateSendEndpoint on IRQ-issued RecvEndpoint
+    std::uint32_t dummy_send_slot = oz::g_slot_allocator.allocate_one();
+    std::int64_t no_send_ep = oz::sys_invoke(
+        dummy_ep,
+        static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+        oz::to_root_cptr(dummy_send_slot),
+        oz::CapRights::ALL.raw(),
+        0,
+        static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING)
+    );
+    oz::g_slot_allocator.free(dummy_send_slot);
+    TEST_REPORT("KTEST", "IRQ RecvEndpoint rejects CreateSendEndpoint without CREATE_SEND", no_send_ep == oz::SYS_ERR_PERM);
 
     // Configure thread with own_baton
+    std::uint32_t ithread = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::TCB), 0);
     std::uint32_t istack = oz::sys_frame_alloc(oz::CAP_UNTYPED, 4);
     std::uint64_t istack_top = 0x700050000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_UNTYPED, istack, 0x700050000000ULL, 0x03, 16384);
-    g_test_irq_handler_cap = dummy_irq;
-    g_test_irq_baton_a = irq_baton_a;
-    g_test_irq_baton_b = irq_baton_b;
+    g_test_irq_ep = dummy_ep;
+    g_test_irq_recv_res = 0;
     ktest_tcb_configure(ithread, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_irq_replenish_handler_entry), istack_top);
 
@@ -1067,19 +1050,26 @@ static void run_baton_scheduling_tests() {
     oz::sys_baton_inject(own_baton, 50000);
     oz::SchedResult ires = oz::sys_baton_switch(own_baton);
     bool irq_resv_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
-    TEST_REPORT("KTEST", "Thread sys_irq_wait initial reservation", irq_resv_ok);
+    TEST_REPORT("KTEST", "Thread sys_recv on IRQ RecvEndpoint initial block", irq_resv_ok);
 
     oz::sys_baton_inject(own_baton, 50000);
     ires = oz::sys_baton_switch(own_baton);
     bool irq_blocked_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
-    TEST_REPORT("KTEST", "Thread sys_irq_wait remains blocked until IRQ event/reset", irq_blocked_ok);
+    TEST_REPORT("KTEST", "Thread remains blocked until IRQ event/stop", irq_blocked_ok);
 
-    oz::sys_cap_delete(dummy_irq);
+    // Budget == 0 auto-revokes RecvEndpoint and wakes waiter with SYS_ERR_CANCELLED
+    int stop_ret = oz::sys_irq_configure_budget(dummy_irq, 0, 0);
     oz::sys_baton_inject(own_baton, 50000);
     ires = oz::sys_baton_switch(own_baton);
-    bool irq_complete_ok = (g_irq_replenish_step == 3 &&
+    bool irq_complete_ok = (stop_ret == 0 && g_irq_replenish_step == 3 &&
+                            g_test_irq_recv_res == oz::SYS_ERR_CANCELLED &&
                             (ires.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "Thread handler complete & exit on IRQHandler reset", irq_complete_ok);
+    TEST_REPORT("KTEST", "Thread unblocked with SYS_ERR_CANCELLED on ConfigureBudget(0)", irq_complete_ok);
+    oz::sys_cap_delete(dummy_irq);
+    oz::sys_cap_delete(normal_baton);
+    oz::sys_cap_delete(ithread);
+    oz::sys_cap_delete(own_baton);
+    oz::sys_cap_delete(inotif);
 }
 
 // =============================================================================
@@ -1744,8 +1734,8 @@ static void run_capability_lifecycle_new_spec_tests() {
                 oz::sys_cspace_cap_move(cs, 10, io_child);
             }
 
-            // Create IRQHandler for vector 0x48 inside child CSpace
-            std::uint32_t irq_h = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x48, 0);
+            // Copy IRQHandler for vector 0x48 inside child CSpace
+            std::uint32_t irq_h = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x48);
             bool irq_created = (irq_h != oz::INVALID_CAP_ID);
             if (irq_created) {
                 oz::sys_cspace_cap_move(cs, 11, irq_h);
@@ -1754,8 +1744,8 @@ static void run_capability_lifecycle_new_spec_tests() {
             // Tear down entire child CSpace: must reverse-unbind and free without panic or leak
             int cs_del = oz::sys_cap_delete(cs);
 
-            // Verify vector 0x48 is reset and can be registered again without collision
-            std::uint32_t irq_h2 = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x48, 0);
+            // Verify CAP_IRQ_CNODE still holds vector 0x48 and can copy/configure again cleanly
+            std::uint32_t irq_h2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x48);
             bool irq_recreated = (irq_h2 != oz::INVALID_CAP_ID);
             if (irq_recreated) {
                 oz::sys_cap_delete(irq_h2);
@@ -1770,29 +1760,36 @@ static void run_capability_lifecycle_new_spec_tests() {
 
     // 4b. IRQHandler cap_ref_count_ preserves registration until final cap is deleted
     {
-        std::uint32_t irq_h1 = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x49, 0);
+        std::uint32_t irq_h1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x49);
+        std::uint32_t irq_ep = (irq_h1 != oz::INVALID_CAP_ID) ? oz::sys_irq_configure_budget_ep(irq_h1, 50000) : oz::INVALID_CAP_ID;
         std::uint32_t irq_h2 = oz::g_slot_allocator.allocate_one();
-        bool created = (irq_h1 != oz::INVALID_CAP_ID && irq_h2 != oz::INVALID_CAP_ID);
+        std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
+        bool created = (irq_h1 != oz::INVALID_CAP_ID && irq_ep != oz::INVALID_CAP_ID && irq_h2 != oz::INVALID_CAP_ID);
         bool copied = created && (oz::sys_cap_copy(irq_h2, irq_h1, oz::CapRights::ALL.raw()) == 0);
         int del1 = copied ? oz::sys_cap_delete(irq_h1) : -1;
-        // Vector 0x49 must remain busy/registered while irq_h2 is alive
-        std::uint32_t collide = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x49, 0);
+
+        // While CAP_IRQ_CNODE[0x49] and irq_h2 remain, irq_ep stays alive
         std::uint32_t test_n = oz::sys_notification_create(oz::CAP_UNTYPED);
         int set_notif_alive = (test_n != oz::INVALID_CAP_ID)
                                   ? oz::sys_irq_handler_set_notification(irq_h2, test_n, 0x11)
                                   : -1;
+        // Move boot cap out of CAP_IRQ_CNODE[0x49] so deleting irq_h2 + tmp_slot hits refcount == 0
+        int moved = static_cast<int>(oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Move),
+            oz::to_root_cptr(tmp_slot), oz::compose_cptr(oz::CAP_IRQ_CNODE, 0x49, 8)));
         int del2 = oz::sys_cap_delete(irq_h2);
-        // After final cap is deleted, unregisterAndReset() must free vector 0x49
-        std::uint32_t reacquired = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x49, 0);
-        if (reacquired != oz::INVALID_CAP_ID) {
-            oz::sys_cap_delete(reacquired);
-        }
+        // tmp_slot still holds final reference -> budget update still succeeds
+        int upd_last = oz::sys_irq_configure_budget(tmp_slot, 60000, 0);
+        int del_last = oz::sys_cap_delete(tmp_slot);
+        // Final delete triggered unregisterAndReset() -> irq_ep revoked!
+        oz::IPCMessage dummy_msg{};
+        int ep_after_last = oz::sys_recv(irq_ep, &dummy_msg, oz::IPC_FLAG_NONBLOCK);
         if (test_n != oz::INVALID_CAP_ID) {
             oz::sys_cap_delete(test_n);
         }
         TEST_REPORT("KTEST", "IRQHandler cap_ref_count_ preserves registration until last delete",
-                    created && copied && del1 == 0 && collide == oz::INVALID_CAP_ID &&
-                    set_notif_alive == 0 && del2 == 0 && reacquired != oz::INVALID_CAP_ID);
+                    created && copied && del1 == 0 && set_notif_alive == 0 &&
+                    moved == 0 && del2 == 0 && upd_last == 0 && del_last == 0 && ep_after_last != 0);
     }
 
     // 5. IPC Lazy Move on Cancel
@@ -2707,21 +2704,14 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke PageTable MapFrame and Unmap", map_ok && unmap_ok);
     }
 
-    // 6. Baton Invocation (SetBudget & BindNotif) via sys_invoke
+    // 6. Baton Invocation (BindNotif) via sys_invoke
     {
-        std::uint32_t irq_baton = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, 1000);
-        bool create_ok = (irq_baton != oz::INVALID_CAP_ID);
-
-        std::int64_t ret_budget = oz::sys_invoke(
-            irq_baton,
-            static_cast<std::uint64_t>(oz::BatonOp::SetBudget),
-            5000
-        );
-        bool budget_ok = (ret_budget == 0);
+        std::uint32_t baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        bool create_ok = (baton != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
         std::int64_t ret_bind = oz::sys_invoke(
-            irq_baton,
+            baton,
             static_cast<std::uint64_t>(oz::BatonOp::BindNotif),
             oz::to_root_cptr(notif),
             0x777
@@ -2729,15 +2719,14 @@ void run_invocation_pipeline_tests() {
         bool bind_ok = (ret_bind == 0);
 
         oz::sys_cap_delete(notif);
-        oz::sys_cap_delete(irq_baton);
-        TEST_REPORT("KTEST", "sys_invoke Baton SetBudget and BindNotif", create_ok && budget_ok && bind_ok);
+        oz::sys_cap_delete(baton);
+        TEST_REPORT("KTEST", "sys_invoke Baton BindNotif", create_ok && bind_ok);
     }
 
-    // 7. IRQHandler Invocation (SetNotification & Ack) via sys_invoke
+    // 7. IRQHandler Invocation (ConfigureBudget & SetNotification) via sys_invoke
     {
-        std::uint32_t irq_slot = oz::g_slot_allocator.allocate_one();
-        int ret_irq = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x35, 0, oz::CAP_SELF_CSPACE, irq_slot);
-        bool irq_create_ok = (ret_irq == 0);
+        std::uint32_t irq_slot = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x35);
+        bool irq_create_ok = (irq_slot != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
         std::int64_t ret_set_notif = oz::sys_invoke(
@@ -2748,16 +2737,14 @@ void run_invocation_pipeline_tests() {
         );
         bool set_notif_ok = (ret_set_notif == 0);
 
-        std::int64_t ret_ack = oz::sys_invoke(
-            irq_slot,
-            static_cast<std::uint64_t>(oz::IRQOp::Ack)
-        );
-        bool ack_ok = (ret_ack == 0);
+        std::uint32_t ep_slot = oz::sys_irq_configure_budget_ep(irq_slot, 5000);
+        bool cfg_ep_ok = (ep_slot != oz::INVALID_CAP_ID);
+        int stop_ok = oz::sys_irq_configure_budget(irq_slot, 0, 0);
 
         oz::sys_cap_delete(notif);
         oz::sys_cap_delete(irq_slot);
-        TEST_REPORT("KTEST", "sys_invoke IRQHandler SetNotification and Ack",
-                    irq_create_ok && set_notif_ok && ack_ok);
+        TEST_REPORT("KTEST", "sys_invoke IRQHandler SetNotification and ConfigureBudget",
+                    irq_create_ok && set_notif_ok && cfg_ep_ok && stop_ok == 0);
     }
 }
 
@@ -3786,11 +3773,11 @@ static void sm_pf_crash_worker() {
     worker_exit();
 }
 
-static volatile std::uint32_t g_sm_irq_cap = 0;
-static volatile std::uint32_t g_sm_irq_baton = 0;
+static volatile std::uint32_t g_sm_irq_ep = 0;
 static volatile int g_sm_irq_wait_res = 0;
 static void sm_irq_wait_worker() {
-    g_sm_irq_wait_res = oz::sys_irq_wait(g_sm_irq_cap, g_sm_irq_baton);
+    oz::IPCMessage msg{};
+    g_sm_irq_wait_res = oz::sys_recv(g_sm_irq_ep, &msg);
     worker_exit();
 }
 
@@ -4158,14 +4145,11 @@ static void run_state_machine_and_replyrecv_tests() {
                     blocked_on_pf && fault_exit);
     }
 
-    // 9. IRQHandler destruction unblocks waiting thread
+    // 9. IRQ RecvEndpoint auto-revoke unblocks waiting thread
     {
-        std::uint32_t d_send = 0, d_recv = 0;
-        oz::sys_channel_create(oz::CAP_UNTYPED, &d_send, &d_recv);
-        std::uint32_t irq_cap = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x46, d_send);
-        std::uint32_t irq_b = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, 50000);
-        g_sm_irq_cap = irq_cap;
-        g_sm_irq_baton = irq_b;
+        std::uint32_t irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x46);
+        std::uint32_t irq_ep = oz::sys_irq_configure_budget_ep(irq_cap, 50000);
+        g_sm_irq_ep = irq_ep;
 
         std::uint32_t iw_tcb = make_worker(sm_irq_wait_worker, 0x700313000000ULL);
         std::uint32_t iw_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
@@ -4180,20 +4164,18 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::SchedResult r1 = oz::sys_baton_switch(iw_baton, 50000);
         bool blocked_irq = (r1.reason == oz::SchedReason::BLOCKED);
 
-        oz::sys_cap_delete(irq_cap);
+        oz::sys_irq_configure_budget(irq_cap, 0, 0);
         std::uint64_t badge = 0;
         bool woke_on_del = (oz::sys_notification_poll(iw_notif, &badge) == 0 && badge == IW_BADGE);
         oz::SchedResult r2 = oz::sys_baton_switch(iw_baton, 50000);
-        bool exited_clean = (r2.reason == oz::SchedReason::ORPHANED);
+        bool exited_clean = (r2.reason == oz::SchedReason::ORPHANED && g_sm_irq_wait_res == oz::SYS_ERR_CANCELLED);
 
         oz::sys_cap_delete(iw_notif);
         oz::sys_cap_delete(iw_tcb);
         oz::sys_cap_delete(iw_baton);
-        oz::sys_cap_delete(irq_b);
-        oz::sys_cap_delete(d_send);
-        oz::sys_cap_delete(d_recv);
+        oz::sys_cap_delete(irq_cap);
 
-        TEST_REPORT("KTEST", "IRQHandler destruction unblocks waiting thread",
+        TEST_REPORT("KTEST", "IRQ ConfigureBudget(0) unblocks waiting thread with SYS_ERR_CANCELLED",
                     blocked_irq && woke_on_del && exited_clean);
     }
 
@@ -5733,6 +5715,292 @@ void run_ipc_call_chain_tests() {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Embedded Virtual IRQ Baton & RecvEndpoint Tests (§3.2)
+// -----------------------------------------------------------------------------
+static std::uint32_t g_vi_irq_ep = 0;
+static std::uint32_t g_vi_notif = 0;
+static std::uint32_t g_vi_s1_send = 0;
+static std::uint32_t g_vi_s1_recv = 0;
+static std::uint32_t g_vi_block_notif = 0;
+
+static volatile int g_vi_fast_count = 0;
+static volatile int g_vi_s1_count = 0;
+static volatile bool g_vi_demote_mode = false;
+static volatile int g_vi_demote_s1_entered = 0;
+static volatile bool g_vi_h_after_call = false;
+static volatile bool g_vi_h_finished_demoted = false;
+static volatile bool g_vi_spin_entered = false;
+static volatile bool g_vi_spin_stop = false;
+
+static void vi_fast_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
+        while (true) {
+            ++g_vi_fast_count;
+            oz::sys_notification_signal(g_vi_notif, static_cast<std::uint64_t>(g_vi_fast_count));
+            if (oz::sys_reply_and_recv(g_vi_irq_ep, &rep, &msg) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void vi_s1_server() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_vi_s1_recv, &req) == 0) {
+        while (true) {
+            ++g_vi_s1_count;
+            if (g_vi_demote_mode) {
+                g_vi_demote_s1_entered = 1;
+                std::uint64_t b = 0;
+                oz::sys_notification_wait(g_vi_block_notif, &b);
+                g_vi_demote_mode = false;
+            }
+            rep.data[0] = req.data[0] + 100;
+            if (oz::sys_reply_and_recv(g_vi_s1_recv, &rep, &req) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void vi_call_handler() {
+    oz::IPCMessage msg{}, rep{}, creq{}, crep{};
+    if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
+        while (true) {
+            creq.data[0] = 7;
+            if (oz::sys_call(g_vi_s1_send, &creq, &crep) && crep.data[0] == 107) {
+                if (g_vi_demote_s1_entered) {
+                    g_vi_h_after_call = true;
+                }
+            }
+            if (g_vi_h_after_call) {
+                g_vi_h_finished_demoted = true;
+            }
+            if (oz::sys_reply_and_recv(g_vi_irq_ep, &rep, &msg) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void vi_spin_handler() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
+        g_vi_spin_entered = true;
+        while (!g_vi_spin_stop) {
+            __asm__ volatile("pause");
+        }
+    }
+    worker_exit();
+}
+
+void run_irq_virtual_baton_tests() {
+    oz::sys_debug_print("\n\r--- 21. IRQ Embedded Virtual Baton & RecvEndpoint Tests ---\n\r");
+
+    // 1. ObjectRights::RecvEndpoint separation (IRQ vs Normal RecvEndpoint)
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4A);
+        std::uint32_t irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        std::uint32_t norm_ep = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::RecvEndpoint), 0);
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        std::uint32_t s_bad = oz::g_slot_allocator.allocate_one();
+        std::uint32_t s_ok  = oz::g_slot_allocator.allocate_one();
+        std::int64_t irq_create_send = oz::sys_invoke(
+            irq_ep, static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            oz::to_root_cptr(s_bad), oz::CapRights::ALL.raw(), 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
+        std::int64_t irq_bind_notif = oz::sys_channel_bind_notification(irq_ep, notif, 0x123);
+        std::int64_t irq_unbind_notif = oz::sys_invoke(
+            irq_ep, static_cast<std::uint64_t>(oz::RecvEndpointOp::UnbindNotification));
+        std::int64_t norm_create_send = oz::sys_invoke(
+            norm_ep, static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            oz::to_root_cptr(s_ok), oz::CapRights::ALL.raw(), 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
+
+        oz::g_slot_allocator.free(s_bad);
+        if (norm_create_send == 0) oz::sys_cap_delete(s_ok);
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_cap_delete(irq);
+        oz::sys_cap_delete(norm_ep);
+        oz::sys_cap_delete(notif);
+
+        TEST_REPORT("KTEST", "IRQ RecvEndpoint enforces BIND_NOTIF & forbids CREATE_SEND",
+                    irq_create_send == oz::SYS_ERR_PERM && irq_bind_notif == 0 &&
+                    irq_unbind_notif == 0 && norm_create_send == 0);
+    }
+
+    // 2. Fast Path IRQ roundtrip + ReplyRecv Auto-Unmask + Signal
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4B);
+        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        g_vi_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        g_vi_fast_count = 0;
+
+        std::uint32_t h_tcb = ktest_make_worker(vi_fast_handler, 0x700450000000ULL);
+        std::uint32_t b_h = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000); // H enters sys_recv(g_vi_irq_ep)
+
+        oz::sys_irq_trigger(irq);
+        for (int i = 0; i < 1000 && g_vi_fast_count < 1; ++i) {
+            __asm__ volatile("pause");
+        }
+        bool first_ok = (g_vi_fast_count == 1);
+
+        // Auto-Unmask on ReplyRecv must allow a second Fast Path IRQ without any extra Ack
+        oz::sys_irq_trigger(irq);
+        for (int i = 0; i < 1000 && g_vi_fast_count < 2; ++i) {
+            __asm__ volatile("pause");
+        }
+        std::uint64_t badge = 0;
+        bool sig_ok = (oz::sys_notification_poll(g_vi_notif, &badge) == 0 && (badge & 2));
+
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(g_vi_notif);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IRQ Fast Path roundtrip, Notif signal & ReplyRecv Auto-Unmask",
+                    first_ok && g_vi_fast_count == 2 && sig_ok);
+    }
+
+    // 3. Fast Path Call (R_IRQ -> H -> S1) & Block Demotion -> normal thread -> Auto-Unmask
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4C);
+        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        oz::sys_channel_create(oz::CAP_UNTYPED, &g_vi_s1_send, &g_vi_s1_recv);
+        g_vi_block_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+
+        g_vi_s1_count = 0;
+        g_vi_demote_mode = false;
+        g_vi_demote_s1_entered = 0;
+        g_vi_h_after_call = false;
+        g_vi_h_finished_demoted = false;
+
+        std::uint32_t s1_tcb = ktest_make_worker(vi_s1_server, 0x700451000000ULL);
+        std::uint32_t b_s1 = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_baton_switch(b_s1, 50000); // S1 waiting in recv_waiter
+
+        std::uint32_t h_tcb = ktest_make_worker(vi_call_handler, 0x700452000000ULL);
+        std::uint32_t b_h = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        std::uint32_t h_ready_notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t H_READY_BADGE = 0xCAFE;
+        oz::sys_baton_bind_notification(b_h, h_ready_notif, H_READY_BADGE);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000); // H waiting in irq recv_waiter
+
+        // 3a. Fast Path Call: R_IRQ -> H -> S1 -> Reply -> ReplyRecv without blocking
+        oz::sys_irq_trigger(irq);
+        for (int i = 0; i < 1000 && g_vi_s1_count < 1; ++i) {
+            __asm__ volatile("pause");
+        }
+        bool fast_call_ok = (g_vi_s1_count == 1 && !g_vi_h_after_call);
+
+        // 3b. Block inside S1 -> demote R_IRQ -> H -> S1 to H->own_baton (b_h), resume ktest!
+        g_vi_demote_mode = true;
+        oz::sys_irq_trigger(irq);
+        for (int i = 0; i < 1000 && g_vi_demote_s1_entered == 0; ++i) {
+            __asm__ volatile("pause");
+        }
+        bool demoted_immediately = (g_vi_s1_count == 2 && g_vi_demote_s1_entered == 1 && !g_vi_h_after_call);
+
+        // Unblock S1, verify H->own_baton Ready notification & resume promoted H -> S1 chain
+        oz::sys_notification_signal(g_vi_block_notif, 1);
+        std::uint64_t h_badge = 0;
+        bool h_notified = (oz::sys_notification_poll(h_ready_notif, &h_badge) == 0 && h_badge == H_READY_BADGE);
+        oz::SchedResult r_demoted = oz::sys_baton_switch(b_h, 50000);
+        bool demoted_finished = (g_vi_h_finished_demoted && r_demoted.reason == oz::SchedReason::BLOCKED);
+
+        // Case B Auto-Unmask on ReplyRecv must let a 3rd Fast Path IRQ fire cleanly!
+        oz::sys_irq_trigger(irq);
+        for (int i = 0; i < 1000 && g_vi_s1_count < 3; ++i) {
+            __asm__ volatile("pause");
+        }
+        bool reunmasked_ok = (g_vi_s1_count == 3);
+
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_cap_delete(g_vi_s1_recv);
+        oz::sys_cap_delete(g_vi_s1_send);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(h_ready_notif);
+        oz::sys_cap_delete(g_vi_block_notif);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IRQ Fast Path Call, Block Demotion to normal thread & Case B Auto-Unmask",
+                    fast_call_ok && demoted_immediately && h_notified && demoted_finished && reunmasked_ok);
+    }
+
+    // 4. Live budget update, LAPIC timeout auto-Revoke + BUDGET_EXHAUSTED_BADGE, & restart
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4D);
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_UNTYPED);
+        static constexpr std::uint64_t USER_BADGE = 0x55;
+        oz::sys_irq_handler_set_notification(irq, notif, USER_BADGE);
+
+        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        std::uint32_t ep_copy = oz::g_slot_allocator.allocate_one();
+        bool copied = (oz::sys_cap_copy(ep_copy, g_vi_irq_ep, oz::CapRights::ALL.raw()) == 0);
+
+        // Live budget update on existing RecvEndpoint
+        int upd_res = oz::sys_irq_configure_budget(irq, 4000, 0);
+        int dup_ep_err = oz::sys_irq_configure_budget(irq, 4000, ep_copy); // busy since dest!=0 & ep exists
+
+        g_vi_spin_entered = false;
+        g_vi_spin_stop = false;
+        std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700453000000ULL);
+        std::uint32_t b_h = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000); // H enters recv(g_vi_irq_ep)
+
+        oz::sys_irq_trigger(irq);
+        std::uint64_t ex_badge = 0;
+        for (int i = 0; i < 500000; ++i) {
+            if (oz::sys_notification_poll(notif, &ex_badge) == 0) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+        bool exhausted_notified = (g_vi_spin_entered &&
+                                   ex_badge == (USER_BADGE | oz::IRQ_BUDGET_EXHAUSTED_BADGE));
+
+        // Both original RecvEndpoint and derived copy must be auto-revoked!
+        oz::IPCMessage dummy{};
+        int ep_dead1 = oz::sys_recv(g_vi_irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
+        int ep_dead2 = oz::sys_recv(ep_copy, &dummy, oz::IPC_FLAG_NONBLOCK);
+
+        // Re-configure & reissue new RecvEndpoint after timeout
+        std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        int stop_res = (new_ep != oz::INVALID_CAP_ID) ? oz::sys_irq_configure_budget(irq, 0, 0) : -1;
+        int ep_dead3 = oz::sys_recv(new_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
+
+        g_vi_spin_stop = true;
+        oz::sys_baton_switch(b_h, 50000); // let demoted H finish cleanly on b_h
+
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(irq);
+        oz::g_slot_allocator.free(ep_copy);
+
+        TEST_REPORT("KTEST", "IRQ budget update, timeout auto-Revoke (incl. children) & restart",
+                    copied && upd_res == 0 && dup_ep_err == oz::SYS_ERR_BUSY &&
+                    exhausted_notified && ep_dead1 != 0 && ep_dead2 != 0 &&
+                    new_ep != oz::INVALID_CAP_ID && stop_res == 0 && ep_dead3 != 0);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -5762,6 +6030,7 @@ extern "C" void _start() {
     oz::ktest::run_tcb_configure_and_bind_baton_safety_tests();
     oz::ktest::run_frozen_subchain_lifecycle_tests();
     oz::ktest::run_ipc_call_chain_tests();
+    oz::ktest::run_irq_virtual_baton_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

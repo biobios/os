@@ -39,25 +39,20 @@ extern "C" void _start() {
         TEST_REPORT("XHCITEST", "Spawn xhci process", xhci_proc.success);
 
         if (xhci_proc.success) {
-            std::uint32_t irq_send = 0;
-            std::uint32_t irq_recv = 0;
-            oz::sys_channel_create(oz::CAP_UNTYPED, &irq_send, &irq_recv);
-
             std::uint32_t key_send = 0, key_recv = 0;
             oz::sys_channel_create(oz::CAP_UNTYPED, &key_send, &key_recv);
 
-            std::uint32_t irq_handler = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x40, irq_send);
+            std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
             std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_UNTYPED, 1);
             std::uint32_t notif_wm_kbd = oz::sys_notification_create(oz::CAP_UNTYPED);
 
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 1, key_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 2, irq_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
             oz::sys_cspace_cap_move(xhci_proc.cspace_cap, 3, irq_handler);
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 4, kbd_ring_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 5, notif_wm_kbd, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
             std::uint32_t xhci_ut = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::UntypedMemory), 4 * 1024 * 1024);
             oz::sys_cspace_cap_move(xhci_proc.cspace_cap, oz::CAP_UNTYPED, xhci_ut);
-            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, oz::CAP_IRQ_CONTROL, oz::CAP_IRQ_CONTROL, static_cast<std::uint32_t>(oz::CapRights::ALL));
+            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 241, oz::CAP_XHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
             // Bind baton and dispatch xhci driver

@@ -236,4 +236,31 @@ void cdt_revoke_subtree(Capability* root) {
     }
 }
 
+void cdt_revoke_children(Capability* root) {
+    if (!root) return;
+
+    bool was_in_revoke = root->has_slot_flag(SLOT_FLAG_IN_REVOKE);
+    root->set_slot_flag(SLOT_FLAG_IN_REVOKE);
+
+    while (Capability* curr = root->cdt_next_child) {
+        while (curr->cdt_next_child != nullptr) {
+            curr = curr->cdt_next_child;
+        }
+        Capability* p = curr->cdt_parent;
+        p->cdt_next_child = curr->cdt_next_sibling;
+
+        curr->cdt_parent       = nullptr;
+        curr->cdt_next_sibling = nullptr;
+        if (curr->has_slot_flag(SLOT_FLAG_IN_REVOKE)) {
+            curr->set_slot_flag(SLOT_FLAG_PENDING_DELETE);
+        } else {
+            curr->release_and_clear();
+        }
+    }
+
+    if (!was_in_revoke) {
+        root->clear_slot_flag(SLOT_FLAG_IN_REVOKE);
+    }
+}
+
 } // namespace oz

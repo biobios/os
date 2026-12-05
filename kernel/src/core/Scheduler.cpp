@@ -51,7 +51,7 @@ Thread* Scheduler::unwindToValidCaller(
                          c->pending_fault_vector == 0);
         if (is_valid) {
             set_baton_switch_result(c, reason, detail_rdx);
-            if (g_current_irq_thread == nullptr) {
+            if (g_current_irq_baton == nullptr) {
                 rearmLapicTimerFromCartesianRoot();
             }
             return c;
@@ -86,7 +86,7 @@ Thread* Scheduler::unwindToValidCaller(
     }
 
     running_baton = nullptr;
-    if (g_current_irq_thread == nullptr) {
+    if (g_current_irq_baton == nullptr) {
         oz::x86_64::stopLAPICTimer();
     }
     return nullptr;
@@ -151,7 +151,7 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
     if (int_t->is_dead() || int_t->state != ThreadState::Runnable ||
         int_t->pml4_phys.get() == 0 || int_t->pending_fault_vector != 0) {
         if (int_t->is_irq_handling()) {
-            return perform_irq_timeout_unwind(int_t);
+            return perform_irq_timeout_unwind(int_t->get_active_baton());
         }
         SchedReason r = SchedReason::ORPHANED;
         std::uint64_t detail = 0;
@@ -193,44 +193,65 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
     return {int_t, DispatchMode::IrqResume};
 }
 
-DispatchDecision Scheduler::perform_irq_timeout_unwind(Thread* handler) {
-    if (!handler) {
+DispatchDecision Scheduler::demoteIrqOnBlockOrExit(Baton* irq_b, bool is_timeout) {
+    if (!irq_b || !irq_b->is_irq_baton) {
         return {nullptr, DispatchMode::Normal};
     }
 
-    Baton* irq_b = handler->active_irq_baton;
-    if (irq_b && irq_b->is_irq_baton) {
-        irq_b->thread = nullptr;
-        irq_b->state = BatonState::IDLE;
+    IRQHandler* irq = irq_b->bound_irq_handler;
+    std::uint64_t now = oz::x86_64::rdtsc();
+
+    if (is_timeout) {
         irq_b->remaining = 0;
-        handler->active_irq_baton = nullptr;
+    } else {
+        std::uint32_t cur_ticks = oz::x86_64::getLAPICCurrentCount();
+        std::uint32_t init_ticks = irq_b->saved_frame.lapic_initial_ticks;
+        std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
+        if (ticks_per_us == 0) ticks_per_us = 1;
+        std::uint64_t elapsed_us = (init_ticks >= cur_ticks)
+            ? ((init_ticks - cur_ticks) / ticks_per_us)
+            : irq_b->remaining;
+        if (irq_b->remaining > elapsed_us) {
+            irq_b->remaining -= elapsed_us;
+        } else {
+            irq_b->remaining = 0;
+        }
     }
 
-    if (g_current_irq_thread == handler) {
-        g_current_irq_thread = handler->next_nested_irq;
-        handler->next_nested_irq = nullptr;
+    if (g_current_irq_baton == irq_b) {
+        g_current_irq_baton = irq_b->prev_nested_irq_baton;
+        irq_b->prev_nested_irq_baton = nullptr;
     } else {
-        Thread* curr = g_current_irq_thread;
-        while (curr && curr->next_nested_irq != handler) {
-            curr = curr->next_nested_irq;
+        Baton* curr = g_current_irq_baton;
+        while (curr && curr->prev_nested_irq_baton != irq_b) {
+            curr = curr->prev_nested_irq_baton;
         }
         if (curr) {
-            curr->next_nested_irq = handler->next_nested_irq;
-            handler->next_nested_irq = nullptr;
+            curr->prev_nested_irq_baton = irq_b->prev_nested_irq_baton;
+            irq_b->prev_nested_irq_baton = nullptr;
         }
     }
 
-    if (handler->bound_notification) {
-        handler->bound_notification->signal(
-            handler->sched_badge ? handler->sched_badge : (1ULL << 61));
+    if (irq && irq->virtual_root.call_next != nullptr) {
+        cut_call_chain_after(&irq->virtual_root, nullptr, nullptr);
+    } else {
+        irq_b->thread = nullptr;
+        irq_b->state = BatonState::IDLE;
     }
 
-    if (!handler->is_dead()) {
-        handler->state = (handler->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
+    if (irq_b->remaining == 0 && irq) {
+        irq->mask();
+        cdt_revoke_children(&irq->ep_cap_root);
+        irq->notifyBudgetExhausted();
     }
 
-    std::uint64_t now = oz::x86_64::rdtsc();
-    return resumeInterruptedContext(handler->saved_frame, now);
+    SavedInterruptFrame sf = irq_b->saved_frame;
+    irq_b->saved_frame.clear();
+    return resumeInterruptedContext(sf, now);
+}
+
+DispatchDecision Scheduler::perform_irq_timeout_unwind(Baton* irq_b) {
+    return demoteIrqOnBlockOrExit(irq_b, true);
 }
 
 Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
@@ -319,8 +340,8 @@ DispatchDecision Scheduler::tick() {
 
     std::uint64_t now = oz::x86_64::rdtsc();
 
-    if (prev->is_irq_handling()) {
-        return perform_irq_timeout_unwind(prev);
+    if (g_current_irq_baton != nullptr) {
+        return perform_irq_timeout_unwind(g_current_irq_baton);
     }
 
     if (cartesian_root) {

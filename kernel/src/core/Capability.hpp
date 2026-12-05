@@ -173,11 +173,6 @@ struct IRQHandlerData {
     std::uint64_t reserved[2];
 };
 
-// 権限専用キャパビリティ用（データなし・32B予約）
-struct IRQBatonControlData {
-    std::uint64_t reserved[4];
-};
-
 struct CNodeData {
     CNode*        cnode;
     std::uint64_t guard_val;
@@ -227,7 +222,6 @@ static_assert(sizeof(PageTableData) == 32);
 static_assert(sizeof(UntypedData) == 32);
 static_assert(sizeof(IOPortData) == 32);
 static_assert(sizeof(IRQHandlerData) == 32);
-static_assert(sizeof(IRQBatonControlData) == 32);
 static_assert(sizeof(CNodeData) == 32);
 static_assert(sizeof(TcbData) == 32);
 static_assert(sizeof(RecvEndpointData) == 32);
@@ -253,7 +247,6 @@ template <> struct CapTraits<FrameData>           : CapTraitsBase<CapType::Frame
 template <> struct CapTraits<UntypedData>         : CapTraitsBase<CapType::UntypedMemory> {};
 template <> struct CapTraits<IOPortData>          : CapTraitsBase<CapType::IOPort> {};
 template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHandler> {};
-template <> struct CapTraits<IRQBatonControlData> : CapTraitsBase<CapType::IRQBatonControl> {};
 template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode> {};
 template <> struct CapTraits<TcbData>             : CapTraitsBase<CapType::TCB> {};
 template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvEndpoint> {};
@@ -326,6 +319,7 @@ void cdt_insert_child(Capability* parent, Capability* child);
 bool cdt_move_slot(Capability* dest, Capability* src);
 void cdt_remove_and_reparent(Capability* target);
 void cdt_revoke_subtree(Capability* root);
+void cdt_revoke_children(Capability* root);
 
 // Helper functions to initialize capability slots
 inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uint64_t badge = 0) {
@@ -457,17 +451,6 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
     CapRights r = CapRights(SlotRights::TRANSFER | SlotRights::REVOKE, CommRights::ALL,
                             static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
     slot->flags = static_cast<std::uint8_t>(CapType::IOPort)
-                | (static_cast<std::uint64_t>(r.raw()) << 32);
-}
-
-inline void init_irq_control_slot(Capability* slot) {
-    slot->clear_without_release();
-    auto cap = TypedCap<IRQBatonControlData>(slot);
-    *cap = IRQBatonControlData{
-        .reserved = {0, 0, 0, 0}
-    };
-    CapRights r = CapRights::ALL;
-    slot->flags = static_cast<std::uint8_t>(CapType::IRQBatonControl)
                 | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 

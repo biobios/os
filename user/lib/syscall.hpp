@@ -135,21 +135,18 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
     while (1) {}
 }
 int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us);
-int sys_baton_set_budget(std::uint32_t baton_cap, std::uint64_t budget_us);
-int sys_baton_create_irq(std::uint32_t irq_control_cap, std::uint32_t untyped_cap, std::uint64_t initial_budget_us, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge);
-int sys_irq_wait(std::uint32_t irq_handler_cap, std::uint32_t irq_baton_cap);
+int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot = 0);
+int sys_irq_trigger(std::uint32_t irq_handler_cap);
+int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
-int sys_irq_ack(std::uint32_t irq_handler_cap);
-int sys_irq_acknowledge(std::uint32_t irq_handler_cap);
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits = 12);
 std::uint32_t sys_vspace_create(std::uint32_t untyped_cap);
 
 // Hardware resource management
-int sys_irq_handler_create(std::uint32_t untyped_cap, std::uint8_t vector, std::uint32_t notification_ep_cap, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, std::uint32_t port_count, std::uint32_t target_cspace, std::uint32_t target_slot);
 std::uint64_t sys_ioport_read(std::uint32_t ioport_cap, std::uint16_t port, std::uint32_t width);
 int sys_ioport_write(std::uint32_t ioport_cap, std::uint16_t port, std::uint64_t value, std::uint32_t width);
@@ -338,11 +335,11 @@ inline std::uint32_t sys_pagetable_create(std::uint32_t untyped_cap, std::uint32
     return slot;
 }
 
-inline std::uint32_t sys_baton_create_irq(std::uint32_t irq_control_cap, std::uint32_t untyped_cap, std::uint64_t initial_budget_us) {
+inline std::uint32_t sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_baton_create_irq(irq_control_cap, untyped_cap, initial_budget_us, CPTR_ROOT, slot);
+    int res = sys_irq_get(irq_cnode_cap, vector, CPTR_ROOT, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -350,11 +347,11 @@ inline std::uint32_t sys_baton_create_irq(std::uint32_t irq_control_cap, std::ui
     return slot;
 }
 
-inline std::uint32_t sys_irq_handler_create(std::uint32_t untyped_cap, std::uint8_t vector, std::uint32_t notification_ep_cap) {
+inline std::uint32_t sys_irq_configure_budget_ep(std::uint32_t irq_handler_cap, std::uint64_t budget_us) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_irq_handler_create(untyped_cap, vector, notification_ep_cap, CPTR_ROOT, slot);
+    int res = sys_irq_configure_budget(irq_handler_cap, budget_us, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;

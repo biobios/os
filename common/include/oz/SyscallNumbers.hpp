@@ -79,23 +79,20 @@ enum class UntypedOp : std::uint32_t {
     Retype           = 1,
     RetypeBulk       = 2,
     CreatePageTable  = 4,
-    CreateIRQBaton   = 5,
-    CreateIRQHandler = 6,
     Revoke           = 7,
 };
 
 enum class BatonOp : std::uint32_t {
     Switch    = 1,
     Inject    = 2,
-    SetBudget = 3,
     BindNotif = 4,
     Derive    = 5,
 };
 
 enum class IRQOp : std::uint32_t {
     SetNotification = 1,
-    Ack             = 2,
-    Wait            = 3,
+    ConfigureBudget = 2,
+    Trigger         = 3,
     Derive          = 4,
 };
 

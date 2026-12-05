@@ -70,31 +70,26 @@ static void onHIDReport(const std::uint8_t* report) {
 // (Controller is ~290KB due to devices_[256], stack is only 8KB)
 static xHCIDriver::Controller* g_xhci = nullptr;
 static std::uint32_t g_irq_handler_cap = 0;
-static std::uint32_t g_irq_baton_a = 0;
-static std::uint32_t g_irq_baton_b = 0;
+static std::uint32_t g_irq_recv_ep = 0;
+static constexpr std::uint64_t IRQ_BUDGET_US = 100000;
+static constexpr std::uint64_t BADGE_IRQ_REPLENISH = 1ULL << 12;
 
 static void xhci_irq_worker() {
-    oz::sys_debug_print("[xHCI Worker] IRQ Worker Thread active, entering sys_irq_wait loop...\n\r");
-    std::uint32_t current_baton = g_irq_baton_a;
-    std::uint32_t next_baton = g_irq_baton_b;
-
-    // Initial wait reservation
-    oz::sys_irq_wait(g_irq_handler_cap, current_baton);
-
-    while (true) {
-        oz::sys_debug_print("[xHCI Worker] irq_wait woke up\n\r");
-
-        if (g_xhci) {
-            g_xhci->processEvents();
-            g_xhci->clearEventInterruptStatus();
+    oz::sys_debug_print("[xHCI Worker] IRQ Worker Thread active, entering Recv/ReplyRecv loop...\n\r");
+    oz::IPCMessage irq_msg{};
+    if (oz::sys_recv(g_irq_recv_ep, &irq_msg) == 0) {
+        while (true) {
+            if (g_xhci) {
+                g_xhci->processEvents();
+                g_xhci->clearEventInterruptStatus();
+            }
+            oz::IPCMessage dummy_rep{};
+            if (oz::sys_reply_and_recv(g_irq_recv_ep, &dummy_rep, &irq_msg) != 0) {
+                break;
+            }
         }
-
-        // Ping-Pong rotation: register next_baton and yield current_baton
-        oz::sys_irq_wait(g_irq_handler_cap, next_baton);
-        std::uint32_t tmp = current_baton;
-        current_baton = next_baton;
-        next_baton = tmp;
     }
+    oz::sys_exit(0);
 }
 
 extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
@@ -133,14 +128,9 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
 
             // 2. Request IRQ Handler resource (res_type = 2)
-            std::uint32_t irq_send = 0, irq_recv = 0;
-            oz::sys_channel_create(oz::CAP_UNTYPED, &irq_send, &irq_recv);
-
             oz::IPCMessage irq_req{};
             irq_req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::GET_DEVICE_RESOURCE);
             irq_req.data[1] = 2; // IRQ_HANDLER
-            irq_req.has_cap = true;
-            irq_req.transferred_cap = irq_send;
             oz::IPCMessage irq_resp{};
             if (oz::sys_call_recv_cap(drivman_cap, &irq_req, &irq_resp) && irq_resp.data[0] == 0 && irq_resp.has_cap) {
                 g_irq_handler_cap = irq_resp.transferred_cap;
@@ -203,20 +193,16 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t own_baton = oz::sys_untyped_retype(oz::CAP_UNTYPED, static_cast<std::uint32_t>(oz::ObjectType::Baton), 0);
     oz::sys_tcb_bind_baton(ithread, own_baton);
 
-    // Create Ping-Pong IRQ Batons (100ms quantum budget)
-    static constexpr std::uint64_t IRQ_BUDGET_US = 100000;
-    g_irq_baton_a = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, IRQ_BUDGET_US);
-    g_irq_baton_b = oz::sys_baton_create_irq(oz::CAP_IRQ_CONTROL, oz::CAP_UNTYPED, IRQ_BUDGET_US);
-    if (g_irq_baton_a == oz::INVALID_CAP_ID || g_irq_baton_b == oz::INVALID_CAP_ID) {
-        oz::sys_debug_print("[xHCI] Failed to create IRQ batons!\n\r");
+    std::uint32_t inotif = oz::sys_notification_create(oz::CAP_UNTYPED);
+    oz::sys_irq_handler_set_notification(g_irq_handler_cap, inotif, BADGE_IRQ_REPLENISH);
+
+    g_irq_recv_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
+    if (g_irq_recv_ep == oz::INVALID_CAP_ID) {
+        oz::sys_debug_print("[xHCI] Failed to configure IRQ budget / RecvEndpoint!\n\r");
         oz::sys_exit(1);
     }
 
-    std::uint32_t inotif = oz::sys_notification_create(oz::CAP_UNTYPED);
-    static constexpr std::uint64_t BADGE_IRQ_REPLENISH = 1ULL << 12;
-    oz::sys_thread_set_notification(ithread, inotif, BADGE_IRQ_REPLENISH);
-
-    // Initial hand-off on own_baton to enter sys_irq_wait reservation
+    // Initial hand-off on own_baton to enter Recv(g_irq_recv_ep)
     oz::sys_baton_inject(own_baton, 100000);
     oz::sys_baton_switch(own_baton);
 
@@ -230,14 +216,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     oz::sys_debug_print("xHCI ready, waiting for events (Supervisor Loop active)...\n\r");
 
-    // Main Thread Supervisor Loop: Replenish IRQ thread budget when needed
+    // Main Thread Supervisor Loop: Replenish IRQ budget & reissue RecvEndpoint on exhaustion
     while (true) {
         std::uint64_t badge = 0;
         int wait_res = oz::sys_notification_wait(inotif, &badge);
-        if (wait_res == 0 && (badge & BADGE_IRQ_REPLENISH)) {
+        if (wait_res == 0 && (badge & oz::IRQ_BUDGET_EXHAUSTED_BADGE)) {
             oz::sys_debug_print("[xHCI Main] IRQ Thread budget replenishment / resume\n\r");
-            oz::sys_baton_set_budget(g_irq_baton_a, IRQ_BUDGET_US);
-            oz::sys_baton_set_budget(g_irq_baton_b, IRQ_BUDGET_US);
+            g_irq_recv_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
             oz::sys_baton_inject(own_baton, 100000);
             oz::sys_baton_switch(own_baton);
         }

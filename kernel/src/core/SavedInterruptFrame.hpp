@@ -4,7 +4,7 @@
 namespace oz {
 
 class ExecutionContext;
-class Thread;
+class Baton;
 
 struct SavedInterruptFrame {
     ExecutionContext* interrupted_context{nullptr}; // Interrupted context T (or inner handler H1)
@@ -24,6 +24,6 @@ struct SavedInterruptFrame {
     }
 };
 
-extern Thread* g_current_irq_thread;
+extern Baton* g_current_irq_baton;
 
 } // namespace oz

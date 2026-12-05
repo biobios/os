@@ -102,6 +102,14 @@ namespace ObjectRights {
         USE  = 1 << 0,
         ALL  = 0xFFFF,
     };
+    // RecvEndpoint
+    enum class RecvEndpoint : std::uint16_t {
+        NONE        = 0,
+        RECV        = 1 << 0, // Syscall::Recv / ReplyRecv
+        CREATE_SEND = 1 << 1, // RecvEndpointOp::CreateSendEndpoint / DeriveSendEndpoint
+        BIND_NOTIF  = 1 << 2, // RecvEndpointOp::BindNotification / UnbindNotification
+        ALL         = 0xFFFF,
+    };
 
     inline constexpr Memory operator|(Memory a, Memory b) {
         return static_cast<Memory>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
@@ -138,6 +146,12 @@ namespace ObjectRights {
     }
     inline constexpr IOPort operator&(IOPort a, IOPort b) {
         return static_cast<IOPort>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr RecvEndpoint operator|(RecvEndpoint a, RecvEndpoint b) {
+        return static_cast<RecvEndpoint>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr RecvEndpoint operator&(RecvEndpoint a, RecvEndpoint b) {
+        return static_cast<RecvEndpoint>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
 }
 
@@ -191,6 +205,9 @@ struct CapRights {
     constexpr bool has_object(ObjectRights::Memory m) const {
         return (object & static_cast<std::uint16_t>(m)) == static_cast<std::uint16_t>(m);
     }
+    constexpr bool has_object(ObjectRights::RecvEndpoint r) const {
+        return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
+    }
 
     constexpr bool is_subset_of(const CapRights& parent) const {
         bool slot_ok   = (static_cast<std::uint8_t>(slot) & ~static_cast<std::uint8_t>(parent.slot)) == 0;
@@ -207,6 +224,9 @@ struct CapRights {
     }
     static constexpr CapRights for_endpoint(SlotRights s, CommRights c) {
         return CapRights(s, c, 0);
+    }
+    static constexpr CapRights for_recv_endpoint(SlotRights s, CommRights c, ObjectRights::RecvEndpoint r) {
+        return CapRights(s, c, static_cast<std::uint16_t>(r));
     }
     static constexpr CapRights for_cnode(SlotRights s, CommRights c, ObjectRights::CNode cn) {
         return CapRights(s, c, static_cast<std::uint16_t>(cn));
@@ -295,7 +315,6 @@ enum class CapType : std::uint8_t {
     // カテゴリ A: インライン型 / KernelObject 不要型
     UntypedMemory   = 1,
     IOPort          = 2,
-    IRQBatonControl = 3,
     IRQHandler      = 4,
     Frame           = 5,
     PageTable       = 6,
@@ -322,7 +341,7 @@ inline constexpr CapType to_cap_type(CapType t) {
 }
 
 inline constexpr CapType to_cap_type(std::uint32_t val) {
-    if (val >= 1 && val <= 13) {
+    if (val >= 1 && val <= 13 && val != 3) {
         return static_cast<CapType>(val);
     }
     return CapType::Null;
@@ -358,7 +377,7 @@ enum class WellKnownSlot : CapID {
     FrameBuffer  = 246,
     RootIOPort   = 247,
     RootBaton    = 248,
-    IrqControl   = 249,
+    IrqCNode     = 249,
 };
 
 inline constexpr CapID CAP_SELF_VSPACE  = static_cast<CapID>(WellKnownSlot::SelfVSpace);
@@ -374,9 +393,10 @@ inline constexpr CapID CAP_SELF_CSPACE  = CAP_SELF_CNODE;
 inline constexpr CapID CAP_FRAMEBUFFER  = static_cast<CapID>(WellKnownSlot::FrameBuffer);
 inline constexpr CapID CAP_ROOT_IOPORT  = static_cast<CapID>(WellKnownSlot::RootIOPort);
 inline constexpr CapID CAP_ROOT_BATON   = static_cast<CapID>(WellKnownSlot::RootBaton);
-inline constexpr CapID CAP_IRQ_CONTROL  = static_cast<CapID>(WellKnownSlot::IrqControl);
+inline constexpr CapID CAP_IRQ_CNODE    = static_cast<CapID>(WellKnownSlot::IrqCNode);
 inline constexpr CapID CAP_NULL         = 0;
 inline constexpr std::uint64_t EXIT_NOTIF_EXITED_BIT = (1ULL << 32);
+inline constexpr std::uint64_t IRQ_BUDGET_EXHAUSTED_BADGE = (1ULL << 61);
 
 inline constexpr std::uint8_t CAP_TYPE_FRAME     = static_cast<std::uint8_t>(CapType::Frame);
 inline constexpr std::uint8_t CAP_TYPE_PAGETABLE = static_cast<std::uint8_t>(CapType::PageTable);

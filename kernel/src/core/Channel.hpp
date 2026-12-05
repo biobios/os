@@ -9,6 +9,7 @@ namespace oz {
 // Forward declaration
 class Thread;
 class Notification;
+class IRQHandler;
 
 class Endpoint : public KernelObject {
 private:
@@ -23,6 +24,7 @@ private:
     // イベント多重化用バインド通知
     Notification* bound_notification_{nullptr};
     std::uint64_t bound_badge_{0};
+    IRQHandler*   owner_irq_handler_{nullptr};
 
     // キャパビリティ参照カウント (サーバ側 RecvEndpoint とクライアント側 SendEndpoint)
     std::uint32_t recv_cap_count_{0};
@@ -67,6 +69,10 @@ public:
     void unbind_notification();
     Notification* get_bound_notification() const { return bound_notification_; }
     std::uint64_t get_bound_badge() const { return bound_badge_; }
+
+    // IRQHandler association (embedded irq_endpoint)
+    void set_owner_irq_handler(IRQHandler* handler) { owner_irq_handler_ = handler; }
+    IRQHandler* owner_irq_handler() const { return owner_irq_handler_; }
 };
 
 using ChannelEndpoint = Endpoint;

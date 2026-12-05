@@ -347,9 +347,16 @@ void Kernel::setupRootServerCaps(Thread* init_thread, UntypedMemory& boot_untype
         init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
         dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
-        // 11. Setup Root IRQBatonControl capability (Slot 249)
-        init_irq_control_slot(init_root_cnode->getSlot(CAP_IRQ_CONTROL));
-        dprint("[Kernel] Root IRQBatonControl capability created (Slot 249).\n\r");
+        // 11. Setup Root IRQ sub-CNode capability (Slot 249)
+        CNode* irq_cnode = boot_untyped.retypeCNode(8);
+        if (irq_cnode) {
+            for (std::size_t v = 33; v < 255; ++v) {
+                g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
+                init_irq_handler_slot(irq_cnode->getSlot(v), static_cast<std::uint8_t>(v), &g_irq_handlers[v]);
+            }
+            init_cnode_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), irq_cnode, CapRights::ALL);
+            dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
+        }
 
         int test_res = test_cartesian_tree_algorithms();
         if (test_res == 0) {

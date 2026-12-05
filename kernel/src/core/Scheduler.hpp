@@ -52,7 +52,8 @@ public:
         bool orphan_baton = false);
 
     DispatchDecision resumeInterruptedContext(SavedInterruptFrame& sf, std::uint64_t now);
-    DispatchDecision perform_irq_timeout_unwind(Thread* handler);
+    DispatchDecision demoteIrqOnBlockOrExit(Baton* irq_b, bool is_timeout);
+    DispatchDecision perform_irq_timeout_unwind(Baton* irq_b);
     Thread* prepareRootBatonResume(Baton* rb, std::uint64_t now);
     DispatchDecision tick();
 

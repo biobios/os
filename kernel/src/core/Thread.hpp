@@ -33,13 +33,6 @@ public:
     Notification* sched_notif{nullptr};
     std::uint64_t sched_badge{0};
 
-    // Hardware IRQ handler state (transient until Milestone 6)
-    IRQHandler* bound_irq_handler{nullptr};    // Bound IRQHandler (optional)
-    Notification* bound_notification{nullptr}; // Timeout notification destination
-    SavedInterruptFrame saved_frame{};          // Preempted context frame during IRQ handling
-    Thread* next_nested_irq{nullptr};           // Nested IRQ stack link
-    Baton* active_irq_baton{nullptr};           // Transient IRQ borrowed baton
-
     // IPC CNode Windows (Hybrid Cap Transfer ABI)
     std::uint64_t send_cnode_cptr{CPTR_ROOT};
     std::uint64_t recv_cnode_cptr{CPTR_ROOT};
@@ -53,22 +46,20 @@ public:
     std::uint8_t  pending_fault_vector{0};
 
     Baton* get_active_baton() const override {
-        if (active_irq_baton) {
-            return active_irq_baton;
-        }
         if (call_next != nullptr) {
             // Lent execution authority to callee (BlockedOnCall)
             return nullptr;
         }
         if (call_prev != nullptr) {
-            // Call chain leaf: driven by call_root->own_baton
+            // Call chain leaf: driven by call_root->own_baton (normal root or virtual IRQ root)
             return call_root ? call_root->own_baton : nullptr;
         }
         return own_baton;
     }
 
     inline bool is_irq_handling() const {
-        return active_irq_baton != nullptr;
+        Baton* b = get_active_baton();
+        return b != nullptr && b->is_irq_baton;
     }
 
     inline bool is_call_root() const {

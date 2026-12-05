@@ -62,6 +62,10 @@ Endpoint::~Endpoint() {
 void Endpoint::on_recv_cap_destroyed() {
     if (recv_cap_count_ > 0) recv_cap_count_--;
     if (recv_cap_count_ == 0) {
+        if (owner_irq_handler_) {
+            owner_irq_handler_->inflight_handler = nullptr;
+            owner_irq_handler_->mask();
+        }
         while (Thread* t = pop_send_waiter()) {
             t->blocking_ep = nullptr;
             if (t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
@@ -70,6 +74,13 @@ void Endpoint::on_recv_cap_destroyed() {
                 t->pending_fault_vector = 14;
             }
             oz::unblock_thread(t);
+        }
+        while (Thread* rt = pop_recv_waiter()) {
+            rt->blocking_ep = nullptr;
+            if (rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                set_ipc_status_only(rt, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+            }
+            oz::unblock_thread(rt);
         }
         if (bound_notification_) {
             bound_notification_->signal(bound_badge_);

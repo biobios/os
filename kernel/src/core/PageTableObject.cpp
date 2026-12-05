@@ -104,12 +104,10 @@ void PageTableObject::evict_pml4_from_threads_and_cr3() {
                     t->blocking_ep = nullptr;
                 }
                 remove_thread_from_all_notifications(t);
-                if (t->bound_irq_handler) {
-                    if (t->bound_irq_handler->handler_thread == t) {
-                        t->bound_irq_handler->handler_thread = nullptr;
-                        t->bound_irq_handler->assigned_irq_baton = nullptr;
+                for (std::size_t i = 0; i < 256; ++i) {
+                    if (g_irq_handlers[i].inflight_handler == t) {
+                        g_irq_handlers[i].inflight_handler = nullptr;
                     }
-                    t->bound_irq_handler = nullptr;
                 }
                 if (t != cur) {
                     t->state = ThreadState::Unconfigured;

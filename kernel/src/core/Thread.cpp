@@ -12,7 +12,7 @@
 
 namespace oz {
 
-Thread* g_current_irq_thread = nullptr;
+Baton* g_current_irq_baton = nullptr;
 
 static constexpr std::size_t MAX_GLOBAL_THREADS = 512;
 static Thread* s_thread_registry[MAX_GLOBAL_THREADS]{};
@@ -146,6 +146,19 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
     Baton* b = get_call_chain_baton(s);
     Thread* leaf = as_thread(find_call_leaf(s));
 
+    if (s->is_virtual_irq) {
+        CallNode* child = s->call_next;
+        s->call_next = nullptr;
+        child->call_prev = nullptr;
+        s->call_root = nullptr;
+        if (b) {
+            b->thread = nullptr;
+            b->state = BatonState::IDLE;
+        }
+        promote_call_subchain(child);
+        return 0;
+    }
+
     bool self_leaf_handback = (cur != nullptr && cur == leaf &&
                                b != nullptr && sched != nullptr && sched->running_baton == b);
     if (b != nullptr) {
@@ -228,6 +241,46 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (t->call_prev != nullptr) {
         CallNode* caller_node = t->call_prev;
         Baton* call_b = get_call_chain_baton(t);
+        if (caller_node->is_virtual_irq) {
+            caller_node->call_next = nullptr;
+            caller_node->call_root = nullptr;
+            t->call_prev = nullptr;
+            t->call_root = nullptr;
+            if (call_b) {
+                call_b->thread = nullptr;
+                call_b->state = BatonState::IDLE;
+            }
+            IRQHandler* irq = call_b ? call_b->bound_irq_handler : nullptr;
+            if (irq && irq->inflight_handler == t) {
+                irq->inflight_handler = nullptr;
+            }
+            if (call_b) {
+                bool was_top = (g_current_irq_baton == call_b);
+                if (was_top) {
+                    g_current_irq_baton = call_b->prev_nested_irq_baton;
+                    call_b->prev_nested_irq_baton = nullptr;
+                } else {
+                    Baton* prev_b = g_current_irq_baton;
+                    while (prev_b && prev_b->prev_nested_irq_baton != call_b) {
+                        prev_b = prev_b->prev_nested_irq_baton;
+                    }
+                    if (prev_b) {
+                        prev_b->prev_nested_irq_baton = call_b->prev_nested_irq_baton;
+                    }
+                    call_b->prev_nested_irq_baton = nullptr;
+                }
+                SavedInterruptFrame sf = call_b->saved_frame;
+                call_b->saved_frame.clear();
+                if (was_top) {
+                    handled_running_baton = true;
+                    if (set_pending_decision && sched) {
+                        sched->pending_destruction_decision = sched->resumeInterruptedContext(sf, now);
+                    }
+                }
+            }
+            return handled_running_baton;
+        }
+
         caller_node->call_next = nullptr;
         if (caller_node->call_prev == nullptr) {
             caller_node->call_root = nullptr;
@@ -250,12 +303,20 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         }
         call_tx.commit();
 
-        if (call_b && sched && sched->running_baton == call_b) {
+        bool call_b_is_running = (call_b != nullptr) &&
+                                 ((sched && sched->running_baton == call_b) || g_current_irq_baton == call_b);
+        if (call_b_is_running) {
             handled_running_baton = true;
-            if (set_pending_decision) {
+            if (set_pending_decision && sched) {
                 if (caller && !caller->is_dead() && caller->state == ThreadState::Runnable &&
                     caller->pml4_phys.get() != 0 && caller->pending_fault_vector == 0) {
                     sched->pending_destruction_decision = {caller, DispatchMode::Normal};
+                } else if (call_b->is_irq_baton) {
+                    if (caller && caller->pending_fault_vector != 0) {
+                        caller->pending_fault_vector = 0;
+                        caller->state = ThreadState::Dead;
+                    }
+                    sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
                 } else if (caller && caller->pending_fault_vector != 0) {
                     std::uint8_t vec = caller->pending_fault_vector;
                     caller->pending_fault_vector = 0;
@@ -287,6 +348,7 @@ Thread::~Thread() {
     CpuLocal& cpu = get_cpu_local();
     bool is_self = (cpu.current_thread == this);
     bool was_irq = this->is_irq_handling();
+    Baton* self_irq_b = was_irq ? this->get_active_baton() : nullptr;
 
     detach_ipc_wait_state();
 
@@ -294,53 +356,33 @@ Thread::~Thread() {
 
     remove_thread_from_all_notifications(this);
 
-    auto remove_from_irq_list = [](Thread* target) {
-        if (g_current_irq_thread == target) {
-            g_current_irq_thread = target->next_nested_irq;
-            target->next_nested_irq = nullptr;
-            return;
+    for (std::size_t i = 0; i < 256; ++i) {
+        if (g_irq_handlers[i].inflight_handler == this) {
+            g_irq_handlers[i].inflight_handler = nullptr;
         }
-        Thread* curr = g_current_irq_thread;
-        while (curr && curr->next_nested_irq != target) {
-            curr = curr->next_nested_irq;
-        }
-        if (curr) {
-            curr->next_nested_irq = target->next_nested_irq;
-            target->next_nested_irq = nullptr;
-        }
-    };
+    }
 
-    if (was_irq) {
-        Baton* irq_b = this->active_irq_baton;
-        if (irq_b) {
-            irq_b->thread = nullptr;
-            irq_b->state = BatonState::IDLE;
-            irq_b->remaining = 0;
-            this->active_irq_baton = nullptr;
-        }
-
-        // Hand off nested interrupted frame if another IRQ handler interrupted this one
-        for (Thread* h = g_current_irq_thread; h != nullptr; h = h->next_nested_irq) {
-            if (h != this && h->saved_frame.interrupted_context == this) {
-                h->saved_frame.interrupted_context = this->saved_frame.interrupted_context;
-                h->saved_frame.lapic_remaining_ticks = this->saved_frame.lapic_remaining_ticks;
-                h->saved_frame.entry_tsc = this->saved_frame.entry_tsc;
-                h->saved_frame.target_replaced = this->saved_frame.target_replaced;
+    if (was_irq && self_irq_b) {
+        for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
+            if (hb != self_irq_b && hb->saved_frame.interrupted_context == this) {
+                hb->saved_frame.interrupted_context = self_irq_b->saved_frame.interrupted_context;
+                hb->saved_frame.lapic_remaining_ticks = self_irq_b->saved_frame.lapic_remaining_ticks;
+                hb->saved_frame.entry_tsc = self_irq_b->saved_frame.entry_tsc;
+                hb->saved_frame.target_replaced = self_irq_b->saved_frame.target_replaced;
             }
         }
+    }
 
-        remove_from_irq_list(this);
-
-        SavedInterruptFrame sf = this->saved_frame;
-        this->saved_frame.clear();
-        if (is_self && sched) {
-            sched->pending_destruction_decision = sched->resumeInterruptedContext(sf, oz::x86_64::rdtsc());
-        }
-    } else if (sched) {
+    if (sched) {
         bool chain_handled = teardown_call_chain_on_death(this, true);
         if (!chain_handled) {
             Baton* b = this->get_active_baton();
-            if (b && sched->running_baton == b) {
+            if (b && b->is_irq_baton && g_current_irq_baton == b) {
+                DispatchDecision dec = sched->demoteIrqOnBlockOrExit(b, false);
+                if (is_self) {
+                    sched->pending_destruction_decision = dec;
+                }
+            } else if (b && sched->running_baton == b) {
                 std::uint64_t now = oz::x86_64::rdtsc();
                 std::uint64_t consumed_us = sched->computeAndDeductBatonBudget(this, b, now);
                 cartesianPopLeaf(sched->cartesian_root, b);
@@ -365,13 +407,14 @@ Thread::~Thread() {
             }
         }
 
-        // Safely update any nested IRQ handler whose interrupted_context pointed to this thread
-        ExecutionContext* replacement = sched->running_baton ? sched->running_baton->thread : nullptr;
-        for (Thread* h = g_current_irq_thread; h != nullptr; h = h->next_nested_irq) {
-            if (h->saved_frame.interrupted_context == this) {
-                h->saved_frame.interrupted_context = replacement;
-                h->saved_frame.lapic_remaining_ticks = 0;
-                h->saved_frame.target_replaced = true;
+        if (!was_irq) {
+            ExecutionContext* replacement = sched->running_baton ? sched->running_baton->thread : nullptr;
+            for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
+                if (hb->saved_frame.interrupted_context == this) {
+                    hb->saved_frame.interrupted_context = replacement;
+                    hb->saved_frame.lapic_remaining_ticks = 0;
+                    hb->saved_frame.target_replaced = true;
+                }
             }
         }
     }
@@ -382,22 +425,8 @@ Thread::~Thread() {
         }
         this->own_baton = nullptr;
     }
-    if (this->active_irq_baton) {
-        if (this->active_irq_baton->thread == this) {
-            this->active_irq_baton->thread = nullptr;
-        }
-        this->active_irq_baton = nullptr;
-    }
 
     unbind_thread_from_all_batons(this);
-
-    if (this->bound_irq_handler) {
-        if (this->bound_irq_handler->handler_thread == this) {
-            this->bound_irq_handler->handler_thread = nullptr;
-            this->bound_irq_handler->assigned_irq_baton = nullptr;
-        }
-        this->bound_irq_handler = nullptr;
-    }
 
     unregister_thread(this);
 

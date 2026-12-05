@@ -572,22 +572,6 @@ std::uint32_t sys_vspace_create(std::uint32_t untyped_cap) {
     return sys_pagetable_alloc(untyped_cap, 4);
 }
 
-int sys_irq_handler_create(std::uint32_t untyped_cap, std::uint8_t vector, std::uint32_t notification_ep_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
-                       ? CPTR_ROOT
-                       : to_root_cptr(target_cspace);
-    std::uint64_t notif_cptr = (notification_ep_cap != 0 && notification_ep_cap != INVALID_CAP_ID) ? to_root_cptr(notification_ep_cap) : notification_ep_cap;
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQHandler), vector, notif_cptr, cs, target_slot));
-}
-
-int sys_irq_ack(std::uint32_t irq_handler_cap) {
-    return static_cast<int>(sys_invoke(irq_handler_cap, static_cast<std::uint64_t>(IRQOp::Ack)));
-}
-
-int sys_irq_acknowledge(std::uint32_t irq_handler_cap) {
-    return sys_irq_ack(irq_handler_cap);
-}
-
 int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, std::uint32_t port_count, std::uint32_t target_cspace, std::uint32_t target_slot) {
     std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
                        ? CPTR_ROOT
@@ -721,23 +705,25 @@ int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us) {
     return static_cast<int>(sys_invoke(target_baton_cap, static_cast<std::uint64_t>(BatonOp::Inject), budget_us));
 }
 
-int sys_baton_set_budget(std::uint32_t baton_cap, std::uint64_t budget_us) {
-    return static_cast<int>(sys_invoke(baton_cap, static_cast<std::uint64_t>(BatonOp::SetBudget), budget_us));
-}
-
-int sys_baton_create_irq(std::uint32_t irq_control_cap, std::uint32_t untyped_cap, std::uint64_t initial_budget_us, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    std::uint64_t cs = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT)
-                       ? CPTR_ROOT
-                       : to_root_cptr(target_cspace);
-    return static_cast<int>(sys_invoke(untyped_cap, static_cast<std::uint64_t>(UntypedOp::CreateIRQBaton), to_root_cptr(irq_control_cap), initial_budget_us, cs, target_slot));
-}
-
 int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge) {
     return sys_tcb_set_sched_notification(thread_cap, notif_cap, badge);
 }
 
-int sys_irq_wait(std::uint32_t irq_handler_cap, std::uint32_t irq_baton_cap) {
-    return static_cast<int>(sys_invoke(irq_handler_cap, static_cast<std::uint64_t>(IRQOp::Wait), irq_baton_cap ? to_root_cptr(irq_baton_cap) : 0));
+int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot) {
+    std::uint64_t dest_cptr = (dest_slot != 0 && dest_slot != INVALID_CAP_ID) ? to_root_cptr(dest_slot) : 0;
+    return static_cast<int>(sys_invoke(irq_handler_cap, static_cast<std::uint64_t>(IRQOp::ConfigureBudget), budget_us, dest_cptr));
+}
+
+int sys_irq_trigger(std::uint32_t irq_handler_cap) {
+    return static_cast<int>(sys_invoke(irq_handler_cap, static_cast<std::uint64_t>(IRQOp::Trigger)));
+}
+
+int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot) {
+    bool is_self = (target_cspace == 0 || target_cspace == CAP_SELF_CSPACE || target_cspace == CPTR_ROOT);
+    std::uint64_t dest_cptr = is_self ? to_root_cptr(target_slot) : compose_cptr(target_cspace, target_slot, 12);
+    std::uint64_t src_cptr = compose_cptr(irq_cnode_cap, vector, 8);
+    if (dest_cptr == CPTR_NULL || src_cptr == CPTR_NULL) return SYS_ERR_INVALID;
+    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Copy), dest_cptr, src_cptr, CapRights::ALL.raw()));
 }
 
 int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge) {

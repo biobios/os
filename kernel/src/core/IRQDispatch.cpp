@@ -8,46 +8,23 @@ IRQHandler g_irq_handlers[256];
 
 IRQHandler::~IRQHandler() {
     unregisterHandler();
-    Thread* ht = handler_thread;
-    if (ht && ht->bound_irq_handler == this) {
-        ht->bound_irq_handler = nullptr;
-    }
-    handler_thread = nullptr;
-    assigned_irq_baton = nullptr;
-    if (ht && ht->state == ThreadState::Blocked) {
-        set_invocation_result_words(ht, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0);
-        oz::unblock_thread(ht);
-    }
-}
-
-void IRQHandler::onInterrupt() {
-    if (is_masked) return;
-    is_masked = true;
-    acknowledged_ = false;
-
-    if (notif_) {
-        notif_->signal(badge_ ? badge_ : (1ULL << (vector % 64)));
-    }
+    inflight_handler = nullptr;
 }
 
 void IRQHandler::unregisterAndReset() {
     unregisterHandler();
-    Thread* ht = handler_thread;
-    if (ht && ht->bound_irq_handler == this) {
-        ht->bound_irq_handler = nullptr;
-    }
-    handler_thread = nullptr;
-    assigned_irq_baton = nullptr;
+    inflight_handler = nullptr;
     notif_ = nullptr;
     badge_ = 0;
-    cap_ref_count_ = 0;
-    acknowledged_ = true;
-    is_masked = false;
+    is_masked = true;
     pending = false;
-    if (ht && ht->state == ThreadState::Blocked) {
-        set_invocation_result_words(ht, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0);
-        oz::unblock_thread(ht);
-    }
+    cap_ref_count_ = 0;
+    virtual_baton.remaining = 0;
+    virtual_baton.thread = nullptr;
+    virtual_baton.state = BatonState::IDLE;
+    virtual_root.call_next = nullptr;
+    virtual_root.call_root = nullptr;
+    cdt_revoke_children(&ep_cap_root);
 }
 
 namespace irq {

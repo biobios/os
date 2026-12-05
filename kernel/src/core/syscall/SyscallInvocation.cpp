@@ -655,10 +655,6 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
             if (!resolved.slot->has_rights(CapRights::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             Thread* current = static_cast<Thread*>(ctx);
-            if (current && current->is_irq_handling()) {
-                return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE)));
-            }
-
             if (notif->has_signals()) {
                 std::uint64_t badge = notif->get_and_clear_value();
                 return InvocationOutcome::payloadOnly(IpcPayload(0, badge));
@@ -666,6 +662,10 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
 
             current->state = ThreadState::Blocked;
             notif->add_waiter(current);
+            if (current->is_irq_handling()) {
+                return InvocationOutcome::dispatch(
+                    Kernel::instance().getScheduler().demoteIrqOnBlockOrExit(current->get_active_baton(), false));
+            }
             std::uint64_t now = oz::x86_64::rdtsc();
             Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
                 current, current->get_active_baton(), SchedReason::BLOCKED, now);
@@ -1010,87 +1010,6 @@ IpcPayload dispatch_untyped_invocation(ExecutionContext* ctx, const ResolvedSlot
             return IpcPayload(0);
         }
 
-        case UntypedOp::CreateIRQBaton: {
-            std::uint64_t ctrl_cap_id = args.payload[0];
-            std::uint64_t budget = args.payload[1];
-            std::uint64_t target_cnode_cptr = args.payload[2];
-            CapID target_slot = static_cast<CapID>(args.payload[3]);
-
-            auto ctrl_res = resolve_cslot(ctx, ctrl_cap_id);
-            if (ctrl_res.error != 0) return IpcPayload(ctrl_res.error);
-            if (!ctrl_res.slot || ctrl_res.slot->type() != CapType::IRQBatonControl) {
-                return IpcPayload(SYS_ERR_PERM);
-            }
-
-            if (ut_cap->is_device != 0) return IpcPayload(SYS_ERR_INVALID);
-
-            CNode* target_cnode = resolve_target_cnode(ctx, target_cnode_cptr);
-            if (!target_cnode) return IpcPayload(SYS_ERR_PERM);
-            if (target_slot >= target_cnode->slot_count()) return IpcPayload(SYS_ERR_INVALID);
-
-            Capability* slot = target_cnode->getSlot(target_slot);
-            if (!slot || !slot->is_null()) {
-                return IpcPayload(SYS_ERR_BUSY);
-            }
-
-            if (!untyped_can_allocate_bulk(ut_slot, ObjectType::Baton, sizeof(Baton), 1)) {
-                return IpcPayload(SYS_ERR_NO_MEMORY);
-            }
-
-            Baton* baton = untyped_allocate_object<Baton>(ut_slot, true);
-            if (!baton) return IpcPayload(SYS_ERR_NO_MEMORY);
-
-            baton->is_irq_baton = true;
-            baton->remaining = budget;
-            baton->quantum = budget;
-            baton->state = BatonState::IDLE;
-
-            init_baton_slot(slot, baton, CapRights::ALL);
-            cdt_insert_child(ut_slot, slot);
-            return IpcPayload(0);
-        }
-
-        case UntypedOp::CreateIRQHandler: {
-            std::uint8_t vector = static_cast<std::uint8_t>(args.payload[0]);
-            std::uint64_t ep_or_notif_cap = args.payload[1];
-            std::uint64_t target_cnode_cptr = args.payload[2];
-            CapID target_slot = static_cast<CapID>(args.payload[3]);
-
-            if (vector < 0x30 || vector > 0x4F) {
-                return IpcPayload(SYS_ERR_INVALID);
-            }
-            if (oz::irq::getHandler(vector) != nullptr && oz::irq::getHandler(vector)->isRegistered()) {
-                return IpcPayload(SYS_ERR_BUSY);
-            }
-
-            CNode* target_cnode = resolve_target_cnode(ctx, target_cnode_cptr);
-            if (!target_cnode) return IpcPayload(SYS_ERR_PERM);
-            if (target_slot >= target_cnode->slot_count()) return IpcPayload(SYS_ERR_INVALID);
-
-            Capability* target_slot_cap = target_cnode->getSlot(target_slot);
-            if (!target_slot_cap || !target_slot_cap->is_null()) {
-                return IpcPayload(SYS_ERR_BUSY);
-            }
-
-            IRQHandler& handler = oz::g_irq_handlers[vector];
-            handler.vector = vector;
-            handler.unregisterAndReset();
-
-            if (ep_or_notif_cap != 0 && ep_or_notif_cap != INVALID_CAP_ID) {
-                auto target_res = resolve_cslot(ctx, ep_or_notif_cap);
-                if (target_res.error == 0 && target_res.slot && !target_res.slot->is_null()) {
-                    if (auto notif_cap = TypedCap<NotificationData>::from(target_res.slot)) {
-                        handler.setNotification(notif_cap->notification, notif_cap->badge);
-                    }
-                }
-            }
-            handler.registerHandler();
-
-            init_irq_handler_slot(target_slot_cap, vector, &handler);
-            cdt_insert_child(ut_slot, target_slot_cap);
-            return IpcPayload(0);
-        }
-
         case UntypedOp::Revoke: {
             if (!ut_slot->has_rights(CapRights::REVOKE)) {
                 return IpcPayload(SYS_ERR_PERM);
@@ -1123,9 +1042,6 @@ InvocationOutcome dispatch_baton_invocation(ExecutionContext* ctx, const Resolve
         case BatonOp::Inject:
             return InvocationOutcome::payloadOnly(sys_baton_inject_handler(resolved.slot, args.payload[0]));
 
-        case BatonOp::SetBudget:
-            return InvocationOutcome::payloadOnly(sys_baton_set_budget_handler(resolved.slot, args.payload[0]));
-
         case BatonOp::BindNotif:
             return InvocationOutcome::payloadOnly(sys_baton_bind_notification_handler(ctx, resolved.slot, args.payload[0], args.payload[1]));
 
@@ -1152,138 +1068,104 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
         case IRQOp::SetNotification: {
             if (!resolved.slot->has_rights(CapRights::BIND)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             Notification* notif = nullptr;
+            std::uint64_t badge = args.payload[1];
             if (args.payload[0] != 0 && args.payload[0] != INVALID_CAP_ID) {
                 auto notif_res = resolve_cslot(ctx, args.payload[0]);
                 if (notif_res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(notif_res.error));
                 if (!notif_res.slot || notif_res.slot->type() != CapType::Notification) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
                 }
+                if (!notif_res.slot->has_rights(CapRights::WRITE)) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                }
                 if (auto notif_cap = TypedCap<NotificationData>::from(notif_res.slot)) {
                     notif = notif_cap->notification;
-                }
-            }
-            handler.setNotification(notif, args.payload[1]);
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
-        }
-
-        case IRQOp::Ack: {
-            if (!resolved.slot->has_rights(CapRights::ACK_WAIT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            handler.acknowledge();
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
-        }
-
-        case IRQOp::Wait: {
-            if (!resolved.slot->has_rights(CapRights::ACK_WAIT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            Thread* current = static_cast<Thread*>(ctx);
-            if (!current) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-
-            auto baton_res = resolve_cslot(ctx, args.payload[0]);
-            if (baton_res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(baton_res.error));
-            if (!baton_res.slot || baton_res.slot->type() != CapType::Baton || !baton_res.slot->has_rights(CapRights::USE)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
-            auto baton_cap = TypedCap<BatonData>::from(baton_res.slot);
-            if (!baton_cap || !baton_cap->baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            Baton* next_irq_baton = baton_cap->baton;
-
-            if (!next_irq_baton->is_irq_baton) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            }
-            if (next_irq_baton->thread && next_irq_baton->thread != current) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-            }
-            if (handler.handler_thread && handler.handler_thread != current) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-            }
-
-            bool was_handling_irq = false;
-            Baton* prev_borrowed = current->active_irq_baton;
-
-            if (prev_borrowed) {
-                if (!prev_borrowed->is_irq_baton) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
-                }
-
-                std::uint32_t current_ticks = oz::x86_64::getLAPICCurrentCount();
-                std::uint32_t init_ticks = current->saved_frame.lapic_initial_ticks;
-                std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
-                if (ticks_per_us == 0) ticks_per_us = 1;
-                std::uint64_t elapsed_us = (init_ticks >= current_ticks) ?
-                    ((init_ticks - current_ticks) / ticks_per_us) : prev_borrowed->remaining;
-
-                if (prev_borrowed->remaining > elapsed_us) {
-                    prev_borrowed->remaining -= elapsed_us;
-                } else {
-                    prev_borrowed->remaining = 0;
-                }
-
-                prev_borrowed->thread = nullptr;
-                prev_borrowed->state = BatonState::IDLE;
-                if (prev_borrowed->bound_irq_handler == &handler) {
-                    prev_borrowed->bound_irq_handler = nullptr;
-                }
-                current->active_irq_baton = nullptr;
-                was_handling_irq = true;
-            }
-
-            if (was_handling_irq && handler.hasPending()) {
-                handler.clearPending();
-                if (next_irq_baton->remaining == 0) {
-                    // Explicit completion status before timeout unwind (timer path leaves trap_frame intact)
-                    set_invocation_result(current, IpcPayload(0));
-                    return InvocationOutcome::dispatch(
-                        Kernel::instance().getScheduler().perform_irq_timeout_unwind(current));
-                } else {
-                    handler.mask();
-
-                    current->active_irq_baton = next_irq_baton;
-                    next_irq_baton->thread = current;
-                    next_irq_baton->state = BatonState::RUNNING;
-
-                    std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
-                    if (ticks_per_us == 0) ticks_per_us = 1;
-                    std::uint64_t init_ticks = next_irq_baton->remaining * ticks_per_us;
-                    if (init_ticks > 0xFFFFFFFFULL) init_ticks = 0xFFFFFFFFULL;
-                    current->saved_frame.lapic_initial_ticks = static_cast<std::uint32_t>(init_ticks);
-                    oz::x86_64::setLAPICOneShot(next_irq_baton->remaining, oz::x86_64::APIC_TIMER_VECTOR);
-
-                    handler.handler_thread = nullptr;
-                    current->bound_irq_handler = nullptr;
-
-                    return InvocationOutcome::payloadOnly(IpcPayload(0));
-                }
-            }
-
-            handler.assigned_irq_baton = next_irq_baton;
-            next_irq_baton->bound_irq_handler = &handler;
-            handler.handler_thread = current;
-            current->bound_irq_handler = &handler;
-
-            current->state = ThreadState::Blocked;
-            set_invocation_result(current, IpcPayload(0));
-            handler.acknowledge();
-
-            std::uint64_t now = oz::x86_64::rdtsc();
-
-            if (!was_handling_irq) {
-                Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
-                    current, current->get_active_baton(), SchedReason::BLOCKED, now);
-                return InvocationOutcome::dispatch(next, DispatchMode::Normal);
-            } else {
-                if (g_current_irq_thread == current) {
-                    g_current_irq_thread = current->next_nested_irq;
-                    current->next_nested_irq = nullptr;
-                } else {
-                    Thread* c = g_current_irq_thread;
-                    while (c && c->next_nested_irq != current) c = c->next_nested_irq;
-                    if (c) {
-                        c->next_nested_irq = current->next_nested_irq;
-                        current->next_nested_irq = nullptr;
+                    if (notif_cap->badge != 0) {
+                        badge = notif_cap->badge;
                     }
                 }
-                return InvocationOutcome::dispatch(
-                    Kernel::instance().getScheduler().resumeInterruptedContext(current->saved_frame, now));
             }
+            handler.setNotification(notif, badge);
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case IRQOp::ConfigureBudget: {
+            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            std::uint64_t budget_us = args.payload[0];
+            std::uint64_t dest_cptr = args.payload[1];
+
+            bool irq_active = (g_current_irq_baton == &handler.virtual_baton ||
+                               handler.virtual_baton.state == BatonState::RUNNING);
+            if (irq_active) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            }
+
+            if (budget_us == 0) {
+                handler.virtual_baton.remaining = 0;
+                handler.virtual_baton.quantum = 0;
+                handler.virtual_baton.lazy_delta = 0;
+                handler.mask();
+                handler.clearPending();
+                cdt_revoke_children(&handler.ep_cap_root);
+                return InvocationOutcome::payloadOnly(IpcPayload(0));
+            }
+
+            if (handler.ep_cap_root.cdt_next_child == nullptr) {
+                if (dest_cptr == 0 || dest_cptr == INVALID_CAP_ID) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
+                auto dest_res = resolve_cslot(ctx, dest_cptr);
+                if (dest_res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(dest_res.error));
+                if (!dest_res.slot || !dest_res.slot->is_null()) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                }
+                if (!dest_res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                }
+
+                handler.irq_endpoint.add_ref();
+                CapRights ep_rights = CapRights::for_recv_endpoint(
+                    SlotRights::ALL,
+                    CommRights::ALL,
+                    ObjectRights::RecvEndpoint::RECV | ObjectRights::RecvEndpoint::BIND_NOTIF
+                );
+                init_recv_endpoint_slot(dest_res.slot, &handler.irq_endpoint, ep_rights);
+                cdt_insert_child(&handler.ep_cap_root, dest_res.slot);
+
+                handler.virtual_baton.quantum = budget_us;
+                handler.virtual_baton.remaining = budget_us;
+                handler.virtual_baton.lazy_delta = 0;
+                handler.registerHandler();
+                if (handler.inflight_handler == nullptr) {
+                    handler.unmask();
+                }
+            } else {
+                if (dest_cptr != 0 && dest_cptr != INVALID_CAP_ID) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                }
+                handler.virtual_baton.quantum = budget_us;
+                handler.virtual_baton.remaining = budget_us;
+                handler.virtual_baton.lazy_delta = 0;
+            }
+
+            if (handler.hasPending() && handler.inflight_handler == nullptr &&
+                handler.irq_endpoint.has_recv_waiters()) {
+                handler.clearPending();
+                handler.unmask();
+                oz::x86_64::sendLAPICIPI(handler.vector);
+            }
+
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case IRQOp::Trigger: {
+            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            oz::x86_64::sendLAPICIPI(handler.vector);
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         default:
@@ -1481,6 +1363,8 @@ static DispatchDecision handle_reply_recv_internal(
 
     std::uint64_t now = oz::x86_64::rdtsc();
     bool phase1_relinquished = false;
+    bool phase1_was_irq = false;
+    SavedInterruptFrame phase1_irq_sf{};
     Thread* phase1_next = nullptr;
 
     // Phase 1: Reply Phase (ReplyRecv or Reply)
@@ -1494,7 +1378,66 @@ static DispatchDecision handle_reply_recv_internal(
             return {cur, DispatchMode::Normal};
         }
 
-        if (prev_node != nullptr && client != nullptr) {
+        if (prev_node != nullptr && prev_node->is_virtual_irq) {
+            IRQHandler* irq = b_baton ? b_baton->bound_irq_handler : nullptr;
+            if (b_baton) {
+                std::uint32_t cur_ticks = oz::x86_64::getLAPICCurrentCount();
+                std::uint32_t init_ticks = b_baton->saved_frame.lapic_initial_ticks;
+                std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
+                if (ticks_per_us == 0) ticks_per_us = 1;
+                std::uint64_t elapsed_us = (init_ticks >= cur_ticks)
+                    ? ((init_ticks - cur_ticks) / ticks_per_us)
+                    : b_baton->remaining;
+                if (b_baton->remaining > elapsed_us) {
+                    b_baton->remaining -= elapsed_us;
+                } else {
+                    b_baton->remaining = 0;
+                }
+            }
+
+            prev_node->call_next = nullptr;
+            prev_node->call_root = nullptr;
+            cur->call_prev = nullptr;
+            cur->call_root = nullptr;
+            if (b_baton) {
+                b_baton->thread = nullptr;
+                b_baton->state = BatonState::IDLE;
+                if (g_current_irq_baton == b_baton) {
+                    g_current_irq_baton = b_baton->prev_nested_irq_baton;
+                    b_baton->prev_nested_irq_baton = nullptr;
+                } else {
+                    Baton* prev_b = g_current_irq_baton;
+                    while (prev_b && prev_b->prev_nested_irq_baton != b_baton) {
+                        prev_b = prev_b->prev_nested_irq_baton;
+                    }
+                    if (prev_b) {
+                        prev_b->prev_nested_irq_baton = b_baton->prev_nested_irq_baton;
+                    }
+                    b_baton->prev_nested_irq_baton = nullptr;
+                }
+                phase1_irq_sf = b_baton->saved_frame;
+                b_baton->saved_frame.clear();
+            }
+
+            if (irq && irq->inflight_handler == cur) {
+                irq->inflight_handler = nullptr;
+            }
+            if (irq && b_baton && b_baton->remaining == 0) {
+                irq->mask();
+                cdt_revoke_children(&irq->ep_cap_root);
+                irq->notifyBudgetExhausted();
+            } else if (irq) {
+                irq->unmask();
+            }
+
+            phase1_relinquished = true;
+            phase1_was_irq = true;
+            if (sys_type == Syscall::Reply) {
+                set_ipc_status_only(cur, 0);
+                commit_own_if_alive();
+                return sched.resumeInterruptedContext(phase1_irq_sf, now);
+            }
+        } else if (prev_node != nullptr && client != nullptr) {
             if (client->pending_fault_vector != 0) {
                 std::uint8_t vec = client->pending_fault_vector;
                 client->pending_fault_vector = 0;
@@ -1601,6 +1544,10 @@ static DispatchDecision handle_reply_recv_internal(
     // Phase 2: Recv Phase (ReplyRecv or Recv)
     auto return_phase2_error = [&](std::int64_t err) -> DispatchDecision {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(err));
+        if (phase1_was_irq) {
+            commit_own_if_alive();
+            return sched.resumeInterruptedContext(phase1_irq_sf, oz::x86_64::rdtsc());
+        }
         if (phase1_relinquished) {
             commit_own_if_alive();
             return {phase1_next, DispatchMode::Normal};
@@ -1616,11 +1563,35 @@ static DispatchDecision handle_reply_recv_internal(
     if (!ep_res.slot || ep_res.slot->type() != CapType::RecvEndpoint) {
         return return_phase2_error(SYS_ERR_INVALID_TYPE);
     }
+    if (!ep_res.slot->rights().has_object(ObjectRights::RecvEndpoint::RECV)) {
+        return return_phase2_error(SYS_ERR_PERM);
+    }
     auto ep_cap = TypedCap<RecvEndpointData>::from(ep_res.slot);
     if (!ep_cap || !ep_cap->endpoint) {
         return return_phase2_error(SYS_ERR_INVALID);
     }
     ep = ep_cap->endpoint;
+
+    if (IRQHandler* irq = ep->owner_irq_handler()) {
+        if (irq->inflight_handler == cur) {
+            irq->inflight_handler = nullptr;
+            if (irq->virtual_baton.remaining > 0) {
+                irq->unmask();
+            }
+        }
+        if (!phase1_was_irq && irq->hasPending() &&
+            irq->inflight_handler == nullptr && irq->virtual_baton.remaining > 0) {
+            irq->clearPending();
+            irq->mask();
+            irq->inflight_handler = cur;
+            set_ipc_message_result(cur, 0, irq->vector, IpcPayload(irq->vector));
+            if (phase1_relinquished) {
+                commit_own_if_alive();
+                return {phase1_next, DispatchMode::Normal};
+            }
+            return {cur, DispatchMode::Normal};
+        }
+    }
 
     while (Thread* sender = ep->pop_send_waiter()) {
         sender->blocking_ep = nullptr;
@@ -1670,6 +1641,10 @@ static DispatchDecision handle_reply_recv_internal(
             ep->get_bound_notification()->signal(ep->get_bound_badge());
         }
 
+        if (phase1_was_irq) {
+            commit_own_if_alive();
+            return sched.resumeInterruptedContext(phase1_irq_sf, oz::x86_64::rdtsc());
+        }
         if (phase1_relinquished) {
             commit_own_if_alive();
             return {phase1_next, DispatchMode::Normal};
@@ -1685,9 +1660,24 @@ static DispatchDecision handle_reply_recv_internal(
     cur->state = ThreadState::BlockedOnRecv;
     cur->blocking_ep = ep;
     ep->add_recv_waiter(cur);
+    if (phase1_was_irq) {
+        if (IRQHandler* irq = ep->owner_irq_handler()) {
+            if (irq->hasPending() && irq->inflight_handler == nullptr &&
+                irq->virtual_baton.remaining > 0) {
+                irq->clearPending();
+                irq->unmask();
+                oz::x86_64::sendLAPICIPI(irq->vector);
+            }
+        }
+        commit_own_if_alive();
+        return sched.resumeInterruptedContext(phase1_irq_sf, oz::x86_64::rdtsc());
+    }
     if (phase1_relinquished) {
         commit_own_if_alive();
         return {phase1_next, DispatchMode::Normal};
+    }
+    if (cur->is_irq_handling()) {
+        return sched.demoteIrqOnBlockOrExit(cur->get_active_baton(), false);
     }
     Thread* next = sched.popBatonAndReturnToCaller(cur, cur->own_baton, SchedReason::BLOCKED, now);
     return {next, DispatchMode::Normal};
@@ -1839,7 +1829,8 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
     auto op = static_cast<RecvEndpointOp>(args.op);
     switch (op) {
         case RecvEndpointOp::CreateSendEndpoint: {
-            if (!resolved.slot->rights().has(SlotRights::DUPLICATE)) {
+            if (!resolved.slot->rights().has_object(ObjectRights::RecvEndpoint::CREATE_SEND) ||
+                !resolved.slot->rights().has(SlotRights::DUPLICATE)) {
                 return IpcPayload(SYS_ERR_PERM);
             }
             std::uint64_t dest_cptr = args.payload[0];
@@ -1865,6 +1856,9 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
         }
 
         case RecvEndpointOp::DeriveSendEndpoint: {
+            if (!resolved.slot->rights().has_object(ObjectRights::RecvEndpoint::CREATE_SEND)) {
+                return IpcPayload(SYS_ERR_PERM);
+            }
             std::uint64_t parent_cptr = args.payload[0];
             auto parent_res = resolve_cslot(ctx, parent_cptr);
             if (parent_res.error != 0) return IpcPayload(parent_res.error);
@@ -1900,7 +1894,7 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
         }
 
         case RecvEndpointOp::BindNotification: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+            if (!resolved.slot->rights().has_object(ObjectRights::RecvEndpoint::BIND_NOTIF)) {
                 return IpcPayload(SYS_ERR_PERM);
             }
             std::uint64_t notif_cptr = args.payload[0];
@@ -1924,7 +1918,7 @@ IpcPayload dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const Resolv
         }
 
         case RecvEndpointOp::UnbindNotification: {
-            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+            if (!resolved.slot->rights().has_object(ObjectRights::RecvEndpoint::BIND_NOTIF)) {
                 return IpcPayload(SYS_ERR_PERM);
             }
             ep->unbind_notification();
@@ -2094,6 +2088,10 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
             ep->get_bound_notification()->signal(ep->get_bound_badge());
         }
 
+        if (cur->is_irq_handling()) {
+            return Kernel::instance().getScheduler().demoteIrqOnBlockOrExit(baton_to_lend, false);
+        }
+
         std::uint64_t now = oz::x86_64::rdtsc();
         Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
             cur, baton_to_lend, SchedReason::BLOCKED, now);
@@ -2145,13 +2143,13 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     if (cur->pml4_phys.get() == 0) {
         cur->state = ThreadState::Unconfigured;
         std::uint64_t now = oz::x86_64::rdtsc();
-        if (cur->is_irq_handling()) {
-            return sched.perform_irq_timeout_unwind(cur);
-        }
         if (cur->call_prev != nullptr || cur->call_next != nullptr) {
             if (teardown_call_chain_on_death(cur, true)) {
                 return resolve_safe_fallback(sched.takePendingDestructionDecision());
             }
+        }
+        if (cur->is_irq_handling()) {
+            return sched.perform_irq_timeout_unwind(cur->get_active_baton());
         }
         Thread* next = sched.popBatonAndReturnToCaller(cur, cur->get_active_baton(), SchedReason::FAULT, now);
         return {next, DispatchMode::Normal};

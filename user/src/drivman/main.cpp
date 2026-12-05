@@ -515,30 +515,28 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                     resp.data[0] = 1;
                 }
             } else if (res_type == 2) { // IRQ_HANDLER
+                if (dev->irq_handler_cap != oz::INVALID_CAP_ID) {
+                    oz::sys_cap_revoke(dev->irq_handler_cap);
+                    oz::sys_cap_delete(dev->irq_handler_cap);
+                    dev->irq_handler_cap = oz::INVALID_CAP_ID;
+                }
                 if (req.has_cap && req.transferred_cap != oz::INVALID_CAP_ID) {
-                    if (dev->irq_handler_cap != oz::INVALID_CAP_ID) {
-                        oz::sys_cap_revoke(dev->irq_handler_cap);
-                        oz::sys_cap_delete(dev->irq_handler_cap);
-                        dev->irq_handler_cap = oz::INVALID_CAP_ID;
-                    }
-                    std::uint32_t irq_handler = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x40, req.transferred_cap);
                     oz::sys_cap_delete(req.transferred_cap);
-                    if (irq_handler != oz::INVALID_CAP_ID) {
-                        dev->irq_handler_cap = oz::INVALID_CAP_ID;
-                        oz::sys_cap_delete(TEMP_XFER_SLOT);
-                        if (oz::sys_cap_move(TEMP_XFER_SLOT, irq_handler) == 0) {
-                            resp.data[0] = 0;
-                            resp.has_cap = true;
-                            resp.transferred_cap = TEMP_XFER_SLOT;
-                        } else {
-                            oz::sys_cap_delete(irq_handler);
-                            resp.data[0] = 2;
-                        }
+                }
+                std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
+                if (irq_handler != oz::INVALID_CAP_ID) {
+                    dev->irq_handler_cap = oz::INVALID_CAP_ID;
+                    oz::sys_cap_delete(TEMP_XFER_SLOT);
+                    if (oz::sys_cap_move(TEMP_XFER_SLOT, irq_handler) == 0) {
+                        resp.data[0] = 0;
+                        resp.has_cap = true;
+                        resp.transferred_cap = TEMP_XFER_SLOT;
                     } else {
+                        oz::sys_cap_delete(irq_handler);
                         resp.data[0] = 2;
                     }
                 } else {
-                    resp.data[0] = 1;
+                    resp.data[0] = 2;
                 }
             } else {
                 resp.data[0] = 0xFE;
@@ -590,38 +588,36 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                 resp.data[0] = 1;
             }
         } else if (match_name(dev_name, "xhci_irq")) {
+            DeviceEntry* xhci_dev = nullptr;
+            for (std::size_t i = 0; i < g_num_devices; ++i) {
+                if (g_devices[i].class_code == 0x0C && g_devices[i].subclass == 0x03 && g_devices[i].prog_if == 0x30) {
+                    xhci_dev = &g_devices[i];
+                    break;
+                }
+            }
+            if (xhci_dev && xhci_dev->irq_handler_cap != oz::INVALID_CAP_ID) {
+                oz::sys_cap_revoke(xhci_dev->irq_handler_cap);
+                oz::sys_cap_delete(xhci_dev->irq_handler_cap);
+                xhci_dev->irq_handler_cap = oz::INVALID_CAP_ID;
+            }
             if (req.has_cap && req.transferred_cap != oz::INVALID_CAP_ID) {
-                DeviceEntry* xhci_dev = nullptr;
-                for (std::size_t i = 0; i < g_num_devices; ++i) {
-                    if (g_devices[i].class_code == 0x0C && g_devices[i].subclass == 0x03 && g_devices[i].prog_if == 0x30) {
-                        xhci_dev = &g_devices[i];
-                        break;
-                    }
-                }
-                if (xhci_dev && xhci_dev->irq_handler_cap != oz::INVALID_CAP_ID) {
-                    oz::sys_cap_revoke(xhci_dev->irq_handler_cap);
-                    oz::sys_cap_delete(xhci_dev->irq_handler_cap);
-                    xhci_dev->irq_handler_cap = oz::INVALID_CAP_ID;
-                }
-                std::uint32_t irq_handler = oz::sys_irq_handler_create(oz::CAP_UNTYPED, 0x40, req.transferred_cap);
                 oz::sys_cap_delete(req.transferred_cap);
-                if (irq_handler != oz::INVALID_CAP_ID) {
-                    if (xhci_dev) xhci_dev->irq_handler_cap = oz::INVALID_CAP_ID;
-                    oz::sys_cap_delete(TEMP_XFER_SLOT);
-                    if (oz::sys_cap_move(TEMP_XFER_SLOT, irq_handler) == 0) {
-                        resp.data[0] = 0;
-                        resp.has_cap = true;
-                        resp.transferred_cap = TEMP_XFER_SLOT;
-                    } else {
-                        oz::sys_cap_delete(irq_handler);
-                        resp.data[0] = 2;
-                    }
-                    oz::sys_write("[DrivMan] Brokered xHCI IRQ handler capability to driver.\n\r");
+            }
+            std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
+            if (irq_handler != oz::INVALID_CAP_ID) {
+                if (xhci_dev) xhci_dev->irq_handler_cap = oz::INVALID_CAP_ID;
+                oz::sys_cap_delete(TEMP_XFER_SLOT);
+                if (oz::sys_cap_move(TEMP_XFER_SLOT, irq_handler) == 0) {
+                    resp.data[0] = 0;
+                    resp.has_cap = true;
+                    resp.transferred_cap = TEMP_XFER_SLOT;
                 } else {
+                    oz::sys_cap_delete(irq_handler);
                     resp.data[0] = 2;
                 }
+                oz::sys_write("[DrivMan] Brokered xHCI IRQ handler capability to driver.\n\r");
             } else {
-                resp.data[0] = 1;
+                resp.data[0] = 2;
             }
         } else if (match_name(dev_name, "fb")) {
             if (oz::sys_cap_copy(TEMP_XFER_SLOT, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL)) == 0) {

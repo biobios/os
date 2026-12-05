@@ -29,7 +29,6 @@ struct InvocationOutcome {
 DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::uint64_t quantum_us);
 IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us);
 IpcPayload sys_baton_bind_notification_handler(ExecutionContext* ctx, Capability* slot, std::uint64_t notif_cptr, std::uint64_t badge);
-IpcPayload sys_baton_set_budget_handler(Capability* slot, std::uint64_t budget_us);
 
 // System Call Handlers (4 Pure IPC Primitives)
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf);
