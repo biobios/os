@@ -98,6 +98,7 @@ public:
             } else {
                 t->detach_ipc_wait_state();
                 consume_or_release_recv_placeholder(t);
+                cleanup_ipc_send_slot(t);
                 unregister_thread(t);
             }
             t->state = ThreadState::Dead;

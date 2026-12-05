@@ -167,6 +167,47 @@ inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights
     return cap_derive_slot(src_slot, src_slot, dest_slot, requested_rights, set_badge_flag ? badge : 0);
 }
 
+inline bool is_descendant_of(const CdtNode* node, const CdtNode* ancestor) {
+    if (!node || !ancestor) return false;
+    const CdtNode* cur = node;
+    while (cur != nullptr) {
+        if (cur == ancestor) return true;
+        cur = cur->cdt_parent;
+    }
+    return false;
+}
+
+// 事前権限検証済みの IPC 転送用内部派生ヘルパー（receiver チェック不要）
+inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
+    if (!src_slot || src_slot->is_null()) return false;
+    if (!dest_slot || !dest_slot->is_null()) return false;
+    if (src_slot->type() == CapType::Placeholder) return false;
+
+    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
+    dest_slot->flags = src_slot->flags;
+    dest_slot->clear_slot_flag(SLOT_FLAG_IN_REVOKE | SLOT_FLAG_PENDING_DELETE);
+
+    if (dest_slot->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
+        if (KernelObject* obj = dest_slot->object()) {
+            obj->add_ref();
+        }
+    }
+    if (dest_slot->type() == CapType::RecvEndpoint) {
+        if (auto ep_cap = TypedCap<RecvEndpointData>::from(dest_slot)) {
+            if (ep_cap->endpoint) ep_cap->endpoint->on_recv_cap_created();
+        }
+    } else if (dest_slot->type() == CapType::SendEndpoint) {
+        if (auto ep_cap = TypedCap<SendEndpointData>::from(dest_slot)) {
+            if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
+        }
+    } else if (dest_slot->type() == CapType::IRQHandler) {
+        on_irq_handler_cap_created(dest_slot);
+    }
+
+    cdt_insert_child(src_slot, dest_slot);
+    return true;
+}
+
 inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
     if (static_cast<std::uint8_t>(m0) > 2 || static_cast<std::uint8_t>(m1) > 2) return false;
     if (m0 == ChannelMode::RECV_NONBLOCK && m1 == ChannelMode::RECV_NONBLOCK) return false;

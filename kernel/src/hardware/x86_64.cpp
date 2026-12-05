@@ -163,6 +163,8 @@ namespace {
             current->ipc_badge = current->fault_badge;
             current->ipc_has_grant = false;
             current->reply_grant_allowed = false;
+            current->ipc_has_send_cap = false;
+            current->ipc_send_flags = 0;
 
             Thread* pager = ep->pop_recv_waiter();
             while (pager && (pager->is_dead() || pager->pml4_phys.get() == 0)) {
@@ -317,6 +319,7 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
     std::uint64_t now = oz::x86_64::rdtsc();
     cur->state = ThreadState::Dead;
     consume_or_release_recv_placeholder(cur);
+    cleanup_ipc_send_slot(cur);
 
     for (std::size_t i = 0; i < 256; ++i) {
         if (g_irq_handlers[i].inflight_handler == cur) {

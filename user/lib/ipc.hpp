@@ -37,6 +37,14 @@ struct Request {
     Payload payload{};
     std::uint64_t  send_cptr{CPTR_NULL};               // 転送元 64bit CPTR (CPTR_NULL ならなし)
     IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
+
+    Request& with_cap(std::uint64_t cptr, bool copy_revoke = false) {
+        send_cptr = cptr;
+        cap_mode = (cptr != CPTR_NULL)
+            ? (copy_revoke ? IpcSendCapMode::COPY_REVOKE : IpcSendCapMode::COPY)
+            : IpcSendCapMode::NONE;
+        return *this;
+    }
 };
 
 template <typename CmdType>
@@ -44,6 +52,14 @@ struct Request<CmdType, void> {
     CmdType cmd{};
     std::uint64_t  send_cptr{CPTR_NULL};
     IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
+
+    Request& with_cap(std::uint64_t cptr, bool copy_revoke = false) {
+        send_cptr = cptr;
+        cap_mode = (cptr != CPTR_NULL)
+            ? (copy_revoke ? IpcSendCapMode::COPY_REVOKE : IpcSendCapMode::COPY)
+            : IpcSendCapMode::NONE;
+        return *this;
+    }
 };
 
 template <typename StatusType, typename Payload = void>
@@ -218,6 +234,14 @@ struct ServerReply {
     std::uint64_t  send_cptr{CPTR_NULL};
     IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
     std::uint64_t  data[6]{0}; // rsi, rdx, r10, r8, r9, r12
+
+    ServerReply& with_cap(std::uint64_t cptr, bool copy_delete = false) {
+        send_cptr = cptr;
+        cap_mode = (cptr != CPTR_NULL)
+            ? (copy_delete ? IpcSendCapMode::COPY_DELETE : IpcSendCapMode::COPY)
+            : IpcSendCapMode::NONE;
+        return *this;
+    }
 
     template <typename T>
     static ServerReply from_raw(const T& val, std::uint64_t send_cptr = CPTR_NULL,

@@ -2001,15 +2001,18 @@ static void run_capability_lifecycle_new_spec_tests() {
 
             bool call_res = oz::sys_call(dep0, &send_msg, &recv_rep);
 
-            // Verify (New Spec):
-            // 1. sys_call failed (return false) because receiver has no receive slot
-            bool call_failed = !call_res;
+            // Verify (Milestone 10 Data-Only Spec):
+            // 1. sys_call succeeds delivering data-only (receiver refused cap via IPC_RECV_SLOT_NONE)
+            bool data_only_ok = (call_res &&
+                                 g_drop_server_recv_msg.data[0] == 0x1234 &&
+                                 !g_drop_server_recv_msg.has_cap &&
+                                 recv_rep.data[0] == 0xABCD);
             // 2. Sender cap was NOT destroyed in CSpace and is preserved (delete succeeds)
             int del_after_drop = oz::sys_cap_delete(notif_cap);
             bool cap_survived = (del_after_drop == 0);
 
             TEST_REPORT("KTEST", "IPC drop capability on slot failure but deliver message",
-                        call_failed && cap_survived);
+                        data_only_ok && cap_survived);
 
             oz::sys_cap_delete(s_tcb);
             oz::sys_cap_delete(s_baton);
@@ -4501,11 +4504,10 @@ static void s2_drop_reply_client_worker() {
 
 static void s2_drop_reply_server_worker() {
     oz::IPCMessage req{};
-    oz::IPCMessage rep{};
     if (oz::sys_reply_and_recv(g_s2_drop_srv_ep, nullptr, &req, 0) == 0) {
-        rep.has_cap = true;
-        rep.transferred_cap = g_s2_drop_cap;
-        oz::sys_reply(&rep);
+        oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
+            0, 0, 0, 0, 0, 0, oz::to_root_cptr(g_s2_drop_cap), 0);
     }
     worker_exit();
 }
@@ -6549,9 +6551,9 @@ static void ph_midcall_delete_server_worker() {
                       ph_info.type == static_cast<std::uint8_t>(oz::CapType::Placeholder) &&
                       ph_info.rights == 0 &&
                       del_res == 0);
-    // Reply with a Notification cap; since client's Placeholder was deleted, cap is dropped & Call succeeds
+    // Reply with COPY_DELETE; since client's Placeholder was deleted, cap is dropped & Call succeeds
     auto r2 = oz::sys_invoke_ipc(
-        oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+        oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
         0, 0xA1A1ULL, 0, 0, 0, 0, oz::to_root_cptr(g_ph_extra_cap), 0);
     g_ph_worker_res = r2.code;
     oz::sys_park();
@@ -6895,14 +6897,15 @@ static void run_ipc_recv_placeholder_tests() {
             oz::CapInfo ph_chk{};
             bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
                            ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
-            oz::sys_cap_delete(send_n); // Externally invalidate send_cptr
+            oz::sys_cap_revoke(send_n); // Externally revoke children (clears sender's ipc_send_slot -> CANCELLED on pop)
 
             auto srv_nb = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
             oz::sys_baton_switch(cli_bat, 50000);
 
             send_revoked_ok = (had_ph && srv_nb.code == oz::SYS_ERR_WOULDBLOCK &&
-                               g_ph_worker_res != 0 && verify_slot_clean(r_slot, sample));
+                               g_ph_worker_res == oz::SYS_ERR_CANCELLED && verify_slot_clean(r_slot, sample));
 
+            oz::sys_cap_delete(send_n);
             oz::sys_cap_delete(cli_bat);
             oz::sys_cap_delete(cli_tcb);
             oz::sys_cap_delete(ep_c);
@@ -7129,6 +7132,861 @@ static void run_ipc_recv_placeholder_tests() {
     }
 }
 
+// =============================================================================
+// 25. Asymmetric IPC Capability Transfer Semantics Tests (Milestone 10)
+// =============================================================================
+static volatile std::uint32_t g_ct_ep_srv = 0;
+static volatile std::uint32_t g_ct_ep_cli = 0;
+static volatile std::uint64_t g_ct_recv_cptr = 0;
+static volatile std::uint64_t g_ct_send_cptr = 0;
+static volatile std::uint32_t g_ct_stash_slot = 0;
+static volatile std::uint32_t g_ct_stash_slot2 = 0;
+static volatile std::uint32_t g_ct_sub_cnode = 0;
+static volatile std::uint32_t g_ct_hold_notif = 0;
+static volatile std::int64_t  g_ct_res = 0;
+static volatile bool          g_ct_ok = false;
+
+static void ct_call_copy_verify_worker() {
+    // 1. Recv Call(Copy), verify r12==0 anti-leak, Reply(none)
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    bool step1 = (r1.code == 0 && r1.has_cap && r1.r12 == 0);
+    oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0x101ULL);
+
+    // 2. Recv Call(CopyRevoke), signal lent notif DURING Call -> stash -> Reply(none)
+    auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    bool sig_mid = false;
+    if (r2.code == 0 && r2.has_cap) {
+        sig_mid = (oz::sys_invoke(g_ct_recv_cptr, static_cast<std::uint64_t>(oz::NotifOp::Signal), 0x55ULL) == 0);
+    }
+    g_ct_ok = (step1 && r2.code == 0 && r2.has_cap && sig_mid);
+    oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0x202ULL);
+
+    // 3. Recv Call(CopyRevoke) with IPC_RECV_SLOT_NONE (refuse cap, receive data-only)
+    auto r3 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, 0);
+    g_ct_ok = g_ct_ok && (r3.code == 0 && !r3.has_cap && r3.rsi == 0x3333ULL);
+    oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0x303ULL);
+    oz::sys_park();
+}
+
+static void ct_reply_mode_server_worker() {
+    // Call 1: Reply(COPY)
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
+    std::int64_t rep1 = (r1.code == 0)
+        ? oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+                             0, 0xA1ULL, 0, 0, 0, 0, g_ct_send_cptr, 0).code
+        : -1;
+    // Call 2: Reply(COPY_DELETE)
+    auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
+    std::int64_t rep2 = (r2.code == 0)
+        ? oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
+                             0, 0xA2ULL, 0, 0, 0, 0, g_ct_send_cptr, 0).code
+        : -1;
+    g_ct_ok = (rep1 == 0 && rep2 == 0);
+    oz::sys_park();
+}
+
+static void ct_replyrecv_reuse_server_worker() {
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
+    if (r1.code != 0) {
+        g_ct_res = r1.code;
+        oz::sys_park();
+    }
+    // Reply(COPY_DELETE) on g_ct_send_cptr AND Phase 2 Recv into the EXACT SAME g_ct_send_cptr!
+    auto r2 = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv, false, oz::IpcSendCapMode::COPY_DELETE),
+        g_ct_ep_srv, 0xB1ULL, 0, 0, 0, 0, g_ct_send_cptr, g_ct_send_cptr);
+    g_ct_res = r2.code;
+    if (r2.code == 0 && r2.has_cap) {
+        g_ct_ok = (oz::sys_invoke(g_ct_send_cptr, static_cast<std::uint64_t>(oz::NotifOp::Signal), 0x77ULL) == 0);
+    }
+    oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xB2ULL);
+    oz::sys_park();
+}
+
+static void ct_reply_cpdel_perm_err_worker() {
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
+    if (r1.code != 0) {
+        g_ct_res = r1.code;
+        oz::sys_park();
+    }
+    // Attempt Reply(COPY_DELETE) on slot lacking REMOVE (either CPTR_ROOT or read-only CNode child)
+    auto r_bad = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
+        0, 0, 0, 0, 0, 0, g_ct_send_cptr, 0);
+    g_ct_res = r_bad.code;
+    // Server baton must be preserved, so normal Reply now succeeds
+    auto r_ok = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xC1ULL);
+    g_ct_ok = (r_ok.code == 0);
+    oz::sys_park();
+}
+
+static void ct_malicious_server_worker() {
+    // 1. Receives CopyRevoke cap at g_ct_recv_cptr, copies to stash, deletes intermediate, copies to sub_cn[0], Replies none
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    if (r1.code == 0 && r1.has_cap) {
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       oz::to_root_cptr(g_ct_stash_slot), g_ct_recv_cptr, oz::CapRights::ALL.raw());
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), g_ct_recv_cptr);
+        std::uint64_t sub0 = oz::compose_cptr(g_ct_sub_cnode, 0, 4);
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       sub0, oz::to_root_cptr(g_ct_stash_slot), oz::CapRights::ALL.raw());
+    }
+    oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xD1ULL);
+
+    // 2. Receives CopyRevoke cap and tries to Reply(COPY) directly back with the lent cap
+    auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    if (r2.code == 0 && r2.has_cap) {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+                             0, 0xD2ULL, 0, 0, 0, 0, g_ct_recv_cptr, 0);
+    } else {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
+    }
+
+    // 3. Receives CopyRevoke cap, derives grandchild to stash2, tries to Reply(COPY) with stash2
+    auto r3 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    if (r3.code == 0 && r3.has_cap) {
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       oz::to_root_cptr(g_ct_stash_slot2), g_ct_recv_cptr, oz::CapRights::ALL.raw());
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+                             0, 0xD3ULL, 0, 0, 0, 0, oz::to_root_cptr(g_ct_stash_slot2), 0);
+    } else {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
+    }
+    oz::sys_park();
+}
+
+static void ct_cnode_pass_server_worker() {
+    // 1. Receives CNode cap via CopyRevoke, replies via Reply(CopyDelete) of sub_cn[3]
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    if (r1.code == 0 && r1.has_cap) {
+        std::uint64_t sub3 = oz::compose_cptr(g_ct_recv_cptr, 3, 4);
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
+                             0, 0xE1ULL, 0, 0, 0, 0, sub3, 0);
+    } else {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
+    }
+
+    // 2. Receives CNode cap via CopyRevoke, copies sub_cn[4] out to g_ct_stash_slot
+    auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                 0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    if (r2.code == 0 && r2.has_cap) {
+        std::uint64_t sub4 = oz::compose_cptr(g_ct_recv_cptr, 4, 4);
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       oz::to_root_cptr(g_ct_stash_slot), sub4, oz::CapRights::ALL.raw());
+    }
+    oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xE2ULL);
+    oz::sys_park();
+}
+
+static void ct_self_tcb_copydelete_server_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
+    if (r.code == 0) {
+        // Sending sole TCB cap with CopyDelete while client refuses cap -> ~TCB runs in Step 4!
+        oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
+            0, 0xDEAD5E1FULL, 0, 0, 0, 0, g_ct_send_cptr, 0);
+    }
+    oz::sys_park();
+}
+
+static void ct_client_call_refuse_cap_worker() {
+    auto r = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+        g_ct_ep_cli, 0x1234ULL, 0, 0, 0, 0, g_ct_send_cptr, g_ct_recv_cptr);
+    g_ct_res = r.code;
+    worker_exit();
+}
+
+static void ct_delete_client_server_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
+    if (r.code == 0) {
+        // Sending sole client TCB cap with CopyDelete while client has pinned CNode Placeholder -> ~client TCB in Step 4!
+        auto rep = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
+            0, 0xDEAD0C11ULL, 0, 0, 0, 0, g_ct_send_cptr, 0);
+        g_ct_ok = (rep.code == 0);
+    }
+    oz::sys_park();
+}
+
+static void ct_stash_and_die_server_worker() {
+    std::uint64_t my_recv_cptr = g_ct_recv_cptr;
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                0, 0, 0, 0, 0, 0, my_recv_cptr);
+    if (r.code == 0 && r.has_cap) {
+        oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                       oz::to_root_cptr(g_ct_stash_slot), my_recv_cptr, oz::CapRights::ALL.raw());
+    }
+    // Wait on hold notification until destroyed mid-Call
+    oz::sys_notification_wait(g_ct_hold_notif, nullptr);
+    oz::sys_park();
+}
+
+static void ct_pin_cnode_server_worker() {
+    std::uint64_t my_recv_cptr = g_ct_recv_cptr;
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                0, 0, 0, 0, 0, 0, my_recv_cptr);
+    oz::sys_notification_wait(g_ct_hold_notif, nullptr);
+    if (r.code == 0) {
+        auto rep = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+            0, 0x9988ULL, 0, 0, 0, 0, g_ct_send_cptr, 0);
+        g_ct_ok = (rep.code == 0);
+    }
+    worker_exit();
+}
+
+static void ct_irq_roundtrip_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv,
+                                0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
+    if (r.code == 0 && r.has_cap) {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+                             0, 0x9999ULL, 0, 0, 0, 0, g_ct_recv_cptr, 0);
+    } else {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
+    }
+    oz::sys_park();
+}
+
+static void ct_highlevel_server_worker() {
+    oz::ipc::ServerLoop loop(oz::EndpointHandle::from(oz::to_root_cptr(g_ct_ep_srv)), true);
+    loop.run([](oz::ipc::ServerContext& ctx) -> oz::ipc::ServerReply {
+        std::uint32_t tmp = oz::sys_notification_create(oz::CAP_RAM);
+        g_ct_stash_slot = tmp;
+        g_ct_ok = (ctx.cmd == 0x77ULL && ctx.received_cap.is_valid() &&
+                   oz::sys_notification_signal(ctx.received_cap.cptr(), 0x42ULL) == 0);
+        // Reply with CopyDelete on tmp (ServerReply::with_cap)
+        std::uint64_t tmp_cptr = oz::to_root_cptr(tmp);
+        return oz::ipc::ServerReply::from_response(0x88ULL).with_cap(tmp_cptr, true);
+    });
+    g_ct_res = 0;
+    oz::sys_park();
+}
+
+static void run_ipc_cap_transfer_semantics_tests() {
+    oz::sys_debug_print("\n\r--- 25. Asymmetric IPC Capability Transfer Semantics Tests (Milestone 10) ---\n\r");
+
+    auto raw_del = [](std::uint32_t slot) {
+        return oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+                              oz::to_root_cptr(slot));
+    };
+
+    // 1. Call(Copy) vs Call(CopyRevoke) vs data-only on IPC_RECV_SLOT_NONE
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t srv_slot = oz::g_slot_allocator.allocate_one();
+        g_ct_ep_srv = ep_s;
+        g_ct_recv_cptr = oz::to_root_cptr(srv_slot);
+        g_ct_ok = false;
+
+        std::uint32_t srv_tcb = ktest_make_worker(ct_call_copy_verify_worker, 0x700700000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        // Step 1: Call(Copy)
+        auto rep1 = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_c, 0x1111ULL, 0, 0, 0, 0, oz::to_root_cptr(src_n), 0);
+        // Server's received copy MUST still be alive after Call(Copy)
+        oz::CapInfo copy_info{};
+        bool copy_survived = (oz::sys_cap_identify(srv_slot, &copy_info) == 0);
+        raw_del(srv_slot);
+        oz::sys_baton_switch(srv_bat, 50000); // Let server advance to next Recv
+
+        // Step 2: Call(CopyRevoke)
+        auto rep2 = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+            ep_c, 0x2222ULL, 0, 0, 0, 0, oz::to_root_cptr(src_n), 0);
+        std::uint64_t mid_badge = 0;
+        bool mid_polled = (oz::sys_notification_poll(src_n, &mid_badge) == 0 && mid_badge == 0x55ULL);
+        oz::CapInfo revoked_info{};
+        bool srv_revoked = (oz::sys_cap_identify(srv_slot, &revoked_info) != 0);
+        oz::CapInfo src_info{};
+        bool src_survived = (oz::sys_cap_identify(src_n, &src_info) == 0);
+        oz::sys_baton_switch(srv_bat, 50000); // Let server advance to next Recv
+
+        // Step 3: Call(CopyRevoke) when server passes IPC_RECV_SLOT_NONE
+        auto rep3 = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+            ep_c, 0x3333ULL, 0, 0, 0, 0, oz::to_root_cptr(src_n), 0);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        bool ok = (g_ct_ok && rep1.code == 0 && rep1.rsi == 0x101ULL && copy_survived &&
+                   rep2.code == 0 && rep2.rsi == 0x202ULL && mid_polled && srv_revoked && src_survived &&
+                   rep3.code == 0 && rep3.rsi == 0x303ULL);
+
+        oz::g_slot_allocator.free(srv_slot);
+        oz::sys_cap_delete(src_n);
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "Call(Copy) vs Call(CopyRevoke) & data-only on IPC_RECV_SLOT_NONE", ok);
+    }
+
+    // 2. Reply(Copy) vs Reply(CopyDelete), send_cptr == recv_cptr on ReplyRecv, and REMOVE/CPTR_ROOT guards
+    {
+        // (2a) Reply(Copy) vs Reply(CopyDelete) with both valid recv_slot and IPC_RECV_SLOT_NONE
+        bool modes_ok = true;
+        for (int with_recv = 0; with_recv <= 1; ++with_recv) {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t srv_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t cli_r1 = oz::g_slot_allocator.allocate_one();
+            std::uint32_t cli_r2 = oz::g_slot_allocator.allocate_one();
+            g_ct_ep_srv = ep_s;
+            g_ct_send_cptr = oz::to_root_cptr(srv_n);
+            g_ct_ok = false;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ct_reply_mode_server_worker,
+                                                      with_recv ? 0x700701000000ULL : 0x700702000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            auto c1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0, 0, 0, 0, 0, 0,
+                                         with_recv ? oz::to_root_cptr(cli_r1) : 0ULL);
+            oz::CapInfo info1{};
+            bool after_copy_alive = (oz::sys_cap_identify(srv_n, &info1) == 0);
+            bool c1_cap_ok = with_recv ? (c1.has_cap && oz::sys_cap_identify(cli_r1, &info1) == 0) : !c1.has_cap;
+            oz::sys_baton_switch(srv_bat, 50000); // Let server advance to Call 2 Recv
+
+            auto c2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0, 0, 0, 0, 0, 0,
+                                         with_recv ? oz::to_root_cptr(cli_r2) : 0ULL);
+            oz::CapInfo info2{};
+            bool after_cpdel_gone = (oz::sys_cap_identify(srv_n, &info2) != 0);
+            bool c2_cap_ok = with_recv ? (c2.has_cap && oz::sys_cap_identify(cli_r2, &info2) == 0) : !c2.has_cap;
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            modes_ok = modes_ok && g_ct_ok && c1.code == 0 && c1.rsi == 0xA1ULL && after_copy_alive && c1_cap_ok &&
+                       c2.code == 0 && c2.rsi == 0xA2ULL && after_cpdel_gone && c2_cap_ok;
+
+            if (with_recv) {
+                raw_del(cli_r1);
+                raw_del(cli_r2);
+            }
+            oz::g_slot_allocator.free(cli_r1);
+            oz::g_slot_allocator.free(cli_r2);
+            oz::g_slot_allocator.free(srv_n);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (2b) ReplyRecv(CopyDelete) with send_cptr == recv_cptr reuse
+        bool reuse_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t shared_slot = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
+            std::uint32_t cli2_send = oz::sys_notification_create(oz::CAP_RAM);
+            g_ct_ep_srv = ep_s;
+            g_ct_send_cptr = oz::to_root_cptr(shared_slot);
+            g_ct_res = -1;
+            g_ct_ok = false;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ct_replyrecv_reuse_server_worker, 0x700703000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
+                                         0, 0, 0, 0, 0, 0, oz::to_root_cptr(cli_recv));
+            auto r2 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+                ep_c, 0, 0, 0, 0, 0, oz::to_root_cptr(cli2_send), 0);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            std::uint64_t badge2 = 0;
+            bool badge_ok = (oz::sys_notification_poll(cli2_send, &badge2) == 0 && badge2 == 0x77ULL);
+            reuse_ok = (r1.code == 0 && r1.has_cap && r1.rsi == 0xB1ULL &&
+                        r2.code == 0 && r2.rsi == 0xB2ULL &&
+                        g_ct_res == 0 && g_ct_ok && badge_ok);
+
+            raw_del(cli_recv);
+            oz::g_slot_allocator.free(cli_recv);
+            oz::sys_cap_delete(cli2_send);
+            oz::sys_cap_delete(shared_slot);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (2c) Reply(CopyDelete) rejects CPTR_ROOT and sub-CNode lacking REMOVE with SYS_ERR_PERM
+        bool perm_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t sub_rw = oz::sys_cnode_create(oz::CAP_RAM, 4);
+            std::uint32_t child_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint64_t child_slot_full = oz::compose_cptr(sub_rw, 2, 4);
+            oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                           child_slot_full, oz::to_root_cptr(child_n), oz::CapRights::ALL.raw());
+            std::uint32_t sub_norem = oz::g_slot_allocator.allocate_one();
+            oz::CapRights norem_rights = oz::CapRights::for_cnode(
+                oz::SlotRights::ALL, oz::CommRights::ALL,
+                oz::ObjectRights::CNode::LOOKUP | oz::ObjectRights::CNode::INSERT);
+            oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                           oz::to_root_cptr(sub_norem), oz::to_root_cptr(sub_rw), norem_rights.raw());
+            std::uint64_t child_norem = oz::compose_cptr(sub_norem, 2, 4);
+
+            bool case_root = false, case_norem = false;
+            for (int c = 0; c < 2; ++c) {
+                g_ct_ep_srv = ep_s;
+                g_ct_send_cptr = (c == 0) ? oz::CPTR_ROOT : child_norem;
+                g_ct_res = 0;
+                g_ct_ok = false;
+                std::uint32_t srv_tcb = ktest_make_worker(ct_reply_cpdel_perm_err_worker,
+                                                          c == 0 ? 0x700704000000ULL : 0x700705000000ULL);
+                std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+                oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+                oz::sys_baton_switch(srv_bat, 50000);
+                auto crep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 1);
+                oz::sys_baton_switch(srv_bat, 50000);
+                bool res_ok = (g_ct_res == oz::SYS_ERR_PERM && g_ct_ok && crep.code == 0 && crep.rsi == 0xC1ULL);
+                if (c == 0) case_root = res_ok; else case_norem = res_ok;
+                oz::sys_cap_delete(srv_bat);
+                oz::sys_cap_delete(srv_tcb);
+            }
+            perm_ok = case_root && case_norem;
+
+            raw_del(sub_norem);
+            oz::g_slot_allocator.free(sub_norem);
+            oz::sys_cap_delete(child_n);
+            oz::sys_cap_delete(sub_rw);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        TEST_REPORT("KTEST", "Reply(Copy) vs Reply(CopyDelete), send==recv reuse & REMOVE/CPTR_ROOT guards",
+                    modes_ok && reuse_ok && perm_ok);
+    }
+
+    // 3. CopyRevoke Security Regressions: grandchild stash / CNode destroy / self-return skip / CNode ref-pass
+    {
+        // (3a) Stash + sub-CNode + self-return + grandchild self-return
+        bool sec1_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
+            std::uint32_t stash1 = oz::g_slot_allocator.allocate_one();
+            std::uint32_t stash2 = oz::g_slot_allocator.allocate_one();
+            std::uint32_t cli_recv1 = oz::g_slot_allocator.allocate_one();
+            std::uint32_t cli_recv2 = oz::g_slot_allocator.allocate_one();
+            std::uint32_t sub_cn = oz::sys_cnode_create(oz::CAP_RAM, 4);
+
+            g_ct_ep_srv = ep_s;
+            g_ct_recv_cptr = oz::to_root_cptr(srv_recv);
+            g_ct_stash_slot = stash1;
+            g_ct_stash_slot2 = stash2;
+            g_ct_sub_cnode = sub_cn;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ct_malicious_server_worker, 0x700706000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            // 1: Server stashes copy & sub-CNode copy -> all revoked on Reply
+            auto r1 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+                ep_c, 1, 0, 0, 0, 0, oz::to_root_cptr(src_n), 0);
+            oz::CapInfo chk{};
+            std::uint64_t sub0 = oz::compose_cptr(sub_cn, 0, 4);
+            bool stashed_gone = (oz::sys_cap_identify(srv_recv, &chk) != 0 &&
+                                 oz::sys_cap_identify(stash1, &chk) != 0 &&
+                                 oz::sys_cap_identify(sub0, &chk) != 0);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            // 2: Server attempts self-return of lent CopyRevoke cap directly
+            auto r2 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+                ep_c, 2, 0, 0, 0, 0, oz::to_root_cptr(src_n), oz::to_root_cptr(cli_recv1));
+            bool self_ret_skipped = (r2.code == 0 && r2.rsi == 0xD2ULL && !r2.has_cap &&
+                                     oz::sys_cap_identify(cli_recv1, &chk) != 0);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            // 3: Server derives grandchild stash2 and attempts self-return
+            auto r3 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+                ep_c, 3, 0, 0, 0, 0, oz::to_root_cptr(src_n), oz::to_root_cptr(cli_recv2));
+            bool grand_ret_skipped = (r3.code == 0 && r3.rsi == 0xD3ULL && !r3.has_cap &&
+                                      oz::sys_cap_identify(cli_recv2, &chk) != 0 &&
+                                      oz::sys_cap_identify(stash2, &chk) != 0);
+
+            oz::sys_baton_switch(srv_bat, 50000);
+            sec1_ok = (r1.code == 0 && r1.rsi == 0xD1ULL && stashed_gone &&
+                       self_ret_skipped && grand_ret_skipped &&
+                       oz::sys_cap_identify(src_n, &chk) == 0);
+
+            oz::g_slot_allocator.free(srv_recv);
+            oz::g_slot_allocator.free(stash1);
+            oz::g_slot_allocator.free(stash2);
+            oz::g_slot_allocator.free(cli_recv1);
+            oz::g_slot_allocator.free(cli_recv2);
+            oz::sys_cap_delete(sub_cn);
+            oz::sys_cap_delete(src_n);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (3b) CNode ref-pass via CopyRevoke: Reply(CopyDelete) of sub-slot runs before CopyRevoke, AND copied-out child survives (§2.3 item 5)
+        bool cnode_ref_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t lent_cn = oz::sys_cnode_create(oz::CAP_RAM, 4);
+            std::uint32_t n3 = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t n4 = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                           oz::compose_cptr(lent_cn, 3, 4), oz::to_root_cptr(n3), oz::CapRights::ALL.raw());
+            oz::sys_cap_delete(n3);
+            oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                           oz::compose_cptr(lent_cn, 4, 4), oz::to_root_cptr(n4), oz::CapRights::ALL.raw());
+            oz::sys_cap_delete(n4);
+
+            std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
+            std::uint32_t stash = oz::g_slot_allocator.allocate_one();
+            std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
+            g_ct_ep_srv = ep_s;
+            g_ct_recv_cptr = oz::to_root_cptr(srv_recv);
+            g_ct_stash_slot = stash;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ct_cnode_pass_server_worker, 0x700707000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            auto r1 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+                ep_c, 1, 0, 0, 0, 0, oz::to_root_cptr(lent_cn), oz::to_root_cptr(cli_recv));
+            oz::CapInfo chk{};
+            bool got_n3 = (r1.code == 0 && r1.rsi == 0xE1ULL && r1.has_cap &&
+                           oz::sys_cap_identify(cli_recv, &chk) == 0 &&
+                           oz::sys_cap_identify(srv_recv, &chk) != 0);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            auto r2 = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+                ep_c, 2, 0, 0, 0, 0, oz::to_root_cptr(lent_cn), 0);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            // lent_cn cap in srv_recv was revoked, while copied-out child in stash survives!
+            bool stash_survived = (oz::sys_cap_identify(srv_recv, &chk) != 0 &&
+                                   oz::sys_cap_identify(stash, &chk) == 0 &&
+                                   oz::sys_notification_signal(stash, 0x33ULL) == 0);
+            cnode_ref_ok = (got_n3 && r2.code == 0 && r2.rsi == 0xE2ULL && stash_survived);
+
+            raw_del(cli_recv);
+            raw_del(stash);
+            oz::g_slot_allocator.free(cli_recv);
+            oz::g_slot_allocator.free(stash);
+            oz::g_slot_allocator.free(srv_recv);
+            oz::sys_cap_delete(lent_cn);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        TEST_REPORT("KTEST", "CopyRevoke security: stash/subCNode/self-return/CNode CopyDelete+ref-pass",
+                    sec1_ok && cnode_ref_ok);
+    }
+
+    // 4. Self/Client TCB destruction during Reply(CopyDelete) & Server death / Queue revoke cleanup
+    {
+        // (4a) Server sole TCB destroyed via Reply(CopyDelete) mid-Reply
+        bool srv_self_del_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t srv_tcb = ktest_make_worker(ct_self_tcb_copydelete_server_worker, 0x700708000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            g_ct_ep_srv = ep_s;
+            g_ct_send_cptr = oz::to_root_cptr(srv_tcb);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 1, 0, 0, 0, 0, 0, 0);
+            oz::CapInfo chk{};
+            srv_self_del_ok = (r.code == 0 && r.rsi == 0xDEAD5E1FULL &&
+                               oz::sys_cap_identify(srv_tcb, &chk) != 0);
+
+            oz::g_slot_allocator.free(srv_tcb);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (4b) Client sole TCB destroyed via Reply(CopyDelete) (IPC_RECV_SLOT_NONE -> ~TCB in Step 4/5)
+        bool cli_del_pin_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t srv_tcb = ktest_make_worker(ct_delete_client_server_worker, 0x700709000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            g_ct_ep_srv = ep_s;
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070A000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            g_ct_ep_cli = ep_c;
+            g_ct_send_cptr = oz::to_root_cptr(cli_tcb);
+            g_ct_recv_cptr = 0; // Refuses cap -> CopyDelete deletes sole cli_tcb cap!
+            g_ct_ok = false;
+
+            oz::SchedResult cres = oz::sys_baton_switch(cli_bat, 50000);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            oz::CapInfo chk{};
+            bool id_gone = (oz::sys_cap_identify(cli_tcb, &chk) != 0);
+            cli_del_pin_ok = (cres.reason == oz::SchedReason::ORPHANED && g_ct_ok && id_gone);
+
+            oz::g_slot_allocator.free(cli_tcb);
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (4c) Server destroyed mid-Call cleans client's CopyRevoke lent cap & stashed copies
+        bool srv_die_revoke_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
+            std::uint32_t stash = oz::g_slot_allocator.allocate_one();
+            std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
+
+            g_ct_ep_srv = ep_s;
+            g_ct_ep_cli = ep_c;
+            g_ct_recv_cptr = oz::to_root_cptr(srv_recv);
+            g_ct_stash_slot = stash;
+            g_ct_hold_notif = hold_n;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ct_stash_and_die_server_worker, 0x70070B000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000); // Server blocks on Recv
+
+            g_ct_send_cptr = oz::to_root_cptr(src_n);
+            g_ct_recv_cptr = oz::to_root_cptr(cli_recv);
+            g_ct_res = 0;
+            std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070F000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            oz::sys_baton_switch(cli_bat, 50000); // Client Calls with CopyRevoke -> server stashes & waits on hold_n
+
+            oz::CapInfo chk{};
+            bool stashed_during_call = (oz::sys_cap_identify(stash, &chk) == 0);
+            oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> teardown_call_chain_on_death cleans client's CopyRevoke!
+            bool revoked_on_death = (oz::sys_cap_identify(stash, &chk) != 0 &&
+                                     oz::sys_cap_identify(srv_recv, &chk) != 0 &&
+                                     oz::sys_cap_identify(cli_recv, &chk) != 0 &&
+                                     oz::sys_cap_identify(src_n, &chk) == 0);
+            oz::sys_baton_switch(cli_bat, 50000);
+
+            srv_die_revoke_ok = (stashed_during_call && revoked_on_death && g_ct_res == oz::SYS_ERR_CANCELLED);
+
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            oz::g_slot_allocator.free(srv_recv);
+            oz::g_slot_allocator.free(stash);
+            oz::g_slot_allocator.free(cli_recv);
+            oz::sys_cap_delete(src_n);
+            oz::sys_cap_delete(hold_n);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (4e) Parent CNode pinning race: last external ref to cli_cnode is client->ipc_send_slot during Reply
+        bool pin_race_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t rep_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t cli_cnode = oz::sys_cnode_create(oz::CAP_RAM, 4);
+            std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
+
+            g_ct_ep_srv = ep_s;
+            g_ct_ep_cli = ep_c;
+            g_ct_recv_cptr = oz::to_root_cptr(srv_recv);
+            g_ct_hold_notif = hold_n;
+            g_ct_ok = false;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ct_pin_cnode_server_worker, 0x700710000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            g_ct_send_cptr = oz::to_root_cptr(cli_cnode);
+            g_ct_recv_cptr = oz::compose_cptr(cli_cnode, 2, 4);
+            g_ct_res = -1;
+            std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x700711000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            oz::sys_baton_switch(cli_bat, 50000); // Client lends cli_cnode (CopyRevoke) + Placeholder in cli_cnode[2]
+
+            // Now delete root cap to cli_cnode; only ipc_send_slot + srv_recv remain! Set g_ct_send_cptr for server Reply
+            oz::sys_cap_delete(cli_cnode);
+            g_ct_send_cptr = oz::to_root_cptr(rep_n);
+            oz::sys_notification_signal(hold_n, 1);
+            oz::sys_baton_switch(cli_bat, 50000); // srv runs on borrowed cli_bat: Reply returns cli_bat -> cli_tcb exits
+            oz::sys_baton_switch(srv_bat, 50000); // srv completes & sets g_ct_ok
+
+            pin_race_ok = (g_ct_ok && g_ct_res == 0);
+
+            oz::g_slot_allocator.free(srv_recv);
+            oz::sys_cap_delete(rep_n);
+            oz::sys_cap_delete(hold_n);
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (4d) Queued send_waiter with CopyRevoke whose src_slot is externally Revoked before server Recv
+        bool queue_rev_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t send_copy = oz::sys_cap_mint(src_n, oz::CapRights::ALL.raw());
+            std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
+
+            g_ct_ep_cli = ep_c;
+            g_ct_send_cptr = oz::to_root_cptr(send_copy);
+            g_ct_recv_cptr = oz::to_root_cptr(cli_recv);
+            g_ct_res = 0;
+
+            std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070C000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            oz::sys_baton_switch(cli_bat, 50000); // Queued as send_waiter with ipc_send_slot staged under send_copy
+
+            oz::sys_cap_revoke(src_n); // Externally revokes send_copy -> client->ipc_send_slot becomes Null!
+            auto nb_r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
+            oz::sys_baton_switch(cli_bat, 50000);
+
+            oz::CapInfo chk{};
+            queue_rev_ok = (nb_r.code == oz::SYS_ERR_WOULDBLOCK && g_ct_res == oz::SYS_ERR_CANCELLED &&
+                            oz::sys_cap_identify(cli_recv, &chk) != 0);
+
+            oz::g_slot_allocator.free(cli_recv);
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            oz::sys_cap_delete(send_copy);
+            oz::sys_cap_delete(src_n);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        TEST_REPORT("KTEST", "Reply(CopyDelete) TCB destruction (self/client), CNode pin & queued CopyRevoke Revoke",
+                    srv_self_del_ok && cli_del_pin_ok && srv_die_revoke_ok && pin_race_ok && queue_rev_ok);
+    }
+
+    // 5. IRQHandler transfer preservation & user/lib/ipc.hpp with_cap high-level helpers
+    {
+        // (5a) IRQHandler transferred via Call(Copy) & Reply(Copy) retains refcount
+        std::uint32_t irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x46);
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
+        std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
+
+        g_ct_ep_srv = ep_s;
+        g_ct_recv_cptr = oz::to_root_cptr(srv_recv);
+        std::uint32_t irq_srv_tcb = ktest_make_worker(ct_irq_roundtrip_worker, 0x70070D000000ULL);
+        std::uint32_t irq_srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(irq_srv_tcb, irq_srv_bat);
+        oz::sys_baton_switch(irq_srv_bat, 50000);
+
+        auto irq_rep = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_c, 1, 0, 0, 0, 0, oz::to_root_cptr(irq_cap), oz::to_root_cptr(cli_recv));
+        oz::sys_baton_switch(irq_srv_bat, 50000);
+
+        std::uint32_t irq_ep_check = oz::sys_irq_configure_budget_ep(cli_recv, 50000);
+        bool irq_ok = (irq_cap != oz::INVALID_CAP_ID && irq_rep.code == 0 && irq_rep.has_cap &&
+                       irq_ep_check != oz::INVALID_CAP_ID);
+
+        if (irq_ep_check != oz::INVALID_CAP_ID) oz::sys_cap_delete(irq_ep_check);
+        raw_del(srv_recv);
+        raw_del(cli_recv);
+        oz::g_slot_allocator.free(srv_recv);
+        oz::g_slot_allocator.free(cli_recv);
+        oz::sys_cap_delete(irq_cap);
+        oz::sys_cap_delete(irq_srv_bat);
+        oz::sys_cap_delete(irq_srv_tcb);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        // (5b) oz::ipc::Request::with_cap(copy_revoke=true) + ServerReply::with_cap(copy_delete=true)
+        std::uint32_t hep_c = 0, hep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &hep_c, &hep_s);
+        std::uint32_t cli_notif = oz::sys_notification_create(oz::CAP_RAM);
+        g_ct_ep_srv = hep_s;
+        g_ct_stash_slot = 0;
+        g_ct_ok = false;
+        g_ct_res = -1;
+
+        std::uint32_t hsrv_tcb = ktest_make_worker(ct_highlevel_server_worker, 0x70070E000000ULL);
+        std::uint32_t hsrv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(hsrv_tcb, hsrv_bat);
+        oz::sys_baton_switch(hsrv_bat, 50000);
+
+        oz::EndpointHandle cep = oz::EndpointHandle::from(oz::to_root_cptr(hep_c));
+        oz::ipc::Request<std::uint64_t> req{};
+        req.cmd = 0x77ULL;
+        req.with_cap(oz::to_root_cptr(cli_notif), true /* copy_revoke */);
+        auto hresp = oz::ipc::call_recv_cap<std::uint64_t, void>(cep, req);
+        oz::sys_cap_delete(hep_s); // Wake ServerLoop out of next Recv cleanly
+        oz::sys_baton_switch(hsrv_bat, 50000);
+
+        std::uint64_t badge = 0;
+        oz::CapInfo chk{};
+        bool hl_ok = (hresp.is_ok() && hresp.value().status == 0x88ULL &&
+                      hresp.value().received_cap.is_valid() && g_ct_ok && g_ct_res == 0 &&
+                      oz::sys_notification_poll(cli_notif, &badge) == 0 && badge == 0x42ULL &&
+                      oz::sys_cap_identify(g_ct_stash_slot, &chk) != 0);
+
+        oz::g_slot_allocator.free(g_ct_stash_slot);
+        oz::sys_cap_delete(cli_notif);
+        oz::sys_cap_delete(hsrv_bat);
+        oz::sys_cap_delete(hsrv_tcb);
+        oz::sys_cap_delete(hep_c);
+
+        TEST_REPORT("KTEST", "IRQHandler Call/Reply preservation & oz::ipc::with_cap(copy_revoke/copy_delete)",
+                    irq_ok && hl_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -7162,6 +8020,7 @@ extern "C" void _start() {
     oz::ktest::run_ram_slab_shadow_pt_tests();
     oz::ktest::run_ipc_64bit_cptr_abi_tests();
     oz::ktest::run_ipc_recv_placeholder_tests();
+    oz::ktest::run_ipc_cap_transfer_semantics_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

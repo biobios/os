@@ -193,6 +193,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (!t) return false;
     consume_or_release_recv_placeholder(t);
+    cleanup_ipc_send_slot(t);
     Scheduler* sched = g_scheduler_ptr;
     std::uint64_t now = oz::x86_64::rdtsc();
     bool handled_running_baton = false;
@@ -302,6 +303,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 caller->pending_fault_vector = 14;
             }
             oz::unblock_thread_raw(caller);
+            cleanup_ipc_send_slot(caller);
         }
         call_tx.commit();
 
@@ -354,6 +356,7 @@ Thread::~Thread() {
 
     detach_ipc_wait_state();
     consume_or_release_recv_placeholder(this);
+    cleanup_ipc_send_slot(this);
 
     this->state = ThreadState::Dead;
 
@@ -453,6 +456,7 @@ bool Thread::detach_ipc_wait_state() {
         blocking_ep = nullptr;
     }
     consume_or_release_recv_placeholder(this);
+    cleanup_ipc_send_slot(this);
     return true;
 }
 

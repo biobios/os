@@ -66,11 +66,13 @@ Thread* Scheduler::unwindToValidCaller(
             c->pending_fault_vector = 0;
             c->state = ThreadState::Dead;
             consume_or_release_recv_placeholder(c);
+            cleanup_ipc_send_slot(c);
             caller_b->thread = nullptr;
         } else if (c && !c->is_dead() && c->pml4_phys.get() == 0) {
             next_reason = SchedReason::FAULT;
             c->state = ThreadState::Unconfigured;
             consume_or_release_recv_placeholder(c);
+            cleanup_ipc_send_slot(c);
             teardown_call_chain_on_death(c, false);
         } else if (c && !c->is_dead() && c->is_blocked()) {
             next_reason = SchedReason::BLOCKED;

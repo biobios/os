@@ -35,12 +35,14 @@ Endpoint::~Endpoint() {
     while (Thread* t = pop_recv_waiter()) {
         t->blocking_ep = nullptr;
         consume_or_release_recv_placeholder(t);
+        cleanup_ipc_send_slot(t);
         complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
         oz::unblock_thread(t);
     }
     while (Thread* t = pop_send_waiter()) {
         t->blocking_ep = nullptr;
         consume_or_release_recv_placeholder(t);
+        cleanup_ipc_send_slot(t);
         complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
         oz::unblock_thread(t);
     }
@@ -63,6 +65,7 @@ void Endpoint::on_recv_cap_destroyed() {
         while (Thread* t = pop_send_waiter()) {
             t->blocking_ep = nullptr;
             consume_or_release_recv_placeholder(t);
+            cleanup_ipc_send_slot(t);
             complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(t);
         }

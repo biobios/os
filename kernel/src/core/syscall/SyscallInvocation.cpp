@@ -1014,115 +1014,6 @@ inline RecvSlotValidation validate_recv_slot(Thread* t, std::uint64_t recv_cptr)
     return {res.slot, res.parent_cnode, 0};
 }
 
-inline IpcPayload perform_hybrid_cap_and_data_transfer(
-    Thread* sender,
-    Thread* receiver,
-    Capability* sender_ep_cap,
-    bool is_reply,
-    IpcSendCapMode send_cap_mode,
-    std::uint64_t send_cptr,
-    bool use_direct_dest_slot,
-    Capability* direct_dest_slot,
-    const IpcPayload& in_payload,
-    IpcPayload& out_payload,
-    bool& cap_transferred,
-    bool sender_has_grant_override = false,
-    Capability** deferred_delete_slot = nullptr)
-{
-    cap_transferred = false;
-
-    if (send_cap_mode != IpcSendCapMode::NONE) {
-        if (send_cptr == CPTR_NULL) {
-            return IpcPayload(SYS_ERR_INVALID_CPTR);
-        }
-        if (send_cptr == CPTR_ROOT) {
-            return IpcPayload(SYS_ERR_PERM);
-        }
-
-        if (is_reply) {
-            if (!receiver->reply_grant_allowed) {
-                return IpcPayload(SYS_ERR_PERM);
-            }
-        } else {
-            bool has_grant = sender_ep_cap ? sender_ep_cap->has_rights(CapRights::GRANT) : sender_has_grant_override;
-            if (!has_grant) {
-                return IpcPayload(SYS_ERR_PERM);
-            }
-        }
-
-        ResolvedSlot src_res = resolve_cslot(sender, send_cptr);
-        if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
-            return IpcPayload(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID);
-        }
-        if (src_res.slot->type() == CapType::Placeholder) {
-            return IpcPayload(SYS_ERR_INVALID_TYPE);
-        }
-
-        if (!src_res.slot->can_duplicate()) {
-            return IpcPayload(SYS_ERR_PERM);
-        }
-
-        bool cap_grant_ok = src_res.slot->has_rights(CapRights::GRANT) ||
-                            (is_reply && src_res.slot->has_rights(CapRights::GRANT_REPLY));
-        if (!cap_grant_ok) {
-            return IpcPayload(SYS_ERR_PERM);
-        }
-
-        bool can_receive = use_direct_dest_slot
-            ? (direct_dest_slot != nullptr && direct_dest_slot->is_null())
-            : (receiver->recv_placeholder_root.cdt_next_child != nullptr);
-
-        if (can_receive) {
-            Capability* ep_slot = sender_ep_cap;
-            Capability dummy_ep;
-            if (!ep_slot) {
-                if (is_reply) {
-                    dummy_ep.clear_without_release();
-                    dummy_ep.set_type(CapType::RecvEndpoint);
-                    dummy_ep.set_rights(CapRights::GRANT_REPLY);
-                    ep_slot = &dummy_ep;
-                } else if (sender_has_grant_override) {
-                    dummy_ep.clear_without_release();
-                    dummy_ep.set_type(CapType::SendEndpoint);
-                    dummy_ep.set_rights(CapRights::GRANT);
-                    ep_slot = &dummy_ep;
-                }
-            }
-
-            Capability* dest_slot = use_direct_dest_slot
-                ? direct_dest_slot
-                : consume_or_release_recv_placeholder(receiver);
-            if (!dest_slot || !dest_slot->is_null()) {
-                return IpcPayload(SYS_ERR_BUSY);
-            }
-
-            CapRights target_rights = src_res.slot->rights();
-            if (!cap_derive_slot(ep_slot, src_res.slot, dest_slot, target_rights, 0, is_reply)) {
-                return IpcPayload(SYS_ERR_PERM);
-            }
-            cap_transferred = true;
-        } else {
-            if (!is_reply) {
-                return IpcPayload(SYS_ERR_BUSY);
-            }
-            if (deferred_delete_slot) {
-                *deferred_delete_slot = src_res.slot;
-            } else {
-                cdt_remove_and_reparent(src_res.slot);
-            }
-            cap_transferred = false;
-        }
-    } else if (!use_direct_dest_slot) {
-        consume_or_release_recv_placeholder(receiver);
-    }
-
-    out_payload = in_payload;
-    if (send_cap_mode != IpcSendCapMode::NONE) {
-        out_payload.data[5] = 0; // Never leak sender's CPTR into receiver's r12
-    }
-    return IpcPayload(0);
-}
-
 static DispatchDecision handle_reply_recv_internal(
     Syscall sys_type,
     Thread* cur,
@@ -1253,6 +1144,7 @@ static DispatchDecision handle_reply_recv_internal(
         } else if (prev_node != nullptr && client != nullptr) {
             if (client->pending_fault_vector != 0) {
                 consume_or_release_recv_placeholder(client);
+                cleanup_ipc_send_slot(client);
                 std::uint8_t vec = client->pending_fault_vector;
                 client->pending_fault_vector = 0;
                 client->state = ThreadState::Dead;
@@ -1269,6 +1161,7 @@ static DispatchDecision handle_reply_recv_internal(
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true);
             } else if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
                 consume_or_release_recv_placeholder(client);
+                cleanup_ipc_send_slot(client);
                 prev_node->call_next = nullptr;
                 if (prev_node->call_prev == nullptr) {
                     prev_node->call_root = nullptr;
@@ -1281,18 +1174,80 @@ static DispatchDecision handle_reply_recv_internal(
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now);
             } else {
-                IpcPayload out_payload{};
-                bool cap_transferred = false;
-                Capability* slot_to_delete = nullptr;
-                auto res = perform_hybrid_cap_and_data_transfer(
-                    cur, client, nullptr, true, cap_mode, send_cptr, false, nullptr,
-                    in_payload, out_payload, cap_transferred, false, &slot_to_delete
-                );
-                if (res.data[0] != 0) {
-                    set_ipc_status_only(cur, res.data[0]);
-                    return {cur, DispatchMode::Normal};
+                // Step 1: Pre-validation (no side effects)
+                Capability* src_slot = nullptr;
+                bool is_copy_delete = (cap_mode == IpcSendCapMode::COPY_DELETE);
+                if (cap_mode != IpcSendCapMode::NONE) {
+                    if (send_cptr == CPTR_NULL) {
+                        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
+                        return {cur, DispatchMode::Normal};
+                    }
+                    if (!client->reply_grant_allowed) {
+                        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                        return {cur, DispatchMode::Normal};
+                    }
+                    ResolvedSlot src_res = resolve_cslot(cur, send_cptr);
+                    if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
+                        set_ipc_status_only(cur, static_cast<std::uint64_t>(
+                            src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
+                        return {cur, DispatchMode::Normal};
+                    }
+                    if (src_res.slot->type() == CapType::Placeholder) {
+                        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
+                        return {cur, DispatchMode::Normal};
+                    }
+                    if (is_copy_delete) {
+                        if (!src_res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) {
+                            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                            return {cur, DispatchMode::Normal};
+                        }
+                    } else if (send_cptr == CPTR_ROOT) {
+                        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                        return {cur, DispatchMode::Normal};
+                    }
+                    if (!src_res.slot->can_duplicate() ||
+                        (!src_res.slot->has_rights(CapRights::GRANT) &&
+                         !src_res.slot->has_rights(CapRights::GRANT_REPLY))) {
+                        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                        return {cur, DispatchMode::Normal};
+                    }
+                    src_slot = src_res.slot;
                 }
 
+                // Step 2: Self-return check, parent CNode pinning & direct derivation
+                bool client_autorevoke = (client->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0 &&
+                                         !client->ipc_send_slot.is_null();
+                bool client_has_send_cap = client->ipc_has_send_cap || !client->ipc_send_slot.is_null();
+                bool cap_transferred = false;
+                CNode* pinned_parent_cnode = nullptr;
+                Capability* client_recv_slot = nullptr;
+
+                if (cap_mode != IpcSendCapMode::NONE) {
+                    if (client_autorevoke && is_descendant_of(src_slot, &client->ipc_send_slot)) {
+                        consume_or_release_recv_placeholder(client);
+                        cap_transferred = false;
+                    } else if (CdtNode* ph_node = client->recv_placeholder_root.cdt_next_child) {
+                        if (auto ph_data = TypedCap<PlaceholderData>::from(static_cast<Capability*>(ph_node))) {
+                            if (client_has_send_cap && ph_data->parent_cnode) {
+                                pinned_parent_cnode = ph_data->parent_cnode;
+                                pinned_parent_cnode->add_ref();
+                            }
+                        }
+                        client_recv_slot = consume_or_release_recv_placeholder(client);
+                        if (client_recv_slot && client_recv_slot->is_null() &&
+                            cap_ipc_derive_slot(src_slot, client_recv_slot)) {
+                            cap_transferred = true;
+                        }
+                    }
+                } else {
+                    consume_or_release_recv_placeholder(client);
+                }
+
+                // Step 3: Commit client TrapFrame & return Baton
+                IpcPayload out_payload = in_payload;
+                if (cap_mode != IpcSendCapMode::NONE) {
+                    out_payload.data[5] = 0; // Anti-leak
+                }
                 set_ipc_message_result(client, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, 0, out_payload);
 
                 prev_node->call_next = nullptr;
@@ -1309,13 +1264,39 @@ static DispatchDecision handle_reply_recv_internal(
                 phase1_relinquished = true;
                 phase1_next = client;
 
-                if (slot_to_delete) {
-                    cdt_remove_and_reparent(slot_to_delete);
-                    (void)sched.takePendingDestructionDecision();
+                // Step 4: CopyDelete BEFORE cleanup_ipc_send_slot
+                if (is_copy_delete && src_slot) {
+                    cdt_remove_and_reparent(src_slot);
+                }
 
-                    if (sched.running_baton != b_baton) {
-                        Baton* rb = sched.running_baton;
-                        if (rb) {
+                // Step 5: Uniform cleanup_ipc_send_slot with UAF guard + ATTACH_CAP fixup + unpin
+                auto is_call_baton_active = [&]() {
+                    return b_baton != nullptr && (sched.running_baton == b_baton || g_current_irq_baton == b_baton);
+                };
+                if (is_call_baton_active()) {
+                    cleanup_ipc_send_slot(client);
+                    if (client_autorevoke && cap_transferred && is_call_baton_active() &&
+                        client_recv_slot && client_recv_slot->is_null()) {
+                        set_ipc_status_only(client, 0);
+                    }
+                }
+                if (pinned_parent_cnode) {
+                    pinned_parent_cnode->release();
+                    pinned_parent_cnode = nullptr;
+                }
+
+                // Step 6: Continuation-Passing self/client destruction & VSpace eviction exit
+                if (is_copy_delete || client_has_send_cap) {
+                    DispatchDecision pending_dec = sched.takePendingDestructionDecision();
+                    if (!is_call_baton_active()) {
+                        Thread* cand = pending_dec.next;
+                        if (cand && !cand->is_dead() && cand->state == ThreadState::Runnable &&
+                            cand->pml4_phys.get() != 0 && cand->pending_fault_vector == 0 &&
+                            (pending_dec.mode != DispatchMode::Normal ||
+                             (!cand->is_irq_handling() && sched.running_baton == cand->get_active_baton()) ||
+                             cand->is_irq_handling())) {
+                            phase1_next = cand;
+                        } else if (Baton* rb = sched.running_baton) {
                             Thread* rb_t = static_cast<Thread*>(rb->thread);
                             if (rb_t && !rb_t->is_dead() && rb_t->state == ThreadState::Runnable &&
                                 rb_t->pml4_phys.get() != 0 && rb_t->pending_fault_vector == 0) {
@@ -1330,6 +1311,9 @@ static DispatchDecision handle_reply_recv_internal(
                                client->pml4_phys.get() == 0) {
                         if (!client->is_dead() && client->pml4_phys.get() == 0) {
                             client->state = ThreadState::Unconfigured;
+                        }
+                        if (b_baton && b_baton->is_irq_baton) {
+                            return sched.demoteIrqOnBlockOrExit(b_baton, false);
                         }
                         phase1_next = sched.popBatonAndReturnToCaller(client, b_baton, SchedReason::FAULT, now);
                     }
@@ -1419,36 +1403,28 @@ static DispatchDecision handle_reply_recv_internal(
         sender->blocking_ep = nullptr;
 
         bool is_fault_sender = (sender->trap_frame.trap_num != TRAP_NUM_SYSCALL);
-        IpcSendCapMode sender_cap_mode = is_fault_sender
-            ? IpcSendCapMode::NONE
-            : get_ipc_cap_mode(sender->trap_frame.rax);
-        std::uint64_t sender_send_cptr = (sender_cap_mode != IpcSendCapMode::NONE)
-            ? sender->trap_frame.r12
-            : CPTR_NULL;
-        bool sender_has_grant = is_fault_sender ? false : sender->ipc_has_grant;
-        std::uint64_t sender_badge = is_fault_sender ? sender->fault_badge : sender->ipc_badge;
-        IpcPayload s_in_payload = is_fault_sender
-            ? IpcPayload(0, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp, 0)
-            : IpcPayload(sender->trap_frame.rsi, sender->trap_frame.rdx, sender->trap_frame.r10,
-                         sender->trap_frame.r8, sender->trap_frame.r9,
-                         (sender_cap_mode == IpcSendCapMode::NONE) ? sender->trap_frame.r12 : 0ULL);
-
-        IpcPayload s_out_payload{};
-        bool cap_transferred = false;
-        auto res = perform_hybrid_cap_and_data_transfer(
-            sender, cur, nullptr, false, sender_cap_mode, sender_send_cptr, true, recv_val.slot,
-            s_in_payload, s_out_payload, cap_transferred, sender_has_grant
-        );
-        if (res.data[0] != 0) {
+        if (!is_fault_sender && sender->ipc_has_send_cap && sender->ipc_send_slot.is_null()) {
             consume_or_release_recv_placeholder(sender);
-            if (is_fault_sender) {
-                sender->pending_fault_vector = 14;
-            } else {
-                set_ipc_status_only(sender, res.data[0]);
-            }
+            sender->ipc_has_send_cap = false;
+            sender->ipc_send_flags = 0;
+            set_ipc_status_only(sender, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
             unblock_thread(sender);
             continue;
         }
+
+        bool cap_transferred = false;
+        if (!is_fault_sender && sender->ipc_has_send_cap) {
+            if (recv_val.slot != nullptr && recv_val.slot->is_null()) {
+                cap_transferred = cap_ipc_derive_slot(&sender->ipc_send_slot, recv_val.slot);
+            }
+        }
+
+        std::uint64_t sender_badge = is_fault_sender ? sender->fault_badge : sender->ipc_badge;
+        IpcPayload s_out_payload = is_fault_sender
+            ? IpcPayload(0, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp, 0)
+            : IpcPayload(sender->trap_frame.rsi, sender->trap_frame.rdx, sender->trap_frame.r10,
+                         sender->trap_frame.r8, sender->trap_frame.r9,
+                         sender->ipc_has_send_cap ? 0ULL : sender->trap_frame.r12);
 
         set_ipc_message_result(cur, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, s_out_payload);
 
@@ -1878,6 +1854,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         }
 
         Baton* baton_to_lend = cur_baton;
+        Capability* send_src_slot = nullptr;
 
         if (cap_mode != IpcSendCapMode::NONE) {
             if (!sender_ep_slot->has_rights(CapRights::GRANT)) {
@@ -1905,6 +1882,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
                 return {cur, DispatchMode::Normal};
             }
+            send_src_slot = src_res.slot;
         }
 
         Thread* receiver = ep->pop_recv_waiter();
@@ -1930,32 +1908,39 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
             return {cur, DispatchMode::Normal};
         }
 
+        cur->ipc_has_send_cap = false;
+        cur->ipc_send_flags = 0;
+        if (cap_mode != IpcSendCapMode::NONE) {
+            if (!cap_ipc_derive_slot(send_src_slot, &cur->ipc_send_slot)) {
+                if (receiver) {
+                    receiver->blocking_ep = ep;
+                    ep->push_front_recv_waiter(receiver);
+                }
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+                return {cur, DispatchMode::Normal};
+            }
+            cur->ipc_has_send_cap = true;
+            cur->ipc_send_flags = (cap_mode == IpcSendCapMode::COPY_REVOKE) ? IPC_SEND_FLAG_AUTOREVOKE : 0;
+        }
+
         std::uint64_t sender_badge = ep_cap->badge;
         cur->reply_grant_allowed = sender_ep_slot->rights().has(CommRights::GRANT) ||
                                    sender_ep_slot->rights().has(CommRights::GRANT_REPLY);
         cur->ipc_badge = sender_badge;
         cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
 
+        if (recv_val.slot) {
+            place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
+        }
+
         if (receiver) {
             receiver->blocking_ep = nullptr;
-            IpcPayload in_payload{rsi, rdx, r10, r8, r9, (cap_mode == IpcSendCapMode::NONE) ? r12 : 0ULL};
-            IpcPayload out_payload{};
+            Capability* server_recv_slot = consume_or_release_recv_placeholder(receiver);
             bool cap_transferred = false;
-            auto res = perform_hybrid_cap_and_data_transfer(
-                cur, receiver, sender_ep_slot, false, cap_mode, send_cptr, false, nullptr,
-                in_payload, out_payload, cap_transferred
-            );
-            if (res.rax != 0) {
-                receiver->blocking_ep = ep;
-                ep->push_front_recv_waiter(receiver);
-                set_ipc_status_only(cur, res.rax);
-                return {cur, DispatchMode::Normal};
+            if (cur->ipc_has_send_cap && server_recv_slot != nullptr && server_recv_slot->is_null()) {
+                cap_transferred = cap_ipc_derive_slot(&cur->ipc_send_slot, server_recv_slot);
             }
-
-            if (recv_val.slot) {
-                place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
-            }
-
+            IpcPayload out_payload{rsi, rdx, r10, r8, r9, (cap_mode == IpcSendCapMode::NONE) ? r12 : 0ULL};
             set_ipc_message_result(receiver, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, out_payload);
 
             CallNode* root = (cur->call_root != nullptr) ? cur->call_root : static_cast<CallNode*>(cur);
@@ -1976,9 +1961,6 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         }
 
         // Server not waiting
-        if (recv_val.slot) {
-            place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
-        }
         cur->state = ThreadState::BlockedOnCall;
         cur->blocking_ep = ep;
         ep->add_send_waiter(cur);
@@ -2045,6 +2027,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     // 3. Check self VSpace eviction
     if (cur->pml4_phys.get() == 0) {
         consume_or_release_recv_placeholder(cur);
+        cleanup_ipc_send_slot(cur);
         cur->state = ThreadState::Unconfigured;
         std::uint64_t now = oz::x86_64::rdtsc();
         if (cur->call_prev != nullptr || cur->call_next != nullptr) {

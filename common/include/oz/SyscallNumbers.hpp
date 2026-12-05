@@ -124,10 +124,12 @@ constexpr std::uint32_t GENERIC_OP_DERIVE = 0xDE81U;
 // Bits [5:4]  : IpcSendCapMode (r12 role & transfer mode)
 // Bits [63:6] : Reserved (must be 0)
 enum class IpcSendCapMode : std::uint64_t {
-    NONE     = 0,
-    COPY     = 1,
-    COPY_EXT = 2,
-    RESERVED = 3,
+    NONE        = 0,
+    COPY        = 1,
+    COPY_EXT    = 2,
+    COPY_REVOKE = COPY_EXT,
+    COPY_DELETE = COPY_EXT,
+    RESERVED    = 3,
 };
 
 constexpr std::uint64_t SYSCALL_NUM_MASK       = 0x7ULL;

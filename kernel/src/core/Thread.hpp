@@ -15,6 +15,8 @@ class Notification;
 class IRQHandler;
 struct DispatchDecision;
 
+inline constexpr std::uint8_t IPC_SEND_FLAG_AUTOREVOKE = (1u << 0);
+
 struct CallNode {
     bool      is_virtual_irq{false}; // false: real Thread / true: future R_IRQ
     Baton*    own_baton{nullptr};    // Own baton (set via TCBOp::BindBaton)
@@ -44,6 +46,8 @@ public:
     std::uint64_t fault_badge{0};
     bool          ipc_has_grant{false};
     std::uint8_t  pending_fault_vector{0};
+    bool          ipc_has_send_cap{false};
+    std::uint8_t  ipc_send_flags{0};
 
     Baton* get_active_baton() const override {
         if (call_next != nullptr) {
@@ -74,6 +78,7 @@ public:
 
     Endpoint* blocking_ep{nullptr};
     CdtNode recv_placeholder_root{};
+    Capability ipc_send_slot{};
 
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
@@ -103,6 +108,21 @@ inline void place_recv_placeholder(Thread* tcb, Capability* slot, CNode* parent_
     if (!tcb || !slot) return;
     init_placeholder_slot(slot, tcb, parent_cnode);
     cdt_insert_child(&tcb->recv_placeholder_root, slot);
+}
+
+inline void cleanup_ipc_send_slot(Thread* tcb) {
+    if (!tcb) return;
+    bool auto_revoke = (tcb->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0;
+    tcb->ipc_has_send_cap = false;
+    tcb->ipc_send_flags = 0;
+    if (!tcb->ipc_send_slot.is_null()) {
+        if (auto_revoke) {
+            cdt_revoke_subtree(&tcb->ipc_send_slot);
+        }
+        if (!tcb->ipc_send_slot.is_null()) {
+            cdt_remove_and_reparent(&tcb->ipc_send_slot);
+        }
+    }
 }
 
 inline Thread* as_thread(CallNode* n) {
