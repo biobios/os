@@ -13,6 +13,7 @@ class ObjectSlab;
 class CNode;
 class IRQHandler;
 class Endpoint;
+class Thread;
 #ifndef OZ_TESTING_KERNEL_CNODE
 using ChannelEndpoint = Endpoint;
 class TCB;
@@ -256,6 +257,12 @@ struct BatonData {
     std::uint64_t reserved[2];
 };
 
+struct PlaceholderData {
+    Thread*       owner_thread;
+    CNode*        parent_cnode;
+    std::uint64_t reserved[2];
+};
+
 static_assert(sizeof(FrameData) == 32);
 static_assert(sizeof(PageTableData) == 32);
 static_assert(sizeof(RamData) == 32);
@@ -268,6 +275,7 @@ static_assert(sizeof(RecvEndpointData) == 32);
 static_assert(sizeof(SendEndpointData) == 32);
 static_assert(sizeof(NotificationData) == 32);
 static_assert(sizeof(BatonData) == 32);
+static_assert(sizeof(PlaceholderData) == 32);
 
 template <typename T>
 concept ValidCapData = (sizeof(std::remove_const_t<T>) <= 32) && (alignof(std::remove_const_t<T>) <= 8);
@@ -294,6 +302,7 @@ template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvE
 template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendEndpoint> {};
 template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification> {};
 template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton> {};
+template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder> {};
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致
 template <>
@@ -496,5 +505,18 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler);
 void on_irq_handler_cap_created(Capability* slot);
+
+inline void init_placeholder_slot(Capability* slot, Thread* owner_thread, CNode* parent_cnode) {
+    slot->clear_without_release();
+    auto cap = TypedCap<PlaceholderData>(slot);
+    *cap = PlaceholderData{
+        .owner_thread = owner_thread,
+        .parent_cnode = parent_cnode,
+        .reserved = {0, 0}
+    };
+    slot->set_type(CapType::Placeholder);
+    slot->set_rights(CapRights::NONE);
+    slot->clear_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT);
+}
 
 } // namespace oz

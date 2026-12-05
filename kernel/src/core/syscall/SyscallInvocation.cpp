@@ -71,6 +71,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res_src = resolve_src(args.payload[0]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
             if (!res_src.slot || res_src.slot->is_null()) return IpcPayload(SYS_ERR_INVALID);
+            if (res_src.slot->type() == CapType::Placeholder) return IpcPayload(SYS_ERR_INVALID_TYPE);
 
             ResolvedSlot res_dest = resolve_dest(args.payload[1]);
             if (res_dest.error != 0) return IpcPayload(res_dest.error);
@@ -97,6 +98,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
             if (!res_src.slot || res_src.slot->is_null()) return IpcPayload(SYS_ERR_INVALID);
+            if (res_src.slot->type() == CapType::Placeholder) return IpcPayload(SYS_ERR_INVALID_TYPE);
             if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return IpcPayload(SYS_ERR_PERM);
 
             CapRights new_rights = static_cast<CapRights>(args.payload[2]);
@@ -116,6 +118,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return IpcPayload(res_src.error);
             if (!res_src.slot || res_src.slot->is_null()) return IpcPayload(SYS_ERR_INVALID);
+            if (res_src.slot->type() == CapType::Placeholder) return IpcPayload(SYS_ERR_INVALID_TYPE);
             if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return IpcPayload(SYS_ERR_PERM);
 
             CapRights new_rights = static_cast<CapRights>(args.payload[2]);
@@ -155,6 +158,7 @@ IpcPayload dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& 
             auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return IpcPayload(res.error);
             if (!res.slot || res.slot->is_null()) return IpcPayload(SYS_ERR_INVALID);
+            if (res.slot->type() == CapType::Placeholder) return IpcPayload(SYS_ERR_INVALID_TYPE);
             if (!res.slot->has_rights(CapRights::REVOKE)) return IpcPayload(SYS_ERR_PERM);
 
             cdt_revoke_subtree(res.slot);
@@ -984,6 +988,32 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
 // Hybrid Capability Transfer & Zero-Copy IPC Helpers (9-Register 64-bit ABI)
 // ===========================================================================
 
+struct RecvSlotValidation {
+    Capability* slot{nullptr};
+    CNode*      parent_cnode{nullptr};
+    int         error{0};
+};
+
+inline RecvSlotValidation validate_recv_slot(Thread* t, std::uint64_t recv_cptr) {
+    if (recv_cptr == CPTR_NULL) {
+        return {nullptr, nullptr, 0};
+    }
+    ResolvedSlot res = resolve_cslot(t, recv_cptr);
+    if (res.error != 0) {
+        return {nullptr, nullptr, res.error};
+    }
+    if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
+        return {nullptr, nullptr, SYS_ERR_PERM};
+    }
+    if (!res.slot) {
+        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
+    }
+    if (!res.slot->is_null()) {
+        return {nullptr, nullptr, SYS_ERR_SLOT_OCCUPIED};
+    }
+    return {res.slot, res.parent_cnode, 0};
+}
+
 inline IpcPayload perform_hybrid_cap_and_data_transfer(
     Thread* sender,
     Thread* receiver,
@@ -991,7 +1021,8 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
     bool is_reply,
     IpcSendCapMode send_cap_mode,
     std::uint64_t send_cptr,
-    std::uint64_t recv_cptr,
+    bool use_direct_dest_slot,
+    Capability* direct_dest_slot,
     const IpcPayload& in_payload,
     IpcPayload& out_payload,
     bool& cap_transferred,
@@ -1023,24 +1054,23 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
         if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
             return IpcPayload(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID);
         }
+        if (src_res.slot->type() == CapType::Placeholder) {
+            return IpcPayload(SYS_ERR_INVALID_TYPE);
+        }
 
         if (!src_res.slot->can_duplicate()) {
             return IpcPayload(SYS_ERR_PERM);
         }
 
-        if (!src_res.slot->has_rights(CapRights::GRANT) && !src_res.slot->has_rights(CapRights::GRANT_REPLY)) {
+        bool cap_grant_ok = src_res.slot->has_rights(CapRights::GRANT) ||
+                            (is_reply && src_res.slot->has_rights(CapRights::GRANT_REPLY));
+        if (!cap_grant_ok) {
             return IpcPayload(SYS_ERR_PERM);
         }
 
-        bool can_receive = false;
-        ResolvedSlot dest_res{};
-        if (recv_cptr != CPTR_NULL && recv_cptr != CPTR_ROOT) {
-            dest_res = resolve_cslot(receiver, recv_cptr);
-            can_receive = (dest_res.error == 0 &&
-                           dest_res.parent_rights.has_object(ObjectRights::CNode::INSERT) &&
-                           dest_res.slot &&
-                           dest_res.slot->is_null());
-        }
+        bool can_receive = use_direct_dest_slot
+            ? (direct_dest_slot != nullptr && direct_dest_slot->is_null())
+            : (receiver->recv_placeholder_root.cdt_next_child != nullptr);
 
         if (can_receive) {
             Capability* ep_slot = sender_ep_cap;
@@ -1059,8 +1089,15 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
                 }
             }
 
+            Capability* dest_slot = use_direct_dest_slot
+                ? direct_dest_slot
+                : consume_or_release_recv_placeholder(receiver);
+            if (!dest_slot || !dest_slot->is_null()) {
+                return IpcPayload(SYS_ERR_BUSY);
+            }
+
             CapRights target_rights = src_res.slot->rights();
-            if (!cap_derive_slot(ep_slot, src_res.slot, dest_res.slot, target_rights, 0, is_reply)) {
+            if (!cap_derive_slot(ep_slot, src_res.slot, dest_slot, target_rights, 0, is_reply)) {
                 return IpcPayload(SYS_ERR_PERM);
             }
             cap_transferred = true;
@@ -1075,6 +1112,8 @@ inline IpcPayload perform_hybrid_cap_and_data_transfer(
             }
             cap_transferred = false;
         }
+    } else if (!use_direct_dest_slot) {
+        consume_or_release_recv_placeholder(receiver);
     }
 
     out_payload = in_payload;
@@ -1213,6 +1252,7 @@ static DispatchDecision handle_reply_recv_internal(
             }
         } else if (prev_node != nullptr && client != nullptr) {
             if (client->pending_fault_vector != 0) {
+                consume_or_release_recv_placeholder(client);
                 std::uint8_t vec = client->pending_fault_vector;
                 client->pending_fault_vector = 0;
                 client->state = ThreadState::Dead;
@@ -1228,6 +1268,7 @@ static DispatchDecision handle_reply_recv_internal(
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true);
             } else if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
+                consume_or_release_recv_placeholder(client);
                 prev_node->call_next = nullptr;
                 if (prev_node->call_prev == nullptr) {
                     prev_node->call_root = nullptr;
@@ -1240,14 +1281,11 @@ static DispatchDecision handle_reply_recv_internal(
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now);
             } else {
-                std::uint64_t client_recv_cptr = (client->trap_frame.trap_num == TRAP_NUM_SYSCALL)
-                                                     ? client->trap_frame.r13
-                                                     : CPTR_NULL;
                 IpcPayload out_payload{};
                 bool cap_transferred = false;
                 Capability* slot_to_delete = nullptr;
                 auto res = perform_hybrid_cap_and_data_transfer(
-                    cur, client, nullptr, true, cap_mode, send_cptr, client_recv_cptr,
+                    cur, client, nullptr, true, cap_mode, send_cptr, false, nullptr,
                     in_payload, out_payload, cap_transferred, false, &slot_to_delete
                 );
                 if (res.data[0] != 0) {
@@ -1351,6 +1389,11 @@ static DispatchDecision handle_reply_recv_internal(
     }
     ep = ep_cap->endpoint;
 
+    RecvSlotValidation recv_val = validate_recv_slot(cur, recv_cptr);
+    if (recv_val.error != 0) {
+        return return_phase2_error(recv_val.error);
+    }
+
     if (IRQHandler* irq = ep->owner_irq_handler()) {
         if (irq->inflight_handler == cur) {
             irq->inflight_handler = nullptr;
@@ -1393,10 +1436,11 @@ static DispatchDecision handle_reply_recv_internal(
         IpcPayload s_out_payload{};
         bool cap_transferred = false;
         auto res = perform_hybrid_cap_and_data_transfer(
-            sender, cur, nullptr, false, sender_cap_mode, sender_send_cptr, recv_cptr,
+            sender, cur, nullptr, false, sender_cap_mode, sender_send_cptr, true, recv_val.slot,
             s_in_payload, s_out_payload, cap_transferred, sender_has_grant
         );
         if (res.data[0] != 0) {
+            consume_or_release_recv_placeholder(sender);
             if (is_fault_sender) {
                 sender->pending_fault_vector = 14;
             } else {
@@ -1441,6 +1485,10 @@ static DispatchDecision handle_reply_recv_internal(
 
     if (nonblock) {
         return return_phase2_error(SYS_ERR_WOULDBLOCK);
+    }
+
+    if (recv_val.slot) {
+        place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
     }
 
     cur->ipc_reply_completed = reply_done;
@@ -1797,6 +1845,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     std::uint64_t r8  = tf->r8;
     std::uint64_t r9  = tf->r9;
     std::uint64_t r12 = tf->r12;
+    std::uint64_t recv_cptr = tf->r13;
     std::uint64_t raw_rax = tf->rax;
     IpcSendCapMode cap_mode = get_ipc_cap_mode(raw_rax);
     std::uint64_t send_cptr = (cap_mode != IpcSendCapMode::NONE) ? r12 : CPTR_NULL;
@@ -1808,6 +1857,10 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     }
     if (!resolved.slot || resolved.slot->is_null()) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
+        return {cur, DispatchMode::Normal};
+    }
+    if (resolved.slot->type() == CapType::Placeholder) {
+        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
         return {cur, DispatchMode::Normal};
     }
 
@@ -1844,6 +1897,10 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
                 return {cur, DispatchMode::Normal};
             }
+            if (src_res.slot->type() == CapType::Placeholder) {
+                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
+                return {cur, DispatchMode::Normal};
+            }
             if (!src_res.slot->can_duplicate() || !src_res.slot->has_rights(CapRights::GRANT)) {
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
                 return {cur, DispatchMode::Normal};
@@ -1853,12 +1910,23 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         Thread* receiver = ep->pop_recv_waiter();
         while (receiver && (receiver->is_dead() || receiver->pml4_phys.get() == 0)) {
             receiver->blocking_ep = nullptr;
+            consume_or_release_recv_placeholder(receiver);
             receiver = ep->pop_recv_waiter();
         }
 
         bool nonblock = is_nonblock(raw_rax) || (ep_cap->mode == static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK));
         if (nonblock && !receiver) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK));
+            return {cur, DispatchMode::Normal};
+        }
+
+        RecvSlotValidation recv_val = validate_recv_slot(cur, recv_cptr);
+        if (recv_val.error != 0) {
+            if (receiver) {
+                receiver->blocking_ep = ep;
+                ep->push_front_recv_waiter(receiver);
+            }
+            set_ipc_status_only(cur, static_cast<std::uint64_t>(recv_val.error));
             return {cur, DispatchMode::Normal};
         }
 
@@ -1870,14 +1938,11 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
 
         if (receiver) {
             receiver->blocking_ep = nullptr;
-            std::uint64_t receiver_recv_cptr = (receiver->trap_frame.trap_num == TRAP_NUM_SYSCALL)
-                                                   ? receiver->trap_frame.r13
-                                                   : CPTR_NULL;
             IpcPayload in_payload{rsi, rdx, r10, r8, r9, (cap_mode == IpcSendCapMode::NONE) ? r12 : 0ULL};
             IpcPayload out_payload{};
             bool cap_transferred = false;
             auto res = perform_hybrid_cap_and_data_transfer(
-                cur, receiver, sender_ep_slot, false, cap_mode, send_cptr, receiver_recv_cptr,
+                cur, receiver, sender_ep_slot, false, cap_mode, send_cptr, false, nullptr,
                 in_payload, out_payload, cap_transferred
             );
             if (res.rax != 0) {
@@ -1885,6 +1950,10 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
                 ep->push_front_recv_waiter(receiver);
                 set_ipc_status_only(cur, res.rax);
                 return {cur, DispatchMode::Normal};
+            }
+
+            if (recv_val.slot) {
+                place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
             }
 
             set_ipc_message_result(receiver, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, out_payload);
@@ -1907,6 +1976,9 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         }
 
         // Server not waiting
+        if (recv_val.slot) {
+            place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
+        }
         cur->state = ThreadState::BlockedOnCall;
         cur->blocking_ep = ep;
         ep->add_send_waiter(cur);
@@ -1972,6 +2044,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
 
     // 3. Check self VSpace eviction
     if (cur->pml4_phys.get() == 0) {
+        consume_or_release_recv_placeholder(cur);
         cur->state = ThreadState::Unconfigured;
         std::uint64_t now = oz::x86_64::rdtsc();
         if (cur->call_prev != nullptr || cur->call_next != nullptr) {

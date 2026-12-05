@@ -49,6 +49,9 @@ inline bool cap_derive_slot(
     if (!receiver || receiver->is_null()) return false;
     if (!arg1_cap || arg1_cap->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
+    if (receiver->type() == CapType::Placeholder || arg1_cap->type() == CapType::Placeholder) {
+        return false;
+    }
 
     // 2. Lifecycle 検証: arg1_cap は複製権限（DUPLICATE）を保持しているか
     if (!arg1_cap->rights().has(SlotRights::DUPLICATE)) {
@@ -157,7 +160,7 @@ inline bool cap_derive_slot(
 }
 
 inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false) {
-    if (!src_slot) return false;
+    if (!src_slot || src_slot->type() == CapType::Placeholder) return false;
     if (requested_rights == CapRights::ALL) {
         requested_rights = src_slot->rights();
     }

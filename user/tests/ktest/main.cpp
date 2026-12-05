@@ -6485,6 +6485,650 @@ static void run_ipc_64bit_cptr_abi_tests() {
     }
 }
 
+// =============================================================================
+// 24. IPC Receive Slot Reservation Placeholder Tests (Milestone 9)
+// =============================================================================
+static volatile std::uint32_t g_ph_ep_srv = 0;
+static volatile std::uint32_t g_ph_ep_cli = 0;
+static volatile std::uint32_t g_ph_recv_slot = 0;
+static volatile std::uint64_t g_ph_recv_cptr = 0;
+static volatile std::uint32_t g_ph_extra_cap = 0;
+static volatile std::int64_t  g_ph_worker_res = 0;
+static volatile std::int64_t  g_ph_worker_res2 = 0;
+static volatile bool          g_ph_worker_ok = false;
+
+static void ph_recv_with_slot_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv,
+                                0, 0, 0, 0, 0, 0, g_ph_recv_cptr);
+    g_ph_worker_res = r.code;
+    g_ph_worker_ok = (r.code == 0 && !r.has_cap && r.rsi == 0x5151ULL);
+    oz::sys_park();
+}
+
+static void ph_replyrecv_phase2_occupied_worker() {
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv);
+    if (r1.code != 0) {
+        g_ph_worker_res = r1.code;
+        oz::sys_park();
+    }
+    auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv), g_ph_ep_srv,
+                                 0x6262ULL, 0, 0, 0, 0, 0, g_ph_recv_cptr);
+    g_ph_worker_res = r2.code;
+    oz::sys_park();
+}
+
+static void ph_call_with_slot_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), g_ph_ep_cli,
+                                0x7171ULL, 0, 0, 0, 0, 0, g_ph_recv_cptr);
+    g_ph_worker_res = r.code;
+    g_ph_worker_ok = (r.code == 0 && !r.has_cap && r.rsi == 0x8181ULL);
+    oz::sys_park();
+}
+
+static void ph_call_cap_with_slot_worker() {
+    auto r = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+        g_ph_ep_cli, 0x9191ULL, 0, 0, 0, 0,
+        oz::to_root_cptr(g_ph_extra_cap), g_ph_recv_cptr);
+    g_ph_worker_res = r.code;
+    oz::sys_park();
+}
+
+static void ph_midcall_delete_server_worker() {
+    auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv);
+    if (r1.code != 0) {
+        g_ph_worker_res = r1.code;
+        oz::sys_park();
+    }
+    // Check client's slot is Placeholder right now, then externally delete it mid-Call!
+    oz::CapInfo ph_info{};
+    int id_res = oz::sys_cap_identify(g_ph_recv_slot, &ph_info);
+    std::int64_t del_res = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+                                          oz::to_root_cptr(g_ph_recv_slot));
+    g_ph_worker_ok = (id_res == 0 &&
+                      ph_info.type == static_cast<std::uint8_t>(oz::CapType::Placeholder) &&
+                      ph_info.rights == 0 &&
+                      del_res == 0);
+    // Reply with a Notification cap; since client's Placeholder was deleted, cap is dropped & Call succeeds
+    auto r2 = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+        0, 0xA1A1ULL, 0, 0, 0, 0, oz::to_root_cptr(g_ph_extra_cap), 0);
+    g_ph_worker_res = r2.code;
+    oz::sys_park();
+}
+
+static void ph_capless_recv_and_reply_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv,
+                                0, 0, 0, 0, 0, 0, g_ph_recv_cptr);
+    if (r.code == 0 && !r.has_cap && r.rsi == 0x1111ULL) {
+        auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0x8181ULL);
+        g_ph_worker_ok = (rep.code == 0);
+        g_ph_worker_res = rep.code;
+    } else {
+        g_ph_worker_res = r.code ? r.code : -1;
+    }
+    oz::sys_park();
+}
+
+static volatile std::uint64_t g_ph_pf_addr = 0;
+static volatile std::uint32_t g_ph_pf_frame = 0;
+static constexpr std::uint64_t PH_FAULT_VA = 0x651000000000ULL;
+
+static void ph_pf_pager_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv,
+                                0, 0, 0, 0, 0, 0, g_ph_recv_cptr);
+    g_ph_worker_res = r.code;
+    if (r.code == 0) {
+        g_ph_pf_addr = r.rdx;
+        std::uint64_t map_va = r.rdx & ~0xFFFULL;
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_ph_pf_frame, map_va, 0x07, 4096);
+        // Check that pager's reserved Placeholder slot is already Null before replying
+        oz::CapInfo dummy{};
+        g_ph_worker_ok = (oz::sys_cap_identify(g_ph_recv_slot, &dummy) != 0);
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
+    }
+    oz::sys_park();
+}
+
+static void ph_pf_faulting_worker() {
+    volatile std::uint32_t* p = reinterpret_cast<volatile std::uint32_t*>(PH_FAULT_VA);
+    *p = 0xDEADC0DEu;
+    g_ph_worker_res2 = (*p == 0xDEADC0DEu) ? 1 : -1;
+    oz::sys_park();
+}
+
+static void ph_busy_server_hold_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv);
+    g_ph_worker_res2 = r.code;
+    // Wait until destroyed mid-Call by parent
+    oz::sys_notification_wait(g_ph_extra_cap, nullptr);
+    oz::sys_park();
+}
+
+static void run_ipc_recv_placeholder_tests() {
+    oz::sys_debug_print("\n\r--- 24. IPC Receive Slot Reservation Placeholder Tests (Milestone 9) ---\n\r");
+
+    // Helper: check slot is clean (Identify != 0 AND Copy+raw CNodeOp::Delete succeeds without freeing allocator bit)
+    auto verify_slot_clean = [](std::uint32_t slot, std::uint32_t sample_notif) -> bool {
+        oz::CapInfo info{};
+        if (oz::sys_cap_identify(slot, &info) == 0) return false;
+        std::int64_t cp = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                                         oz::to_root_cptr(slot), oz::to_root_cptr(sample_notif),
+                                         oz::CapRights::ALL.raw());
+        if (cp != 0) return false;
+        return (oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+                               oz::to_root_cptr(slot)) == 0);
+    };
+
+    // 1. Pre-validation immediate errors: occupied recv_slot (Recv, ReplyRecv Phase 2, Call, send==recv, CPTR_ROOT)
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t occ = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t snd_notif = oz::sys_notification_create(oz::CAP_RAM);
+
+        auto r_recv_occ = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), ep_s,
+                                             0, 0, 0, 0, 0, 0, oz::to_root_cptr(occ));
+        auto r_recv_root = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), ep_s,
+                                              0, 0, 0, 0, 0, 0, oz::CPTR_ROOT);
+        auto r_call_occ = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
+                                             0, 0, 0, 0, 0, 0, oz::to_root_cptr(occ));
+        auto r_call_root = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
+                                              0, 0, 0, 0, 0, 0, oz::CPTR_ROOT);
+        auto r_call_same = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_c, 0, 0, 0, 0, 0, oz::to_root_cptr(snd_notif), oz::to_root_cptr(snd_notif));
+
+        // ReplyRecv Phase 2 with occupied recv_cptr -> returns -106, client gets 0
+        g_ph_ep_srv = ep_s;
+        g_ph_recv_cptr = oz::to_root_cptr(occ);
+        g_ph_worker_res = 0;
+        std::uint32_t srv_tcb = ktest_make_worker(ph_replyrecv_phase2_occupied_worker, 0x700600000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000);
+        auto cli_rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0x42ULL);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        bool ok = (r_recv_occ.code == oz::SYS_ERR_SLOT_OCCUPIED &&
+                   r_recv_root.code == oz::SYS_ERR_PERM &&
+                   r_call_occ.code == oz::SYS_ERR_SLOT_OCCUPIED &&
+                   r_call_root.code == oz::SYS_ERR_PERM &&
+                   r_call_same.code == oz::SYS_ERR_SLOT_OCCUPIED &&
+                   cli_rep.code == 0 && cli_rep.rsi == 0x6262ULL &&
+                   oz::is_reply_completed_error(g_ph_worker_res) &&
+                   oz::unwrap_recv_phase_error(g_ph_worker_res) == oz::SYS_ERR_SLOT_OCCUPIED);
+
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(snd_notif);
+        oz::sys_cap_delete(occ);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "Placeholder pre-validation: occupied / self-collide / CPTR_ROOT errors + Phase 2 -106", ok);
+    }
+
+    // 2. Placeholder protection (Copy/Mint/Derive/Revoke/Call rejected, Identify/Delete allowed) + -3/-103 wakeup
+    {
+        std::uint32_t sample = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t reserved_slot = oz::g_slot_allocator.allocate_one();
+        std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        g_ph_ep_srv = ep_s;
+        g_ph_recv_cptr = oz::to_root_cptr(reserved_slot);
+        g_ph_worker_res = 0;
+
+        std::uint32_t srv_tcb = ktest_make_worker(ph_recv_with_slot_worker, 0x700601000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000); // Worker blocks in BlockedOnRecv with Placeholder in reserved_slot
+
+        oz::CapInfo info{};
+        int id_ok = oz::sys_cap_identify(reserved_slot, &info);
+        std::int64_t cp_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                                             oz::to_root_cptr(tmp_slot), oz::to_root_cptr(reserved_slot),
+                                             oz::CapRights::ALL.raw());
+        std::int64_t mn_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Mint),
+                                             oz::to_root_cptr(tmp_slot), oz::to_root_cptr(reserved_slot),
+                                             oz::CapRights::ALL.raw(), 0);
+        std::int64_t dv_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Derive),
+                                             oz::to_root_cptr(reserved_slot), oz::to_root_cptr(tmp_slot),
+                                             oz::CapRights::ALL.raw());
+        std::int64_t rv_rej = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
+                                             oz::to_root_cptr(reserved_slot));
+        auto call_dest_rej = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), reserved_slot);
+        auto call_src_rej = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            ep_c, 0, 0, 0, 0, 0, oz::to_root_cptr(reserved_slot), 0);
+
+        std::int64_t del_res = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+                                              oz::to_root_cptr(reserved_slot));
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        bool p1_ok = (id_ok == 0 && info.type == static_cast<std::uint8_t>(oz::CapType::Placeholder) &&
+                      info.rights == 0 &&
+                      cp_rej != 0 && mn_rej != 0 && dv_rej != 0 && rv_rej != 0 &&
+                      call_dest_rej.code == oz::SYS_ERR_INVALID_TYPE &&
+                      call_src_rej.code == oz::SYS_ERR_INVALID_TYPE &&
+                      del_res == 0 && g_ph_worker_res == oz::SYS_ERR_CANCELLED &&
+                      verify_slot_clean(reserved_slot, sample));
+
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+
+        // Now test ReplyRecv Phase 2 external Delete -> -103
+        g_ph_worker_res = 0;
+        std::uint32_t srv2_tcb = ktest_make_worker(ph_replyrecv_phase2_occupied_worker, 0x700602000000ULL);
+        std::uint32_t srv2_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv2_tcb, srv2_bat);
+        oz::sys_baton_switch(srv2_bat, 50000);
+        auto cli_r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0x44ULL);
+        oz::CapInfo info2{};
+        int id2 = oz::sys_cap_identify(reserved_slot, &info2);
+        std::int64_t del2 = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+                                           oz::to_root_cptr(reserved_slot));
+        oz::sys_baton_switch(srv2_bat, 50000);
+
+        bool p2_ok = (cli_r.code == 0 && id2 == 0 &&
+                      info2.type == static_cast<std::uint8_t>(oz::CapType::Placeholder) &&
+                      del2 == 0 &&
+                      oz::is_reply_completed_error(g_ph_worker_res) &&
+                      oz::unwrap_recv_phase_error(g_ph_worker_res) == oz::SYS_ERR_CANCELLED &&
+                      verify_slot_clean(reserved_slot, sample));
+
+        oz::sys_cap_delete(srv2_bat);
+        oz::sys_cap_delete(srv2_tcb);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::g_slot_allocator.free(tmp_slot);
+        oz::g_slot_allocator.free(reserved_slot);
+        oz::sys_cap_delete(sample);
+
+        TEST_REPORT("KTEST", "Placeholder protection (Copy/Mint/Derive/Revoke/Call rejected) & Delete wakes -3/-103",
+                    p1_ok && p2_ok);
+    }
+
+    // 3. External Delete of Call client's Placeholder mid-Call -> Call NOT cancelled, Reply drops cap cleanly
+    {
+        std::uint32_t sample = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t rep_notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t reserved_slot = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+
+        g_ph_ep_srv = ep_s;
+        g_ph_recv_slot = reserved_slot;
+        g_ph_extra_cap = rep_notif;
+        g_ph_worker_ok = false;
+        g_ph_worker_res = -1;
+
+        std::uint32_t srv_tcb = ktest_make_worker(ph_midcall_delete_server_worker, 0x700603000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
+                                      0x1234ULL, 0, 0, 0, 0, 0, oz::to_root_cptr(reserved_slot));
+        oz::sys_baton_switch(srv_bat, 50000);
+
+        oz::CapInfo dropped_info{};
+        bool cap_dropped_cleanly = (oz::sys_cap_identify(rep_notif, &dropped_info) != 0);
+        bool ok = (g_ph_worker_ok && g_ph_worker_res == 0 &&
+                   rep.code == 0 && !rep.has_cap && rep.rsi == 0xA1A1ULL &&
+                   cap_dropped_cleanly && verify_slot_clean(reserved_slot, sample));
+
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::g_slot_allocator.free(reserved_slot);
+        oz::sys_cap_delete(sample);
+
+        TEST_REPORT("KTEST", "External Delete of Call Placeholder drops reply cap cleanly without cancelling Call", ok);
+    }
+
+    // 4. Zero-zombie / zero-UAF termination paths (cap-less, #PF, NONBLOCK, send_waiter revoke, CancelIPC, EP/VSpace/ServerDeath/CNode)
+    {
+        std::uint32_t sample = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t r_slot = oz::g_slot_allocator.allocate_one();
+        std::uint32_t r_slot2 = oz::g_slot_allocator.allocate_one();
+
+        // (a) Cap-less Recv & Call with Placeholder
+        bool capless_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            g_ph_ep_srv = ep_s;
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot);
+            g_ph_worker_ok = false;
+            g_ph_worker_res = -1;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ph_capless_recv_and_reply_worker, 0x700604000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000); // BlockedOnRecv with Placeholder in r_slot
+
+            auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
+                                          0x1111ULL, 0, 0, 0, 0, 0, oz::to_root_cptr(r_slot2));
+            oz::sys_baton_switch(srv_bat, 50000);
+
+            capless_ok = (g_ph_worker_ok && rep.code == 0 && !rep.has_cap && rep.rsi == 0x8181ULL &&
+                          verify_slot_clean(r_slot, sample) && verify_slot_clean(r_slot2, sample));
+
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (b) #PF Fault IPC delivery clears pager's Placeholder
+        bool pf_ok = false;
+        {
+            std::uint32_t ep_f = 0, ep_p = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_f, &ep_p);
+            g_ph_ep_srv = ep_p;
+            g_ph_recv_slot = r_slot;
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot);
+            g_ph_pf_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            g_ph_pf_addr = 0;
+            g_ph_worker_ok = false;
+            g_ph_worker_res = -1;
+            g_ph_worker_res2 = 0;
+
+            std::uint32_t pg_tcb = ktest_make_worker(ph_pf_pager_worker, 0x700605000000ULL);
+            std::uint32_t pg_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(pg_tcb, pg_bat);
+            oz::sys_baton_switch(pg_bat, 50000); // Pager blocks on Recv with Placeholder in r_slot
+
+            std::uint32_t ft_tcb = ktest_make_worker(ph_pf_faulting_worker, 0x700606000000ULL);
+            oz::sys_tcb_set_fault_endpoint(ft_tcb, ep_f);
+            std::uint32_t ft_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(ft_tcb, ft_bat);
+            oz::sys_baton_switch(ft_bat, 50000);
+
+            pf_ok = (g_ph_worker_res == 0 && g_ph_pf_addr == PH_FAULT_VA && g_ph_worker_ok &&
+                     g_ph_worker_res2 == 1 && verify_slot_clean(r_slot, sample));
+
+            oz::sys_cap_delete(ft_bat);
+            oz::sys_cap_delete(ft_tcb);
+            oz::sys_cap_delete(pg_bat);
+            oz::sys_cap_delete(pg_tcb);
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, PH_FAULT_VA);
+            oz::sys_cap_delete(g_ph_pf_frame);
+            oz::sys_cap_delete(ep_f);
+            oz::sys_cap_delete(ep_p);
+        }
+
+        // (c) NONBLOCK Recv & NONBLOCK Call returning WOULDBLOCK leave slots clean
+        bool nb_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s,
+                                         0, 0, 0, 0, 0, 0, oz::to_root_cptr(r_slot));
+            auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, true), ep_c,
+                                         0, 0, 0, 0, 0, 0, oz::to_root_cptr(r_slot2));
+            nb_ok = (r1.code == oz::SYS_ERR_WOULDBLOCK && r2.code == oz::SYS_ERR_WOULDBLOCK &&
+                     verify_slot_clean(r_slot, sample) && verify_slot_clean(r_slot2, sample));
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (d) send_waiter with recv_slot whose send_cptr is externally deleted before server Recv
+        bool send_revoked_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t send_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_ph_ep_cli = ep_c;
+            g_ph_extra_cap = send_n;
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot);
+            g_ph_worker_res = 0;
+
+            std::uint32_t cli_tcb = ktest_make_worker(ph_call_cap_with_slot_worker, 0x700607000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            oz::sys_baton_switch(cli_bat, 50000); // Client queues as send_waiter with Placeholder in r_slot
+
+            oz::CapInfo ph_chk{};
+            bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
+                           ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
+            oz::sys_cap_delete(send_n); // Externally invalidate send_cptr
+
+            auto srv_nb = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
+            oz::sys_baton_switch(cli_bat, 50000);
+
+            send_revoked_ok = (had_ph && srv_nb.code == oz::SYS_ERR_WOULDBLOCK &&
+                               g_ph_worker_res != 0 && verify_slot_clean(r_slot, sample));
+
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (e) CancelIPC on BlockedOnRecv and BlockedOnCall (send_waiter)
+        bool cancel_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            g_ph_ep_srv = ep_s;
+            g_ph_ep_cli = ep_c;
+
+            // Cancel BlockedOnRecv
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot);
+            g_ph_worker_res = 0;
+            std::uint32_t rtcb = ktest_make_worker(ph_recv_with_slot_worker, 0x700608000000ULL);
+            std::uint32_t rbat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(rtcb, rbat);
+            oz::sys_baton_switch(rbat, 50000);
+            oz::sys_tcb_cancel_ipc(rtcb);
+            bool c_recv_clean = verify_slot_clean(r_slot, sample);
+            oz::sys_baton_switch(rbat, 50000);
+
+            // Cancel BlockedOnCall (send_waiter)
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot2);
+            std::int64_t r_res = g_ph_worker_res;
+            g_ph_worker_res = 0;
+            std::uint32_t ctcb = ktest_make_worker(ph_call_with_slot_worker, 0x700609000000ULL);
+            std::uint32_t cbat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(ctcb, cbat);
+            oz::sys_baton_switch(cbat, 50000);
+            oz::sys_tcb_cancel_ipc(ctcb);
+            bool c_call_clean = verify_slot_clean(r_slot2, sample);
+            oz::sys_baton_switch(cbat, 50000);
+
+            cancel_ok = (r_res == oz::SYS_ERR_CANCELLED && g_ph_worker_res == oz::SYS_ERR_CANCELLED &&
+                         c_recv_clean && c_call_clean);
+
+            oz::sys_cap_delete(rbat);
+            oz::sys_cap_delete(rtcb);
+            oz::sys_cap_delete(cbat);
+            oz::sys_cap_delete(ctcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (f) Endpoint destruction / RecvEndpoint deletion clears both recv_waiter and send_waiter Placeholders
+        bool ep_destroy_ok = false;
+        {
+            // Case 1: recv_waiter
+            std::uint32_t ep_c1 = 0, ep_s1 = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c1, &ep_s1);
+            g_ph_ep_srv = ep_s1;
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot);
+            g_ph_worker_res = 0;
+            std::uint32_t t1 = ktest_make_worker(ph_recv_with_slot_worker, 0x70060A000000ULL);
+            std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(t1, b1);
+            oz::sys_baton_switch(b1, 50000);
+            oz::sys_cap_delete(ep_s1); // on_recv_cap_destroyed -> recv_cap_count_ == 0
+            bool r_clean = verify_slot_clean(r_slot, sample);
+            oz::sys_baton_switch(b1, 50000);
+            std::int64_t r1_code = g_ph_worker_res;
+            oz::sys_cap_delete(ep_c1);
+            oz::sys_cap_delete(b1);
+            oz::sys_cap_delete(t1);
+
+            // Case 2: send_waiter
+            std::uint32_t ep_c2 = 0, ep_s2 = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c2, &ep_s2);
+            g_ph_ep_cli = ep_c2;
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot2);
+            g_ph_worker_res = 0;
+            std::uint32_t t2 = ktest_make_worker(ph_call_with_slot_worker, 0x70060B000000ULL);
+            std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(t2, b2);
+            oz::sys_baton_switch(b2, 50000);
+            oz::sys_cap_delete(ep_s2); // wakes send_waiter & clears Placeholder
+            bool s_clean = verify_slot_clean(r_slot2, sample);
+            oz::sys_baton_switch(b2, 50000);
+            oz::sys_cap_delete(ep_c2);
+            oz::sys_cap_delete(b2);
+            oz::sys_cap_delete(t2);
+
+            ep_destroy_ok = (r1_code == oz::SYS_ERR_CANCELLED && g_ph_worker_res == oz::SYS_ERR_CANCELLED &&
+                             r_clean && s_clean);
+        }
+
+        // (g) VSpace destruction clears blocked worker's Placeholder
+        bool vs_destroy_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t c_vs = oz::sys_vspace_create(oz::CAP_RAM);
+            std::uint32_t c_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+            std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(c_tcb, c_bat);
+
+            // Tiny x86_64 code in c_vs:
+            //   mov eax, SYS_RECV(2); mov edi, to_root_cptr(ep_s); movabs r13, recv_cptr; syscall; jmp $
+            std::uint32_t code_fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            constexpr std::uint64_t TMP_VA = 0x70060C000000ULL;
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, code_fr, TMP_VA, 0x03, 4096);
+            volatile std::uint8_t* p = reinterpret_cast<volatile std::uint8_t*>(TMP_VA);
+            std::uint64_t ep_s_cptr = oz::to_root_cptr(ep_s);
+            std::uint64_t rcptr = oz::to_root_cptr(r_slot);
+            std::uint32_t ctrl32 = static_cast<std::uint32_t>(oz::pack_ipc_ctrl(oz::Syscall::Recv));
+            std::size_t idx = 0;
+            p[idx++] = 0xB8; // mov eax, ctrl32
+            for (int i = 0; i < 4; ++i) p[idx++] = static_cast<std::uint8_t>((ctrl32 >> (i * 8)) & 0xFF);
+            p[idx++] = 0x48; p[idx++] = 0xBF; // movabs rdi, ep_s_cptr
+            for (int i = 0; i < 8; ++i) p[idx++] = static_cast<std::uint8_t>((ep_s_cptr >> (i * 8)) & 0xFF);
+            p[idx++] = 0x49; // movabs r13, rcptr
+            p[idx++] = 0xBD;
+            for (int i = 0; i < 8; ++i) p[idx++] = static_cast<std::uint8_t>((rcptr >> (i * 8)) & 0xFF);
+            p[idx++] = 0x0F; p[idx++] = 0x05; // syscall
+            p[idx++] = 0xEB; p[idx++] = 0xFE; // jmp $
+
+            std::uint32_t code_ro = oz::sys_cap_mint(code_fr, oz::CapRights::ALL.raw());
+            oz::sys_vspace_map_with_pagetables(c_vs, oz::CAP_RAM, code_ro, 0x00400000ULL, 0x02, 4096);
+            std::uint32_t c_stk = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            oz::sys_vspace_map_with_pagetables(c_vs, oz::CAP_RAM, c_stk, 0x70060D000000ULL, 0x03, 4096);
+            oz::sys_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, c_vs, 0x00400000ULL, 0x70060D001000ULL);
+
+            auto sw = oz::sys_baton_switch(c_bat, 50000); // Blocks on Recv -> Placeholder placed in r_slot
+            oz::CapInfo ph_chk{};
+            bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
+                           ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
+
+            oz::sys_cap_delete(c_vs); // Evicts VSpace & cleans Placeholder
+            vs_destroy_ok = (sw.reason == oz::SchedReason::BLOCKED && had_ph &&
+                             verify_slot_clean(r_slot, sample));
+
+            oz::sys_cap_delete(c_bat);
+            oz::sys_cap_delete(c_tcb);
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, TMP_VA);
+            oz::sys_cap_delete(code_ro);
+            oz::sys_cap_revoke(code_fr);
+            oz::sys_cap_delete(code_fr);
+            oz::sys_cap_delete(c_stk);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (h) Server TCB destruction mid-Call cleans up client's Placeholder & wakes client with CANCELLED
+        bool srv_death_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t hold_notif = oz::sys_notification_create(oz::CAP_RAM);
+            g_ph_ep_srv = ep_s;
+            g_ph_ep_cli = ep_c;
+            g_ph_extra_cap = hold_notif;
+            g_ph_recv_cptr = oz::to_root_cptr(r_slot);
+            g_ph_worker_res = 0;
+            g_ph_worker_res2 = -1;
+
+            std::uint32_t srv_tcb = ktest_make_worker(ph_busy_server_hold_worker, 0x70060E000000ULL);
+            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            oz::sys_baton_switch(srv_bat, 50000); // Server blocks on Recv
+
+            std::uint32_t cli_tcb = ktest_make_worker(ph_call_with_slot_worker, 0x70060F000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            oz::sys_baton_switch(cli_bat, 50000); // Client Calls -> Server blocks on hold_notif
+
+            oz::CapInfo ph_chk{};
+            bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
+                           ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
+
+            oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> teardown_call_chain_on_death cleans client's Placeholder
+            bool cleaned_on_death = verify_slot_clean(r_slot, sample);
+            oz::sys_baton_switch(cli_bat, 50000);
+
+            srv_death_ok = (had_ph && g_ph_worker_res2 == 0 && g_ph_worker_res == oz::SYS_ERR_CANCELLED &&
+                            cleaned_on_death);
+
+            oz::sys_cap_delete(srv_bat);
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            oz::sys_cap_delete(hold_notif);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // (i) Sub-CNode destruction (~CNode()) clears Placeholder cleanly, wakes Recv with -3, no UAF
+        bool cnode_destroy_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t sub_cn = oz::sys_cnode_create(oz::CAP_RAM, 4);
+            std::uint64_t sub_cptr = oz::compose_cptr(sub_cn, 5, 4);
+
+            g_ph_ep_srv = ep_s;
+            g_ph_recv_cptr = sub_cptr;
+            g_ph_worker_res = 0;
+
+            std::uint32_t tcb = ktest_make_worker(ph_recv_with_slot_worker, 0x700610000000ULL);
+            std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(tcb, bat);
+            oz::sys_baton_switch(bat, 50000); // Blocks in Recv with Placeholder at sub_cn[5]
+
+            oz::sys_cap_delete(sub_cn); // ~CNode() triggers release_and_clear() on Placeholder -> wakes with -3
+            oz::sys_baton_switch(bat, 50000); // Let woken worker run to sys_park() cleanly without UAF
+
+            cnode_destroy_ok = (g_ph_worker_res == oz::SYS_ERR_CANCELLED);
+
+            oz::sys_cap_delete(bat);
+            oz::sys_cap_delete(tcb);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        oz::g_slot_allocator.free(r_slot);
+        oz::g_slot_allocator.free(r_slot2);
+        oz::sys_cap_delete(sample);
+
+        TEST_REPORT("KTEST", "Placeholder cleanup across all termination paths (cap-less/#PF/NB/Revoke/Cancel/EP/VS/Death/CNode)",
+                    capless_ok && pf_ok && nb_ok && send_revoked_ok && cancel_ok &&
+                    ep_destroy_ok && vs_destroy_ok && srv_death_ok && cnode_destroy_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -6517,6 +7161,7 @@ extern "C" void _start() {
     oz::ktest::run_irq_virtual_baton_tests();
     oz::ktest::run_ram_slab_shadow_pt_tests();
     oz::ktest::run_ipc_64bit_cptr_abi_tests();
+    oz::ktest::run_ipc_recv_placeholder_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

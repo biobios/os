@@ -63,6 +63,7 @@ void PageTableObject::evict_pml4_from_threads_and_cr3() {
                     }
                     t->blocking_ep = nullptr;
                 }
+                consume_or_release_recv_placeholder(t);
                 remove_thread_from_all_notifications(t);
                 for (std::size_t i = 0; i < 256; ++i) {
                     if (g_irq_handlers[i].inflight_handler == t) {

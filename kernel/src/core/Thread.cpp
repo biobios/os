@@ -192,6 +192,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
 
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (!t) return false;
+    consume_or_release_recv_placeholder(t);
     Scheduler* sched = g_scheduler_ptr;
     std::uint64_t now = oz::x86_64::rdtsc();
     bool handled_running_baton = false;
@@ -294,6 +295,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             call_b->thread = caller;
         }
         if (caller) {
+            consume_or_release_recv_placeholder(caller);
             if (caller->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_ipc_status_only(caller, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
             } else {
@@ -351,6 +353,7 @@ Thread::~Thread() {
     Baton* self_irq_b = was_irq ? this->get_active_baton() : nullptr;
 
     detach_ipc_wait_state();
+    consume_or_release_recv_placeholder(this);
 
     this->state = ThreadState::Dead;
 
@@ -449,6 +452,7 @@ bool Thread::detach_ipc_wait_state() {
         }
         blocking_ep = nullptr;
     }
+    consume_or_release_recv_placeholder(this);
     return true;
 }
 

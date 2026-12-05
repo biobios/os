@@ -358,6 +358,7 @@ enum class CapType : std::uint8_t {
     CSpaceCap       [[deprecated("Use CNode instead")]] = 13,
     VSpace          = 12,
     CNode           = 13,
+    Placeholder     = 14, // カーネル内部専用: IPC 受信スロット予約プレースホルダ
     ChannelEndpoint [[deprecated("Use RecvEndpoint or SendEndpoint")]] = RecvEndpoint,
 };
 

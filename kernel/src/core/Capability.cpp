@@ -2,6 +2,7 @@
 #include "core/PageTableObject.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Channel.hpp"
+#include "core/Thread.hpp"
 
 namespace oz {
 
@@ -80,6 +81,21 @@ static void release_cdt_node(CdtNode* node) {
 
 void Capability::release_and_clear() {
     if (is_null()) return;
+
+    if (type() == CapType::Placeholder) {
+        Thread* owner = nullptr;
+        if (auto ph = TypedCap<PlaceholderData>::from(this)) {
+            owner = ph->owner_thread;
+            ph->owner_thread = nullptr;
+            ph->parent_cnode = nullptr;
+        }
+        // スロットを先に Null 化してからキャンセル処理を行い、再帰・中途半端な残存を防止
+        clear_without_release();
+        if (owner && owner->state == ThreadState::BlockedOnRecv) {
+            owner->cancel_ipc();
+        }
+        return;
+    }
 
     if (type() == CapType::IRQHandler) {
         if (auto irq = TypedCap<IRQHandlerData>::from(this)) {

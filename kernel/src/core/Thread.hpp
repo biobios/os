@@ -73,6 +73,7 @@ public:
     }
 
     Endpoint* blocking_ep{nullptr};
+    CdtNode recv_placeholder_root{};
 
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
@@ -84,6 +85,25 @@ public:
 
     bool isInterruptThread() const override { return false; }
 };
+
+inline Capability* consume_or_release_recv_placeholder(Thread* tcb) {
+    if (!tcb) return nullptr;
+    CdtNode* node = tcb->recv_placeholder_root.cdt_next_child;
+    if (!node) return nullptr;
+    Capability* ph = static_cast<Capability*>(node);
+    if (auto ph_data = TypedCap<PlaceholderData>::from(ph)) {
+        ph_data->owner_thread = nullptr;
+        ph_data->parent_cnode = nullptr;
+    }
+    cdt_remove_and_reparent(ph);
+    return ph;
+}
+
+inline void place_recv_placeholder(Thread* tcb, Capability* slot, CNode* parent_cnode) {
+    if (!tcb || !slot) return;
+    init_placeholder_slot(slot, tcb, parent_cnode);
+    cdt_insert_child(&tcb->recv_placeholder_root, slot);
+}
 
 inline Thread* as_thread(CallNode* n) {
     if (!n || n->is_virtual_irq) return nullptr;

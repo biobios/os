@@ -167,11 +167,13 @@ namespace {
             Thread* pager = ep->pop_recv_waiter();
             while (pager && (pager->is_dead() || pager->pml4_phys.get() == 0)) {
                 pager->blocking_ep = nullptr;
+                consume_or_release_recv_placeholder(pager);
                 pager = ep->pop_recv_waiter();
             }
 
             if (pager) {
                 pager->blocking_ep = nullptr;
+                consume_or_release_recv_placeholder(pager);
                 IpcPayload pf_payload(0, cr2, error_code, rip, rsp);
                 set_ipc_message_result(pager, 0, current->fault_badge, pf_payload);
 
@@ -257,12 +259,14 @@ namespace {
         if (!handler_thread || handler_thread->is_dead() || handler_thread->pml4_phys.get() == 0) {
             if (handler_thread) {
                 handler_thread->blocking_ep = nullptr;
+                consume_or_release_recv_placeholder(handler_thread);
             }
             handler->setPending(true);
             return {current, oz::DispatchMode::Normal};
         }
 
         handler_thread->blocking_ep = nullptr;
+        consume_or_release_recv_placeholder(handler_thread);
         handler->inflight_handler = handler_thread;
 
         std::uint32_t rem_ticks = oz::x86_64::getLAPICCurrentCount();
@@ -312,6 +316,7 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
     Scheduler& sched = Kernel::instance().getScheduler();
     std::uint64_t now = oz::x86_64::rdtsc();
     cur->state = ThreadState::Dead;
+    consume_or_release_recv_placeholder(cur);
 
     for (std::size_t i = 0; i < 256; ++i) {
         if (g_irq_handlers[i].inflight_handler == cur) {
