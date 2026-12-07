@@ -421,6 +421,7 @@ void oz::x86_64::setPageMap(const void* map) {
 }
 
 void oz::x86_64::enableSSE() {
+    std::uint32_t mxcsr = 0x1F80;
     __asm__ volatile(
         "movq %%cr0, %%rax\n"
         "andq $-5, %%rax\n" // Clear CR0.EM (bit 2)
@@ -429,8 +430,10 @@ void oz::x86_64::enableSSE() {
         "movq %%cr4, %%rax\n"
         "orq $1536, %%rax\n" // Set CR4.OSFXSR (bit 9) & CR4.OSXMMEXCPT (bit 10)
         "movq %%rax, %%cr4\n"
+        "fninit\n"
+        "ldmxcsr %0\n"
         :
-        :
+        : "m"(mxcsr)
         : "%rax"
     );
 }

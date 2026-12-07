@@ -427,6 +427,10 @@ enum class CapType : std::uint8_t {
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;
 
+inline constexpr std::uint16_t SLAB_SLOT_SIZE_SMALL = 256;
+inline constexpr std::uint16_t SLAB_SLOT_SIZE_LARGE = 1024;
+inline constexpr std::uint16_t SLAB_SLOT_SIZE_TCB   = 1920;
+
 // 互換性エイリアス: ObjectType を CapType と一本化
 using ObjectType = CapType;
 using KernelCapType = CapType;

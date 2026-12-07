@@ -78,6 +78,7 @@ void initCpuLocal() {
         }
         prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);
         prev->user_gs_base = oz::x86_64::readMSR(oz::x86_64::MSR_KERNEL_GS_BASE);
+        oz::x86_64::fxsave64(&prev->fpu_state);
     }
 
     if (prev != next) {
@@ -86,6 +87,7 @@ void initCpuLocal() {
         }
         oz::x86_64::writeMSR(oz::x86_64::MSR_FS_BASE, next->user_fs_base);
         oz::x86_64::writeMSR(oz::x86_64::MSR_KERNEL_GS_BASE, next->user_gs_base);
+        oz::x86_64::fxrstor64(&next->fpu_state);
     } else if (next->last_switched_in == 0) {
         next->last_switched_in = now;
     }
@@ -121,6 +123,7 @@ void initCpuLocal() {
         }
         prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);
         prev->user_gs_base = oz::x86_64::readMSR(oz::x86_64::MSR_KERNEL_GS_BASE);
+        oz::x86_64::fxsave64(&prev->fpu_state);
     }
 
     cpu.current_thread = nullptr;

@@ -35,7 +35,7 @@ static_assert(__is_standard_layout(TcbBlockLayout));
 static_assert(__builtin_offsetof(TcbBlockLayout, tcb_storage) == 0);
 static_assert((TCB_BLOCK_ALIGN % alignof(TrapFrame)) == 0);
 static_assert((TCB_THREAD_OFFSET % alignof(Thread)) == 0);
-static_assert(TCB_BLOCK_SIZE <= 768, "TcbBlockLayout must fit inside 768B ObjectSlab slot class");
+static_assert(TCB_BLOCK_SIZE <= SLAB_SLOT_SIZE_TCB, "TcbBlockLayout must fit inside 1920B ObjectSlab slot class");
 
 namespace detail {
 
@@ -64,13 +64,13 @@ private:
     CdtNode        children_root_{};       // 32B: NODE_FLAG_SLAB_ROOT
     std::uint64_t  alloc_bitmap_{0};       //  8B: 1=in use, 0=free
     std::uintptr_t slots_base_addr_{0};    //  8B: VA of slot 0
-    std::uint16_t  slot_size_{256};        //  2B: 256 / 768 / 1024
-    std::uint16_t  capacity_{15};          //  2B: 15 / 5 / 3
+    std::uint16_t  slot_size_{SLAB_SLOT_SIZE_SMALL}; //  2B: 256 / 1024 / 1920
+    std::uint16_t  capacity_{15};                     //  2B: 15 / 3 / 2
     [[maybe_unused]] std::uint32_t  reserved_{0};           //  4B
 
 public:
     static bool is_valid_slot_size(std::uint64_t sz) {
-        return sz == 256 || sz == 768 || sz == 1024;
+        return sz == SLAB_SLOT_SIZE_SMALL || sz == SLAB_SLOT_SIZE_LARGE || sz == SLAB_SLOT_SIZE_TCB;
     }
 
     explicit ObjectSlab(std::uint16_t slot_size)
@@ -79,14 +79,14 @@ public:
           slot_size_(slot_size) {
         children_root_.init_internal_node(NODE_FLAG_SLAB_ROOT);
         std::uintptr_t base = reinterpret_cast<std::uintptr_t>(this);
-        if (slot_size_ == 1024) {
+        if (slot_size_ == SLAB_SLOT_SIZE_LARGE) {
             slots_base_addr_ = base + 1024ULL;
             capacity_ = 3;
-        } else if (slot_size_ == 768) {
+        } else if (slot_size_ == SLAB_SLOT_SIZE_TCB) {
             slots_base_addr_ = base + 256ULL;
-            capacity_ = 5;
+            capacity_ = 2;
         } else {
-            slot_size_ = 256;
+            slot_size_ = SLAB_SLOT_SIZE_SMALL;
             slots_base_addr_ = base + 256ULL;
             capacity_ = 15;
         }

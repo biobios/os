@@ -42,6 +42,14 @@ inline void writeCR3(std::uint64_t val) {
     __asm__ volatile("movq %0, %%cr3" : : "r"(val) : "memory");
 }
 
+inline void fxsave64(void* area) {
+    __asm__ volatile("fxsave64 (%0)" :: "r"(area) : "memory");
+}
+
+inline void fxrstor64(const void* area) {
+    __asm__ volatile("fxrstor64 (%0)" :: "r"(area));
+}
+
 #pragma pack(push, 1)
 struct TaskStateSegment {
     std::uint32_t reserved1;

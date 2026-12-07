@@ -126,6 +126,7 @@ void dump_threads() {
 
 Thread::Thread(std::uint64_t id, PhysicalAddress<PageTable> pml4_phys)
     : ExecutionContext(id, pml4_phys) {
+    fpu_state.reset();
     register_thread(this);
 }
 

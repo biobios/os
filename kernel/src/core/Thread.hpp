@@ -17,6 +17,22 @@ struct DispatchDecision;
 
 inline constexpr std::uint8_t IPC_SEND_FLAG_AUTOREVOKE = (1u << 0);
 
+struct alignas(16) FpuState {
+    std::uint8_t raw[512]{};
+
+    void reset() {
+        __builtin_memset(raw, 0, sizeof(raw));
+        // x86_64 architectural reset values:
+        // FCW (offset 0, 2B) = 0x037F (mask all x87 exceptions, 64-bit precision)
+        raw[0] = 0x7F;
+        raw[1] = 0x03;
+        // MXCSR (offset 24, 4B) = 0x1F80 (mask all SIMD exceptions)
+        raw[24] = 0x80;
+        raw[25] = 0x1F;
+    }
+};
+static_assert(sizeof(FpuState) == 512 && alignof(FpuState) == 16);
+
 struct CallNode {
     bool      is_virtual_irq{false}; // false: real Thread / true: future R_IRQ
     Baton*    own_baton{nullptr};    // Own baton (set via TCBOp::BindBaton)
@@ -108,10 +124,12 @@ public:
         trap_frame.trap_num = TRAP_NUM_SYSCALL;
         user_fs_base = 0;
         user_gs_base = 0;
+        fpu_state.reset();
         pending_fault_vector = 0;
         state = ThreadState::Runnable;
     }
 
+    FpuState fpu_state{};
     Endpoint* blocking_ep{nullptr};
     CdtNode recv_placeholder_root{};
     Capability ipc_send_slot{};
@@ -130,6 +148,12 @@ public:
 
     bool isInterruptThread() const override { return false; }
 };
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+static_assert((__builtin_offsetof(Thread, fpu_state) % 16) == 0,
+              "Thread::fpu_state must be 16-byte aligned for fxsave64/fxrstor64");
+#pragma GCC diagnostic pop
 
 inline Capability* consume_or_release_recv_placeholder(Thread* tcb) {
     if (!tcb) return nullptr;

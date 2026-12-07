@@ -144,7 +144,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     }
 
     // -------------------------------------------------------------------------
-    // Test 5: ObjectSlab (256B & 768B) allocation, reuse, deferred destroy & reset
+    // Test 5: ObjectSlab (256B & 1920B) allocation, reuse, deferred destroy & reset
     // -------------------------------------------------------------------------
     {
         ObjectSlab* slab = test_ram->retype_slab(256);

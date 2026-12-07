@@ -184,7 +184,7 @@ int sys_slab_reset(std::uint32_t slab_cap) {
 }
 
 int sys_slab_alloc_from_ram(std::uint32_t ram_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
-    std::uint16_t slot_size = (target_type == ObjectType::TCB) ? 768 : 256;
+    std::uint16_t slot_size = (target_type == ObjectType::TCB) ? SLAB_SLOT_SIZE_TCB : SLAB_SLOT_SIZE_SMALL;
     SlabCacheEntry* entry = nullptr;
     for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
         if (g_slab_cache[i].ram_cap == ram_cap && g_slab_cache[i].slot_size == slot_size) {

@@ -1937,7 +1937,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         // Now test TCB self-destruction via abandonCurrentContextTo
         g_tcb_destruct_ran = false;
         std::uint32_t ut_tcb = oz::sys_ram_slice(oz::CAP_RAM, 16);
-        std::uint32_t tcb_slab = oz::sys_ram_retype(ut_tcb, oz::ObjectType::ObjectSlab, 768);
+        std::uint32_t tcb_slab = oz::sys_ram_retype(ut_tcb, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
         std::uint32_t tcb2 = oz::sys_slab_create(tcb_slab, oz::ObjectType::TCB);
         oz::sys_cap_delete(tcb_slab);
         std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
@@ -2134,10 +2134,10 @@ static void run_hierarchical_pagetable_tests() {
         TEST_REPORT("KTEST", "Zero padding waste with separated frame/kernel RAMs", setup_ok && all_frames_ok && full_ok);
     }
 
-    // 2. ObjectSlab (256B and 768B) allocation, deletion, reuse & reset
+    // 2. ObjectSlab (256B and 1920B) allocation, deletion, reuse & reset
     {
         // 256B slab: capacity 15 Notifications/Endpoints/Batons
-        std::uint32_t slab256 = oz::sys_ram_retype(oz::CAP_RAM, oz::ObjectType::ObjectSlab, 256);
+        std::uint32_t slab256 = oz::sys_ram_retype(oz::CAP_RAM, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_SMALL);
         bool s256_ok = (slab256 != oz::INVALID_CAP_ID);
         std::uint32_t notifs[15] = {};
         for (int i = 0; i < 15 && s256_ok; ++i) {
@@ -2163,31 +2163,31 @@ static void run_hierarchical_pagetable_tests() {
         if (after_reset_n != oz::INVALID_CAP_ID) oz::sys_cap_delete(after_reset_n);
         if (slab256 != oz::INVALID_CAP_ID) oz::sys_cap_delete(slab256);
 
-        // 768B slab: capacity 5 TCBs
-        std::uint32_t slab768 = oz::sys_ram_retype(oz::CAP_RAM, oz::ObjectType::ObjectSlab, 768);
-        bool s768_ok = (slab768 != oz::INVALID_CAP_ID);
-        std::uint32_t tcbs[5] = {};
-        for (int i = 0; i < 5 && s768_ok; ++i) {
-            tcbs[i] = oz::sys_slab_create(slab768, oz::ObjectType::TCB);
-            if (tcbs[i] == oz::INVALID_CAP_ID) s768_ok = false;
+        // 1920B TCB slab: capacity 2 TCBs
+        std::uint32_t slab_tcb = oz::sys_ram_retype(oz::CAP_RAM, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
+        bool stcb_ok = (slab_tcb != oz::INVALID_CAP_ID);
+        std::uint32_t tcbs[2] = {};
+        for (int i = 0; i < 2 && stcb_ok; ++i) {
+            tcbs[i] = oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB);
+            if (tcbs[i] == oz::INVALID_CAP_ID) stcb_ok = false;
         }
-        bool full768 = s768_ok && (oz::sys_slab_create(slab768, oz::ObjectType::TCB) == oz::INVALID_CAP_ID);
-        if (s768_ok) {
+        bool full_tcb = stcb_ok && (oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB) == oz::INVALID_CAP_ID);
+        if (stcb_ok) {
+            oz::sys_cap_delete(tcbs[0]);
             oz::sys_cap_delete(tcbs[1]);
-            oz::sys_cap_delete(tcbs[3]);
-            tcbs[1] = oz::sys_slab_create(slab768, oz::ObjectType::TCB);
-            tcbs[3] = oz::sys_slab_create(slab768, oz::ObjectType::TCB);
-            if (tcbs[1] == oz::INVALID_CAP_ID || tcbs[3] == oz::INVALID_CAP_ID) s768_ok = false;
+            tcbs[0] = oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB);
+            tcbs[1] = oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB);
+            if (tcbs[0] == oz::INVALID_CAP_ID || tcbs[1] == oz::INVALID_CAP_ID) stcb_ok = false;
         }
-        int reset768 = (slab768 != oz::INVALID_CAP_ID) ? oz::sys_slab_reset(slab768) : -1;
-        std::uint32_t after_reset_tcb = (slab768 != oz::INVALID_CAP_ID) ? oz::sys_slab_create(slab768, oz::ObjectType::TCB) : oz::INVALID_CAP_ID;
-        bool reuse768_ok = (after_reset_tcb != oz::INVALID_CAP_ID);
+        int reset_tcb = (slab_tcb != oz::INVALID_CAP_ID) ? oz::sys_slab_reset(slab_tcb) : -1;
+        std::uint32_t after_reset_tcb = (slab_tcb != oz::INVALID_CAP_ID) ? oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB) : oz::INVALID_CAP_ID;
+        bool reuse_tcb_ok = (after_reset_tcb != oz::INVALID_CAP_ID);
         if (after_reset_tcb != oz::INVALID_CAP_ID) oz::sys_cap_delete(after_reset_tcb);
-        if (slab768 != oz::INVALID_CAP_ID) oz::sys_cap_delete(slab768);
+        if (slab_tcb != oz::INVALID_CAP_ID) oz::sys_cap_delete(slab_tcb);
 
-        TEST_REPORT("KTEST", "ObjectSlab (256B & 768B) alloc, delete, reuse & reset",
+        TEST_REPORT("KTEST", "ObjectSlab (256B & 1920B) alloc, delete, reuse & reset",
                     s256_ok && full256 && rev256_ok && reuse256_ok &&
-                    s768_ok && full768 && reset768 == 0 && reuse768_ok);
+                    stcb_ok && full_tcb && reset_tcb == 0 && reuse_tcb_ok);
     }
 
     // 3. test_shared_pagetable_mapping
@@ -8651,16 +8651,16 @@ static void run_code_review_regression_tests() {
 
     // Group 1: 513+ TCB VSpace eviction & cascade re-entrant UAF (Critical-1,2,5,6 / High-1,2)
     {
-        std::uint32_t sub_ram = oz::sys_ram_slice(oz::CAP_RAM, 256);
+        std::uint32_t sub_ram = oz::sys_ram_slice(oz::CAP_RAM, 384);
         std::uint32_t sub_cn  = (sub_ram != oz::INVALID_CAP_ID) ? oz::sys_cnode_create(sub_ram, 10) : oz::INVALID_CAP_ID;
         bool created_520 = (sub_ram != oz::INVALID_CAP_ID && sub_cn != oz::INVALID_CAP_ID);
 
-        std::uint32_t cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, 768);
+        std::uint32_t cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
         for (std::uint32_t i = 0; i < 520 && created_520; ++i) {
             int r = oz::sys_slab_create(cur_slab, oz::ObjectType::TCB, sub_cn, i, 10);
             if (r == oz::SYS_ERR_NO_MEMORY) {
                 oz::sys_cap_delete(cur_slab);
-                cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, 768);
+                cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
                 if (cur_slab == oz::INVALID_CAP_ID) {
                     created_520 = false;
                     break;
