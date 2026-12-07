@@ -189,7 +189,7 @@ static void run_capability_semantics_tests() {
 
     // Test Relocation semantics (Copy + Delete, and removed Move/Mutate/Swap opcodes return SYS_ERR_INVALID)
     std::uint32_t t_ep0 = 0, t_ep1 = 0;
-    if (oz::sys_channel_create(oz::CAP_RAM, &t_ep0, &t_ep1)) {
+    if (oz::sys_endpoint_create(oz::CAP_RAM, &t_ep0, &t_ep1)) {
         if (oz::sys_cap_copy(50, t_ep0, static_cast<std::uint32_t>(oz::CapRights::ALL.raw())) == 0 &&
             oz::sys_cap_delete(t_ep0) == 0) {
             bool source_invalidated = (oz::sys_cap_delete(t_ep0) != 0);
@@ -232,7 +232,7 @@ static void run_capability_semantics_tests() {
     // Test C++ RAII LinearCap
     {
         std::uint32_t r_ep0 = 0, r_ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &r_ep0, &r_ep1)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &r_ep0, &r_ep1)) {
             oz::LinearCap<> linear1(r_ep0);
             oz::LinearCap<> linear2 = static_cast<oz::LinearCap<>&&>(linear1);
             if (!linear1.isValid() && linear2.isValid()) {
@@ -250,7 +250,7 @@ static void run_capability_semantics_tests() {
     // Test ScopedCap reset & double free prevention
     {
         std::uint32_t r_ep0 = 0, r_ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &r_ep0, &r_ep1)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &r_ep0, &r_ep1)) {
             oz::ScopedCap<> scoped(r_ep0);
             scoped.reset();
             TEST_REPORT("KTEST", "ScopedCap reset idempotency & double free prevention", !scoped.isValid() && oz::sys_cap_delete(r_ep0) != 0);
@@ -271,8 +271,8 @@ static void run_capability_semantics_tests() {
 
         // Test Bound Notification with Channel
         std::uint32_t b_ep0 = 0, b_ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &b_ep0, &b_ep1)) {
-            if (oz::sys_channel_bind_notification(b_ep1, notif_cap, 0x100) == 0) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &b_ep0, &b_ep1)) {
+            if (oz::sys_endpoint_bind_notification(b_ep1, notif_cap, 0x100) == 0) {
                 oz::sys_cap_delete(b_ep0);
 
                 std::uint64_t close_bits = 0;
@@ -296,7 +296,7 @@ static void run_capability_semantics_tests() {
 
         // 2. Privilege escalation prevention on mint & SendEndpoint message without WRITE
         std::uint32_t ro_ep0 = 0, ro_ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &ro_ep0, &ro_ep1,
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &ro_ep0, &ro_ep1,
                                    oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING)) {
             std::uint32_t ro_cap = oz::sys_cap_mint(ro_ep0, static_cast<std::uint32_t>(oz::CapRights::READ));
             if (ro_cap != oz::INVALID_CAP_ID) {
@@ -355,7 +355,7 @@ static void run_capability_semantics_tests() {
         std::uint32_t ep1 = oz::g_slot_allocator.allocate_one();
         clear_slot(ep0);
         clear_slot(ep1);
-        if (oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep0, oz::CAP_SELF_CSPACE, ep1) == 0) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep0, oz::CAP_SELF_CSPACE, ep1) == 0) {
             std::uint32_t ep_derived = oz::g_slot_allocator.allocate_one();
             clear_slot(ep_derived);
 
@@ -928,7 +928,7 @@ static void run_baton_scheduling_tests() {
                           reinterpret_cast<std::uint64_t>(test_abort_worker_thread), abort_stack_top);
 
     std::uint32_t ep_a0 = oz::INVALID_CAP_ID, ep_a1 = oz::INVALID_CAP_ID;
-    oz::sys_channel_create(oz::CAP_RAM, &ep_a0, &ep_a1);
+    oz::sys_endpoint_create(oz::CAP_RAM, &ep_a0, &ep_a1);
     g_abort_ep = ep_a1;
 
     std::uint32_t abort_baton1 = oz::sys_baton_create(oz::CAP_RAM);
@@ -972,7 +972,7 @@ static void run_baton_scheduling_tests() {
                           reinterpret_cast<std::uint64_t>(test_orphan_client_thread), orphan_cli_stack_top);
 
     std::uint32_t ep_s = oz::INVALID_CAP_ID, ep_c = oz::INVALID_CAP_ID;
-    oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+    oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
     g_dead_client_srv_ep = ep_s;
     g_dead_client_cli_ep = ep_c;
 
@@ -1011,7 +1011,7 @@ static void run_baton_scheduling_tests() {
                           reinterpret_cast<std::uint64_t>(test_pf_client_thread), pf_client_stack_top);
 
     std::uint32_t ep_f = oz::INVALID_CAP_ID, ep_p = oz::INVALID_CAP_ID;
-    oz::sys_channel_create(oz::CAP_RAM, &ep_f, &ep_p);
+    oz::sys_endpoint_create(oz::CAP_RAM, &ep_f, &ep_p);
     g_pf_pager_ep = ep_p;
     g_pf_frame_cap = oz::sys_frame_alloc(oz::CAP_RAM, 1);
     oz::sys_tcb_set_fault_endpoint(pf_client_tcb, ep_f);
@@ -1073,7 +1073,7 @@ static void run_baton_scheduling_tests() {
     std::uint32_t own_baton = oz::sys_baton_create(oz::CAP_RAM);
     std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t IRQ_BADGE = (1ULL << 12);
-    oz::sys_thread_set_notification(ithread, inotif, IRQ_BADGE);
+    oz::sys_tcb_bind_sched_notification(ithread, inotif, IRQ_BADGE);
     oz::sys_tcb_bind_baton(ithread, own_baton);
 
     g_irq_replenish_step = 0;
@@ -1110,28 +1110,28 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 1. ChannelMode combination validation & rejection
     std::uint32_t ep0 = 0, ep1 = 0;
-    bool m_bb = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
+    bool m_bb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     if (m_bb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rb = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    bool m_rb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
     if (m_rb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_sb = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
+    bool m_sb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
     if (m_sb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rs = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
+    bool m_rs = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
     if (m_rs) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rr = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::RECV_NONBLOCK);
-    bool m_ss = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
-    bool m_inv = oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1, static_cast<oz::ChannelMode>(99), oz::ChannelMode::BLOCKING);
+    bool m_rr = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::RECV_NONBLOCK);
+    bool m_ss = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
+    bool m_inv = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, static_cast<oz::ChannelMode>(99), oz::ChannelMode::BLOCKING);
 
     bool mode_val_ok = (m_bb && m_rb && m_sb && m_rs && !m_rr && !m_ss && !m_inv);
     TEST_REPORT("KTEST", "ChannelMode combination validation & rejection", mode_val_ok);
 
     // 2. Clean state nonblocking receive (Matrix No. 3)
     std::uint32_t nb_r0 = 0, nb_r1 = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &nb_r0, &nb_r1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_endpoint_create(oz::CAP_RAM, &nb_r0, &nb_r1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
     oz::IPCMessage dummy_recv{};
     int nb_recv_res = oz::sys_reply_and_recv(nb_r1, nullptr, &dummy_recv, oz::IPC_FLAG_NONBLOCK);
     bool nb_recv_ok = (nb_recv_res == oz::SYS_ERR_WOULDBLOCK);
@@ -1141,7 +1141,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 3. Nonblocking call without receiver (CALL_NONBLOCK)
     std::uint32_t nb_s0 = 0, nb_s1 = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &nb_s0, &nb_s1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_endpoint_create(oz::CAP_RAM, &nb_s0, &nb_s1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
     oz::IPCMessage nb_smsg{};
     oz::IPCMessage nb_srep{};
     int nb_send_res = oz::sys_call_ext(nb_s0, &nb_smsg, &nb_srep, oz::IPC_FLAG_NONBLOCK);
@@ -1152,7 +1152,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 4. Default blocking on nonblocking endpoint without IPC_FLAG_NONBLOCK
     std::uint32_t fb_ep0 = 0, fb_ep1 = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &fb_ep0, &fb_ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_endpoint_create(oz::CAP_RAM, &fb_ep0, &fb_ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
     g_forced_block_ep = fb_ep1;
 
     std::uint32_t fb_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1178,7 +1178,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 5. Safety guard: sys_tcb_bind_baton(0) rejected while holding borrowed_baton
     std::uint32_t sg_ep0 = 0, sg_ep1 = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &sg_ep0, &sg_ep1);
+    oz::sys_endpoint_create(oz::CAP_RAM, &sg_ep0, &sg_ep1);
     g_safety_srv_ep = sg_ep1;
 
     std::uint32_t sg_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1221,7 +1221,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 6. Dual Baton RPC completion & Notification (Matrix No. 6 / Section 5.1)
     std::uint32_t nb6_s = 0, nb6_c = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &nb6_c, &nb6_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
+    oz::sys_endpoint_create(oz::CAP_RAM, &nb6_c, &nb6_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
     g_nb_srv_ep = nb6_s;
 
     std::uint32_t nb6_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1275,7 +1275,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 7. Dead client with Dual Baton & Notification wakeup (Matrix No. 10-D / Section 5.2)
     std::uint32_t dead_s = 0, dead_c = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &dead_c, &dead_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
+    oz::sys_endpoint_create(oz::CAP_RAM, &dead_c, &dead_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
     g_dead_cli_srv_ep = dead_s;
 
     std::uint32_t dead_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1337,12 +1337,12 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 8. Nested RPC (多段呼び出し / Section 2.4)
     std::uint32_t n_c_s = 0, n_c_c = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &n_c_c, &n_c_s);
+    oz::sys_endpoint_create(oz::CAP_RAM, &n_c_c, &n_c_s);
     g_nested_srv_c_ep = n_c_s;
     g_nested_call_c_ep = n_c_c;
 
     std::uint32_t n_b_s = 0, n_b_c = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &n_b_c, &n_b_s);
+    oz::sys_endpoint_create(oz::CAP_RAM, &n_b_c, &n_b_s);
     g_nested_srv_b_ep = n_b_s;
     g_nested_call_b_ep = n_b_c;
 
@@ -1401,7 +1401,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 9. Call 先行受信 & スケジューラ協調ディスパッチ (Matrix No. 1 / Section 3.1, 4.3)
     std::uint32_t cf_s = 0, cf_c = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &cf_c, &cf_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
+    oz::sys_endpoint_create(oz::CAP_RAM, &cf_c, &cf_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_call_first_srv_ep = cf_s;
     g_call_first_cli_ep = cf_c;
 
@@ -1830,7 +1830,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         // While CAP_IRQ_CNODE[0x49] and irq_h2 remain, irq_ep stays alive
         std::uint32_t test_n = oz::sys_notification_create(oz::CAP_RAM);
         int set_notif_alive = (test_n != oz::INVALID_CAP_ID)
-                                  ? oz::sys_irq_handler_set_notification(irq_h2, test_n, 0x11)
+                                  ? oz::sys_irq_set_notification(irq_h2, test_n, 0x11)
                                   : -1;
         // Relocate boot cap out of CAP_IRQ_CNODE[0x49] via Copy+Delete so deleting irq_h2 + tmp_slot hits refcount == 0
         int copied_boot = static_cast<int>(oz::sys_invoke(
@@ -1859,7 +1859,7 @@ static void run_capability_lifecycle_new_spec_tests() {
     // 5. IPC Lazy Move on Cancel
     {
         std::uint32_t lep0 = 0, lep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &lep0, &lep1)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &lep0, &lep1)) {
             g_lazy_ipc_ep = lep0;
             g_lazy_transferred_cap = oz::sys_notification_create(oz::CAP_RAM);
 
@@ -1975,7 +1975,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         g_drop_server_ran = false;
         g_drop_server_recv_msg = {};
         std::uint32_t dep0 = 0, dep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &dep0, &dep1)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &dep0, &dep1)) {
             g_drop_server_ep = dep1;
             std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_RAM);
 
@@ -2028,7 +2028,7 @@ static void run_capability_lifecycle_new_spec_tests() {
     // 8. IPC transfer slot 0 protection (transferred_cap=0 does not destroy CAP_SELF_VSPACE)
     {
         std::uint32_t ep0 = 0, ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1)) {
             oz::IPCMessage send_msg{};
             send_msg.has_cap = true;
             send_msg.transferred_cap = 0; // slot 0
@@ -2047,7 +2047,7 @@ static void run_capability_lifecycle_new_spec_tests() {
     // 9. IPC transfer non-DUPLICATE cap rejected without deleting source cap
     {
         std::uint32_t ep0 = 0, ep1 = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &ep0, &ep1)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1)) {
             std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_RAM);
             // Mint with READ | REVOKE (no DUPLICATE)
             std::uint32_t no_dup = oz::sys_cap_mint(notif_cap, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::REVOKE));
@@ -2801,7 +2801,7 @@ void run_invocation_pipeline_tests() {
         bool irq_create_ok = (irq_slot != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        int ret_set_notif = oz::sys_irq_handler_set_notification(irq_slot, notif, 0x555);
+        int ret_set_notif = oz::sys_irq_set_notification(irq_slot, notif, 0x555);
         bool set_notif_ok = (ret_set_notif == 0);
 
         std::uint32_t ep_slot = oz::sys_irq_configure_budget_ep(irq_slot, 5000);
@@ -2874,7 +2874,7 @@ void run_step3_ipc_tests() {
 
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv,
+        oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv,
                                oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
         g_step3_srv_ep = ep_srv;
 
@@ -2940,7 +2940,7 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        int ch_res = oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+        int ch_res = oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
         // Mint ep_cli without GRANT (WRITE only)
         std::uint32_t ep_no_grant = oz::g_slot_allocator.allocate_one();
@@ -2975,7 +2975,7 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t notif_no_dup = oz::g_slot_allocator.allocate_one();
@@ -3000,7 +3000,7 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_nb_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_nb_srv = oz::g_slot_allocator.allocate_one();
-        oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_nb_cli, oz::CAP_SELF_CSPACE, ep_nb_srv,
+        oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_nb_cli, oz::CAP_SELF_CSPACE, ep_nb_srv,
                                oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
 
         std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call);
@@ -3018,7 +3018,7 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
         std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, true, oz::IpcSendCapMode::COPY);
 
@@ -3035,7 +3035,7 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
         std::uint32_t child_cnode = oz::sys_cspace_create(oz::CAP_RAM);
         std::uint32_t test_notif = oz::sys_notification_create(oz::CAP_RAM);
@@ -3195,7 +3195,7 @@ void run_transparent_interception_tests() {
     // a) Proxy Server & Client endpoint pair
     std::uint32_t ep_proxy_srv = oz::g_slot_allocator.allocate_one();
     std::uint32_t ep_raw_cli = oz::g_slot_allocator.allocate_one();
-    oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_raw_cli,
+    oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_raw_cli,
                            oz::CAP_SELF_CSPACE, ep_proxy_srv,
                            oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_proxy_srv_ep = ep_proxy_srv;
@@ -3263,7 +3263,7 @@ void run_transparent_interception_tests() {
     // Abnormal Case 3: Permission error propagation (no-GRANT proxy cap rejects Cap Call at kernel boundary)
     std::uint32_t ep_srv_err = oz::g_slot_allocator.allocate_one();
     std::uint32_t ep_cli_err = oz::g_slot_allocator.allocate_one();
-    oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli_err,
+    oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli_err,
                            oz::CAP_SELF_CSPACE, ep_srv_err,
                            oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     std::uint32_t v_tcb_ro = oz::g_slot_allocator.allocate_one();
@@ -3812,7 +3812,7 @@ static void run_state_machine_and_replyrecv_tests() {
     // 1. ReplyRecv Phase 1 transfer error (with and without own_baton)
     for (int with_own = 0; with_own <= 1; ++with_own) {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_rr_ep_c = ep_c;
         g_rr_ep_s = ep_s;
 
@@ -3860,7 +3860,7 @@ static void run_state_machine_and_replyrecv_tests() {
     // 2. ReplyRecv Phase 2 invalid ep_cptr (with own_baton != null and == null)
     for (int with_own = 0; with_own <= 1; ++with_own) {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_rr_ep_c = ep_c;
         g_rr_ep_s = ep_s;
 
@@ -3925,7 +3925,7 @@ static void run_state_machine_and_replyrecv_tests() {
     // 3. Standalone Syscall::Reply (with own_baton != null and == null)
     for (int with_own = 0; with_own <= 1; ++with_own) {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_rr_ep_c = ep_c;
         g_rr_ep_s = ep_s;
 
@@ -4077,7 +4077,7 @@ static void run_state_machine_and_replyrecv_tests() {
 
         // Also test ReplyRecv -> BlockedOnRecv spurious suppression
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_rr_ep_c = ep_c;
         g_rr_ep_s = ep_s;
 
@@ -4136,7 +4136,7 @@ static void run_state_machine_and_replyrecv_tests() {
     // 8. #PF cancel falls through to SchedReason::FAULT (no infinite #PF loop)
     {
         std::uint32_t pf_c = 0, pf_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &pf_c, &pf_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &pf_c, &pf_s);
         std::uint32_t pf_tcb = make_worker(sm_pf_crash_worker, 0x700312000000ULL);
         std::uint32_t pf_baton = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(pf_tcb, pf_c);
@@ -4513,7 +4513,7 @@ static void run_single_kernel_stack_tests() {
         for (int i = 0; i < 14; ++i) g_s2_pf_post_regs[i] = 0;
 
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_s2_pf_pager_ep = ep_s;
         g_s2_pf_map_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         g_s2_pf_pager_recv_slot = oz::g_slot_allocator.allocate_one();
@@ -4561,7 +4561,7 @@ static void run_single_kernel_stack_tests() {
     // 4. Non-current #PF Endpoint destruction -> SchedReason::FAULT (detail == 14)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t t = make_worker(sm_pf_crash_worker, 0x700405000000ULL);
         std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(t, ep_c);
@@ -4637,7 +4637,7 @@ static void run_single_kernel_stack_tests() {
 
         // (b) Reply capability drop triggering ~TCB / ~Baton cleanup via deferred cdt_remove_and_reparent
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_s2_drop_cli_ep = ep_c;
         g_s2_drop_srv_ep = ep_s;
         g_s2_drop_cli_done = false;
@@ -4787,7 +4787,7 @@ void run_cnode_and_endpoint_rights_tests() {
     // 3. SendEndpoint for_endpoint(ALL, NONE) message-only Call succeeds & GRANT_REPLY allows Reply Cap
     {
         std::uint32_t ep_cli = 0, ep_srv = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_cli, &ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_cli, &ep_srv);
 
         std::uint32_t send_msg_only = oz::sys_cap_mint(
             ep_cli, oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::NONE).raw());
@@ -4931,7 +4931,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
     // 1. Borrowed baton protection (IDLE borrowed baton & running on borrowed_baton)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_ts_ep_cli = ep_c;
         g_ts_ep_srv = ep_s;
 
@@ -5405,8 +5405,8 @@ void run_ipc_call_chain_tests() {
 
     // 1. 3-hop nested Call (C -> S1 -> S2 -> Reply -> Reply)
     {
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
         g_cc_c_ok = false;
 
         std::uint32_t s2_tcb = ktest_make_worker(cc_roundtrip_s2, 0x700430000000ULL);
@@ -5442,8 +5442,8 @@ void run_ipc_call_chain_tests() {
 
     // 2a. C -> S1 -> S2 (S2 blocks on notif), external CancelIPC(S1) resumes S1 on B_C and detaches S2
     {
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
         g_cc_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_cc_s1_ok = false;
         g_cc_s1_call_ret = 0;
@@ -5497,8 +5497,8 @@ void run_ipc_call_chain_tests() {
 
     // 2b. S2 itself calls CancelIPC(S1) -> hands running B_C directly back to S1
     {
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
         g_cc_s1_call_ret = 0;
         g_cc_c_call_ret = 0;
         g_cc_s2_ok = false;
@@ -5551,8 +5551,8 @@ void run_ipc_call_chain_tests() {
     //    3c. CancelIPC(S2) cancels S2 and detaches S3
     {
         auto run_promoted_case = [&](int mode) -> bool {
-            oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
-            oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
             g_cc_notif = oz::sys_notification_create(oz::CAP_RAM);
             g_cc_s1_ok = false;
             g_cc_s1_call_ret = 0;
@@ -5642,8 +5642,8 @@ void run_ipc_call_chain_tests() {
 
     // 4. C -> S1 -> S2: Destroy middle S1 TCB -> C returns SYS_ERR_CANCELLED, S2 detaches safely
     {
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
         g_cc_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_cc_c_call_ret = 0;
         g_cc_s2_ok = false;
@@ -5689,8 +5689,8 @@ void run_ipc_call_chain_tests() {
 
     // 5. C -> S1 -> S2: S2 destroys root C's TCB while S2 is running on B_C -> immediate ORPHANED unwind
     {
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
-        oz::sys_channel_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep1_send, &g_cc_ep1_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_cc_ep2_send, &g_cc_ep2_recv);
         g_cc_s1_ok = false;
         g_cc_s2_ok = false;
 
@@ -5833,7 +5833,7 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t s_ok  = oz::g_slot_allocator.allocate_one();
         int irq_create_send = oz::sys_recv_endpoint_create_sender(
             irq_ep, s_bad, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
-        std::int64_t irq_bind_notif = oz::sys_channel_bind_notification(irq_ep, notif, 0x123);
+        std::int64_t irq_bind_notif = oz::sys_endpoint_bind_notification(irq_ep, notif, 0x123);
         int irq_unbind_notif = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(irq_ep));
         int norm_create_send = oz::sys_recv_endpoint_create_sender(
             norm_ep, s_ok, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
@@ -5891,7 +5891,7 @@ void run_irq_virtual_baton_tests() {
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4C);
         g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
-        oz::sys_channel_create(oz::CAP_RAM, &g_vi_s1_send, &g_vi_s1_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_vi_s1_send, &g_vi_s1_recv);
         g_vi_block_notif = oz::sys_notification_create(oz::CAP_RAM);
 
         g_vi_s1_count = 0;
@@ -5964,7 +5964,7 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4D);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t USER_BADGE = 0x55;
-        oz::sys_irq_handler_set_notification(irq, notif, USER_BADGE);
+        oz::sys_irq_set_notification(irq, notif, USER_BADGE);
 
         g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
         std::uint32_t ep_copy = oz::g_slot_allocator.allocate_one();
@@ -6025,7 +6025,7 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t MINT_BADGE = (1ULL << 5);
         std::uint32_t minted_notif = oz::sys_cap_mint(notif, oz::CapRights::ALL.raw(), MINT_BADGE);
-        oz::sys_irq_handler_set_notification(irq, minted_notif, 0xDEADBEEFULL);
+        oz::sys_irq_set_notification(irq, minted_notif, 0xDEADBEEFULL);
 
         g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
         g_vi_spin_entered = false;
@@ -6251,7 +6251,7 @@ static void run_ipc_64bit_cptr_abi_tests() {
     // 1. 6-word (48B) payload transfer when CapMode == NONE (Call & Reply)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_abi_ep_srv = ep_s;
         g_abi_6word_ok = false;
         g_abi_reply_r12_preserved = false;
@@ -6281,7 +6281,7 @@ static void run_ipc_64bit_cptr_abi_tests() {
     // 2. 64-bit multi-level Guarded CPTR (>30 bits) transfer + 5-word payload + r12=0 anti-leak
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t cn1 = oz::sys_cnode_create(oz::CAP_RAM, 4);
         std::uint32_t cn2 = oz::sys_cnode_create(oz::CAP_RAM, 4);
         std::uint32_t cn3 = oz::sys_cnode_create(oz::CAP_RAM, 4);
@@ -6349,7 +6349,7 @@ static void run_ipc_64bit_cptr_abi_tests() {
     {
         std::uint32_t f = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
 
         // Reserved bits in rax[63:6] -> SYS_ERR_INVALID
         auto r_resv = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call) | (1ULL << 6), f,
@@ -6394,7 +6394,7 @@ static void run_ipc_64bit_cptr_abi_tests() {
     {
         for (int via_destroy = 0; via_destroy <= 1; ++via_destroy) {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             g_abi_ep_cli = ep_c;
             g_abi_ep_srv = ep_s;
             g_abi_p2_cancel_err = 0;
@@ -6577,7 +6577,7 @@ static void run_ipc_recv_placeholder_tests() {
     // 1. Pre-validation immediate errors: occupied recv_slot (Recv, ReplyRecv Phase 2, Call, send==recv, CPTR_ROOT)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t occ = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t snd_notif = oz::sys_notification_create(oz::CAP_RAM);
 
@@ -6629,7 +6629,7 @@ static void run_ipc_recv_placeholder_tests() {
         std::uint32_t reserved_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_ph_ep_srv = ep_s;
         g_ph_recv_cptr = oz::to_root_cptr(reserved_slot);
         g_ph_worker_res = 0;
@@ -6709,7 +6709,7 @@ static void run_ipc_recv_placeholder_tests() {
         std::uint32_t rep_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t reserved_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
 
         g_ph_ep_srv = ep_s;
         g_ph_recv_slot = reserved_slot;
@@ -6752,7 +6752,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool capless_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             g_ph_ep_srv = ep_s;
             g_ph_recv_cptr = oz::to_root_cptr(r_slot);
             g_ph_worker_ok = false;
@@ -6780,7 +6780,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool pf_ok = false;
         {
             std::uint32_t ep_f = 0, ep_p = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_f, &ep_p);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_f, &ep_p);
             g_ph_ep_srv = ep_p;
             g_ph_recv_slot = r_slot;
             g_ph_recv_cptr = oz::to_root_cptr(r_slot);
@@ -6818,7 +6818,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool nb_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s,
                                          0, 0, 0, 0, 0, 0, oz::to_root_cptr(r_slot));
             auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, true), ep_c,
@@ -6833,7 +6833,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool send_revoked_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t send_n = oz::sys_notification_create(oz::CAP_RAM);
             g_ph_ep_cli = ep_c;
             g_ph_extra_cap = send_n;
@@ -6867,7 +6867,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool cancel_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             g_ph_ep_srv = ep_s;
             g_ph_ep_cli = ep_c;
 
@@ -6910,7 +6910,7 @@ static void run_ipc_recv_placeholder_tests() {
         {
             // Case 1: recv_waiter
             std::uint32_t ep_c1 = 0, ep_s1 = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c1, &ep_s1);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c1, &ep_s1);
             g_ph_ep_srv = ep_s1;
             g_ph_recv_cptr = oz::to_root_cptr(r_slot);
             g_ph_worker_res = 0;
@@ -6928,7 +6928,7 @@ static void run_ipc_recv_placeholder_tests() {
 
             // Case 2: send_waiter
             std::uint32_t ep_c2 = 0, ep_s2 = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c2, &ep_s2);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c2, &ep_s2);
             g_ph_ep_cli = ep_c2;
             g_ph_recv_cptr = oz::to_root_cptr(r_slot2);
             g_ph_worker_res = 0;
@@ -6951,7 +6951,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool vs_destroy_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t c_vs = oz::sys_vspace_create(oz::CAP_RAM);
             std::uint32_t c_tcb = oz::sys_tcb_create(oz::CAP_RAM);
             std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
@@ -7008,7 +7008,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool srv_death_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t hold_notif = oz::sys_notification_create(oz::CAP_RAM);
             g_ph_ep_srv = ep_s;
             g_ph_ep_cli = ep_c;
@@ -7050,7 +7050,7 @@ static void run_ipc_recv_placeholder_tests() {
         bool cnode_destroy_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t sub_cn = oz::sys_cnode_create(oz::CAP_RAM, 4);
             std::uint64_t sub_cptr = oz::compose_cptr(sub_cn, 5, 4);
 
@@ -7333,7 +7333,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
     // 1. Call(Copy) vs Call(CopyRevoke) vs data-only on IPC_RECV_SLOT_NONE
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t srv_slot = oz::g_slot_allocator.allocate_one();
         g_ct_ep_srv = ep_s;
@@ -7393,7 +7393,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool modes_ok = true;
         for (int with_recv = 0; with_recv <= 1; ++with_recv) {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t srv_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t cli_r1 = oz::g_slot_allocator.allocate_one();
             std::uint32_t cli_r2 = oz::g_slot_allocator.allocate_one();
@@ -7441,7 +7441,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool reuse_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t shared_slot = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
             std::uint32_t cli2_send = oz::sys_notification_create(oz::CAP_RAM);
@@ -7482,7 +7482,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool perm_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t sub_rw = oz::sys_cnode_create(oz::CAP_RAM, 4);
             std::uint32_t child_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint64_t child_slot_full = oz::compose_cptr(sub_rw, 2, 4);
@@ -7534,7 +7534,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool sec1_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
             std::uint32_t stash1 = oz::g_slot_allocator.allocate_one();
@@ -7603,7 +7603,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool cnode_ref_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t lent_cn = oz::sys_cnode_create(oz::CAP_RAM, 4);
             std::uint32_t n3 = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t n4 = oz::sys_notification_create(oz::CAP_RAM);
@@ -7668,7 +7668,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool srv_self_del_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t srv_tcb = ktest_make_worker(ct_self_tcb_copydelete_server_worker, 0x700708000000ULL);
             std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
             oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
@@ -7691,7 +7691,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool cli_del_pin_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t srv_tcb = ktest_make_worker(ct_delete_client_server_worker, 0x700709000000ULL);
             std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
             oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
@@ -7725,7 +7725,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool srv_die_revoke_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
@@ -7778,7 +7778,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool pin_race_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t rep_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t cli_cnode = oz::sys_cnode_create(oz::CAP_RAM, 4);
@@ -7827,7 +7827,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool queue_rev_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t src_n = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t send_copy = oz::sys_cap_mint(src_n, oz::CapRights::ALL.raw());
             std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
@@ -7868,7 +7868,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         // (5a) IRQHandler transferred via Call(Copy) & Reply(Copy) retains refcount
         std::uint32_t irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x46);
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
         std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
 
@@ -7901,7 +7901,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
 
         // (5b) oz::ipc::Request::with_cap(copy_revoke=true) + ServerReply::with_cap(copy_delete=true)
         std::uint32_t hep_c = 0, hep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &hep_c, &hep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &hep_c, &hep_s);
         std::uint32_t cli_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_ct_ep_srv = hep_s;
         g_ct_stash_slot = 0;
@@ -8165,7 +8165,7 @@ static void run_kernel_invocation_unification_tests() {
 
         // Run B: Same exact client sequence through SendEndpoint virtual proxy!
         std::uint32_t ep_cli = 0, ep_srv = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_cli, &ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_cli, &ep_srv);
         std::uint32_t tcb_proxied = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t srv_recv_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t srv_out_slot = oz::g_slot_allocator.allocate_one();
@@ -8254,7 +8254,7 @@ static void run_kernel_invocation_unification_tests() {
         int real_bat_unbind = oz::sys_tcb_bind_baton(tcb, 0);
 
         std::uint32_t ep_cli = 0, ep_srv = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_cli, &ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_cli, &ep_srv);
         auto proxy_map_res = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
             ep_cli,
@@ -8728,7 +8728,7 @@ static void run_code_review_regression_tests() {
 
         // High-2: Channel send_waiter whose ipc_send_slot holds a cap to waiter's TCB
         std::uint32_t hw_c = 0, hw_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &hw_c, &hw_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &hw_c, &hw_s);
         std::uint32_t hw_tcb = ktest_make_worker(cr_call_hold_self_worker, 0x700901000000ULL);
         std::uint32_t hw_bat = oz::sys_baton_create(oz::CAP_RAM);
         g_cr_reg_ep_c_for_call = hw_c;
@@ -8750,8 +8750,8 @@ static void run_code_review_regression_tests() {
     {
         // 2a. A->B->C where C Reply(CopyDelete, B_tcb) with B's r13 == 0
         std::uint32_t ep_bc = 0, ep_bs = 0, ep_cc = 0, ep_cs = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_bc, &ep_bs);
-        oz::sys_channel_create(oz::CAP_RAM, &ep_cc, &ep_cs);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_bc, &ep_bs);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_cc, &ep_cs);
         std::uint32_t t_a = ktest_make_worker(cr_2a_cli_worker, 0x700902000000ULL);
         std::uint32_t t_b = ktest_make_worker(cr_2a_mid_worker, 0x700903000000ULL);
         std::uint32_t t_c = ktest_make_worker(cr_2a_leaf_worker, 0x700904000000ULL);
@@ -8787,7 +8787,7 @@ static void run_code_review_regression_tests() {
 
         // 2b. Active Call(CopyRevoke, recv=slotA) cancelled via TCBOp::CancelIPC (self_leaf_handback)
         std::uint32_t ce_c = 0, ce_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ce_c, &ce_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ce_c, &ce_s);
         std::uint32_t secret = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t ph_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t srv_slot = oz::g_slot_allocator.allocate_one();
@@ -8841,8 +8841,8 @@ static void run_code_review_regression_tests() {
 
         // 2c. A -> B -> Pager (#PF) with CancelIPC(B) unwinds A cleanly
         std::uint32_t pf_bc = 0, pf_bs = 0, pf_fc = 0, pf_fs = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &pf_bc, &pf_bs);
-        oz::sys_channel_create(oz::CAP_RAM, &pf_fc, &pf_fs);
+        oz::sys_endpoint_create(oz::CAP_RAM, &pf_bc, &pf_bs);
+        oz::sys_endpoint_create(oz::CAP_RAM, &pf_fc, &pf_fs);
         std::uint32_t pt_p = ktest_make_worker(cr_2c_pager_worker, 0x700906000000ULL);
         std::uint32_t pt_b = ktest_make_worker(cr_2c_mid_worker,   0x700907000000ULL);
         std::uint32_t pt_a = ktest_make_worker(cr_2c_cli_worker,   0x700908000000ULL);
@@ -8879,7 +8879,7 @@ static void run_code_review_regression_tests() {
 
         // 2d. High-10: TCBOp::BindBaton(C, b_s) clears S->own_baton so destroying S doesn't hurt C
         std::uint32_t d_ep_c = 0, d_ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &d_ep_c, &d_ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &d_ep_c, &d_ep_s);
         g_cr_reg_ep_b = d_ep_c;
         g_cr_reg_ep_c = d_ep_s;
         g_cr_reg_2d_s_replied = false;
@@ -8978,7 +8978,7 @@ static void run_code_review_regression_tests() {
         std::uint32_t irq_pf = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x51);
         g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_pf, 50000);
         std::uint32_t f_c = 0, f_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &f_c, &f_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
         std::uint32_t h_pf = ktest_make_worker(cr_3c_pf_handler, 0x700910000000ULL);
         std::uint32_t b_pf = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(h_pf, f_c);
@@ -9035,7 +9035,7 @@ static void run_code_review_regression_tests() {
             oz::CapRights::for_ram(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Ram::RETYPE).raw());
         std::uint32_t fr_nogrant = oz::sys_frame_alloc(r_nogrant, 1);
         std::uint32_t sep_c = 0, sep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &sep_c, &sep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &sep_c, &sep_s);
         oz::IPCMessage tx_msg{};
         tx_msg.has_cap = true;
         tx_msg.transferred_cap = fr_nogrant;
@@ -9071,7 +9071,7 @@ static void run_code_review_regression_tests() {
         std::uint32_t t_sched = oz::sys_tcb_create(oz::CAP_RAM);
 
         int h4_bp = oz::sys_notification_bind_parent(n_child, n_ro, 1);
-        int h4_bs = oz::sys_tcb_set_sched_notification(t_sched, n_ro, 1);
+        int h4_bs = oz::sys_tcb_bind_sched_notification(t_sched, n_ro, 1);
         int h6_sig = oz::sys_notification_signal(n_minted, 0xAAULL);
         std::uint64_t h6_polled1 = 0;
         oz::sys_notification_poll(n_parent, &h6_polled1);
@@ -9160,7 +9160,7 @@ static void run_code_review_regression_tests() {
         bool slot1_ep_ok = false, slot1_cs_ok = false;
         if (slot1_free) {
             std::uint32_t ep1_c = 0, ep1_s = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &ep1_c, &ep1_s);
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep1_c, &ep1_s);
             int cp1 = oz::sys_cap_copy(1, ep1_c, oz::CapRights::ALL.raw());
             oz::CapInfo id1{};
             int id_ok = oz::sys_cap_identify(1, &id1);
@@ -9239,7 +9239,7 @@ static void run_code_review_regression_tests() {
         });
 
         std::uint32_t sl_ep_c = 0, sl_ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &sl_ep_c, &sl_ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &sl_ep_c, &sl_ep_s);
 
         g_cr_reg_ep_c = sl_ep_s;
         g_cr_reg_ep_b = sl_ep_c;
@@ -9274,7 +9274,7 @@ static void run_code_review_regression_tests() {
 
         // Low-5: sys_reply_and_recv Syscall::Reply with non-zero recv_slot zeroes r13
         std::uint32_t l5_c = 0, l5_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &l5_c, &l5_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &l5_c, &l5_s);
         std::uint32_t l5_slot = oz::g_slot_allocator.allocate_one();
         clear_slot(l5_slot);
         g_cr_reg_ep_c = l5_s;
@@ -9455,7 +9455,7 @@ static void run_strict_permission_model_tests() {
     // 3. CPTR_ROOT IPC Call(Copy)/Reply(Copy) allowed; !DUPLICATE root_cslot & Reply(CopyDelete, CPTR_ROOT) rejected
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
         std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
         clear_slot(srv_recv);
@@ -9726,7 +9726,7 @@ static void run_sse_fpu_isolation_tests() {
         oz::sys_cap_delete(t_sw);
 
         // (b) IPC Call / Reply
-        oz::sys_channel_create(oz::CAP_RAM, &g_fpu_ep_cli, &g_fpu_ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_fpu_ep_cli, &g_fpu_ep_srv);
         g_fpu_srv_ran = false;
         std::uint32_t t_ipc = ktest_make_worker(fpu_ipc_srv_worker, 0x700932000000ULL);
         std::uint32_t b_ipc = oz::sys_baton_create(oz::CAP_RAM);
@@ -9830,7 +9830,7 @@ static void cdt_loan_server_worker() {
                 mchk = oz::sys_tcb_set_context(g_cdt_target_obj, 0x400000ULL, 0x700941001000ULL);
                 break;
             case 2: // SetFaultEp
-                bres = oz::sys_tcb_set_fault_ep(g_cdt_target_obj, rslot);
+                bres = oz::sys_tcb_set_fault_endpoint(g_cdt_target_obj, rslot);
                 break;
             case 3: // BindSchedNotif
                 bres = oz::sys_tcb_bind_sched_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
@@ -9845,7 +9845,7 @@ static void cdt_loan_server_worker() {
                 }
                 break;
             case 6: // RecvEndpointOp::BindNotification
-                bres = oz::sys_channel_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+                bres = oz::sys_endpoint_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
                 break;
             case 7: // BatonOp::BindNotif
                 bres = oz::sys_baton_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
@@ -9932,7 +9932,7 @@ static void run_cdt_binding_cslot_tests() {
     oz::sys_debug_print("\n\r--- 30. CDT Internal Binding CSlot Regression Tests ---\n\r");
 
     std::uint32_t srv_c = 0, srv_s = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &srv_c, &srv_s);
+    oz::sys_endpoint_create(oz::CAP_RAM, &srv_c, &srv_s);
     g_cdt_srv_ep = srv_s;
     std::uint32_t srv_tcb = ktest_make_worker(cdt_loan_server_worker, 0x700940000000ULL);
     std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
@@ -9985,7 +9985,7 @@ static void run_cdt_binding_cslot_tests() {
     // (2) TCBOp::SetFaultEp: Call(COPY_REVOKE), Revoke, Delete reparent
     {
         std::uint32_t fep_c = 0, fep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &fep_c, &fep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
 
         // (a) CopyRevoke auto-unbinds before #PF runs
         std::uint32_t ft1 = ktest_make_worker(cdt_fault_worker, 0x700942000000ULL);
@@ -10004,7 +10004,7 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t fb2 = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(ft2, fb2);
         std::uint32_t fep_mint = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xFACE);
-        oz::sys_tcb_set_fault_ep(ft2, fep_mint);
+        oz::sys_tcb_set_fault_endpoint(ft2, fep_mint);
         oz::sys_cap_revoke(fep_c);
         oz::SchedResult r2 = oz::sys_baton_switch(fb2, 50000);
         bool revoke_ok = (r2.reason == oz::SchedReason::FAULT && r2.fault_vector == 14);
@@ -10025,7 +10025,7 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t fb3 = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(ft3, fb3);
         std::uint32_t fep_tmp = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xBADC);
-        oz::sys_tcb_set_fault_ep(ft3, fep_tmp);
+        oz::sys_tcb_set_fault_endpoint(ft3, fep_tmp);
         oz::sys_cap_delete(fep_tmp); // fault_ep_cslot reparented to fep_c, kept alive
         oz::SchedResult r3 = oz::sys_baton_switch(fb3, 2000);
         bool delete_reparent_ok = (r3.reason == oz::SchedReason::TIMEOUT &&
@@ -10174,7 +10174,7 @@ static void run_cdt_binding_cslot_tests() {
     // (6) RecvEndpointOp::BindNotification: Call(COPY_REVOKE), Revoke, Delete reparent
     {
         std::uint32_t ep_c = 0, ep_s = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
 
         g_cdt_target_obj = ep_s;
@@ -10194,7 +10194,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(sc_tcb);
 
         std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
-        oz::sys_channel_bind_notification(ep_s, n_child, 0x222);
+        oz::sys_endpoint_bind_notification(ep_s, n_child, 0x222);
         oz::sys_cap_revoke(n);
         std::uint32_t sc2_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700949000000ULL);
         std::uint32_t sc2_bat = oz::sys_baton_create(oz::CAP_RAM);
@@ -10206,7 +10206,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(sc2_tcb);
 
         std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
-        oz::sys_channel_bind_notification(ep_s, n_child2, 0x444);
+        oz::sys_endpoint_bind_notification(ep_s, n_child2, 0x444);
         oz::sys_cap_delete(n_child2);
         std::uint32_t sc3_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x70094A000000ULL);
         std::uint32_t sc3_bat = oz::sys_baton_create(oz::CAP_RAM);

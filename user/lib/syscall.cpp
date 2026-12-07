@@ -248,18 +248,18 @@ int sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_page
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-static inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
+static inline bool is_valid_endpoint_pair(ChannelMode m0, ChannelMode m1) {
     if (static_cast<std::uint8_t>(m0) > 2 || static_cast<std::uint8_t>(m1) > 2) return false;
     if (m0 == ChannelMode::RECV_NONBLOCK && m1 == ChannelMode::RECV_NONBLOCK) return false;
     if (m0 == ChannelMode::CALL_NONBLOCK && m1 == ChannelMode::CALL_NONBLOCK) return false;
     return true;
 }
 
-int sys_channel_create(std::uint32_t ram_cap,
-                       std::uint32_t target_cs0, std::uint32_t slot0,
-                       std::uint32_t target_cs1, std::uint32_t slot1,
-                       ChannelMode mode0, ChannelMode mode1) {
-    if (!is_valid_channel_pair(mode0, mode1)) return -1;
+int sys_endpoint_create(std::uint32_t ram_cap,
+                        std::uint32_t target_cs0, std::uint32_t slot0,
+                        std::uint32_t target_cs1, std::uint32_t slot1,
+                        ChannelMode mode0, ChannelMode mode1) {
+    if (!is_valid_endpoint_pair(mode0, mode1)) return -1;
     (void)mode1;
     // slot0: sender, slot1: receiver
     int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, target_cs1, slot1);
@@ -697,11 +697,7 @@ int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap) {
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_tcb_set_fault_ep(std::uint32_t tcb_cap, std::uint32_t ep_cap) {
-    return sys_tcb_set_fault_endpoint(tcb_cap, ep_cap);
-}
-
-int sys_tcb_set_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
+int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
     bool bind = (notif_cap != 0 && notif_cap != INVALID_CAP_ID);
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                               root_slot_cptr(tcb_cap),
@@ -711,10 +707,6 @@ int sys_tcb_set_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_ca
                               bind ? root_slot_cptr(notif_cap) : 0,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
-
-int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return sys_tcb_set_sched_notification(tcb_cap, notif_cap, badge);
 }
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
@@ -768,7 +760,7 @@ int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge) {
     return static_cast<int>(res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi));
 }
 
-int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge) {
+int sys_endpoint_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge) {
     if (!notif_cap || notif_cap == INVALID_CAP_ID) {
         return sys_recv_endpoint_unbind_notification(root_slot_cptr(ep_cap));
     }
@@ -840,10 +832,6 @@ int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return sys_baton_bind_notification(baton_cap, notif_cap, badge);
-}
-
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us) {
@@ -871,10 +859,6 @@ int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us) {
     return static_cast<int>(sys_invoke(root_slot_cptr(target_baton_cap), static_cast<std::uint64_t>(BatonOp::Inject), budget_us));
 }
 
-int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return sys_tcb_set_sched_notification(thread_cap, notif_cap, badge);
-}
-
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot) {
     std::uint64_t dest_cptr = (dest_slot != 0 && dest_slot != INVALID_CAP_ID) ? root_slot_cptr(dest_slot) : 0;
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
@@ -897,7 +881,7 @@ int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t 
     return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Copy), dest_cptr, src_cptr, CapRights::ALL.raw()));
 }
 
-int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge) {
+int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge) {
     bool bind = (notif_cap != 0 && notif_cap != INVALID_CAP_ID);
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                               root_slot_cptr(irq_handler_cap),
@@ -907,10 +891,6 @@ int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_
                               bind ? root_slot_cptr(notif_cap) : 0,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
-
-int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return sys_irq_handler_set_notification(irq_handler_cap, notif_cap, badge);
 }
 
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id) {

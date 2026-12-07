@@ -51,10 +51,10 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
         startup_info.add_cap(delegated_slot, oz::CapRole::CUSTOM, "test.txt");
 
         std::uint32_t test_file_send = 0, test_file_recv = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &test_file_send, &test_file_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &test_file_send, &test_file_recv);
 
         std::uint32_t dummy_stdout_send = 0, dummy_stdout_recv = 0;
-        oz::sys_channel_create(oz::CAP_RAM, &dummy_stdout_send, &dummy_stdout_recv);
+        oz::sys_endpoint_create(oz::CAP_RAM, &dummy_stdout_send, &dummy_stdout_recv);
 
         auto test_proc = oz::loader::spawn_process(oz::CAP_RAM, oz::CAP_SELF_VSPACE, test_file.data, test_file.size, &startup_info);
         TEST_REPORT("SANDBOX", "Spawn sandboxed process with LocalNamespace", test_proc.success);
@@ -96,10 +96,10 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
     if (!cat_file.data) return;
 
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     std::uint32_t dummy_file_send = 0, dummy_file_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &dummy_file_send, &dummy_file_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &dummy_file_send, &dummy_file_recv);
 
     oz::ProcessStartupInfo cat_startup{};
     cat_startup.add_cap(1, oz::CapRole::STDOUT, "stdout", oz::StartupNodeType::STREAM);

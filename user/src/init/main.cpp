@@ -80,9 +80,9 @@ extern "C" void _start() {
     }
 
     std::uint32_t memman_req_send = 0, memman_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &memman_req_send, &memman_req_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &memman_req_send, &memman_req_recv);
     std::uint32_t memman_reply_send = 0, memman_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &memman_reply_send, &memman_reply_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &memman_reply_send, &memman_reply_recv);
 
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, memman_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 3, memman_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
@@ -105,9 +105,9 @@ extern "C" void _start() {
     }
 
     std::uint32_t vfs_req_send = 0, vfs_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &vfs_req_send, &vfs_req_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &vfs_req_send, &vfs_req_recv);
     std::uint32_t vfs_procman_reply_send = 0, procman_vfs_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &vfs_procman_reply_send, &procman_vfs_reply_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &vfs_procman_reply_send, &procman_vfs_reply_recv);
 
     // Shared buffers for Shell (Client 0) and ProcMan (Client 1) as multi-page Frame
     std::uint32_t shell_client_pt_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
@@ -137,7 +137,7 @@ extern "C" void _start() {
     }
 
     std::uint32_t drivman_send = 0, drivman_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &drivman_send, &drivman_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &drivman_send, &drivman_recv);
 
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 2, drivman_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 3, drivman_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
@@ -159,10 +159,10 @@ extern "C" void _start() {
     // Core 5 Component 4: Sched (Scheduler IPC & Notification Endpoints)
     // =========================================================================
     std::uint32_t sched_send = 0, sched_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &sched_send, &sched_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &sched_send, &sched_recv);
     std::uint32_t sched_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_SCHED_IPC = 1ULL << 63;
-    oz::sys_channel_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
+    oz::sys_endpoint_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
 
     // =========================================================================
     // Core 5 Component 5: ProcMan (Process Manager & DAG Orchestrator)
@@ -188,9 +188,9 @@ extern "C" void _start() {
     }
 
     std::uint32_t procman_req_send = 0, procman_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &procman_req_send, &procman_req_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &procman_req_send, &procman_req_recv);
     std::uint32_t procman_reply_send = 0, procman_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &procman_reply_send, &procman_reply_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &procman_reply_send, &procman_reply_recv);
 
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 2, procman_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 3, procman_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));

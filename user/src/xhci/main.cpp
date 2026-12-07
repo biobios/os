@@ -204,7 +204,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_tcb_bind_baton(ithread, own_baton);
 
     std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
-    oz::sys_irq_handler_set_notification(g_irq_handler_cap, inotif, BADGE_IRQ_REPLENISH);
+    oz::sys_irq_set_notification(g_irq_handler_cap, inotif, BADGE_IRQ_REPLENISH);
 
     std::uint32_t init_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
     if (init_ep == oz::INVALID_CAP_ID) {

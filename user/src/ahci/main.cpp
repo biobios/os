@@ -139,7 +139,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t block_recv_cap = 3;
     if (vfs_cap != 0) {
         std::uint32_t blk_send = 0, blk_recv = 0;
-        if (oz::sys_channel_create(oz::CAP_RAM, &blk_send, &blk_recv)) {
+        if (oz::sys_endpoint_create(oz::CAP_RAM, &blk_send, &blk_recv)) {
             block_recv_cap = blk_recv;
             oz::IPCMessage reg_req{};
             reg_req.data[0] = static_cast<std::uint64_t>(oz::ipc::VfsCmd::REGISTER_BLOCK_DEV);
@@ -182,7 +182,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     // Bind legacy Channel 3 to Notification so we can wake up for both
     if (ring) {
-        oz::sys_channel_bind_notification(3, NOTIF_AHCI_CAP, BADGE_CHANNEL);
+        oz::sys_endpoint_bind_notification(3, NOTIF_AHCI_CAP, BADGE_CHANNEL);
     }
     
     // Main request loop

@@ -114,14 +114,14 @@ int sys_slab_reset(std::uint32_t slab_cap);
 int sys_slab_alloc_from_ram(std::uint32_t ram_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
 int sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_pages, std::uint64_t count_pages, std::uint32_t req_rights, std::uint32_t target_cspace, std::uint32_t target_slot);
 
-// Channel management (backed by ObjectSlab)
-int sys_channel_create(std::uint32_t ram_cap,
-                       std::uint32_t target_cs0, std::uint32_t slot0,
-                       std::uint32_t target_cs1, std::uint32_t slot1,
-                       ChannelMode mode0 = ChannelMode::BLOCKING,
-                       ChannelMode mode1 = ChannelMode::BLOCKING);
+// Endpoint management (backed by ObjectSlab)
+int sys_endpoint_create(std::uint32_t ram_cap,
+                        std::uint32_t target_cs0, std::uint32_t slot0,
+                        std::uint32_t target_cs1, std::uint32_t slot1,
+                        ChannelMode mode0 = ChannelMode::BLOCKING,
+                        ChannelMode mode1 = ChannelMode::BLOCKING);
 
-// IPC calls (syscall 27 & 28) with recv_slot
+// 9-Register Pure IPC ABI wrappers with recv_slot
 bool sys_call(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t recv_slot = 0);
 bool sys_call_recv_cap(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t* out_slot = nullptr);
 int sys_call_ext(std::uint32_t cap_id, const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t flags = 0, std::uint32_t recv_slot = 0);
@@ -170,18 +170,15 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
                       std::uint32_t vspace_cap, std::uint64_t rip,
                       std::uint64_t user_rsp);
 int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap);
-int sys_tcb_set_fault_ep(std::uint32_t tcb_cap, std::uint32_t ep_cap);
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap);
 int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles);
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id);
-int sys_tcb_set_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap);
 inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
     return sys_tcb_bind_baton(tcb_cap, 0);
 }
 int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
-int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us = 0);
@@ -191,16 +188,14 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
     while (1) {}
 }
 int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us);
-int sys_thread_set_notification(std::uint32_t thread_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot = 0);
 int sys_irq_trigger(std::uint32_t irq_handler_cap);
 int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot);
-int sys_irq_handler_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits = 12);
-std::uint32_t sys_vspace_create(std::uint32_t untyped_cap);
+std::uint32_t sys_vspace_create(std::uint32_t ram_cap);
 
 // Hardware resource management
 int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, std::uint32_t port_count, std::uint32_t target_cspace, std::uint32_t target_slot);
@@ -210,7 +205,7 @@ int sys_ioport_write(std::uint32_t ioport_cap, std::uint16_t port, std::uint64_t
 // Notification management
 int sys_notification_signal(std::uint32_t notif_cap, std::uint64_t badge);
 int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge);
-int sys_channel_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_endpoint_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_notification_poll(std::uint32_t notif_cap, std::uint64_t* out_badge);
 int sys_notification_bind_parent(std::uint32_t child_notif_cap, std::uint32_t parent_notif_cap, std::uint64_t badge);
 int sys_notification_unbind_parent(std::uint32_t child_notif_cap);
@@ -279,8 +274,8 @@ inline std::uint32_t sys_frame_derive_subframe(std::uint32_t frame_cap, std::uin
     return slot;
 }
 
-inline bool sys_channel_create(std::uint32_t ram_cap, std::uint32_t* out_cap0, std::uint32_t* out_cap1,
-                               ChannelMode mode0 = ChannelMode::BLOCKING, ChannelMode mode1 = ChannelMode::BLOCKING) {
+inline bool sys_endpoint_create(std::uint32_t ram_cap, std::uint32_t* out_cap0, std::uint32_t* out_cap1,
+                                ChannelMode mode0 = ChannelMode::BLOCKING, ChannelMode mode1 = ChannelMode::BLOCKING) {
     if (!out_cap0 || !out_cap1) return false;
 
     std::uint32_t s0 = g_slot_allocator.allocate_one();
@@ -291,7 +286,7 @@ inline bool sys_channel_create(std::uint32_t ram_cap, std::uint32_t* out_cap0, s
         return false;
     }
 
-    int res = sys_channel_create(ram_cap, CAP_SELF_CSPACE, s0, CAP_SELF_CSPACE, s1, mode0, mode1);
+    int res = sys_endpoint_create(ram_cap, CAP_SELF_CSPACE, s0, CAP_SELF_CSPACE, s1, mode0, mode1);
     if (res != 0) {
         g_slot_allocator.free(s0);
         g_slot_allocator.free(s1);
@@ -426,8 +421,8 @@ inline std::uint32_t sys_irq_configure_budget_ep(std::uint32_t irq_handler_cap, 
     return slot;
 }
 
-inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint32_t untyped_cap, std::uint16_t base_port, std::uint32_t port_count) {
-    (void)untyped_cap;
+inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint32_t ram_cap, std::uint16_t base_port, std::uint32_t port_count) {
+    (void)ram_cap;
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 

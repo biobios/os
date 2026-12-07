@@ -40,7 +40,7 @@ extern "C" void _start() {
 
         if (xhci_proc.success) {
             std::uint32_t key_send = 0, key_recv = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &key_send, &key_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &key_send, &key_recv);
 
             std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
             std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);

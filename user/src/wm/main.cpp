@@ -494,7 +494,7 @@ static void wm_cmd_worker() {
 
                     std::uint32_t input_send = 0;
                     std::uint32_t input_recv = 0;
-                    oz::sys_channel_create(oz::CAP_RAM, &input_send, &input_recv);
+                    oz::sys_endpoint_create(oz::CAP_RAM, &input_send, &input_recv);
 
                     auto* win = g_wm.alloc_window(surf_id, input_send);
                     if (win) {
@@ -659,7 +659,7 @@ extern "C" void _start() {
     oz::sys_debug_print("[WM] Tiling Window Manager Server started (Ring 3)!\n\r");
 
     std::uint32_t t_ep0 = 0, t_ep1 = 0;
-    if (oz::sys_channel_create(oz::CAP_RAM, &t_ep0, &t_ep1)) {
+    if (oz::sys_endpoint_create(oz::CAP_RAM, &t_ep0, &t_ep1)) {
         oz::sys_debug_print("[WM] CAP_RAM is VALID!\n\r");
         oz::sys_cap_delete(t_ep0);
         oz::sys_cap_delete(t_ep1);

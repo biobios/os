@@ -239,7 +239,7 @@ extern "C" void _start() {
     };
 
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     // 1. Spawn Display Server
     oz::loader::TarFile disp_file = oz::loader::tar_find_file(initrd_ptr, initrd_size, "display");
@@ -254,9 +254,9 @@ extern "C" void _start() {
     }
 
     std::uint32_t init_disp_send = 0, disp_init_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &init_disp_send, &disp_init_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &init_disp_send, &disp_init_recv);
     std::uint32_t disp_cmd_send = 0, disp_cmd_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &disp_cmd_send, &disp_cmd_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &disp_cmd_send, &disp_cmd_recv);
 
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, 2, disp_init_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
@@ -290,9 +290,9 @@ extern "C" void _start() {
     }
 
     std::uint32_t wm_req_send = 0, wm_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &wm_req_send, &wm_req_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &wm_req_send, &wm_req_recv);
     std::uint32_t wm_disp_reply_send = 0, wm_disp_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &wm_disp_reply_send, &wm_disp_reply_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &wm_disp_reply_send, &wm_disp_reply_recv);
 
     std::uint32_t notif_wm_kbd = oz::sys_notification_create(oz::CAP_RAM);
     std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);

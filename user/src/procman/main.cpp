@@ -324,7 +324,7 @@ static void check_dag_spawn() {
             }
 
             if (has_manifest && manifest.provides_service(oz::ServiceId::CONSOLE)) {
-                oz::sys_channel_create(g_procman_work_untyped, &g_cons_send, &g_cons_recv);
+                oz::sys_endpoint_create(g_procman_work_untyped, &g_cons_send, &g_cons_recv);
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
                 if (g_disp_txt_send != 0) {
                     oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_txt_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
@@ -332,7 +332,7 @@ static void check_dag_spawn() {
                 g_active_services |= static_cast<std::uint32_t>(oz::ServiceId::CONSOLE);
             } else if (has_manifest && manifest.provides_service(oz::ServiceId::WM)) {
                 if (g_wm_req_send == 0) {
-                    oz::sys_channel_create(g_procman_work_untyped, &g_wm_req_send, &g_wm_req_recv);
+                    oz::sys_endpoint_create(g_procman_work_untyped, &g_wm_req_send, &g_wm_req_recv);
                 }
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 0, proc.vspace_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
@@ -356,7 +356,7 @@ static void check_dag_spawn() {
                     oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::WM), g_wm_req_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
                 }
                 std::uint32_t sh_p_send = 0, sh_p_recv = 0;
-                oz::sys_channel_create(g_procman_work_untyped, &sh_p_send, &sh_p_recv);
+                oz::sys_endpoint_create(g_procman_work_untyped, &sh_p_send, &sh_p_recv);
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 6, sh_p_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 7, sh_p_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 5, CAP_SHELL_SHARED_BUF, static_cast<std::uint32_t>(oz::CapRights::ALL));
@@ -508,8 +508,8 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     }
 
     if (has_manifest && manifest.provides_service(oz::ServiceId::DISPLAY)) {
-        oz::sys_channel_create(g_procman_work_untyped, &g_disp_cmd_send, &g_disp_cmd_recv);
-        oz::sys_channel_create(g_procman_work_untyped, &g_disp_txt_send, &g_disp_txt_recv);
+        oz::sys_endpoint_create(g_procman_work_untyped, &g_disp_cmd_send, &g_disp_cmd_recv);
+        oz::sys_endpoint_create(g_procman_work_untyped, &g_disp_txt_send, &g_disp_txt_recv);
         oz::sys_cspace_cap_insert(proc.cspace_cap, 1, CAP_CONSOLE_WRITE, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
         oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_txt_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
         oz::sys_cspace_cap_insert(proc.cspace_cap, 3, g_disp_cmd_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
@@ -522,7 +522,7 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
 
     if (has_manifest && manifest.device_needed == oz::DeviceRequirement::XHCI) {
         if (g_wm_req_send == 0) {
-            oz::sys_channel_create(g_procman_work_untyped, &g_wm_req_send, &g_wm_req_recv);
+            oz::sys_endpoint_create(g_procman_work_untyped, &g_wm_req_send, &g_wm_req_recv);
         }
         if (g_kbd_ring_frame == 0) {
             g_kbd_ring_frame = oz::sys_frame_alloc(g_procman_work_untyped, 1);
@@ -1065,7 +1065,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         } else if (cmd == oz::ipc::ProcCmd::CREATE_PIPE) {
             std::uint32_t pipe_w = 0;
             std::uint32_t pipe_r = 0;
-            if (oz::sys_channel_create(g_procman_work_untyped, &pipe_w, &pipe_r)) {
+            if (oz::sys_endpoint_create(g_procman_work_untyped, &pipe_w, &pipe_r)) {
                 resp.data[0] = 0; // Success
                 resp.data[1] = pipe_w;
                 resp.has_cap = true;

@@ -185,7 +185,7 @@ public:
                             ChannelMode mode0 = ChannelMode::BLOCKING,
                             ChannelMode mode1 = ChannelMode::BLOCKING) {
         std::uint32_t c0 = 0, c1 = 0;
-        if (!sys_channel_create(ram_cap, &c0, &c1, mode0, mode1)) {
+        if (!sys_endpoint_create(ram_cap, &c0, &c1, mode0, mode1)) {
             return false;
         }
         ep0 = EndpointHandle(encode_cptr(c0, 12), true);
@@ -678,10 +678,11 @@ using PageTable = PageTableHandle;
 // VSpaceHandle
 // ============================================================================
 
-class VSpaceHandle : public CapHandle {
+class VSpaceHandle : public PageTableHandle {
 public:
-    using CapHandle::CapHandle;
-    explicit VSpaceHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    using PageTableHandle::PageTableHandle;
+    explicit VSpaceHandle(CapHandle&& h) noexcept : PageTableHandle(std::move(h)) {}
+    explicit VSpaceHandle(PageTableHandle&& h) noexcept : PageTableHandle(std::move(h)) {}
     static VSpaceHandle borrow(std::uint64_t cptr) noexcept { return VSpaceHandle(cptr, false); }
     static VSpaceHandle own(std::uint64_t cptr) noexcept { return VSpaceHandle(cptr, true); }
 
@@ -691,6 +692,7 @@ public:
     static VSpaceHandle own_root_slot(std::uint32_t slot) noexcept {
         return VSpaceHandle(encode_cptr(slot, 12), true);
     }
+    static VSpaceHandle self_vspace() noexcept { return VSpaceHandle(encode_cptr(CAP_SELF_VSPACE, 12), false); }
 };
 static_assert(sizeof(VSpaceHandle) == sizeof(CapHandle), "Derived handle must not add members");
 

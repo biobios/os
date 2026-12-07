@@ -289,7 +289,7 @@ static void sched_ipc_worker() {
                     g_irq_handlers[h_idx].consecutive_timeouts = 0;
 
                     // Bind Root Notification and badge to thread for exhaustion notification
-                    oz::sys_thread_set_notification(req.transferred_cap, CAP_SCHED_NOTIF, badge);
+                    oz::sys_tcb_bind_sched_notification(req.transferred_cap, CAP_SCHED_NOTIF, badge);
                 }
 
                 int inj_res = oz::sys_baton_inject(baton, budget_us);

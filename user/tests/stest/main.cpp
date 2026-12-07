@@ -109,11 +109,11 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
 
     std::uint32_t sched_send = 0;
     std::uint32_t sched_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &sched_send, &sched_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &sched_send, &sched_recv);
     std::uint32_t sched_notif = oz::sys_notification_create(oz::CAP_RAM);
 
     static constexpr std::uint64_t BADGE_SCHED_IPC = 1ULL << 63;
-    oz::sys_channel_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
+    oz::sys_endpoint_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
 
     // Slot 2: sched IPC recv, Slot 3: sched notif, Slot 240: RAM
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 2, sched_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));

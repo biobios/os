@@ -113,7 +113,7 @@ static void handle_file_session_request(FileSession& sess) {
             delete sess.file;
             sess.file = nullptr;
         }
-        oz::sys_channel_bind_notification(sess.vfs_ep, oz::INVALID_CAP_ID, 0);
+        oz::sys_endpoint_bind_notification(sess.vfs_ep, oz::INVALID_CAP_ID, 0);
         oz::sys_cap_delete(sess.vfs_ep);
         sess.vfs_ep = 0;
         sess.in_use = false;
@@ -166,7 +166,7 @@ static void handle_file_session_request(FileSession& sess) {
             sess.file->close();
             delete sess.file;
             sess.file = nullptr;
-            oz::sys_channel_bind_notification(sess.vfs_ep, oz::INVALID_CAP_ID, 0);
+            oz::sys_endpoint_bind_notification(sess.vfs_ep, oz::INVALID_CAP_ID, 0);
             oz::sys_cap_delete(sess.vfs_ep);
             sess.vfs_ep = 0;
             sess.in_use = false;
@@ -377,7 +377,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                         int handle = alloc_dir_handle(dir_first_cluster, dir.release());
                         if (handle >= 0) {
                             std::uint32_t vfs_ep = 0, client_ep = 0;
-                            if (oz::sys_channel_create(oz::CAP_RAM, &vfs_ep, &client_ep)) {
+                            if (oz::sys_endpoint_create(oz::CAP_RAM, &vfs_ep, &client_ep)) {
                                 resp.data[0] = static_cast<std::uint64_t>(oz::ipc::VfsStatus::OK);
                                 resp.data[1] = static_cast<std::uint64_t>(handle);
                                 resp.transferred_cap = client_ep;
@@ -407,7 +407,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                             }
                             if (session_idx >= 0) {
                                 std::uint32_t vfs_ep = 0, client_ep = 0;
-                                if (oz::sys_channel_create(oz::CAP_RAM, &vfs_ep, &client_ep)) {
+                                if (oz::sys_endpoint_create(oz::CAP_RAM, &vfs_ep, &client_ep)) {
                                     std::uint64_t badge = 1ULL << (1 + session_idx);
                                     file_sessions[session_idx].file = file.release();
                                     file_sessions[session_idx].vfs_ep = vfs_ep;

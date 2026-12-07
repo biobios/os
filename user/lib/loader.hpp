@@ -109,7 +109,7 @@ struct SpawnedProcess {
 };
 
 inline SpawnedProcess spawn_process(
-    std::uint32_t untyped_cap,
+    std::uint32_t ram_cap,
     std::uint32_t self_vspace_cap,
     const std::uint8_t* elf_data,
     std::size_t elf_size,
@@ -119,29 +119,29 @@ inline SpawnedProcess spawn_process(
 );
 
 inline SpawnedProcess spawn_interrupt_process(
-    std::uint32_t untyped_cap,
+    std::uint32_t ram_cap,
     std::uint32_t self_vspace_cap,
     const std::uint8_t* elf_data,
     std::size_t elf_size,
     std::uint64_t staging_vaddr = 0x550000000000ULL,
     const ProcessStartupInfo* startup_info = nullptr
 ) {
-    return spawn_process(untyped_cap, self_vspace_cap, elf_data, elf_size, staging_vaddr, startup_info, true);
+    return spawn_process(ram_cap, self_vspace_cap, elf_data, elf_size, staging_vaddr, startup_info, true);
 }
 
 inline SpawnedProcess spawn_process(
-    std::uint32_t untyped_cap,
+    std::uint32_t ram_cap,
     std::uint32_t self_vspace_cap,
     const std::uint8_t* elf_data,
     std::size_t elf_size,
     const ProcessStartupInfo* startup_info,
     std::uint64_t staging_vaddr = 0x550000000000ULL
 ) {
-    return spawn_process(untyped_cap, self_vspace_cap, elf_data, elf_size, staging_vaddr, startup_info, false);
+    return spawn_process(ram_cap, self_vspace_cap, elf_data, elf_size, staging_vaddr, startup_info, false);
 }
 
 inline SpawnedProcess spawn_process(
-    std::uint32_t untyped_cap,
+    std::uint32_t ram_cap,
     std::uint32_t self_vspace_cap,
     const std::uint8_t* elf_data,
     std::size_t elf_size,
@@ -181,10 +181,10 @@ inline SpawnedProcess spawn_process(
     }
 
     // 1. Create CSpace and VSpace for child
-    result.cspace_cap = sys_cspace_create(untyped_cap);
+    result.cspace_cap = sys_cspace_create(ram_cap);
     if (result.cspace_cap == static_cast<std::uint32_t>(-1)) return result;
 
-    result.vspace_cap = sys_vspace_create(untyped_cap);
+    result.vspace_cap = sys_vspace_create(ram_cap);
     if (result.vspace_cap == static_cast<std::uint32_t>(-1)) {
         sys_cap_delete(result.cspace_cap);
         return SpawnedProcess{};
@@ -210,7 +210,7 @@ inline SpawnedProcess spawn_process(
     };
 
     // 2. Allocate a TCB via ObjectSlab
-    result.tcb_cap = sys_tcb_create(untyped_cap);
+    result.tcb_cap = sys_tcb_create(ram_cap);
     if (result.tcb_cap == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
     // 3. Load PT_LOAD segments via staging buffer (1 page at a time)
@@ -235,11 +235,11 @@ inline SpawnedProcess spawn_process(
         if (phdr_entry->p_flags & elf::PF_X) flags |= MapFrameFlags::EXECUTABLE; // Executable
 
         for (std::uint64_t p = 0; p < num_pages; ++p) {
-            std::uint32_t page_frame = sys_frame_alloc(untyped_cap, 1);
+            std::uint32_t page_frame = sys_frame_alloc(ram_cap, 1);
             if (page_frame == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
             // Map into parent's staging area (Read/Write = 0x01)
-            if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, page_frame, staging_vaddr, MapFrameFlags::WRITABLE, 4096) != 0) {
+            if (sys_vspace_map_with_pagetables(self_vspace_cap, ram_cap, page_frame, staging_vaddr, MapFrameFlags::WRITABLE, 4096) != 0) {
                 sys_cap_delete(page_frame);
                 return fail_cleanup();
             }
@@ -262,7 +262,7 @@ inline SpawnedProcess spawn_process(
             sys_vspace_unmap(self_vspace_cap, staging_vaddr);
 
             // Map into child's VSpace
-            if (sys_vspace_map_with_pagetables(result.vspace_cap, untyped_cap, page_frame, cur_vaddr, flags, 4096) != 0) {
+            if (sys_vspace_map_with_pagetables(result.vspace_cap, ram_cap, page_frame, cur_vaddr, flags, 4096) != 0) {
                 sys_cap_delete(page_frame);
                 return fail_cleanup();
             }
@@ -276,10 +276,10 @@ inline SpawnedProcess spawn_process(
     result.stack_top = STACK_TOP_VADDR - 8;
 
     for (std::uint64_t p = 0; p < 2; ++p) {
-        std::uint32_t stack_frame = sys_frame_alloc(untyped_cap, 1);
+        std::uint32_t stack_frame = sys_frame_alloc(ram_cap, 1);
         if (stack_frame == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
-        if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, stack_frame, staging_vaddr, MapFrameFlags::WRITABLE, 4096) != 0) {
+        if (sys_vspace_map_with_pagetables(self_vspace_cap, ram_cap, stack_frame, staging_vaddr, MapFrameFlags::WRITABLE, 4096) != 0) {
             sys_cap_delete(stack_frame);
             return fail_cleanup();
         }
@@ -296,7 +296,7 @@ inline SpawnedProcess spawn_process(
 
         sys_vspace_unmap(self_vspace_cap, staging_vaddr);
 
-        if (sys_vspace_map_with_pagetables(result.vspace_cap, untyped_cap, stack_frame, stack_base_vaddr + p * 4096, MapFrameFlags::WRITABLE, 4096) != 0) {
+        if (sys_vspace_map_with_pagetables(result.vspace_cap, ram_cap, stack_frame, stack_base_vaddr + p * 4096, MapFrameFlags::WRITABLE, 4096) != 0) {
             sys_cap_delete(stack_frame);
             return fail_cleanup();
         }

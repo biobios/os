@@ -153,7 +153,7 @@ extern "C" void _start() {
 
     // Dummy console endpoints
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     // 1. Spawn AHCI Driver
     oz::loader::TarFile ahci_file = oz::loader::tar_find_file(initrd_ptr, initrd_size, "ahci");
@@ -168,14 +168,14 @@ extern "C" void _start() {
     }
 
     std::uint32_t init_ahci_send = 0, ahci_init_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &init_ahci_send, &ahci_init_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &init_ahci_send, &ahci_init_recv);
     oz::vtest::CAP_AHCI_SEND = init_ahci_send;
 
     std::uint32_t vfs_ahci_send = 0, ahci_vfs_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &vfs_ahci_send, &ahci_vfs_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &vfs_ahci_send, &ahci_vfs_recv);
 
     std::uint32_t ahci_vfs_send = 0, vfs_ahci_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &ahci_vfs_send, &vfs_ahci_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &ahci_vfs_send, &vfs_ahci_recv);
 
     std::uint32_t shared_buf_frame = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
     std::uint32_t notif_ahci = oz::sys_notification_create(oz::CAP_RAM);
@@ -218,11 +218,11 @@ extern "C" void _start() {
     }
 
     std::uint32_t vfs_req_send = 0, vfs_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &vfs_req_send, &vfs_req_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &vfs_req_send, &vfs_req_recv);
     oz::vtest::CAP_VFS_SEND = vfs_req_send;
 
     std::uint32_t vfs_init_reply_send = 0, init_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &vfs_init_reply_send, &init_reply_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &vfs_init_reply_send, &init_reply_recv);
     oz::vtest::CAP_VFS_RECV = init_reply_recv;
 
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));

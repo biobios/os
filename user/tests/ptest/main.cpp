@@ -39,7 +39,7 @@ extern "C" void _start() {
 
     // Dummy console endpoints
     std::uint32_t cons_send = 0, cons_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &cons_send, &cons_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &cons_send, &cons_recv);
 
     // =========================================================================
     // 1. MemMan (Memory Manager) Tests
@@ -57,10 +57,10 @@ extern "C" void _start() {
     TEST_REPORT("PTEST", "Spawn memman daemon process", mem_proc.success);
 
     std::uint32_t mem_req_send = 0, mem_req_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &mem_req_send, &mem_req_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &mem_req_send, &mem_req_recv);
 
     std::uint32_t mem_reply_send = 0, mem_reply_recv = 0;
-    oz::sys_channel_create(oz::CAP_RAM, &mem_reply_send, &mem_reply_recv);
+    oz::sys_endpoint_create(oz::CAP_RAM, &mem_reply_send, &mem_reply_recv);
 
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, mem_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
@@ -109,16 +109,16 @@ extern "C" void _start() {
 
         if (procman_proc.success) {
             std::uint32_t proc_req_send = 0, proc_req_recv = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &proc_req_send, &proc_req_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &proc_req_send, &proc_req_recv);
 
             std::uint32_t proc_reply_send = 0, proc_reply_recv = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &proc_reply_send, &proc_reply_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &proc_reply_send, &proc_reply_recv);
 
             std::uint32_t proc_mem_send = 0, proc_mem_recv = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &proc_mem_send, &proc_mem_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &proc_mem_send, &proc_mem_recv);
 
             std::uint32_t dummy_vfs_send = 0, dummy_vfs_recv = 0;
-            oz::sys_channel_create(oz::CAP_RAM, &dummy_vfs_send, &dummy_vfs_recv);
+            oz::sys_endpoint_create(oz::CAP_RAM, &dummy_vfs_send, &dummy_vfs_recv);
 
             std::uint32_t dummy_shared_buf = oz::sys_frame_alloc(oz::CAP_RAM, 16);
 
