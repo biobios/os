@@ -3014,21 +3014,21 @@ void run_step3_ipc_tests() {
         TEST_REPORT("KTEST", "CALL_NONBLOCK mode without receiver returns SYS_ERR_WOULDBLOCK", wouldblock_ok);
     }
 
-    // 6. CPTR_ROOT transfer prevention via r12
+    // 6. CPTR_ROOT IPC Copy obeys root_cslot DUPLICATE | GRANT rights
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
         oz::sys_channel_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
-        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
+        std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, true, oz::IpcSendCapMode::COPY);
 
         auto res = oz::sys_invoke_ipc(rax, ep_cli, 1, 2, 3, 4, 5, oz::CPTR_ROOT, 0);
-        bool root_move_rejected = (res.code == oz::SYS_ERR_PERM);
+        bool root_copy_allowed = (res.code == oz::SYS_ERR_WOULDBLOCK);
 
         oz::sys_cap_delete(ep_cli);
         oz::sys_cap_delete(ep_srv);
 
-        TEST_REPORT("KTEST", "Root CNode transfer prevention via 64-bit CPTR_ROOT in r12", root_move_rejected);
+        TEST_REPORT("KTEST", "CPTR_ROOT IPC Copy permitted via 64-bit CPTR_ROOT in r12", root_copy_allowed);
     }
 
     // 7. Direct 64-bit CPTR capability transfer across 2-level CNode via r12

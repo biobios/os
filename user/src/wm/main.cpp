@@ -746,7 +746,7 @@ extern "C" void _start() {
     std::uint32_t worker_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t worker_stack = oz::sys_frame_alloc(oz::CAP_RAM, 2);
     static constexpr std::uint64_t WORKER_STACK_TOP = 0x700010000000ULL;
-    int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, worker_stack, WORKER_STACK_TOP - 8192, 0x03, 8192);
+    int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, worker_stack, WORKER_STACK_TOP - 8192, oz::MapFrameFlags::WRITABLE, 8192);
     int cfg_res = oz::sys_tcb_configure(worker_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(wm_cmd_worker), WORKER_STACK_TOP - 8);
 

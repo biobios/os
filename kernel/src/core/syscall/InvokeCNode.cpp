@@ -133,7 +133,7 @@ InvocationOutcome dispatch_cnode_invocation(ExecutionContext* ctx, const Resolve
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
             if (!res.slot || res.slot->type() != CapType::CNode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (args.payload[2] > 64) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            if (args.payload[2] >= 64) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
 
             if (auto target_cn = TypedCap<CNodeData>::from(res.slot)) {
                 target_cn->guard_val  = args.payload[1];

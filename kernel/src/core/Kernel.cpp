@@ -29,7 +29,6 @@
 
 namespace oz {
 
-SavedInterruptFrame g_saved_interrupt_frame;
 Scheduler* g_scheduler_ptr = nullptr;
 static Kernel* g_kernel_instance = nullptr;
 

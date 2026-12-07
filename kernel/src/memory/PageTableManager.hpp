@@ -199,7 +199,7 @@ public:
         if (!(*pdpt)[pdpt_idx].isPresent()) return {nullPhysicalAddress<void>(), false, {}};
         // 1GB huge page check
         if ((*pdpt)[pdpt_idx].isHuge()) {
-            return {createPhysicalAddress<void>(((*pdpt)[pdpt_idx].raw() & ~0x3FFFFFFFULL) | (virt_addr & 0x3FFFFFFFULL)), true, {}};
+            return {createPhysicalAddress<void>(((*pdpt)[pdpt_idx].raw() & (~0x3FFFFFFFULL & 0x000FFFFFFFFFF000ULL)) | (virt_addr & 0x3FFFFFFFULL)), true, {}};
         }
 
         PageTable* pd = phys_to_virt(createPhysicalAddress<PageTable>((*pdpt)[pdpt_idx].getAddress()));
@@ -207,7 +207,7 @@ public:
         if (!(*pd)[pd_idx].isPresent()) return {nullPhysicalAddress<void>(), false, {}};
         // 2MB huge page check
         if ((*pd)[pd_idx].isHuge()) {
-            return {createPhysicalAddress<void>(((*pd)[pd_idx].raw() & ~0x1FFFFFULL) | (virt_addr & 0x1FFFFFULL)), true, {}};
+            return {createPhysicalAddress<void>(((*pd)[pd_idx].raw() & (~0x1FFFFFULL & 0x000FFFFFFFFFF000ULL)) | (virt_addr & 0x1FFFFFULL)), true, {}};
         }
 
         PageTable* pt = phys_to_virt(createPhysicalAddress<PageTable>((*pd)[pd_idx].getAddress()));

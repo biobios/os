@@ -95,9 +95,6 @@ void setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector = 32);
 void stopLAPICTimer();
 std::uint32_t getLAPICCurrentCount();
 void sendLAPICIPI(std::uint8_t vector);
-void maskExternalInterrupts();
-void unmaskExternalInterrupts();
-bool isExternalInterruptsMasked();
 std::uint64_t getTSCTicksPerUs();
 std::uint64_t getLAPICTicksPerUs();
 }

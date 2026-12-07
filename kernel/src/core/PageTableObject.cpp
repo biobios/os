@@ -126,20 +126,26 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
         return static_cast<int>(SYS_ERR_BUSY);
     }
 
+    if ((req_flags & MapFrameFlags::WRITABLE) && !frame_slot->has_rights(CapRights::WRITE)) {
+        return static_cast<int>(SYS_ERR_PERM);
+    }
+    if ((req_flags & MapFrameFlags::EXECUTABLE) && !frame_slot->has_rights(CapRights::EXEC)) {
+        return static_cast<int>(SYS_ERR_PERM);
+    }
     if ((req_flags & MapFrameFlags::NO_CACHE) && !frame_slot->has_rights(CapRights::NOCACHE)) {
         return static_cast<int>(SYS_ERR_PERM);
     }
 
     PageFlags pflags = PageFlags::Present | PageFlags::User;
-    if ((req_flags & MapFrameFlags::WRITABLE) && frame_slot->has_rights(CapRights::WRITE)) {
+    if (req_flags & MapFrameFlags::WRITABLE) {
         pflags = pflags | PageFlags::Writable;
     }
-    if (!((req_flags & MapFrameFlags::EXECUTABLE) && frame_slot->has_rights(CapRights::EXEC))) {
+    if (!(req_flags & MapFrameFlags::EXECUTABLE)) {
         pflags = pflags | PageFlags::NoExecute;
     }
     if ((frame->frame_flags & FRAME_FLAG_IS_DEVICE) ||
         !frame_slot->has_rights(CapRights::CACHED) ||
-        ((req_flags & MapFrameFlags::NO_CACHE) && frame_slot->has_rights(CapRights::NOCACHE))) {
+        (req_flags & MapFrameFlags::NO_CACHE)) {
         pflags = pflags | PageFlags::CacheDisable;
     }
 

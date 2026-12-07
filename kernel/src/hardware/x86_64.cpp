@@ -262,11 +262,12 @@ namespace {
         }
 
         oz::Thread* handler_thread = handler->irq_endpoint.pop_recv_waiter();
-        if (!handler_thread || handler_thread->is_dead() || handler_thread->pml4_phys.get() == 0) {
-            if (handler_thread) {
-                handler_thread->blocking_ep = nullptr;
-                consume_or_release_recv_placeholder(handler_thread);
-            }
+        while (handler_thread && (handler_thread->is_dead() || handler_thread->pml4_phys.get() == 0)) {
+            handler_thread->blocking_ep = nullptr;
+            consume_or_release_recv_placeholder(handler_thread);
+            handler_thread = handler->irq_endpoint.pop_recv_waiter();
+        }
+        if (!handler_thread) {
             handler->setPending(true);
             return {current, oz::DispatchMode::Normal};
         }
@@ -603,27 +604,6 @@ std::uint32_t oz::x86_64::getLAPICCurrentCount() {
 void oz::x86_64::sendLAPICIPI(std::uint8_t vector) {
     volatile std::uint32_t* icr_low = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00300ULL);
     *icr_low = (vector & 0xFF) | (1 << 14) | (1 << 18);
-}
-
-static bool s_external_irq_masked = false;
-
-void oz::x86_64::maskExternalInterrupts() {
-    s_external_irq_masked = true;
-    // Set LAPIC TPR to mask all interrupts with priority lower than APIC_TIMER_VECTOR (vector 32)
-    // Priority class is vector >> 4. Vector 32 is class 2, external IRQs (33+) are class 2 or higher.
-    // Setting TPR to 0xFF masks all external interrupts except NMI.
-    // However we want vector 32 to fire, so TPR = 0x20 would allow vector 32 (if vector 32 is class 2, APIC TPR allows > TPR)
-    // But TPR suppresses priority <= (TPR >> 4). So TPR = 0x20 suppresses vector 0-31, but allows 32.
-    // To suppress 33-255 while allowing 32, since 32 and 33-47 might share priority class 2,
-    // software gating via s_external_irq_masked is safest and portable.
-}
-
-void oz::x86_64::unmaskExternalInterrupts() {
-    s_external_irq_masked = false;
-}
-
-bool oz::x86_64::isExternalInterruptsMasked() {
-    return s_external_irq_masked;
 }
 
 void oz::x86_64::stopLAPICTimer() {

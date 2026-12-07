@@ -183,7 +183,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     static constexpr std::uint64_t IRQ_STACK_TOP = 0x700020000000ULL;
     std::uint32_t irq_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4); // 16KB stack
     if (irq_stack == oz::INVALID_CAP_ID ||
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, irq_stack, IRQ_STACK_TOP - 16384, 0x03, 16384) != 0) {
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, irq_stack, IRQ_STACK_TOP - 16384, oz::MapFrameFlags::WRITABLE, 16384) != 0) {
         oz::sys_debug_print("[xHCI] Failed to allocate IRQ Worker stack!\n\r");
         oz::sys_exit(1);
     }

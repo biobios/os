@@ -86,7 +86,11 @@ ReplyPhaseResult handle_irq_reply_phase(
         cdt_revoke_children(&irq->ep_cap_root);
         irq->notifyBudgetExhausted();
     } else if (irq) {
-        irq->unmask();
+        if (irq->ep_cap_root.cdt_next_child != nullptr && irq->irq_endpoint.is_server_alive()) {
+            irq->unmask();
+        } else {
+            irq->mask();
+        }
     }
 
     res.relinquished = true;
@@ -184,11 +188,6 @@ ReplyPhaseResult handle_normal_reply_phase(
                 res.decision = {cur, DispatchMode::Normal};
                 return res;
             }
-        } else if (send_cptr == CPTR_ROOT) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            res.early_return = true;
-            res.decision = {cur, DispatchMode::Normal};
-            return res;
         }
         if (!src_res.slot->can_duplicate() ||
             (!src_res.slot->has_rights(CapRights::GRANT) &&

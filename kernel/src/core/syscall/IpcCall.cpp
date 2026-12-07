@@ -46,10 +46,6 @@ DispatchDecision handle_send_endpoint_call(
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
             return {cur, DispatchMode::Normal};
         }
-        if (send_cptr == CPTR_ROOT) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            return {cur, DispatchMode::Normal};
-        }
         ResolvedSlot src_res = resolve_cslot(cur, send_cptr);
         if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
