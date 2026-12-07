@@ -2941,7 +2941,7 @@ void run_step3_ipc_tests() {
 
         std::uint32_t notif_slot = oz::g_slot_allocator.allocate_one();
         clear_slot(notif_slot);
-        int notif_err = oz::sys_notification_create(oz::CAP_RAM, oz::CPTR_ROOT, notif_slot);
+        int notif_err = oz::sys_notification_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, notif_slot);
         std::uint32_t notif = (notif_err == 0) ? notif_slot : oz::INVALID_CAP_ID;
 
         std::uint64_t send_cptr = oz::to_root_cptr(notif);

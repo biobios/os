@@ -84,6 +84,12 @@ SysInvokeResult sys_invoke_ipc(std::uint64_t ctrl_rax, std::uint64_t ep_cptr,
                                std::uint64_t data4 = 0, std::uint64_t data5_or_send_cptr = 0,
                                std::uint64_t recv_cptr = 0);
 
+inline constexpr std::uint32_t IPC_FLAG_CAP_COPY_DELETE = (1U << 4);
+
+std::uint32_t sys_ensure_intermediate_pt_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t virt_addr, std::uint32_t target_level);
+int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t frame_cptr,
+                                        std::uint64_t virt_addr, std::uint64_t flags, std::uint64_t size = 4096);
+
 extern "C" {
 
 extern PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
@@ -232,7 +238,7 @@ inline int sys_recv(std::uint32_t ep_cap, IPCMessage* recv_msg, std::uint32_t fl
 inline std::uint32_t sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_ram_retype(ram_cap, target_type, arg, CPTR_ROOT, slot);
+    int res = sys_ram_retype(ram_cap, target_type, arg, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -243,7 +249,7 @@ inline std::uint32_t sys_ram_retype(std::uint32_t ram_cap, ObjectType target_typ
 inline std::uint32_t sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_count) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_ram_slice(ram_cap, page_count, CPTR_ROOT, slot);
+    int res = sys_ram_slice(ram_cap, page_count, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -254,7 +260,7 @@ inline std::uint32_t sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_cou
 inline std::uint32_t sys_slab_create(std::uint32_t slab_cap, ObjectType target_type) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_slab_create(slab_cap, target_type, CPTR_ROOT, slot);
+    int res = sys_slab_create(slab_cap, target_type, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -267,7 +273,7 @@ inline std::uint32_t sys_frame_derive_subframe(std::uint32_t frame_cap, std::uin
                                              std::uint32_t req_rights = static_cast<std::uint32_t>(CapRights::ALL)) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_frame_derive_subframe(frame_cap, offset_pages, count_pages, req_rights, CPTR_ROOT, slot);
+    int res = sys_frame_derive_subframe(frame_cap, offset_pages, count_pages, req_rights, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -287,7 +293,7 @@ inline bool sys_channel_create(std::uint32_t ram_cap, std::uint32_t* out_cap0, s
         return false;
     }
 
-    int res = sys_channel_create(ram_cap, CPTR_ROOT, s0, CPTR_ROOT, s1, mode0, mode1);
+    int res = sys_channel_create(ram_cap, CAP_SELF_CSPACE, s0, CAP_SELF_CSPACE, s1, mode0, mode1);
     if (res != 0) {
         g_slot_allocator.free(s0);
         g_slot_allocator.free(s1);
@@ -308,7 +314,7 @@ inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_right
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cap_mint(CPTR_ROOT, slot, src_cap, new_rights, badge);
+    int res = sys_cap_mint(CAP_SELF_CSPACE, slot, src_cap, new_rights, badge);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -324,7 +330,7 @@ inline int sys_cnode_derive(std::uint32_t src_cap, std::uint32_t dest_slot, std:
 inline std::uint32_t sys_retype_recv_endpoint(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, CPTR_ROOT, slot);
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -402,7 +408,7 @@ inline std::uint32_t sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vecto
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_irq_get(irq_cnode_cap, vector, CPTR_ROOT, slot);
+    int res = sys_irq_get(irq_cnode_cap, vector, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -427,7 +433,7 @@ inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uin
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_ioport_create(parent_ioport_cap, base_port, port_count, CPTR_ROOT, slot);
+    int res = sys_ioport_create(parent_ioport_cap, base_port, port_count, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -443,7 +449,7 @@ inline std::uint32_t sys_cspace_create(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cspace_create(ram_cap, CPTR_ROOT, slot);
+    int res = sys_cspace_create(ram_cap, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -459,7 +465,7 @@ inline std::uint32_t sys_notification_create(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_notification_create(ram_cap, CPTR_ROOT, slot);
+    int res = sys_notification_create(ram_cap, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -470,7 +476,7 @@ inline std::uint32_t sys_notification_create(std::uint32_t ram_cap) {
 inline std::uint32_t sys_tcb_create(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::TCB, CPTR_ROOT, slot);
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::TCB, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -481,7 +487,7 @@ inline std::uint32_t sys_tcb_create(std::uint32_t ram_cap) {
 inline std::uint32_t sys_baton_create(std::uint32_t ram_cap) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::Baton, CPTR_ROOT, slot);
+    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::Baton, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -497,7 +503,7 @@ inline std::uint32_t sys_cnode_create(std::uint32_t ram_cap, std::uint8_t size_b
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cnode_create(ram_cap, size_bits, CPTR_ROOT, slot);
+    int res = sys_cnode_create(ram_cap, size_bits, CAP_SELF_CSPACE, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;

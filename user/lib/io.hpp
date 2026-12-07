@@ -66,7 +66,7 @@ public:
                 req.data[1] = ipc::FILE_STREAM_OFFSET;
 
                 IPCMessage resp{};
-                if (!sys_call(ep_.cap(), &req, &resp)) break;
+                if (!ep_.call_msg(&req, &resp)) break;
 
                 auto status = static_cast<ipc::VfsStatus>(resp.data[0] & 0xFFFFFFFFULL);
                 if (status != ipc::VfsStatus::OK) break;
@@ -82,7 +82,7 @@ public:
         } else {
             // Stream (Pipe / STDIN)
             IPCMessage msg{};
-            int r = sys_reply_recv(ep_.cap(), nullptr, &msg);
+            int r = ep_.reply_recv_msg(nullptr, &msg);
             if (r != 0) {
                 return 0; // Peer closed or error -> EOF
             }
@@ -128,7 +128,7 @@ public:
                 utils::memcpy(&req.data[2], src + total_written, chunk);
 
                 IPCMessage resp{};
-                if (!sys_call(ep_.cap(), &req, &resp)) break;
+                if (!ep_.call_msg(&req, &resp)) break;
 
                 auto status = static_cast<ipc::VfsStatus>(resp.data[0] & 0xFFFFFFFFULL);
                 if (status != ipc::VfsStatus::OK) break;
@@ -154,7 +154,7 @@ public:
                         msg.data[k] = *reinterpret_cast<std::uint64_t*>(&cbuf[k * 8]);
                     }
                     IPCMessage resp{};
-                    if (!sys_call(ep_.cap(), &msg, &resp)) break;
+                    if (!ep_.call_msg(&msg, &resp)) break;
                     total_written = i;
                 }
             } else {
@@ -167,7 +167,7 @@ public:
                     utils::memcpy(&msg.data[1], src + total_written, chunk);
 
                     IPCMessage resp{};
-                    if (!sys_call(ep_.cap(), &msg, &resp)) break;
+                    if (!ep_.call_msg(&msg, &resp)) break;
                     total_written += chunk;
                 }
             }
@@ -182,7 +182,7 @@ public:
         IPCMessage req{};
         req.data[0] = ipc::file_make_cmd(ipc::FileCmd::GET_SIZE);
         IPCMessage resp{};
-        if (!sys_call(ep_.cap(), &req, &resp)) return OzError::SystemError;
+        if (!ep_.call_msg(&req, &resp)) return OzError::SystemError;
         return static_cast<std::size_t>(resp.data[1]);
     }
 
@@ -192,7 +192,7 @@ public:
             IPCMessage req{};
             req.data[0] = ipc::file_make_cmd(ipc::FileCmd::CLOSE);
             IPCMessage resp{};
-            sys_call(ep_.cap(), &req, &resp);
+            ep_.call_msg(&req, &resp);
         }
         ep_.reset();
     }

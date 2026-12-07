@@ -237,11 +237,83 @@ public:
     }
 
     bool call_msg(const IPCMessage* send_msg, IPCMessage* recv_msg, std::uint32_t recv_slot = 0) const {
-        return sys_call(cap(), send_msg, recv_msg, recv_slot);
+        if (!is_valid()) return false;
+        std::uint32_t effective_slot = (recv_slot == IPC_RECV_SLOT_NONE) ? 0 : recv_slot;
+        bool has_send_cap = (send_msg && send_msg->has_cap);
+        IpcSendCapMode cap_mode = has_send_cap ? IpcSendCapMode::COPY : IpcSendCapMode::NONE;
+        std::uint64_t send_cptr = (has_send_cap && send_msg->transferred_cap != 0)
+            ? encode_cptr(send_msg->transferred_cap, 12)
+            : CPTR_NULL;
+        std::uint64_t recv_cptr = (effective_slot != 0)
+            ? encode_cptr(effective_slot, 12)
+            : CPTR_NULL;
+        SysInvokeResult res = sys_invoke_ipc(
+            pack_ipc_ctrl(Syscall::Call, false, cap_mode),
+            cptr_,
+            send_msg ? send_msg->data[0] : 0,
+            send_msg ? send_msg->data[1] : 0,
+            send_msg ? send_msg->data[2] : 0,
+            send_msg ? send_msg->data[3] : 0,
+            send_msg ? send_msg->data[4] : 0,
+            send_cptr, recv_cptr);
+        if (res.code == 0) {
+            if (recv_msg) {
+                recv_msg->data[0] = res.rsi;
+                recv_msg->data[1] = res.rdx;
+                recv_msg->data[2] = res.r10;
+                recv_msg->data[3] = res.r8;
+                recv_msg->data[4] = res.r9;
+                recv_msg->badge = res.badge;
+                recv_msg->has_cap = res.has_cap;
+                recv_msg->transferred_cap = res.has_cap ? effective_slot : 0;
+            }
+            return true;
+        }
+        return false;
     }
 
     int reply_recv_msg(const IPCMessage* reply_msg, IPCMessage* recv_msg, std::uint32_t flags = 0, std::uint32_t recv_slot = 0) const {
-        return sys_reply_and_recv(cap(), reply_msg, recv_msg, flags, recv_slot);
+        std::uint32_t effective_slot = (recv_slot == IPC_RECV_SLOT_NONE) ? 0 : recv_slot;
+        bool has_reply_cap = (reply_msg && reply_msg->has_cap);
+        bool copy_delete = (flags & IPC_FLAG_CAP_COPY_DELETE) != 0;
+        IpcSendCapMode cap_mode = has_reply_cap
+            ? (copy_delete ? IpcSendCapMode::COPY_DELETE : IpcSendCapMode::COPY)
+            : IpcSendCapMode::NONE;
+        std::uint64_t send_cptr = (has_reply_cap && reply_msg->transferred_cap != 0)
+            ? encode_cptr(reply_msg->transferred_cap, 12)
+            : CPTR_NULL;
+        Syscall sys_num = (reply_msg != nullptr && recv_msg != nullptr)
+            ? Syscall::ReplyRecv
+            : (reply_msg != nullptr ? Syscall::Reply : Syscall::Recv);
+        if (sys_num != Syscall::Reply && !is_valid()) return SYS_ERR_INVALID_CPTR;
+        std::uint64_t target_ep = (sys_num == Syscall::Reply) ? CPTR_NULL : cptr_;
+        std::uint64_t recv_cptr = (recv_msg != nullptr && effective_slot != 0)
+            ? encode_cptr(effective_slot, 12)
+            : CPTR_NULL;
+        bool nonblock = (flags & IPC_FLAG_NONBLOCK) != 0;
+        SysInvokeResult res = sys_invoke_ipc(
+            pack_ipc_ctrl(sys_num, nonblock, cap_mode),
+            target_ep,
+            reply_msg ? reply_msg->data[0] : 0,
+            reply_msg ? reply_msg->data[1] : 0,
+            reply_msg ? reply_msg->data[2] : 0,
+            reply_msg ? reply_msg->data[3] : 0,
+            reply_msg ? reply_msg->data[4] : 0,
+            send_cptr, recv_cptr);
+        if (res.code == 0) {
+            if (recv_msg) {
+                recv_msg->data[0] = res.rsi;
+                recv_msg->data[1] = res.rdx;
+                recv_msg->data[2] = res.r10;
+                recv_msg->data[3] = res.r8;
+                recv_msg->data[4] = res.r9;
+                recv_msg->badge = res.badge;
+                recv_msg->has_cap = res.has_cap;
+                recv_msg->transferred_cap = res.has_cap ? effective_slot : 0;
+            }
+            return 0;
+        }
+        return static_cast<int>(res.code);
     }
 };
 static_assert(sizeof(EndpointHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -377,6 +449,7 @@ public:
     static NotificationHandle from(std::uint64_t cptr) { return NotificationHandle(cptr, false); }
     static NotificationHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_notification_create(ram_cap);
+        if (slot == INVALID_CAP_ID) return NotificationHandle{};
         return NotificationHandle(encode_cptr(slot, 12), true);
     }
 
@@ -401,23 +474,23 @@ public:
     }
 
     std::int64_t wait(std::uint64_t* out_badge) const {
-        auto res = wait();
-        if (res.is_ok()) {
-            if (out_badge) *out_badge = res.value();
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Wait));
+        if (res.code == 0 && res.rsi == 0) {
+            if (out_badge) *out_badge = res.rdx;
             return 0;
         }
         if (out_badge) *out_badge = 0;
-        return static_cast<std::int64_t>(res.error());
+        return (res.code < 0) ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t poll(std::uint64_t* out_badge) const {
-        auto res = poll();
-        if (res.is_ok()) {
-            if (out_badge) *out_badge = res.value();
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Poll));
+        if (res.code == 0 && res.rsi == 0) {
+            if (out_badge) *out_badge = res.rdx;
             return 0;
         }
         if (out_badge) *out_badge = 0;
-        return static_cast<std::int64_t>(res.error());
+        return (res.code < 0) ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t bind_parent(std::uint64_t parent_notif_cptr, std::uint64_t badge) const {
@@ -644,6 +717,7 @@ public:
     static TCBHandle from(std::uint64_t cptr) { return TCBHandle(cptr, false); }
     static TCBHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_tcb_create(ram_cap);
+        if (slot == INVALID_CAP_ID) return TCBHandle{};
         return TCBHandle(encode_cptr(slot, 12), true);
     }
 
@@ -784,11 +858,27 @@ public:
     static BatonHandle from(std::uint64_t cptr) { return BatonHandle(cptr, false); }
     static BatonHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_baton_create(ram_cap);
+        if (slot == INVALID_CAP_ID) return BatonHandle{};
         return BatonHandle(encode_cptr(slot, 12), true);
     }
 
     SchedResult switch_to(std::uint64_t quantum_us = 0) const {
-        return sys_baton_switch(cap(), quantum_us);
+        IpcRegs regs{};
+        regs.rax = pack_ipc_ctrl(Syscall::Call);
+        regs.rdi = to_root_cptr(cptr_);
+        regs.rsi = static_cast<std::uint64_t>(BatonOp::Switch);
+        regs.rdx = quantum_us;
+        sys_raw_ipc(&regs);
+
+        SchedResult res{};
+        if (static_cast<std::int64_t>(regs.rax) < 0) {
+            res.reason = static_cast<SchedReason>(regs.rax);
+            res.consumed_cycles = 0;
+        } else {
+            res.reason = static_cast<SchedReason>(regs.rsi);
+            res.consumed_cycles = regs.rdx;
+        }
+        return res;
     }
 
     std::int64_t inject(std::uint64_t budget_us) const {
@@ -834,6 +924,7 @@ public:
 
     static CNodeHandle create(std::uint8_t size_bits, std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_cnode_create(ram_cap, size_bits);
+        if (slot == INVALID_CAP_ID) return CNodeHandle{};
         return CNodeHandle(encode_cptr(slot, 12), true);
     }
 

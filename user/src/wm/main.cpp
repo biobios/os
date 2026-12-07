@@ -438,7 +438,18 @@ static void wm_cmd_worker() {
     oz::IPCMessage resp{};
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
     while (true) {
-        int res = oz::sys_reply_recv(CAP_WM_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
+        int res = oz::sys_reply_and_recv(
+            CAP_WM_RECV,
+            has_reply ? &resp : nullptr,
+            &req,
+            has_reply ? oz::IPC_FLAG_CAP_COPY_DELETE : 0,
+            recv_slot);
+        if (has_reply && resp.has_cap && resp.transferred_cap != 0 && resp.transferred_cap != oz::INVALID_CAP_ID) {
+            oz::sys_cap_delete(resp.transferred_cap);
+            oz::g_slot_allocator.free(resp.transferred_cap);
+            resp.has_cap = false;
+            resp.transferred_cap = 0;
+        }
         if (res != 0) {
             has_reply = false;
             continue;
@@ -496,6 +507,9 @@ static void wm_cmd_worker() {
                         resp.transferred_cap = surf_frame_cap;
                         resp.has_cap = true;
                     } else {
+                        oz::sys_cap_delete(surf_frame_cap);
+                        oz::sys_cap_delete(input_send);
+                        oz::sys_cap_delete(input_recv);
                         resp.data[0] = 2;
                     }
                 } else {

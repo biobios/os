@@ -179,7 +179,7 @@ inline Result<Response<StatusType, RespPayload>> call_recv_cap(
     }
 
     IpcRegisterState state{};
-    if (!detail::populate_call_state(state, dest_ep, req, to_root_cptr(recv_slot))) {
+    if (!detail::populate_call_state(state, dest_ep, req, encode_cptr(recv_slot, 12))) {
         g_slot_allocator.free(recv_slot);
         return OzError::BufferTooSmall;
     }
@@ -233,6 +233,7 @@ struct PageFaultMessage {
 struct ServerReply {
     std::uint64_t  send_cptr{CPTR_NULL};
     IpcSendCapMode cap_mode{IpcSendCapMode::NONE};
+    std::uint8_t   payload_bytes{0};
     std::uint64_t  data[6]{0}; // rsi, rdx, r10, r8, r9, r12
 
     ServerReply& with_cap(std::uint64_t cptr, bool copy_delete = false) {
@@ -254,6 +255,7 @@ struct ServerReply {
         }
         r.send_cptr = send_cptr;
         r.cap_mode  = mode;
+        r.payload_bytes = static_cast<std::uint8_t>(sizeof(T));
         std::memcpy(r.data, &val, sizeof(T));
         return r;
     }
@@ -270,6 +272,7 @@ struct ServerReply {
         }
         r.send_cptr = send_cptr;
         r.cap_mode  = mode;
+        r.payload_bytes = static_cast<std::uint8_t>(8 + sizeof(Payload));
         r.data[0] = static_cast<std::uint64_t>(status);
         std::memcpy(&r.data[1], &payload, sizeof(Payload));
         return r;
@@ -284,6 +287,7 @@ struct ServerReply {
         }
         r.send_cptr = send_cptr;
         r.cap_mode  = mode;
+        r.payload_bytes = 8;
         r.data[0] = static_cast<std::uint64_t>(status);
         return r;
     }
@@ -319,7 +323,7 @@ public:
         if (accept_cap_) {
             slot_guard.slot = g_slot_allocator.allocate_one();
             if (slot_guard.slot == CSpaceSlotAllocator::INVALID_SLOT) return OzError::OutOfSlots;
-            recv_cptr = to_root_cptr(slot_guard.slot);
+            recv_cptr = encode_cptr(slot_guard.slot, 12);
         }
 
         auto setup_recv = [&]() {
@@ -337,22 +341,16 @@ public:
             if (static_cast<std::int64_t>(state.rax) < 0) {
                 std::int64_t raw_err = static_cast<std::int64_t>(state.rax);
                 if (!in_reply_recv || is_reply_completed_error(raw_err)) {
-                    // Phase 2 failure (or standalone Recv): Baton already returned; recover via Recv
+                    // Phase 2 failure (or standalone Recv): Baton already returned; recover occupied recv slot only
                     int unwrapped = unwrap_recv_phase_error(raw_err);
                     auto err = to_oz_error(unwrapped);
                     if (accept_cap_ && (unwrapped == SYS_ERR_BUSY || unwrapped == SYS_ERR_INVALID_CPTR)) {
-                        if (slot_guard.slot != CSpaceSlotAllocator::INVALID_SLOT) {
-                            g_slot_allocator.free(slot_guard.slot);
-                            slot_guard.slot = CSpaceSlotAllocator::INVALID_SLOT;
-                        }
+                        // Do not free() occupied slot so allocator advances to a clean slot
                         slot_guard.slot = g_slot_allocator.allocate_one();
                         if (slot_guard.slot == CSpaceSlotAllocator::INVALID_SLOT) {
                             return OzError::OutOfSlots;
                         }
-                        recv_cptr = to_root_cptr(slot_guard.slot);
-                    }
-                    if (err == OzError::InvalidArgument || err == OzError::PermissionDenied ||
-                        err == OzError::AlreadyExists || err == OzError::InvalidCptr) {
+                        recv_cptr = encode_cptr(slot_guard.slot, 12);
                         setup_recv();
                         in_reply_recv = false;
                         continue;
@@ -388,7 +386,7 @@ public:
                     if (slot_guard.slot == CSpaceSlotAllocator::INVALID_SLOT) {
                         return OzError::OutOfSlots;
                     }
-                    recv_cptr = to_root_cptr(slot_guard.slot);
+                    recv_cptr = encode_cptr(slot_guard.slot, 12);
                 }
             }
 
@@ -397,6 +395,13 @@ public:
             IpcSendCapMode eff_mode = reply_msg.cap_mode;
             if (eff_mode == IpcSendCapMode::NONE && reply_msg.send_cptr != CPTR_NULL) {
                 eff_mode = IpcSendCapMode::COPY;
+            }
+            if (eff_mode != IpcSendCapMode::NONE && reply_msg.payload_bytes > 40) {
+                IpcRegisterState err_reply{};
+                err_reply.rax = pack_ipc_ctrl(Syscall::Reply, false, IpcSendCapMode::NONE);
+                err_reply.rsi = static_cast<std::uint64_t>(SYS_ERR_INVALID);
+                sys_invoke_ipc_regs(&err_reply);
+                return OzError::BufferTooSmall;
             }
             state.rax = pack_ipc_ctrl(Syscall::ReplyRecv, false, eff_mode);
             state.rdi = to_root_cptr(ep_.cptr());
@@ -453,10 +458,10 @@ public:
         buffer_cap_ = std::move(retype_res.value());
         is_bundle_ = false;
 
-        int map_res = sys_vspace_map_with_pagetables(
+        int map_res = sys_vspace_map_with_pagetables_cptr(
             CAP_SELF_VSPACE,
-            static_cast<std::uint32_t>(ram.cap()),
-            static_cast<std::uint32_t>(buffer_cap_.cap()),
+            ram.cptr(),
+            buffer_cap_.cptr(),
             target_vaddr,
             PTE_USER_RW,
             page_count_ * 4096
@@ -520,10 +525,10 @@ public:
         if (page_count_ == 0) page_count_ = 1;
         is_bundle_ = is_bundle;
 
-        int map_res = sys_vspace_map_with_pagetables(
+        int map_res = sys_vspace_map_with_pagetables_cptr(
             CAP_SELF_VSPACE,
-            CAP_RAM,
-            static_cast<std::uint32_t>(buffer_cap_.cap()),
+            encode_cptr(CAP_RAM, 12),
+            buffer_cap_.cptr(),
             target_vaddr,
             PTE_USER_RW,
             page_count_ * 4096

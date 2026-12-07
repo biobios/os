@@ -20,11 +20,11 @@ public:
 
         if (!frame.is_valid()) return OzError::InvalidCptr;
 
-        std::uint32_t ram_cap = (pt_allocator && pt_allocator->is_valid())
-                                ? static_cast<std::uint32_t>(pt_allocator->cap())
-                                : CAP_RAM;
+        std::uint64_t ram_cptr = (pt_allocator && pt_allocator->is_valid())
+                                 ? pt_allocator->cptr()
+                                 : encode_cptr(CAP_RAM, 12);
 
-        std::uint32_t pt_cap = sys_ensure_intermediate_pt(CAP_SELF_VSPACE, ram_cap, vaddr, 1);
+        std::uint32_t pt_cap = sys_ensure_intermediate_pt_cptr(CAP_SELF_VSPACE, ram_cptr, vaddr, 1);
         if (pt_cap == static_cast<std::uint32_t>(-1)) {
             return OzError::OutOfMemory;
         }
@@ -44,10 +44,10 @@ public:
         RamHandle* ram,
         std::uint64_t vaddr,
         std::uint8_t target_level) {
-        std::uint32_t ram_cap = (ram && ram->is_valid())
-                                ? static_cast<std::uint32_t>(ram->cap())
-                                : CAP_RAM;
-        std::uint32_t pt = sys_ensure_intermediate_pt(vspace, ram_cap, vaddr, target_level);
+        std::uint64_t ram_cptr = (ram && ram->is_valid())
+                                 ? ram->cptr()
+                                 : encode_cptr(CAP_RAM, 12);
+        std::uint32_t pt = sys_ensure_intermediate_pt_cptr(vspace, ram_cptr, vaddr, target_level);
         if (pt == static_cast<std::uint32_t>(-1)) {
             return OzError::OutOfMemory;
         }

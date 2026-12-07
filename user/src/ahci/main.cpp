@@ -226,7 +226,11 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                             } else {
                                 legacy_resp.data[0] = static_cast<std::uint64_t>(-1);
                             }
-                            oz::sys_reply(&legacy_resp);
+                            oz::sys_reply_and_recv(0, &legacy_resp, nullptr, oz::IPC_FLAG_CAP_COPY_DELETE);
+                            if (legacy_resp.has_cap && legacy_resp.transferred_cap != 0 && legacy_resp.transferred_cap != oz::INVALID_CAP_ID) {
+                                oz::sys_cap_delete(legacy_resp.transferred_cap);
+                                oz::g_slot_allocator.free(legacy_resp.transferred_cap);
+                            }
                         }
                     }
 
@@ -271,7 +275,17 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             oz::IPCMessage req{};
             oz::IPCMessage resp = init_ack;
             while (true) {
-                int res = oz::sys_reply_recv(block_recv_cap, has_reply ? &resp : nullptr, &req);
+                int res = oz::sys_reply_and_recv(
+                    block_recv_cap,
+                    has_reply ? &resp : nullptr,
+                    &req,
+                    has_reply ? oz::IPC_FLAG_CAP_COPY_DELETE : 0);
+                if (has_reply && resp.has_cap && resp.transferred_cap != 0 && resp.transferred_cap != oz::INVALID_CAP_ID) {
+                    oz::sys_cap_delete(resp.transferred_cap);
+                    oz::g_slot_allocator.free(resp.transferred_cap);
+                    resp.has_cap = false;
+                    resp.transferred_cap = 0;
+                }
                 if (res != 0) {
                     has_reply = false;
                     continue;

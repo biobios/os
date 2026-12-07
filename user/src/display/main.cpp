@@ -765,7 +765,17 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::IPCMessage resp = init_ack;
 
     while (true) {
-        int res = oz::sys_reply_recv(CAP_COMMAND_RECV, has_reply ? &resp : nullptr, &req);
+        int res = oz::sys_reply_and_recv(
+            CAP_COMMAND_RECV,
+            has_reply ? &resp : nullptr,
+            &req,
+            has_reply ? oz::IPC_FLAG_CAP_COPY_DELETE : 0);
+        if (has_reply && resp.has_cap && resp.transferred_cap != 0 && resp.transferred_cap != oz::INVALID_CAP_ID) {
+            oz::sys_cap_delete(resp.transferred_cap);
+            oz::g_slot_allocator.free(resp.transferred_cap);
+            resp.has_cap = false;
+            resp.transferred_cap = 0;
+        }
         if (res != 0) {
             has_reply = false;
             continue;

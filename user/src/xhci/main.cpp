@@ -4,6 +4,7 @@
 #include "ring_buffer.hpp"
 #include "../common/ipc/Protocol.hpp"
 #include "../common/ipc/StartupInfo.hpp"
+#include <atomic>
 
 OZ_MANIFEST((oz::ProcessManifest{
     .magic = oz::ProcessManifest::MAGIC,
@@ -70,26 +71,35 @@ static void onHIDReport(const std::uint8_t* report) {
 // (Controller is ~290KB due to devices_[256], stack is only 8KB)
 static xHCIDriver::Controller* g_xhci = nullptr;
 static std::uint32_t g_irq_handler_cap = 0;
-static std::uint32_t g_irq_recv_ep = 0;
+static std::atomic<std::uint32_t> g_irq_recv_ep{0};
 static constexpr std::uint64_t IRQ_BUDGET_US = 100000;
 static constexpr std::uint64_t BADGE_IRQ_REPLENISH = 1ULL << 12;
 
 static void xhci_irq_worker() {
     oz::sys_debug_print("[xHCI Worker] IRQ Worker Thread active, entering Recv/ReplyRecv loop...\n\r");
     oz::IPCMessage irq_msg{};
-    if (oz::sys_recv(g_irq_recv_ep, &irq_msg) == 0) {
-        while (true) {
-            if (g_xhci) {
-                g_xhci->processEvents();
-                g_xhci->clearEventInterruptStatus();
+    while (true) {
+        std::uint32_t ep = g_irq_recv_ep.load();
+        if (ep == 0 || ep == oz::INVALID_CAP_ID) {
+            oz::sys_park();
+            continue;
+        }
+        if (oz::sys_recv(ep, &irq_msg) == 0) {
+            while (true) {
+                if (g_xhci) {
+                    g_xhci->processEvents();
+                    g_xhci->clearEventInterruptStatus();
+                }
+                oz::IPCMessage dummy_rep{};
+                if (oz::sys_reply_and_recv(ep, &dummy_rep, &irq_msg) != 0) {
+                    break;
+                }
             }
-            oz::IPCMessage dummy_rep{};
-            if (oz::sys_reply_and_recv(g_irq_recv_ep, &dummy_rep, &irq_msg) != 0) {
-                break;
-            }
+        } else {
+            // If revoked due to budget exhaustion, wait to be re-dispatched after main replenishes EP
+            oz::sys_park();
         }
     }
-    oz::sys_exit(0);
 }
 
 extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
@@ -196,11 +206,12 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
     oz::sys_irq_handler_set_notification(g_irq_handler_cap, inotif, BADGE_IRQ_REPLENISH);
 
-    g_irq_recv_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
-    if (g_irq_recv_ep == oz::INVALID_CAP_ID) {
+    std::uint32_t init_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
+    if (init_ep == oz::INVALID_CAP_ID) {
         oz::sys_debug_print("[xHCI] Failed to configure IRQ budget / RecvEndpoint!\n\r");
         oz::sys_exit(1);
     }
+    g_irq_recv_ep.store(init_ep);
 
     // Initial hand-off on own_baton to enter Recv(g_irq_recv_ep)
     oz::sys_baton_inject(own_baton, 100000);
@@ -222,7 +233,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         int wait_res = oz::sys_notification_wait(inotif, &badge);
         if (wait_res == 0 && (badge & oz::IRQ_BUDGET_EXHAUSTED_BADGE)) {
             oz::sys_debug_print("[xHCI Main] IRQ Thread budget replenishment / resume\n\r");
-            g_irq_recv_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
+            std::uint32_t old_ep = g_irq_recv_ep.exchange(0);
+            if (old_ep != 0 && old_ep != oz::INVALID_CAP_ID) {
+                oz::sys_cap_delete(old_ep);
+                oz::g_slot_allocator.free(old_ep);
+            }
+            std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
+            g_irq_recv_ep.store(new_ep);
             oz::sys_baton_inject(own_baton, 100000);
             oz::sys_baton_switch(own_baton);
         }
