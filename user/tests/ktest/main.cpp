@@ -5,6 +5,7 @@
 #include "vspace_manager.hpp"
 #include "heap_provider.hpp"
 #include "ipc.hpp"
+#include "io.hpp"
 #include <oz/Result.hpp>
 #include <new>
 #include "../common/test_harness.hpp"
@@ -8343,6 +8344,910 @@ static void run_kernel_invocation_unification_tests() {
     }
 }
 
+// =============================================================================
+// 27. Code Review Regression Tests (5 Groups)
+// =============================================================================
+static volatile std::uint32_t g_cr_reg_ep_b = 0;
+static volatile std::uint32_t g_cr_reg_ep_c = 0;
+static volatile std::uint32_t g_cr_reg_b_tcb = 0;
+static volatile std::uint32_t g_cr_reg_secret_notif = 0;
+static volatile std::uint32_t g_cr_reg_ph_slot = 0;
+static volatile std::uint32_t g_cr_reg_ep_p = 0;
+static volatile std::uint32_t g_cr_reg_b_child = 0;
+static volatile std::uint32_t g_cr_reg_b_leaf = 0;
+static volatile std::uint32_t g_cr_reg_irq_ep = 0;
+static volatile std::uint32_t g_cr_reg_irq_cap = 0;
+static volatile std::uint32_t g_cr_reg_tmp_cap = 0;
+static volatile std::uint32_t g_cr_reg_ep_c_for_call = 0;
+static volatile std::uint32_t g_cr_reg_low5_slot = 0;
+
+static volatile int g_cr_reg_2a_cli_res = 0;
+static volatile std::uint32_t g_cr_reg_2b_cli_tcb = 0;
+static volatile std::uint32_t g_cr_reg_2b_srv_slot = 0;
+static volatile bool g_cr_reg_2b_srv_got_secret = false;
+static volatile int g_cr_reg_2b_cancel_res = -1;
+static volatile bool g_cr_reg_2b_secret_revoked = false;
+static volatile bool g_cr_reg_2b_ph_cleared = false;
+static volatile int g_cr_reg_2b_cli_res1 = 0;
+static volatile int g_cr_reg_2b_cli_res2 = -1;
+static volatile int g_cr_reg_2b_rcv2_res = -1;
+static volatile int g_cr_reg_2c_a_res = 0;
+static volatile bool g_cr_reg_2d_s_replied = false;
+static volatile bool g_cr_reg_3a_stop = false;
+static volatile int g_cr_reg_3b_mid_res = -1;
+static volatile bool g_cr_reg_3b_stop = false;
+static volatile bool g_cr_reg_3c_selfdel_ok = false;
+static volatile std::uint64_t g_cr_reg_5_slot1_badge = 0;
+static volatile int g_cr_reg_5_slot1_poll_res = -1;
+static volatile int g_cr_reg_5_low5_res = -1;
+static volatile bool g_cr_reg_5_sl_empty_cap_seen = false;
+static volatile oz::OzError g_cr_reg_5_sl_err = oz::OzError::Success;
+
+static void cr_call_hold_self_worker() {
+    oz::IPCMessage req{}, resp{};
+    req.data[0] = 0x1111;
+    req.has_cap = true;
+    req.transferred_cap = g_cr_reg_tmp_cap;
+    oz::sys_call(g_cr_reg_ep_c_for_call, &req, &resp);
+    worker_exit();
+}
+
+static void cr_2a_cli_worker() {
+    oz::IPCMessage req{}, resp{};
+    req.data[0] = 0x2A01;
+    g_cr_reg_2a_cli_res = oz::sys_call_ext(g_cr_reg_ep_b, &req, &resp, 0, 0);
+    worker_exit();
+}
+
+static void cr_2a_mid_worker() {
+    oz::IPCMessage req{}, resp{};
+    if (oz::sys_reply_and_recv(g_cr_reg_ep_b, nullptr, &req, 0, 0) == 0) {
+        oz::IPCMessage fwd{}, fwd_resp{};
+        fwd.data[0] = req.data[0];
+        oz::sys_call_ext(g_cr_reg_ep_c, &fwd, &fwd_resp, 0, 0);
+    }
+    worker_exit();
+}
+
+static void cr_2a_leaf_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_reply_and_recv(g_cr_reg_ep_c, nullptr, &req, 0, 0) == 0) {
+        oz::IPCMessage rep{};
+        rep.data[0] = 0x2A02;
+        rep.has_cap = true;
+        rep.transferred_cap = g_cr_reg_b_tcb;
+        oz::sys_reply_and_recv(0, &rep, nullptr, oz::IPC_FLAG_CAP_COPY_DELETE);
+    }
+    worker_exit();
+}
+
+static void cr_2b_cli_worker() {
+    std::uint64_t rax1 = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE);
+    auto r1 = oz::sys_invoke_ipc(
+        rax1, oz::to_root_cptr(g_cr_reg_ep_c),
+        0x2B01, 0, 0, 0, 0,
+        oz::to_root_cptr(g_cr_reg_secret_notif),
+        oz::to_root_cptr(g_cr_reg_ph_slot));
+    g_cr_reg_2b_cli_res1 = static_cast<int>(r1.code);
+
+    oz::CapInfo ph_chk{};
+    g_cr_reg_2b_ph_cleared = (oz::sys_cap_identify(g_cr_reg_ph_slot, &ph_chk) != 0);
+
+    std::uint64_t rax2 = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
+    auto r2 = oz::sys_invoke_ipc(
+        rax2, oz::to_root_cptr(g_cr_reg_ep_c),
+        0x2B02, 0, 0, 0, 0,
+        oz::to_root_cptr(g_cr_reg_secret_notif),
+        oz::to_root_cptr(g_cr_reg_ph_slot));
+    g_cr_reg_2b_cli_res2 = static_cast<int>(r2.code);
+    worker_exit();
+}
+
+static void cr_2b_srv_worker() {
+    oz::IPCMessage rx{};
+    int r1 = oz::sys_reply_and_recv(g_cr_reg_ep_b, nullptr, &rx, 0, g_cr_reg_2b_srv_slot);
+    oz::CapInfo before{};
+    g_cr_reg_2b_srv_got_secret = (r1 == 0 && oz::sys_cap_identify(g_cr_reg_2b_srv_slot, &before) == 0);
+    g_cr_reg_2b_cancel_res = oz::sys_tcb_cancel_ipc(g_cr_reg_2b_cli_tcb);
+
+    oz::CapInfo after{};
+    g_cr_reg_2b_secret_revoked = (oz::sys_cap_identify(g_cr_reg_2b_srv_slot, &after) != 0);
+    oz::IPCMessage rx2{};
+    g_cr_reg_2b_rcv2_res = oz::sys_reply_and_recv(g_cr_reg_ep_b, nullptr, &rx2, 0, g_cr_reg_2b_srv_slot);
+    oz::IPCMessage rep2{};
+    rep2.data[0] = 0;
+    oz::sys_reply(&rep2);
+    worker_exit();
+}
+
+static void cr_2c_cli_worker() {
+    oz::IPCMessage req{}, resp{};
+    req.data[0] = 0x2C01;
+    g_cr_reg_2c_a_res = oz::sys_call_ext(g_cr_reg_ep_b, &req, &resp, 0, 0);
+    worker_exit();
+}
+
+static void cr_2c_mid_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_recv(g_cr_reg_ep_b, &req) == 0) {
+        volatile std::uint64_t* fault_va = reinterpret_cast<volatile std::uint64_t*>(0x555500000000ULL);
+        *fault_va = 0xDEADULL;
+    }
+    worker_exit();
+}
+
+static void cr_2c_pager_worker() {
+    oz::IPCMessage fault_msg{};
+    if (oz::sys_recv(g_cr_reg_ep_p, &fault_msg) == 0) {
+        oz::sys_tcb_cancel_ipc(g_cr_reg_b_tcb);
+    }
+    worker_exit();
+}
+
+static void cr_2d_cli_worker() {
+    oz::IPCMessage req{}, resp{};
+    req.data[0] = 0x2D01;
+    oz::sys_call_ext(g_cr_reg_ep_b, &req, &resp, 0, 0);
+    worker_exit();
+}
+
+static void cr_2d_srv_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_cr_reg_ep_c, &req) == 0) {
+        while (!g_cr_reg_2d_s_replied) {
+            for (int i = 0; i < 100000; ++i) {
+                __asm__ volatile("pause");
+            }
+            rep.data[0] = 0x2D02;
+            g_cr_reg_2d_s_replied = true;
+            oz::sys_reply_and_recv(g_cr_reg_ep_c, &rep, &req);
+            break;
+        }
+    }
+    worker_exit();
+}
+
+static void cr_3a_sub_worker() {
+    for (int i = 0; i < 64; ++i) {
+        oz::sys_baton_switch(g_cr_reg_b_child, 2000);
+    }
+    worker_exit();
+}
+
+static void cr_3a_child_worker() {
+    while (!g_cr_reg_3a_stop) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static void cr_3b_mid_worker() {
+    for (int i = 0; i < 4; ++i) {
+        oz::SchedResult r = oz::sys_baton_switch(g_cr_reg_b_leaf, 500);
+        if (i == 0) g_cr_reg_3b_mid_res = static_cast<int>(r.reason);
+    }
+    while (!g_cr_reg_3b_stop) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static void cr_3b_leaf_worker() {
+    while (!g_cr_reg_3b_stop) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static void cr_3c_ud_handler() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_cr_reg_irq_ep, &msg) == 0) {
+        __asm__ volatile("ud2");
+    }
+    worker_exit();
+}
+
+static void cr_3c_pf_handler() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_cr_reg_irq_ep, &msg) == 0) {
+        volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(0x555500001000ULL);
+        *p = 0xBEEFULL;
+    }
+    worker_exit();
+}
+
+static void cr_3c_selfdel_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_cr_reg_irq_ep, &msg) == 0) {
+        oz::sys_cap_delete(g_cr_reg_irq_cap);
+        oz::sys_reply(&rep);
+        g_cr_reg_3c_selfdel_ok = true;
+    }
+    worker_exit();
+}
+
+static void cr_5_slot1_cs_worker() {
+    std::uint64_t badge = 0;
+    g_cr_reg_5_slot1_poll_res = oz::sys_notification_poll(2, &badge);
+    g_cr_reg_5_slot1_badge = badge;
+    oz::sys_park(oz::CAP_SELF_TCB);
+    __builtin_unreachable();
+}
+
+static void cr_5_sl_worker() {
+    oz::ipc::ServerLoop loop(oz::EndpointHandle::from(oz::to_root_cptr(g_cr_reg_ep_c)), true);
+    g_cr_reg_5_sl_err = loop.run([](oz::ipc::ServerContext& ctx) -> oz::ipc::ServerReply {
+        g_cr_reg_5_sl_empty_cap_seen = ctx.received_cap.is_valid();
+        ctx.received_cap.reset();
+        return oz::ipc::ServerReply::from_response(0x55AAULL);
+    });
+    worker_exit();
+}
+
+static void cr_5_sl_cli_worker() {
+    oz::IPCMessage req{}, resp{};
+    req.data[0] = 1;
+    req.has_cap = true;
+    req.transferred_cap = g_cr_reg_secret_notif;
+    oz::sys_call(g_cr_reg_ep_b, &req, &resp);
+    worker_exit();
+}
+
+static void cr_5_low5_srv_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_cr_reg_ep_c, &req) == 0) {
+        rep.data[0] = 0x1055ULL;
+        g_cr_reg_5_low5_res = oz::sys_reply_and_recv(0, &rep, nullptr, 0, g_cr_reg_low5_slot);
+    }
+    worker_exit();
+}
+
+static void run_code_review_regression_tests() {
+    oz::sys_debug_print("\n\r--- 27. Code Review Regression Tests ---\n\r");
+
+    // Group 1: 513+ TCB VSpace eviction & cascade re-entrant UAF (Critical-1,2,5,6 / High-1,2)
+    {
+        std::uint32_t sub_ram = oz::sys_ram_slice(oz::CAP_RAM, 256);
+        std::uint32_t sub_cn  = (sub_ram != oz::INVALID_CAP_ID) ? oz::sys_cnode_create(sub_ram, 10) : oz::INVALID_CAP_ID;
+        bool created_520 = (sub_ram != oz::INVALID_CAP_ID && sub_cn != oz::INVALID_CAP_ID);
+
+        std::uint32_t cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, 768);
+        for (std::uint32_t i = 0; i < 520 && created_520; ++i) {
+            int r = oz::sys_slab_create(cur_slab, oz::ObjectType::TCB, sub_cn, i, 10);
+            if (r == oz::SYS_ERR_NO_MEMORY) {
+                oz::sys_cap_delete(cur_slab);
+                cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, 768);
+                if (cur_slab == oz::INVALID_CAP_ID) {
+                    created_520 = false;
+                    break;
+                }
+                r = oz::sys_slab_create(cur_slab, oz::ObjectType::TCB, sub_cn, i, 10);
+            }
+            if (r != 0) created_520 = false;
+        }
+        if (cur_slab != oz::INVALID_CAP_ID) oz::sys_cap_delete(cur_slab);
+
+        bool evict_520_ok = false;
+        if (created_520) {
+            std::uint64_t tcb520 = oz::compose_cptr(sub_cn, 519, 10);
+            std::uint32_t vs520 = oz::sys_vspace_create(sub_ram);
+            std::int64_t r_vs = oz::TCBHandle::borrow(tcb520).set_vspace(oz::to_root_cptr(vs520));
+            std::int64_t r_cs = oz::TCBHandle::borrow(tcb520).set_cspace(oz::CAP_SELF_CSPACE);
+            oz::sys_cap_delete(vs520);
+            std::int64_t r_ctx = oz::TCBHandle::borrow(tcb520).set_context(0x400000ULL, 0x700900001000ULL);
+            evict_520_ok = (r_vs == 0 && r_cs == 0 && r_ctx == oz::SYS_ERR_INVALID_STATE);
+        }
+        if (sub_cn != oz::INVALID_CAP_ID) oz::sys_cap_delete(sub_cn);
+        if (sub_ram != oz::INVALID_CAP_ID) {
+            oz::sys_ram_reset(sub_ram);
+            oz::sys_cap_delete(sub_ram);
+        }
+
+        // Critical-6: copy of CAP_SELF_CNODE deleted safely while Root remains alive
+        std::uint32_t self_cn_copy = oz::sys_cap_mint(oz::CAP_SELF_CNODE, oz::CapRights::ALL.raw());
+        oz::CapInfo self_info{};
+        bool self_cn_ok = (self_cn_copy != oz::INVALID_CAP_ID &&
+                           oz::sys_cap_delete(self_cn_copy) == 0 &&
+                           oz::sys_cap_identify(oz::CAP_SELF_CNODE, &self_info) == 0);
+
+        // High-1: self-referential RamOp::Reset
+        std::uint32_t rr_ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
+        std::uint32_t rr_cn = oz::sys_ram_retype(rr_ram, oz::ObjectType::CNode, 4);
+        int ins_rr = oz::sys_cspace_cap_insert(rr_cn, 0, rr_ram, oz::CapRights::ALL.raw(), 4);
+        int rst_rr = oz::sys_ram_reset(rr_ram);
+        std::uint64_t tot_p = 0, rem_p = 0;
+        bool rr_ok = (ins_rr == 0 && rst_rr == 0 &&
+                      oz::sys_ram_get_info(rr_ram, &tot_p, &rem_p) == 0 && tot_p == 32 && rem_p == 32);
+        oz::sys_cap_delete(rr_cn);
+        oz::sys_cap_delete(rr_ram);
+
+        // Critical-5: TCBOp::SetCSpace cascade teardown when target's old CSpace held a sub-CNode
+        std::uint32_t tcb_cs = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t cn1 = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t cn2 = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t inner = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        oz::sys_cspace_cap_insert(cn1, 0, inner, oz::CapRights::ALL.raw(), 4);
+        oz::sys_cap_delete(inner);
+        int set1 = oz::sys_tcb_set_cspace(tcb_cs, cn1);
+        oz::sys_cap_delete(cn1); // tcb_cs->root_cslot is now sole owner of cn1 -> inner
+        int set2 = oz::sys_tcb_set_cspace(tcb_cs, cn2);
+        oz::sys_cap_delete(tcb_cs);
+        oz::sys_cap_delete(cn2);
+        bool set_cs_ok = (set1 == 0 && set2 == 0);
+
+        // High-2: Channel send_waiter whose ipc_send_slot holds a cap to waiter's TCB
+        std::uint32_t hw_c = 0, hw_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &hw_c, &hw_s);
+        std::uint32_t hw_tcb = ktest_make_worker(cr_call_hold_self_worker, 0x700901000000ULL);
+        std::uint32_t hw_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_cr_reg_ep_c_for_call = hw_c;
+        g_cr_reg_tmp_cap = hw_tcb;
+        oz::sys_tcb_bind_baton(hw_tcb, hw_bat);
+        oz::sys_baton_switch(hw_bat, 50000); // hw_tcb blocks in hw_s->send_waiter holding hw_tcb copy
+        oz::sys_cap_delete(hw_tcb);
+        oz::sys_cap_delete(hw_s); // cancels send_waiter & drops last ref to hw_tcb cleanly
+        oz::SchedResult hw_sw = oz::sys_baton_switch(hw_bat, 50000);
+        oz::sys_cap_delete(hw_c);
+        oz::sys_cap_delete(hw_bat);
+        bool hw_ok = (hw_sw.reason == oz::SchedReason::ORPHANED);
+
+        TEST_REPORT("KTEST", "CR-G1: 520 TCB VSpace eviction, self-ref RamReset & cascade UAF guards",
+                    created_520 && evict_520_ok && self_cn_ok && rr_ok && set_cs_ok && hw_ok);
+    }
+
+    // Group 2: Multi-hop A->B->C teardown, active Call CancelIPC, #PF pending_fault & BindBaton (Critical-3,4 / High-10,11 / Medium-3)
+    {
+        // 2a. A->B->C where C Reply(CopyDelete, B_tcb) with B's r13 == 0
+        std::uint32_t ep_bc = 0, ep_bs = 0, ep_cc = 0, ep_cs = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_bc, &ep_bs);
+        oz::sys_channel_create(oz::CAP_RAM, &ep_cc, &ep_cs);
+        std::uint32_t t_a = ktest_make_worker(cr_2a_cli_worker, 0x700902000000ULL);
+        std::uint32_t t_b = ktest_make_worker(cr_2a_mid_worker, 0x700903000000ULL);
+        std::uint32_t t_c = ktest_make_worker(cr_2a_leaf_worker, 0x700904000000ULL);
+        std::uint32_t b_a = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_c = oz::sys_baton_create(oz::CAP_RAM);
+
+        g_cr_reg_ep_b = ep_bs;
+        g_cr_reg_ep_c = ep_cs;
+        g_cr_reg_b_tcb = t_b;
+        g_cr_reg_2a_cli_res = 0;
+
+        oz::sys_tcb_bind_baton(t_c, b_c);
+        oz::sys_baton_switch(b_c, 50000);
+        oz::sys_tcb_bind_baton(t_b, b_b);
+        oz::sys_baton_switch(b_b, 50000);
+
+        g_cr_reg_ep_b = ep_bc;
+        g_cr_reg_ep_c = ep_cc;
+        oz::sys_tcb_bind_baton(t_a, b_a);
+        oz::SchedResult r2a = oz::sys_baton_switch(b_a, 50000);
+        bool ok_2a = (r2a.reason == oz::SchedReason::ORPHANED && g_cr_reg_2a_cli_res == oz::SYS_ERR_CANCELLED);
+
+        oz::sys_cap_delete(t_c);
+        oz::sys_cap_delete(t_a);
+        oz::sys_cap_delete(b_a);
+        oz::sys_cap_delete(b_b);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(ep_bc);
+        oz::sys_cap_delete(ep_bs);
+        oz::sys_cap_delete(ep_cc);
+        oz::sys_cap_delete(ep_cs);
+
+        // 2b. Active Call(CopyRevoke, recv=slotA) cancelled via TCBOp::CancelIPC (self_leaf_handback)
+        std::uint32_t ce_c = 0, ce_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ce_c, &ce_s);
+        std::uint32_t secret = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ph_slot = oz::g_slot_allocator.allocate_one();
+        std::uint32_t srv_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(ph_slot);
+        clear_slot(srv_slot);
+
+        std::uint32_t t_2b_srv = ktest_make_worker(cr_2b_srv_worker, 0x700916000000ULL);
+        std::uint32_t b_2b_srv = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t t_2b = ktest_make_worker(cr_2b_cli_worker, 0x700905000000ULL);
+        std::uint32_t b_2b = oz::sys_baton_create(oz::CAP_RAM);
+
+        g_cr_reg_ep_b = ce_s;
+        g_cr_reg_ep_c = ce_c;
+        g_cr_reg_secret_notif = secret;
+        g_cr_reg_ph_slot = ph_slot;
+        g_cr_reg_2b_srv_slot = srv_slot;
+        g_cr_reg_2b_cli_tcb = t_2b;
+        g_cr_reg_2b_srv_got_secret = false;
+        g_cr_reg_2b_cancel_res = -1;
+        g_cr_reg_2b_secret_revoked = false;
+        g_cr_reg_2b_ph_cleared = false;
+        g_cr_reg_2b_cli_res1 = 0;
+        g_cr_reg_2b_cli_res2 = -1;
+        g_cr_reg_2b_rcv2_res = -1;
+
+        oz::sys_tcb_bind_baton(t_2b_srv, b_2b_srv);
+        oz::sys_baton_switch(b_2b_srv, 50000);
+        oz::sys_tcb_bind_baton(t_2b, b_2b);
+        oz::sys_baton_switch(b_2b, 50000);
+        oz::sys_baton_switch(b_2b_srv, 50000); // Srv observes revoked secret & blocks in rx2
+        oz::SchedResult cli_fin = oz::sys_baton_switch(b_2b, 50000); // Cli sees CANCELLED, ph cleared, completes Call #2 & exits
+        oz::SchedResult srv_fin = oz::sys_baton_switch(b_2b_srv, 50000); // Srv runs worker_exit() -> ORPHANED
+        bool ok_2b = (g_cr_reg_2b_srv_got_secret && g_cr_reg_2b_cancel_res == 0 &&
+                      g_cr_reg_2b_secret_revoked && g_cr_reg_2b_ph_cleared &&
+                      g_cr_reg_2b_cli_res1 == oz::SYS_ERR_CANCELLED && g_cr_reg_2b_rcv2_res == 0 &&
+                      g_cr_reg_2b_cli_res2 == 0 &&
+                      srv_fin.reason == oz::SchedReason::ORPHANED &&
+                      cli_fin.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(srv_slot);
+        oz::sys_cap_delete(ph_slot);
+        oz::g_slot_allocator.free(srv_slot);
+        oz::g_slot_allocator.free(ph_slot);
+        oz::sys_cap_delete(t_2b_srv);
+        oz::sys_cap_delete(b_2b_srv);
+        oz::sys_cap_delete(t_2b);
+        oz::sys_cap_delete(b_2b);
+        oz::sys_cap_delete(secret);
+        oz::sys_cap_delete(ce_c);
+        oz::sys_cap_delete(ce_s);
+
+        // 2c. A -> B -> Pager (#PF) with CancelIPC(B) unwinds A cleanly
+        std::uint32_t pf_bc = 0, pf_bs = 0, pf_fc = 0, pf_fs = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &pf_bc, &pf_bs);
+        oz::sys_channel_create(oz::CAP_RAM, &pf_fc, &pf_fs);
+        std::uint32_t pt_p = ktest_make_worker(cr_2c_pager_worker, 0x700906000000ULL);
+        std::uint32_t pt_b = ktest_make_worker(cr_2c_mid_worker,   0x700907000000ULL);
+        std::uint32_t pt_a = ktest_make_worker(cr_2c_cli_worker,   0x700908000000ULL);
+        std::uint32_t pb_p = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t pb_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t pb_a = oz::sys_baton_create(oz::CAP_RAM);
+
+        g_cr_reg_ep_p = pf_fs;
+        g_cr_reg_ep_b = pf_bs;
+        g_cr_reg_b_tcb = pt_b;
+        g_cr_reg_2c_a_res = 0;
+        oz::sys_tcb_set_fault_endpoint(pt_b, pf_fc);
+
+        oz::sys_tcb_bind_baton(pt_p, pb_p);
+        oz::sys_baton_switch(pb_p, 50000);
+        oz::sys_tcb_bind_baton(pt_b, pb_b);
+        oz::sys_baton_switch(pb_b, 50000);
+
+        g_cr_reg_ep_b = pf_bc;
+        oz::sys_tcb_bind_baton(pt_a, pb_a);
+        oz::SchedResult r2c = oz::sys_baton_switch(pb_a, 50000);
+        bool ok_2c = (r2c.reason == oz::SchedReason::ORPHANED && g_cr_reg_2c_a_res == oz::SYS_ERR_CANCELLED);
+
+        oz::sys_cap_delete(pt_p);
+        oz::sys_cap_delete(pt_b);
+        oz::sys_cap_delete(pt_a);
+        oz::sys_cap_delete(pb_p);
+        oz::sys_cap_delete(pb_b);
+        oz::sys_cap_delete(pb_a);
+        oz::sys_cap_delete(pf_bc);
+        oz::sys_cap_delete(pf_bs);
+        oz::sys_cap_delete(pf_fc);
+        oz::sys_cap_delete(pf_fs);
+
+        // 2d. High-10: TCBOp::BindBaton(C, b_s) clears S->own_baton so destroying S doesn't hurt C
+        std::uint32_t d_ep_c = 0, d_ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &d_ep_c, &d_ep_s);
+        g_cr_reg_ep_b = d_ep_c;
+        g_cr_reg_ep_c = d_ep_s;
+        g_cr_reg_2d_s_replied = false;
+        std::uint32_t d_st = ktest_make_worker(cr_2d_srv_worker, 0x700909000000ULL);
+        std::uint32_t d_ct = ktest_make_worker(cr_2d_cli_worker, 0x70090A000000ULL);
+        std::uint32_t d_sb = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t d_cb = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(d_st, d_sb);
+        oz::sys_baton_switch(d_sb, 50000); // S in recv_waiter; d_sb dormant on S
+        oz::sys_tcb_bind_baton(d_ct, d_cb);
+        oz::SchedResult r2d_to = oz::sys_baton_switch(d_cb, 1000); // C->S active, times out
+        int rebind_res = oz::sys_tcb_bind_baton(d_ct, d_sb);     // transfer d_sb to C
+        oz::SchedResult r2d_cb_det = oz::sys_baton_switch(d_cb, 50000); // d_cb was detached
+        oz::SchedResult r2d_fin = oz::sys_baton_switch(d_sb, 50000);    // finishes S -> Reply -> C on d_sb
+        oz::sys_cap_delete(d_st); // Must not disrupt C/d_sb even though d_st previously owned d_sb!
+        int post_bind_ok = oz::sys_tcb_bind_baton(d_ct, 0);
+        oz::sys_cap_delete(d_ct);
+        oz::sys_cap_delete(d_sb);
+        oz::sys_cap_delete(d_cb);
+        oz::sys_cap_delete(d_ep_c);
+        oz::sys_cap_delete(d_ep_s);
+        bool ok_2d = (r2d_to.reason == oz::SchedReason::TIMEOUT && rebind_res == 0 &&
+                      r2d_cb_det.reason == oz::SchedReason::ORPHANED &&
+                      r2d_fin.reason == oz::SchedReason::ORPHANED && post_bind_ok == 0);
+
+        TEST_REPORT("KTEST", "CR-G2: Multi-hop A->B->C, active CancelIPC, #PF teardown & BindBaton ownership",
+                    ok_2a && ok_2b && ok_2c && ok_2d);
+    }
+
+    // Group 3: Hierarchical baton budget, WAIT_START 0-budget resume & IRQ abnormal paths (Critical-8,9,10,11 / High-8)
+    {
+        // 3a. Critical-8: Root -> Sub(10ms) -> Child(2ms) cumulative timeout
+        g_cr_reg_3a_stop = false;
+        std::uint32_t t_ch = ktest_make_worker(cr_3a_child_worker, 0x70090B000000ULL);
+        std::uint32_t b_ch = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_ch, b_ch);
+        g_cr_reg_b_child = b_ch;
+
+        std::uint32_t t_sb = ktest_make_worker(cr_3a_sub_worker, 0x70090C000000ULL);
+        std::uint32_t b_sb = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_sb, b_sb);
+
+        oz::SchedResult r_hier = oz::sys_baton_switch(b_sb, 10000);
+        g_cr_reg_3a_stop = true;
+        oz::sys_baton_switch(b_ch, 50000);
+        oz::sys_cap_delete(t_ch);
+        oz::sys_cap_delete(t_sb);
+        oz::sys_cap_delete(b_ch);
+        oz::sys_cap_delete(b_sb);
+        bool ok_3a = (r_hier.reason == oz::SchedReason::TIMEOUT);
+
+        // 3b. Critical-9: Tied timeout frozen subchain (WAIT_START eff == 0) resumes without timer stall
+        g_cr_reg_3b_stop = false;
+        g_cr_reg_3b_mid_res = -1;
+        std::uint32_t t_lf = ktest_make_worker(cr_3b_leaf_worker, 0x70090D000000ULL);
+        std::uint32_t b_lf = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_lf, b_lf);
+        g_cr_reg_b_leaf = b_lf;
+
+        std::uint32_t t_md = ktest_make_worker(cr_3b_mid_worker, 0x70090E000000ULL);
+        std::uint32_t b_md = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_md, b_md);
+
+        oz::SchedResult r_tie = oz::sys_baton_switch(b_md, 500);   // freeze B->C with B exhausted
+        oz::SchedResult r_res0 = oz::sys_baton_switch(b_md, 2000); // resume C (eff == 0 -> 1 tick timeout)
+        // Scenario B: B exhausted (remaining == 0), destroy frozen leaf C and Switch(B, 0) must not hang
+        oz::sys_baton_switch(b_md, 500); // freeze B->C again
+        oz::sys_cap_delete(b_lf);
+        oz::SchedResult r_zero_arg = oz::sys_baton_switch(b_md, 0);
+        g_cr_reg_3b_stop = true;
+        oz::sys_baton_switch(b_md, 50000);
+        oz::sys_cap_delete(t_lf);
+        oz::sys_cap_delete(t_md);
+        oz::sys_cap_delete(b_md);
+        bool ok_3b = (r_tie.reason == oz::SchedReason::TIMEOUT &&
+                      r_res0.reason == oz::SchedReason::TIMEOUT &&
+                      g_cr_reg_3b_mid_res == static_cast<int>(oz::SchedReason::TIMEOUT) &&
+                      (r_zero_arg.reason == oz::SchedReason::TIMEOUT ||
+                       static_cast<std::int64_t>(r_zero_arg.reason) == oz::SYS_ERR_INVALID_STATE));
+
+        // 3c-1. Critical-11: Unhandled #UD inside IRQ handler unwinds cleanly & revokes IRQ EP
+        std::uint32_t irq_ud = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x50);
+        g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_ud, 50000);
+        std::uint32_t h_ud = ktest_make_worker(cr_3c_ud_handler, 0x70090F000000ULL);
+        std::uint32_t b_ud = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_ud, b_ud);
+        oz::sys_baton_switch(b_ud, 50000);
+        oz::sys_irq_trigger(irq_ud);
+        oz::IPCMessage tmp_msg{};
+        int ep_ud_revoked = oz::sys_recv(g_cr_reg_irq_ep, &tmp_msg, oz::IPC_FLAG_NONBLOCK);
+        oz::sys_cap_delete(h_ud);
+        oz::sys_cap_delete(b_ud);
+        oz::sys_cap_delete(irq_ud);
+
+        // 3c-2. Critical-10: IRQ #PF with non-waiting Pager demotes cleanly without Cartesian corruption
+        std::uint32_t irq_pf = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x51);
+        g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_pf, 50000);
+        std::uint32_t f_c = 0, f_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &f_c, &f_s);
+        std::uint32_t h_pf = ktest_make_worker(cr_3c_pf_handler, 0x700910000000ULL);
+        std::uint32_t b_pf = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_endpoint(h_pf, f_c);
+        oz::sys_tcb_bind_baton(h_pf, b_pf);
+        oz::sys_baton_switch(b_pf, 50000);
+        oz::sys_irq_trigger(irq_pf);
+        // Cartesian tree must still allow normal baton switches
+        std::uint32_t chk_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::SchedResult chk_sw = oz::sys_baton_switch(chk_b, 50000);
+        oz::sys_irq_configure_budget(irq_pf, 0, 0);
+        oz::sys_cap_delete(chk_b);
+        oz::sys_cap_delete(f_s);
+        oz::sys_cap_delete(f_c);
+        oz::sys_cap_delete(h_pf);
+        oz::sys_cap_delete(b_pf);
+        oz::sys_cap_delete(irq_pf);
+
+        // 3c-3. High-8: Deleting last IRQHandler Cap while inflight cleans up without invariant corruption
+        std::uint32_t irq_sd = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x52);
+        g_cr_reg_irq_cap = irq_sd;
+        g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_sd, 50000);
+        g_cr_reg_3c_selfdel_ok = false;
+        std::uint32_t h_sd = ktest_make_worker(cr_3c_selfdel_handler, 0x700911000000ULL);
+        std::uint32_t b_sd = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_sd, b_sd);
+        oz::sys_baton_switch(b_sd, 50000);
+        oz::sys_irq_trigger(irq_sd);
+        oz::sys_baton_switch(b_sd, 50000); // finish demoted h_sd
+        oz::sys_cap_delete(h_sd);
+        oz::sys_cap_delete(b_sd);
+        bool ok_3c = (ep_ud_revoked != 0 && chk_sw.reason == oz::SchedReason::ORPHANED &&
+                      g_cr_reg_3c_selfdel_ok);
+
+        TEST_REPORT("KTEST", "CR-G3: Hierarchical budget, 0-budget resume & IRQ #UD/#PF/inflight-del",
+                    ok_3a && ok_3b && ok_3c);
+    }
+
+    // Group 4: Permission monotonicity & isolation (Critical-7 / High-3,4,6,13 / Medium-1,5 / Low-2,3,4)
+    {
+        // Critical-7: SLICE-only RAM cannot escalate via Slice; RETYPE-only w/o GRANT inherits CommRights::NONE
+        std::uint32_t r_slice_only = oz::sys_cap_mint(
+            oz::CAP_RAM,
+            oz::CapRights::for_ram(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Ram::SLICE).raw());
+        std::uint32_t child_sliced = oz::sys_ram_slice(r_slice_only, 4);
+        std::uint32_t esc_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(esc_slot);
+        int child_retype_perm = oz::sys_ram_retype(child_sliced, oz::ObjectType::Frame, 1, oz::CAP_SELF_CSPACE, esc_slot);
+        int child_reset_perm = oz::sys_ram_reset(child_sliced);
+        oz::sys_cap_delete(child_sliced);
+        oz::sys_cap_delete(r_slice_only);
+
+        std::uint32_t r_nogrant = oz::sys_cap_mint(
+            oz::CAP_RAM,
+            oz::CapRights::for_ram(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Ram::RETYPE).raw());
+        std::uint32_t fr_nogrant = oz::sys_frame_alloc(r_nogrant, 1);
+        std::uint32_t sep_c = 0, sep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &sep_c, &sep_s);
+        oz::IPCMessage tx_msg{};
+        tx_msg.has_cap = true;
+        tx_msg.transferred_cap = fr_nogrant;
+        int send_nogrant = oz::sys_call_ext(sep_c, &tx_msg, nullptr, oz::IPC_FLAG_NONBLOCK, 0);
+        oz::sys_cap_delete(fr_nogrant);
+        oz::sys_cap_delete(r_nogrant);
+        bool c7_ok = (child_sliced != oz::INVALID_CAP_ID && child_retype_perm == oz::SYS_ERR_PERM &&
+                      child_reset_perm == oz::SYS_ERR_PERM && send_nogrant == oz::SYS_ERR_PERM);
+
+        // High-3: INSERT-only / NONE CNode rejects direct Derive/Revoke/Identify
+        std::uint32_t cn_base = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t n_tmp = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_cspace_cap_insert(cn_base, 0, n_tmp, oz::CapRights::ALL.raw(), 4);
+        std::uint32_t cn_ins_only = oz::sys_cap_mint(
+            cn_base, oz::CapRights::for_cnode(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::CNode::INSERT).raw());
+        std::uint32_t cn_none = oz::sys_cap_mint(
+            cn_base, oz::CapRights::for_cnode(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::CNode::NONE).raw());
+        std::int64_t h3_drv = oz::CNodeHandle::borrow_root_slot(cn_ins_only).derive_slot(
+            oz::encode_cptr(0, 4), oz::to_root_cptr(esc_slot), oz::CapRights::ALL.raw());
+        std::int64_t h3_rev = oz::sys_invoke(oz::to_root_cptr(cn_none), static_cast<std::uint64_t>(oz::CNodeOp::Revoke), oz::encode_cptr(0, 4));
+        oz::CapInfo h3_info{};
+        std::int64_t h3_id = oz::CNodeHandle::borrow_root_slot(cn_none).identify(oz::encode_cptr(0, 4), &h3_info);
+        oz::sys_cap_delete(cn_none);
+        oz::sys_cap_delete(cn_ins_only);
+        oz::sys_cap_delete(cn_base);
+        bool h3_ok = (h3_drv == oz::SYS_ERR_PERM && h3_rev == oz::SYS_ERR_PERM && h3_id == oz::SYS_ERR_PERM);
+
+        // High-4 & High-6: Notification READ-only BindParent/BindSchedNotif & Minted badge forced
+        std::uint32_t n_parent = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n_ro = oz::sys_cap_mint(n_parent, oz::CapRights::READ.raw());
+        std::uint32_t n_minted = oz::sys_cap_mint(n_parent, oz::CapRights::ALL.raw(), 0x40ULL);
+        std::uint32_t n_child = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t t_sched = oz::sys_tcb_create(oz::CAP_RAM);
+
+        int h4_bp = oz::sys_notification_bind_parent(n_child, n_ro, 1);
+        int h4_bs = oz::sys_tcb_set_sched_notification(t_sched, n_ro, 1);
+        int h6_sig = oz::sys_notification_signal(n_minted, 0xAAULL);
+        std::uint64_t h6_polled1 = 0;
+        oz::sys_notification_poll(n_parent, &h6_polled1);
+        int h6_bp = oz::sys_notification_bind_parent(n_child, n_minted, 0xAAULL);
+        oz::sys_notification_signal(n_child, 1);
+        std::uint64_t h6_polled2 = 0;
+        oz::sys_notification_poll(n_parent, &h6_polled2);
+        oz::sys_cap_delete(t_sched);
+        oz::sys_cap_delete(n_child);
+        oz::sys_cap_delete(n_minted);
+        oz::sys_cap_delete(n_ro);
+        oz::sys_cap_delete(n_parent);
+        bool h4_h6_ok = (h4_bp == oz::SYS_ERR_PERM && h4_bs == oz::SYS_ERR_PERM &&
+                         h6_sig == 0 && h6_polled1 == 0x40ULL && h6_bp == 0 && h6_polled2 == 0x40ULL);
+
+        // High-13, Medium-1, Low-4: GENERIC_OP_DERIVE on CNode vs RecvEP w/ Frame, PTOp::MapFrame NO_CACHE & type/perm
+        std::uint32_t cn_self_drv = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::uint32_t cn_drv_dest = oz::g_slot_allocator.allocate_one();
+        clear_slot(cn_drv_dest);
+        int h13_cn = oz::sys_cap_derive(cn_self_drv, cn_drv_dest,
+                                        oz::CapRights::for_cnode(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::CNode::LOOKUP).raw());
+        auto h13_rep = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+            oz::to_root_cptr(sep_s),
+            static_cast<std::uint64_t>(oz::GENERIC_OP_DERIVE),
+            oz::CapRights::ALL.raw(), 0, 0, 0,
+            oz::to_root_cptr(n_tmp),
+            oz::to_root_cptr(esc_slot));
+        oz::sys_cap_delete(cn_drv_dest);
+        oz::sys_cap_delete(cn_self_drv);
+
+        std::uint32_t pt1 = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        std::uint32_t fr_cached = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t fr_cached_only = oz::sys_cap_mint(
+            fr_cached, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::CACHED).raw());
+        std::uint32_t fr_no_read = oz::sys_cap_mint(
+            fr_cached, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::WRITE).raw());
+        int l4_type = oz::sys_pagetable_map_frame(pt1, 0, n_tmp, 0);
+        int l4_perm = oz::sys_pagetable_map_frame(pt1, 0, fr_no_read, 0);
+        int m1_nocache = oz::sys_pagetable_map_frame(pt1, 0, fr_cached_only, oz::MapFrameFlags::NO_CACHE);
+        oz::sys_cap_delete(fr_no_read);
+        oz::sys_cap_delete(fr_cached_only);
+        oz::sys_cap_delete(fr_cached);
+        oz::sys_cap_delete(pt1);
+
+        // Medium-5, Low-2, Low-3: !DUPLICATE IOPort, DeriveSendEndpoint CommRights cap, is_same_kernel_object IRQ
+        std::uint32_t io_nodup = oz::sys_cap_mint(
+            oz::CAP_ROOT_IOPORT,
+            oz::CapRights(oz::SlotRights::REVOKE, oz::CommRights::NONE,
+                          static_cast<std::uint16_t>(oz::ObjectRights::IOPort::PORT_IN | oz::ObjectRights::IOPort::PORT_OUT)).raw());
+        int m5_io = oz::sys_ioport_create(io_nodup, 0x80, 1, oz::CAP_SELF_CSPACE, esc_slot);
+        oz::sys_cap_delete(io_nodup);
+
+        std::uint32_t rep_nogrant = oz::sys_cap_mint(
+            sep_s, oz::CapRights::for_recv_endpoint(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::ALL).raw());
+        int l2_dse = oz::sys_recv_endpoint_derive_sender(rep_nogrant, sep_c, esc_slot, oz::CapRights::ALL, 1);
+        oz::sys_cap_delete(rep_nogrant);
+        oz::sys_cap_delete(sep_c);
+        oz::sys_cap_delete(sep_s);
+
+        std::uint32_t irq_a = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x53);
+        std::uint32_t irq_b = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x53);
+        std::uint32_t irq_d = oz::g_slot_allocator.allocate_one();
+        clear_slot(irq_d);
+        int l3_drv = oz::sys_cap_derive(irq_a, irq_b, irq_d, oz::CapRights::ALL.raw(), 0);
+        oz::sys_cap_delete(irq_d);
+        oz::sys_cap_delete(irq_b);
+        oz::sys_cap_delete(irq_a);
+        oz::sys_cap_delete(n_tmp);
+        oz::g_slot_allocator.free(esc_slot);
+
+        bool misc_ok = (h13_cn == 0 && static_cast<std::int64_t>(h13_rep.rsi) == oz::SYS_ERR_INVALID &&
+                        l4_type == oz::SYS_ERR_INVALID_TYPE && l4_perm == oz::SYS_ERR_PERM &&
+                        m1_nocache == oz::SYS_ERR_PERM && m5_io == oz::SYS_ERR_PERM &&
+                        l2_dse == oz::SYS_ERR_PERM && l3_drv == 0);
+
+        TEST_REPORT("KTEST", "CR-G4: Permission monotonicity, CNode LOOKUP/Derive, Notif badge & PT/IOPort/IRQ",
+                    c7_ok && h3_ok && h4_h6_ok && misc_ok);
+    }
+
+    // Group 5: Root slot 1 collision, CapHandle::create(), ServerLoop, Notif::poll, Low-5 (Critical-12 / High-16 / Medium-8,9 / Low-5)
+    {
+        // Critical-12: Root slot 1 vs CPTR_ROOT
+        oz::CapInfo slot1_chk{};
+        bool slot1_free = (oz::sys_cap_identify(1, &slot1_chk) != 0);
+        bool slot1_ep_ok = false, slot1_cs_ok = false;
+        if (slot1_free) {
+            std::uint32_t ep1_c = 0, ep1_s = 0;
+            oz::sys_channel_create(oz::CAP_RAM, &ep1_c, &ep1_s);
+            int cp1 = oz::sys_cap_copy(1, ep1_c, oz::CapRights::ALL.raw());
+            oz::CapInfo id1{};
+            int id_ok = oz::sys_cap_identify(1, &id1);
+            int nb1 = oz::sys_call_ext(1, nullptr, nullptr, oz::IPC_FLAG_NONBLOCK, 0);
+            oz::io::FileHandle fh1 = oz::io::FileHandle::from_slot(1, oz::StartupNodeType::STREAM);
+            bool fh_valid = fh1.is_valid();
+            int del1 = oz::sys_cap_delete(1);
+            slot1_ep_ok = (cp1 == 0 && id_ok == 0 &&
+                           id1.type == static_cast<std::uint8_t>(oz::CapType::SendEndpoint) &&
+                           nb1 == oz::SYS_ERR_WOULDBLOCK && fh_valid && del1 == 0);
+            oz::sys_cap_delete(ep1_c);
+            oz::sys_cap_delete(ep1_s);
+
+            std::uint32_t cn_s1 = oz::sys_cspace_create(oz::CAP_RAM);
+            std::uint32_t n_s1 = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_notification_signal(n_s1, 0x777ULL);
+            oz::sys_cspace_cap_insert(cn_s1, 2, n_s1, oz::CapRights::ALL.raw(), 12);
+            std::uint32_t t_s1 = ktest_make_worker(cr_5_slot1_cs_worker, 0x700912000000ULL);
+            oz::sys_cspace_cap_insert(cn_s1, oz::CAP_SELF_TCB, t_s1, oz::CapRights::ALL.raw(), 12);
+            int cp_cn1 = oz::sys_cap_copy(1, cn_s1, oz::CapRights::ALL.raw());
+            int set_cs1 = oz::sys_tcb_set_cspace(t_s1, 1);
+            std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
+            g_cr_reg_5_slot1_poll_res = -1;
+            g_cr_reg_5_slot1_badge = 0;
+            oz::sys_tcb_bind_baton(t_s1, b_s1);
+            oz::SchedResult r_s1 = oz::sys_baton_switch(b_s1, 50000);
+            int del_cn1 = oz::sys_cap_delete(1);
+            oz::sys_cap_delete(t_s1);
+            oz::sys_cap_delete(b_s1);
+            oz::sys_cap_delete(n_s1);
+            oz::sys_cap_delete(cn_s1);
+            slot1_cs_ok = (cp_cn1 == 0 && set_cs1 == 0 && del_cn1 == 0 &&
+                           r_s1.reason == oz::SchedReason::ORPHANED &&
+                           g_cr_reg_5_slot1_poll_res == 0 && g_cr_reg_5_slot1_badge == 0x777ULL);
+        }
+
+        // High-16: CapHandle::create() on exhausted RAM does NOT touch slot 4095
+        oz::CapInfo chk4095{};
+        bool slot4095_free = (oz::sys_cap_identify(4095, &chk4095) != 0);
+        bool h16_ok = false;
+        if (slot4095_free) {
+            oz::g_slot_allocator.reserve_slot(4095);
+            std::uint32_t sent = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_cap_copy(4095, sent, oz::CapRights::ALL.raw());
+
+            std::uint32_t tiny_ram = oz::sys_ram_slice(oz::CAP_RAM, 1);
+            std::uint32_t exhaust_fr = oz::sys_frame_alloc(tiny_ram, 1);
+            {
+                auto n_fail = oz::NotificationHandle::create(tiny_ram);
+                auto t_fail = oz::TCBHandle::create(tiny_ram);
+                auto b_fail = oz::BatonHandle::create(tiny_ram);
+                auto c_fail = oz::CNodeHandle::create(4, tiny_ram);
+                h16_ok = (!n_fail.is_valid() && !t_fail.is_valid() && !b_fail.is_valid() && !c_fail.is_valid());
+            }
+            oz::CapInfo sent_after{};
+            int sig_sent = oz::sys_notification_signal(4095, 0x99ULL);
+            h16_ok = h16_ok && (oz::sys_cap_identify(4095, &sent_after) == 0 && sig_sent == 0);
+
+            oz::sys_cap_delete(4095);
+            oz::g_slot_allocator.free(4095);
+            oz::sys_cap_delete(sent);
+            oz::sys_cap_delete(exhaust_fr);
+            oz::sys_cap_delete(tiny_ram);
+        }
+
+        // Medium-9: NotificationHandle::poll negative SYS_ERR_WOULDBLOCK
+        auto n_empty = oz::NotificationHandle::create(oz::CAP_RAM);
+        std::uint64_t dummy_b = 0;
+        std::int64_t poll_empty = n_empty.poll(&dummy_b);
+        bool m9_ok = (poll_empty == oz::SYS_ERR_WOULDBLOCK);
+
+        // Medium-8: ServerLoop invalid EP exits cleanly & occupied slot recovery works
+        oz::ipc::ServerLoop bad_loop(oz::EndpointHandle::from(oz::encode_cptr(4094, 12)), false);
+        oz::OzError bad_err = bad_loop.run([](oz::ipc::ServerContext&) {
+            return oz::ipc::ServerReply::from_response(0ULL);
+        });
+
+        std::uint32_t sl_ep_c = 0, sl_ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &sl_ep_c, &sl_ep_s);
+
+        g_cr_reg_ep_c = sl_ep_s;
+        g_cr_reg_ep_b = sl_ep_c;
+        g_cr_reg_secret_notif = n_empty.cap();
+        g_cr_reg_5_sl_empty_cap_seen = false;
+        g_cr_reg_5_sl_err = oz::OzError::Success;
+
+        std::uint32_t sl_srv_t = ktest_make_worker(cr_5_sl_worker, 0x700913000000ULL);
+        std::uint32_t sl_cli_t = ktest_make_worker(cr_5_sl_cli_worker, 0x700914000000ULL);
+        std::uint32_t sl_srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t sl_cli_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(sl_srv_t, sl_srv_b);
+
+        std::uint32_t peek_slot = oz::g_slot_allocator.allocate_one();
+        oz::g_slot_allocator.free(peek_slot);
+        oz::sys_cap_copy(peek_slot, n_empty.cap(), oz::CapRights::ALL.raw()); // silently occupy peek_slot!
+
+        oz::sys_baton_switch(sl_srv_b, 50000); // recovers occupied peek_slot via Recv then enters blocking Recv
+        oz::sys_tcb_bind_baton(sl_cli_t, sl_cli_b);
+        oz::sys_baton_switch(sl_cli_b, 50000); // sends cap & gets reply cleanly
+        oz::sys_cap_delete(sl_ep_s);
+        oz::sys_baton_switch(sl_srv_b, 50000); // wakes ServerLoop cleanly on EP death
+        bool m8_ok = (bad_err != oz::OzError::Success && g_cr_reg_5_sl_empty_cap_seen &&
+                      g_cr_reg_5_sl_err != oz::OzError::Success);
+        oz::sys_cap_delete(peek_slot);
+        oz::g_slot_allocator.free(peek_slot);
+        oz::sys_cap_delete(sl_ep_c);
+        oz::sys_cap_delete(sl_srv_t);
+        oz::sys_cap_delete(sl_cli_t);
+        oz::sys_cap_delete(sl_srv_b);
+        oz::sys_cap_delete(sl_cli_b);
+
+        // Low-5: sys_reply_and_recv Syscall::Reply with non-zero recv_slot zeroes r13
+        std::uint32_t l5_c = 0, l5_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &l5_c, &l5_s);
+        std::uint32_t l5_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(l5_slot);
+        g_cr_reg_ep_c = l5_s;
+        g_cr_reg_low5_slot = l5_slot;
+        g_cr_reg_5_low5_res = -1;
+        std::uint32_t l5_srv = ktest_make_worker(cr_5_low5_srv_worker, 0x700915000000ULL);
+        std::uint32_t l5_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(l5_srv, l5_bat);
+        oz::sys_baton_switch(l5_bat, 50000);
+        oz::IPCMessage l5_req{}, l5_resp{};
+        bool l5_call_ok = oz::sys_call(l5_c, &l5_req, &l5_resp);
+        oz::sys_baton_switch(l5_bat, 50000); // let l5_srv finish storing g_cr_reg_5_low5_res
+        oz::g_slot_allocator.free(l5_slot);
+        oz::sys_cap_delete(l5_srv);
+        oz::sys_cap_delete(l5_bat);
+        oz::sys_cap_delete(l5_c);
+        oz::sys_cap_delete(l5_s);
+        bool l5_ok = (l5_call_ok && l5_resp.data[0] == 0x1055ULL && g_cr_reg_5_low5_res == 0);
+
+        TEST_REPORT("KTEST", "CR-G5: Root slot 1 ABI, CapHandle::create(4095), ServerLoop, Notif::poll & Low-5",
+                    slot1_ep_ok && slot1_cs_ok && h16_ok && m9_ok && m8_ok && l5_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -8378,6 +9283,7 @@ extern "C" void _start() {
     oz::ktest::run_ipc_recv_placeholder_tests();
     oz::ktest::run_ipc_cap_transfer_semantics_tests();
     oz::ktest::run_kernel_invocation_unification_tests();
+    oz::ktest::run_code_review_regression_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
