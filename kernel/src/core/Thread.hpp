@@ -191,6 +191,8 @@ inline Baton* get_call_chain_baton(const CallNode* t) {
 void promote_call_subchain(CallNode* new_root);
 std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr, DispatchDecision* out_dispatch = nullptr);
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
+bool terminate_thread_on_pending_fault(
+    Thread* t, Baton* baton_to_detach, bool set_pending_decision, std::uint8_t& out_vec);
 
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,
                                         std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,

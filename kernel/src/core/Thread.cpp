@@ -343,10 +343,12 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                     }
                     sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
                 } else if (safe_caller && safe_caller->pending_fault_vector != 0) {
-                    std::uint8_t vec = safe_caller->consume_pending_fault_and_die(call_b);
-                    Thread* next = sched->popBatonAndReturnToCaller(
-                        safe_caller, call_b, SchedReason::FAULT, now, vec, true, true);
-                    sched->pending_destruction_decision = {next, DispatchMode::Normal};
+                    std::uint8_t vec = 0;
+                    if (!terminate_thread_on_pending_fault(safe_caller, call_b, set_pending_decision, vec)) {
+                        Thread* next = sched->popBatonAndReturnToCaller(
+                            safe_caller, call_b, SchedReason::FAULT, now, vec, true, true);
+                        sched->pending_destruction_decision = {next, DispatchMode::Normal};
+                    }
                 } else {
                     Thread* next = sched->popBatonAndReturnToCaller(
                         safe_caller, call_b, SchedReason::FAULT, now);
@@ -358,6 +360,34 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 
     cleanup_t_if_alive();
     return handled_running_baton;
+}
+
+bool terminate_thread_on_pending_fault(
+    Thread* t, Baton* baton_to_detach, bool set_pending_decision, std::uint8_t& out_vec)
+{
+    if (!t) {
+        out_vec = 0;
+        return false;
+    }
+    out_vec = t->pending_fault_vector;
+    t->pending_fault_vector = 0;
+    t->state = ThreadState::Dead;
+    while (consume_or_release_recv_placeholder(t)) {}
+
+    if (t->call_prev != nullptr || t->call_next != nullptr) {
+        return teardown_call_chain_on_death(t, set_pending_decision);
+    }
+
+    if (baton_to_detach) {
+        if (t->own_baton == baton_to_detach) {
+            t->own_baton = nullptr;
+        }
+        if (baton_to_detach->thread == t) {
+            baton_to_detach->thread = nullptr;
+        }
+    }
+    cleanup_ipc_send_slot(t);
+    return false;
 }
 
 Thread::~Thread() {
@@ -372,7 +402,7 @@ Thread::~Thread() {
     Baton* self_irq_b = was_irq ? this->get_active_baton() : nullptr;
 
     detach_ipc_wait_state();
-    consume_or_release_recv_placeholder(this);
+    while (consume_or_release_recv_placeholder(this)) {}
     cleanup_ipc_send_slot(this);
 
     this->state = ThreadState::Dead;

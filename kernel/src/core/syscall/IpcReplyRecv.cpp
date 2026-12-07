@@ -40,7 +40,7 @@ struct ReplyPhaseResult {
     bool relinquished{false};
     bool was_irq{false};
     SavedInterruptFrame irq_sf{};
-    Thread* next{nullptr};
+    DispatchDecision next_dec{};
 };
 
 ReplyPhaseResult handle_irq_reply_phase(
@@ -114,17 +114,19 @@ ReplyPhaseResult handle_normal_reply_phase(
     Scheduler& sched = Kernel::instance().getScheduler();
 
     if (client->pending_fault_vector != 0) {
-        consume_or_release_recv_placeholder(client);
-        cleanup_ipc_send_slot(client);
-        std::uint8_t vec = client->consume_pending_fault_and_die(b_baton, prev_node->call_prev == nullptr);
         prev_node->call_next = nullptr;
         if (prev_node->call_prev == nullptr) {
             prev_node->call_root = nullptr;
         }
         cur->call_prev = nullptr;
         cur->call_root = nullptr;
+        std::uint8_t vec = 0;
+        if (terminate_thread_on_pending_fault(client, b_baton, true, vec)) {
+            res.next_dec = sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
+        } else {
+            res.next_dec = {sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true), DispatchMode::Normal};
+        }
         res.relinquished = true;
-        res.next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true);
         return res;
     }
 
@@ -141,7 +143,7 @@ ReplyPhaseResult handle_normal_reply_phase(
             b_baton->thread = client;
         }
         res.relinquished = true;
-        res.next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now);
+        res.next_dec = {sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now), DispatchMode::Normal};
         return res;
     }
 
@@ -247,9 +249,10 @@ ReplyPhaseResult handle_normal_reply_phase(
     }
     unblock_thread_raw(client);
     res.relinquished = true;
-    res.next = client;
+    res.next_dec = {client, DispatchMode::Normal};
 
     // Step 4: CopyDelete BEFORE cleanup_ipc_send_slot
+    std::uint64_t client_id = client->id;
     if (is_copy_delete && src_slot) {
         cdt_remove_and_reparent(src_slot);
     }
@@ -258,9 +261,11 @@ ReplyPhaseResult handle_normal_reply_phase(
     auto is_call_baton_active = [&]() {
         return b_baton != nullptr && (sched.running_baton == b_baton || g_current_irq_baton == b_baton);
     };
-    if (is_call_baton_active()) {
+    bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
+    if (client_alive) {
         cleanup_ipc_send_slot(client);
-        if (client_autorevoke && cap_transferred && is_call_baton_active() &&
+        client_alive = (get_thread_by_id(client_id) == client);
+        if (client_alive && client_autorevoke && cap_transferred &&
             client_recv_slot && client_recv_slot->is_null()) {
             set_ipc_status_only(client, 0);
         }
@@ -268,36 +273,36 @@ ReplyPhaseResult handle_normal_reply_phase(
     if (pinned_parent_cnode) {
         pinned_parent_cnode->release();
         pinned_parent_cnode = nullptr;
+        client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
     }
 
     // Step 6: Continuation-Passing self/client destruction & VSpace eviction exit
     if (is_copy_delete || client_has_send_cap) {
         DispatchDecision pending_dec = sched.takePendingDestructionDecision();
-        if (!is_call_baton_active()) {
-            res.next = sched.resolvePostDestructionDecision(pending_dec).next;
-        } else if (client->is_dead() || client->state != ThreadState::Runnable ||
-                   client->pml4_phys.get() == 0) {
+        bool client_on_active_baton = client_alive && is_call_baton_active() && b_baton->thread == client;
+        if (!client_on_active_baton) {
+            res.next_dec = sched.resolvePostDestructionDecision(pending_dec);
+        } else if (!client->is_dispatchable()) {
             if (!client->is_dead() && client->pml4_phys.get() == 0) {
                 client->state = ThreadState::Unconfigured;
             }
             if (b_baton && b_baton->is_irq_baton) {
-                res.early_return = true;
-                res.decision = sched.demoteIrqOnBlockOrExit(b_baton, false);
-                return res;
+                res.next_dec = sched.demoteIrqOnBlockOrExit(b_baton, false);
+            } else {
+                res.next_dec = {sched.popBatonAndReturnToCaller(client, b_baton, SchedReason::FAULT, now), DispatchMode::Normal};
             }
-            res.next = sched.popBatonAndReturnToCaller(client, b_baton, SchedReason::FAULT, now);
         }
 
         Thread* now_cur = get_cpu_local().current_thread;
         if (now_cur != cur || cur->is_dead()) {
             res.early_return = true;
-            res.decision = {res.next, DispatchMode::Normal};
+            res.decision = res.next_dec;
             return res;
         }
         if (cur->pml4_phys.get() == 0) {
             cur->state = ThreadState::Unconfigured;
             res.early_return = true;
-            res.decision = {res.next, DispatchMode::Normal};
+            res.decision = res.next_dec;
             return res;
         }
     }
@@ -371,7 +376,7 @@ bool try_rendezvous_send_waiter(
         }
         if (p1.relinquished) {
             own_guard.commit_if_alive();
-            out_decision = {p1.next, DispatchMode::Normal};
+            out_decision = p1.next_dec;
             return true;
         }
         Thread* next = sched.popBatonAndReturnToCaller(cur, cur->own_baton, SchedReason::BLOCKED, now);
@@ -405,7 +410,7 @@ DispatchDecision handle_recv_phase(
         }
         if (p1.relinquished) {
             own_guard.commit_if_alive();
-            return {p1.next, DispatchMode::Normal};
+            return p1.next_dec;
         }
         return {cur, DispatchMode::Normal};
     };
@@ -447,7 +452,7 @@ DispatchDecision handle_recv_phase(
             set_ipc_message_result(cur, 0, irq->vector, IpcPayload(irq->vector));
             if (p1.relinquished) {
                 own_guard.commit_if_alive();
-                return {p1.next, DispatchMode::Normal};
+                return p1.next_dec;
             }
             return {cur, DispatchMode::Normal};
         }
@@ -484,7 +489,7 @@ DispatchDecision handle_recv_phase(
     }
     if (p1.relinquished) {
         own_guard.commit_if_alive();
-        return {p1.next, DispatchMode::Normal};
+        return p1.next_dec;
     }
     if (cur->is_irq_handling()) {
         return sched.demoteIrqOnBlockOrExit(cur->get_active_baton(), false);
@@ -553,7 +558,7 @@ DispatchDecision handle_reply_recv_internal(
         if (sys_type == Syscall::Reply) {
             set_ipc_status_only(cur, 0);
             own_guard.commit_if_alive();
-            return {p1.next, DispatchMode::Normal};
+            return p1.next_dec;
         }
     }
 

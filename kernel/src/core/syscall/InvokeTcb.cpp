@@ -118,7 +118,7 @@ InvocationOutcome tcb_bind_baton(ExecutionContext* ctx, Thread* target_thread, T
     }
 
     BatonNotifyTx tx(new_baton);
-    if (new_baton->thread && new_baton->thread != target_ctx && new_baton->thread != attach_target) {
+    if (new_baton->thread && new_baton->thread != target_ctx) {
         Thread* prev_t = static_cast<Thread*>(new_baton->thread);
         if (prev_t->own_baton == new_baton) prev_t->own_baton = nullptr;
     }
@@ -305,6 +305,8 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 if (err != 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(err)));
                 }
+                std::uint64_t target_id = target_thread->id;
+                while (consume_or_release_recv_placeholder(target_thread)) {}
                 if (target_thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                     set_ipc_status_only(target_thread, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
                 } else {
@@ -315,12 +317,22 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                     Baton* chain_b = sched.running_baton;
                     oz::unblock_thread_raw(target_thread);
                     set_invocation_result(cur_t, IpcPayload(0));
+                    cleanup_ipc_send_slot(target_thread);
+                    bool target_alive = (target_id != 0 && get_thread_by_id(target_id) == target_thread);
+                    DispatchDecision pending_dec = sched.takePendingDestructionDecision();
+                    if (!target_alive || sched.running_baton != chain_b || chain_b->thread != target_thread) {
+                        return InvocationOutcome::dispatch(sched.resolvePostDestructionDecision(pending_dec));
+                    }
                     if (target_thread->is_dispatchable()) {
                         return InvocationOutcome::dispatch(target_thread, DispatchMode::Normal);
                     }
                     std::uint64_t now = oz::x86_64::rdtsc();
                     if (target_thread->pending_fault_vector != 0) {
-                        std::uint8_t vec = target_thread->consume_pending_fault_and_die(chain_b);
+                        std::uint8_t vec = 0;
+                        if (terminate_thread_on_pending_fault(target_thread, chain_b, true, vec)) {
+                            return InvocationOutcome::dispatch(
+                                sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision()));
+                        }
                         Thread* next = sched.popBatonAndReturnToCaller(
                             target_thread, chain_b, SchedReason::FAULT, now, vec, true, true);
                         return InvocationOutcome::dispatch(next, DispatchMode::Normal);
@@ -333,6 +345,7 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                     return InvocationOutcome::dispatch(next, DispatchMode::Normal);
                 }
                 oz::unblock_thread(target_thread);
+                cleanup_ipc_send_slot(target_thread);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
             if (!target_thread->cancel_ipc()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));

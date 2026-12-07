@@ -56,10 +56,16 @@ Thread* Scheduler::unwindToValidCaller(
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
         if (c && c->pending_fault_vector != 0) {
+            std::uint8_t vec = 0;
+            if (terminate_thread_on_pending_fault(c, caller_b, true, vec)) {
+                DispatchDecision sub = resolvePostDestructionDecision(takePendingDestructionDecision());
+                if (sub.next && g_current_irq_baton == nullptr && cartesian_root) {
+                    rearmLapicTimerFromCartesianRoot();
+                }
+                return sub.next;
+            }
             next_reason = SchedReason::FAULT;
-            next_detail = c->consume_pending_fault_and_die(caller_b, false);
-            consume_or_release_recv_placeholder(c);
-            cleanup_ipc_send_slot(c);
+            next_detail = vec;
         } else if (c && !c->is_dead() && c->pml4_phys.get() == 0) {
             next_reason = SchedReason::FAULT;
             c->state = ThreadState::Unconfigured;
@@ -151,9 +157,13 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
         std::uint64_t detail = 0;
         bool use_detail = false;
         if (int_t->pending_fault_vector != 0) {
-            r = SchedReason::FAULT;
-            detail = int_t->consume_pending_fault_and_die(nullptr);
-            use_detail = true;
+            Baton* int_active_b = int_t->get_active_baton();
+            std::uint8_t vec = 0;
+            if (terminate_thread_on_pending_fault(int_t, int_active_b, true, vec)) {
+                return resolvePostDestructionDecision(takePendingDestructionDecision());
+            }
+            Thread* next = popBatonAndReturnToCaller(int_t, int_active_b, SchedReason::FAULT, now, vec, true, true);
+            return {next, DispatchMode::Normal};
         } else if (!int_t->is_dead() && int_t->pml4_phys.get() == 0) {
             r = SchedReason::FAULT;
             int_t->state = ThreadState::Unconfigured;
@@ -334,7 +344,14 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, 0, true, false);
         }
         if (actual_target->pending_fault_vector != 0) {
-            std::uint8_t vec = actual_target->consume_pending_fault_and_die(true_target);
+            std::uint8_t vec = 0;
+            if (terminate_thread_on_pending_fault(actual_target, true_target, true, vec)) {
+                DispatchDecision dec = resolvePostDestructionDecision(takePendingDestructionDecision());
+                if (g_current_irq_baton == nullptr && cartesian_root) {
+                    rearmLapicTimerFromCartesianRoot();
+                }
+                return dec.next;
+            }
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, vec, true, true);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
@@ -354,7 +371,14 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
     running_baton = rb;
 
     if (actual_target->pending_fault_vector != 0) {
-        std::uint8_t vec = actual_target->consume_pending_fault_and_die(rb);
+        std::uint8_t vec = 0;
+        if (terminate_thread_on_pending_fault(actual_target, rb, true, vec)) {
+            DispatchDecision dec = resolvePostDestructionDecision(takePendingDestructionDecision());
+            if (g_current_irq_baton == nullptr && cartesian_root) {
+                rearmLapicTimerFromCartesianRoot();
+            }
+            return dec.next;
+        }
         return popBatonAndReturnToCaller(actual_target, rb, SchedReason::FAULT, now, vec, true, true);
     }
 

@@ -74,6 +74,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         return static_cast<const Thread*>(p->thread)->is_dispatchable();
     };
 
+    bool returned_to_upstream = false;
     while (prev != nullptr && prev != root) {
         if (is_valid_parent_thread(prev)) {
             break;
@@ -82,8 +83,14 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
         if (pt && pt->pending_fault_vector != 0) {
+            std::uint8_t vec = 0;
+            terminate_thread_on_pending_fault(pt, prev, false, vec);
+            if (is_valid_parent_thread(prev)) {
+                returned_to_upstream = true;
+                break;
+            }
             next_reason = SchedReason::FAULT;
-            next_detail = pt->consume_pending_fault_and_die(prev, false);
+            next_detail = vec;
         } else if (pt && !pt->is_dead() && pt->pml4_phys.get() == 0) {
             next_reason = SchedReason::FAULT;
             pt->state = ThreadState::Unconfigured;
@@ -121,7 +128,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         prev->callee_baton = nullptr;
         prev->state = BatonState::RUNNING;
         root->tail_baton = prev;
-        if (prev->thread) {
+        if (!returned_to_upstream && prev->thread) {
             Thread* pt = static_cast<Thread*>(prev->thread);
             if (!pt->is_dead() && pt->pending_fault_vector == 0 &&
                 pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {

@@ -90,8 +90,14 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
         Thread* actual_t = static_cast<Thread*>(actual_target);
         if (actual_t->pending_fault_vector != 0) {
-            std::uint8_t vec = actual_t->consume_pending_fault_and_die(true_target);
-            return unwind_frozen_invalid(SchedReason::FAULT, vec, true, true);
+            std::uint8_t vec = 0;
+            terminate_thread_on_pending_fault(actual_t, true_target, false, vec);
+            Thread* survivor = static_cast<Thread*>(true_target->thread);
+            if (survivor && survivor != cur && survivor->is_dispatchable()) {
+                actual_target = survivor;
+            } else {
+                return unwind_frozen_invalid(SchedReason::FAULT, vec, true, true);
+            }
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
             return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
@@ -112,9 +118,16 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
         Thread* target_t = static_cast<Thread*>(target);
         if (target_t->pending_fault_vector != 0) {
-            std::uint8_t vec = target_t->consume_pending_fault_and_die(baton);
-            set_baton_switch_result(cur, SchedReason::FAULT, vec);
-            return {cur, DispatchMode::Normal};
+            std::uint8_t vec = 0;
+            terminate_thread_on_pending_fault(target_t, baton, false, vec);
+            Thread* survivor = static_cast<Thread*>(baton->thread);
+            if (survivor && survivor != cur && survivor->is_dispatchable()) {
+                target = survivor;
+                actual_target = survivor;
+            } else {
+                set_baton_switch_result(cur, SchedReason::FAULT, vec);
+                return {cur, DispatchMode::Normal};
+            }
         }
         // 7. IDLE: Blocked* or active baton mismatch
         if (target->is_blocked() || target->get_active_baton() != baton) {
