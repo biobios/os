@@ -333,8 +333,6 @@ struct CapRights {
 
     static const CapRights GRANT;
     static const CapRights GRANT_REPLY;
-    [[deprecated("CommRights::SEND abolished")]] static const CapRights SEND;
-    [[deprecated("CommRights::RECEIVE abolished")]] static const CapRights RECEIVE;
 
     static const CapRights READ;
     static const CapRights WRITE;
@@ -359,8 +357,6 @@ inline constexpr CapRights CapRights::DERIVE{SlotRights::DUPLICATE, CommRights::
 
 inline constexpr CapRights CapRights::GRANT{SlotRights::NONE, CommRights::GRANT, 0};
 inline constexpr CapRights CapRights::GRANT_REPLY{SlotRights::NONE, CommRights::GRANT_REPLY, 0};
-inline constexpr CapRights CapRights::SEND{SlotRights::NONE, CommRights::NONE, 0};
-inline constexpr CapRights CapRights::RECEIVE{SlotRights::NONE, CommRights::NONE, 0};
 
 inline constexpr CapRights CapRights::READ{SlotRights::NONE, CommRights::NONE, 1 << 0};
 inline constexpr CapRights CapRights::WRITE{SlotRights::NONE, CommRights::NONE, 1 << 1};

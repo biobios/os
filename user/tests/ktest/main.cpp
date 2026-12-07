@@ -4577,7 +4577,7 @@ static void run_single_kernel_stack_tests() {
         TEST_REPORT("KTEST", "Endpoint destruction on #PF waiter returns SchedReason::FAULT (14)",
                     r1.reason == oz::SchedReason::BLOCKED &&
                     r2.reason == oz::SchedReason::FAULT &&
-                    r2.consumed_cycles == 14);
+                    r2.fault_vector == 14);
     }
 
     // 5. User syscall with RFLAGS.NT=1 and DF=1 safely handled
@@ -9995,7 +9995,7 @@ static void run_cdt_binding_cslot_tests() {
         int cr = loan_call(2, fep_c);
         oz::SchedResult r1 = oz::sys_baton_switch(fb1, 50000);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
-                               r1.reason == oz::SchedReason::FAULT && r1.consumed_cycles == 14);
+                               r1.reason == oz::SchedReason::FAULT && r1.fault_vector == 14);
         oz::sys_cap_delete(fb1);
         oz::sys_cap_delete(ft1);
 
@@ -10007,7 +10007,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_tcb_set_fault_ep(ft2, fep_mint);
         oz::sys_cap_revoke(fep_c);
         oz::SchedResult r2 = oz::sys_baton_switch(fb2, 50000);
-        bool revoke_ok = (r2.reason == oz::SchedReason::FAULT && r2.consumed_cycles == 14);
+        bool revoke_ok = (r2.reason == oz::SchedReason::FAULT && r2.fault_vector == 14);
         oz::sys_cap_delete(fep_mint);
         oz::sys_cap_delete(fb2);
         oz::sys_cap_delete(ft2);

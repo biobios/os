@@ -25,7 +25,7 @@ std::uint64_t Scheduler::chargeActiveChain(Thread* cur, std::uint64_t now) {
         std::uint64_t slice = now - cur->last_switched_in;
         std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
         elapsed_us = slice / (tsc_per_us ? tsc_per_us : 1);
-        cur->total_cpu_cycles += slice;
+        cur->total_cpu_tsc += slice;
         cur->last_switched_in = now;
     }
     if (cartesian_root && elapsed_us > 0) {

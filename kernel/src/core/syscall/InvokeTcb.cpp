@@ -414,16 +414,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
-        case TCBOp::SetChannelMode: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
-        }
-
-        case TCBOp::BindChannelNotif: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-        }
-
         case TCBOp::CancelIPC: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CANCEL_IPC)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -484,7 +474,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         case TCBOp::GetCPUTime: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::READ_STATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            return InvocationOutcome::payloadOnly(IpcPayload(0, target_thread->total_cpu_cycles));
+            return InvocationOutcome::payloadOnly(IpcPayload(0, target_thread->total_cpu_tsc));
         }
 
         case TCBOp::BindBaton: {

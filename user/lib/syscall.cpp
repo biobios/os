@@ -717,14 +717,6 @@ int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_c
     return sys_tcb_set_sched_notification(tcb_cap, notif_cap, badge);
 }
 
-int sys_tcb_set_channel_mode(std::uint32_t tcb_cap, std::uint32_t ep_cap, ChannelMode mode) {
-    return static_cast<int>(sys_invoke(root_slot_cptr(tcb_cap), static_cast<std::uint64_t>(TCBOp::SetChannelMode), root_slot_cptr(ep_cap), static_cast<std::uint64_t>(mode)));
-}
-
-int sys_tcb_bind_channel_notification(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge) {
-    return static_cast<int>(sys_invoke(root_slot_cptr(tcb_cap), static_cast<std::uint64_t>(TCBOp::BindChannelNotif), root_slot_cptr(ep_cap), notif_cap ? root_slot_cptr(notif_cap) : 0, badge));
-}
-
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits) {
     std::uint64_t dest_cptr = make_target_cptr(cspace_cap, target_slot, child_size_bits);
@@ -865,10 +857,10 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
     SchedResult res;
     if (static_cast<std::int64_t>(regs.rax) < 0) {
         res.reason = static_cast<SchedReason>(regs.rax);
-        res.consumed_cycles = 0;
+        res.detail = 0;
     } else {
         res.reason = static_cast<SchedReason>(regs.rsi);
-        res.consumed_cycles = regs.rdx;
+        res.detail = regs.rdx;
     }
     return res;
 }

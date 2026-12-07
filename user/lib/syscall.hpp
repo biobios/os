@@ -180,8 +180,6 @@ int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap);
 inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
     return sys_tcb_bind_baton(tcb_cap, 0);
 }
-int sys_tcb_set_channel_mode(std::uint32_t tcb_cap, std::uint32_t ep_cap, ChannelMode mode);
-int sys_tcb_bind_channel_notification(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_baton_set_timeout_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
 #pragma GCC diagnostic push

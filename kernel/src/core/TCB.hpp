@@ -109,10 +109,10 @@ public:
         return thread_->cancel_ipc();
     }
 
-    // Get accumulated CPU cycles (O(1))
-    std::uint64_t get_total_cpu_cycles() const {
+    // Get accumulated CPU TSC cycles (O(1))
+    std::uint64_t get_total_cpu_tsc() const {
         if (!thread_) return 0;
-        return thread_->total_cpu_cycles;
+        return thread_->total_cpu_tsc;
     }
 
     // Configure: associate VSpace and execution context

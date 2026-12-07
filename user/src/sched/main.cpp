@@ -449,9 +449,9 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         print_dec(static_cast<std::uint64_t>(res.reason));
         oz::sys_debug_print("\n\r");
 
-        // 5. Account consumed cycles (unless PREEMPTED, where consumed_cycles contains irq_vector)
+        // 5. Account consumed microseconds (unless PREEMPTED, where irq_vector contains vector)
         if (res.reason != oz::SchedReason::PREEMPTED) {
-            target.total_cycles += res.consumed_cycles;
+            target.total_cycles += res.consumed_us;
         }
 
         // 6. Handle return reason
@@ -467,8 +467,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
             case oz::SchedReason::PREEMPTED: {
                 // Preempted by hardware interrupt handler timeout (Clean Unwind)
-                // res.consumed_cycles contains the timed-out irq_vector!
-                std::uint64_t irq_vector = res.consumed_cycles;
+                std::uint64_t irq_vector = res.irq_vector;
                 oz::sys_debug_print("[Sched] Handled PREEMPTED: IRQ handler timed out on vector ");
                 print_dec(irq_vector);
                 oz::sys_debug_print("\n\r");
@@ -490,7 +489,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 oz::sys_debug_print("[Sched] Handled FAULT: CPU exception on baton slot=");
                 print_dec(next_idx);
                 oz::sys_debug_print(", vector=");
-                print_dec(res.consumed_cycles);
+                print_dec(res.fault_vector);
                 oz::sys_debug_print("\n\r");
                 remove_baton_by_slot(next_idx);
                 break;

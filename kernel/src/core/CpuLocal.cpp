@@ -72,8 +72,8 @@ void initCpuLocal() {
     if (prev && prev != next && !prev->is_dead()) {
         if (mode != DispatchMode::IrqPreempt && prev->last_switched_in != 0) {
             std::uint64_t slice = now - prev->last_switched_in;
-            prev->total_cpu_cycles += slice;
-            prev->last_consumed_cycles = slice;
+            prev->total_cpu_tsc += slice;
+            prev->last_consumed_tsc = slice;
             prev->last_switched_in = 0;
         }
         prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);
@@ -117,8 +117,8 @@ void initCpuLocal() {
         if (prev->last_switched_in != 0) {
             std::uint64_t now = oz::x86_64::rdtsc();
             std::uint64_t slice = now - prev->last_switched_in;
-            prev->total_cpu_cycles += slice;
-            prev->last_consumed_cycles = slice;
+            prev->total_cpu_tsc += slice;
+            prev->last_consumed_tsc = slice;
             prev->last_switched_in = 0;
         }
         prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);

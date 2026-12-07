@@ -799,14 +799,6 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t set_channel_mode(std::uint64_t ep_cptr, ChannelMode mode) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::SetChannelMode), to_root_cptr(ep_cptr), static_cast<std::uint64_t>(mode));
-    }
-
-    std::int64_t bind_channel_notification(std::uint64_t ep_cptr, std::uint64_t notif_cptr, std::uint64_t badge) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::BindChannelNotif), to_root_cptr(ep_cptr), notif_cptr ? to_root_cptr(notif_cptr) : 0, badge);
-    }
-
     std::int64_t cancel_ipc() const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::CancelIPC));
     }
@@ -871,10 +863,10 @@ public:
         SchedResult res{};
         if (static_cast<std::int64_t>(regs.rax) < 0) {
             res.reason = static_cast<SchedReason>(regs.rax);
-            res.consumed_cycles = 0;
+            res.detail = 0;
         } else {
             res.reason = static_cast<SchedReason>(regs.rsi);
-            res.consumed_cycles = regs.rdx;
+            res.detail = regs.rdx;
         }
         return res;
     }

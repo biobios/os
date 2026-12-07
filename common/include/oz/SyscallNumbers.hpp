@@ -61,12 +61,10 @@ enum class TCBOp : std::uint32_t {
     // BindSchedNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
     //                 -> out: (rsi=0) | req: TCB CONFIGURE, notif WRITE
     BindSchedNotif   = 6,
-    SetChannelMode   = 7,
-    BindChannelNotif = 8,
-    // 9: reserved (eliminated: TCBOp::SetIpcWindows)
+    // 7..9: reserved (eliminated)
     // CancelIPC:      CapMode=NONE -> out: (rsi=0) | req: TCB CANCEL_IPC
     CancelIPC        = 10,
-    // GetCPUTime:     CapMode=NONE -> out: (rsi=0, rdx=total_cpu_cycles) | req: TCB READ_STATE
+    // GetCPUTime:     CapMode=NONE -> out: (rsi=0, rdx=total_cpu_tsc) | req: TCB READ_STATE
     GetCPUTime       = 11,
     // BindBaton:      CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=baton_cptr
     //                 -> out: (rsi=0) | req: TCB BIND_BATON, baton USE
@@ -223,10 +221,6 @@ enum class FrameOp : std::uint32_t {
     DeriveSubFrame = 4,
 };
 
-enum class SysOp : std::uint32_t {
-    Write = 10,
-};
-
 constexpr std::uint32_t GENERIC_OP_DERIVE = 0xDE81U;
 
 // 9-Register IPC control word (rax) definitions
@@ -274,7 +268,5 @@ inline constexpr bool has_reserved_ctrl_bits(std::uint64_t rax) {
 
 // Capability transfer return flag (rax bit 16)
 constexpr std::uint64_t IPC_FLAG_ATTACH_CAP   = (1ULL << 16); // return rax (bit 16)
-constexpr std::uint64_t IPC_BADGE_SHIFT       = 32;
-constexpr std::uint64_t IPC_INVOKE_FLAG_BLOCK = (1ULL << 16);
 
 } // namespace oz

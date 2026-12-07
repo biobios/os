@@ -29,8 +29,10 @@ constexpr SchedReason SYS_BATON_SWITCH_INVALID = static_cast<SchedReason>(SYS_ER
 struct SchedResult {
     SchedReason reason{SchedReason::NONE};
     union {
-        std::uint64_t consumed_cycles{0}; // PREEMPTED時は時間切れとなったirq_vector
-        std::uint64_t consumed_us;
+        std::uint64_t consumed_us{0}; // PREEMPTED 時は irq_vector、FAULT 時は fault_vector
+        std::uint64_t detail;
+        std::uint64_t fault_vector;
+        std::uint64_t irq_vector;
     };
 };
 

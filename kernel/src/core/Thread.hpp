@@ -76,8 +76,8 @@ public:
 
     // Baton Scheduling Context (v2 Independent Capability Model)
     std::uint64_t last_switched_in{0};
-    std::uint64_t last_consumed_cycles{0};
-    std::uint64_t total_cpu_cycles{0};
+    std::uint64_t last_consumed_tsc{0};
+    std::uint64_t total_cpu_tsc{0};
 
     Thread* next{nullptr};              // Optional linked list pointer
     Thread* next_waiter{nullptr};       // For Notification wait queue / Endpoint wait queue
