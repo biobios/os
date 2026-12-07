@@ -9548,6 +9548,248 @@ static void run_strict_permission_model_tests() {
     }
 }
 
+extern "C" {
+alignas(16) std::uint8_t g_fpu_init_fxsave[512];
+}
+alignas(16) static std::uint8_t g_fpu_out_fxsave[512];
+alignas(16) static std::uint8_t g_fpu_pat_a[512];
+alignas(16) static std::uint8_t g_fpu_pat_b[512];
+alignas(16) static std::uint8_t g_fpu_pat_c[512];
+static std::uint32_t g_fpu_ep_srv = 0;
+static std::uint32_t g_fpu_ep_cli = 0;
+static std::uint32_t g_fpu_irq_ep = 0;
+static std::uint32_t g_fpu_irq_cap = 0;
+static volatile bool g_fpu_irq_handled = false;
+static volatile bool g_fpu_srv_ran = false;
+
+static void fpu_make_pattern(std::uint8_t* area, std::uint32_t mxcsr, std::uint8_t seed) {
+    __builtin_memset(area, 0, 512);
+    area[0] = 0x7F;
+    area[1] = 0x03; // FCW = 0x037F
+    area[24] = static_cast<std::uint8_t>(mxcsr & 0xFF);
+    area[25] = static_cast<std::uint8_t>((mxcsr >> 8) & 0xFF);
+    for (int i = 160; i < 416; ++i) {
+        area[i] = static_cast<std::uint8_t>(seed ^ (i & 0xFF));
+    }
+}
+
+extern "C" void fpu_clean_worker_body() {
+    // Clobber SSE/MXCSR intentionally so SetContext re-init test verifies reset
+    __asm__ volatile("fxrstor64 (%0)" :: "r"(g_fpu_pat_b));
+    worker_exit();
+}
+
+__attribute__((naked)) static void fpu_clean_worker_entry() {
+    __asm__ volatile(
+        "fxsave64 g_fpu_init_fxsave(%rip)\n"
+        "jmp fpu_clean_worker_body\n"
+    );
+}
+
+static void fpu_clobber_switch_worker() {
+    __asm__ volatile("fxrstor64 (%0)" :: "r"(g_fpu_pat_b));
+    worker_exit();
+}
+
+static void fpu_ipc_srv_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_fpu_ep_srv, &req) == 0) {
+        g_fpu_srv_ran = true;
+        __asm__ volatile("fxrstor64 (%0)" :: "r"(g_fpu_pat_b));
+        rep.data[0] = 0x42;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void fpu_irq_handler_worker() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_fpu_irq_ep, &msg) == 0) {
+        __asm__ volatile("fxrstor64 (%0)" :: "r"(g_fpu_pat_b));
+        g_fpu_irq_handled = true;
+        oz::sys_reply_and_recv(g_fpu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void run_sse_fpu_isolation_tests() {
+    oz::sys_debug_print("\n\r--- 29. Eager SSE / x87 FPU Context Isolation Tests ---\n\r");
+
+    fpu_make_pattern(g_fpu_pat_a, 0x3F80U, 0xA5U);
+    fpu_make_pattern(g_fpu_pat_b, 0x5F80U, 0x5AU);
+    fpu_make_pattern(g_fpu_pat_c, 0x7F80U, 0xC3U);
+
+    // 1. New thread & TCBOp::SetContext re-init zero-leakage (FCW=0x037F, MXCSR=0x1F80, xmm0..xmm15=0)
+    {
+        std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t stk = oz::sys_frame_alloc(oz::CAP_RAM, 4);
+        constexpr std::uint64_t STK_VA = 0x700930000000ULL;
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, stk, STK_VA, oz::MapFrameFlags::WRITABLE, 16384);
+        ktest_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                            reinterpret_cast<std::uint64_t>(fpu_clean_worker_entry), STK_VA + 16384 - 8);
+        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(tcb, bat);
+
+        __builtin_memset(g_fpu_init_fxsave, 0xFF, sizeof(g_fpu_init_fxsave));
+        std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
+        std::uint64_t bat_cptr = oz::to_root_cptr(bat);
+        std::uint64_t op = static_cast<std::uint64_t>(oz::BatonOp::Switch);
+        // Load secret pattern & dirty MXCSR right before BatonOp::Switch syscall
+        __asm__ volatile(
+            "xor %%r10d, %%r10d\n"
+            "xor %%r8d, %%r8d\n"
+            "xor %%r9d, %%r9d\n"
+            "xor %%r12d, %%r12d\n"
+            "xor %%r13d, %%r13d\n"
+            "fxrstor64 (%3)\n"
+            "syscall\n"
+            : "+a"(ctrl), "+D"(bat_cptr), "+S"(op)
+            : "r"(g_fpu_pat_a), "d"(50000ULL)
+            : "rcx", "r11", "r8", "r9", "r10", "r12", "r13", "memory"
+        );
+
+        auto check_clean_fxsave = [](const std::uint8_t* fx) -> bool {
+            std::uint16_t fcw = static_cast<std::uint16_t>(fx[0]) | (static_cast<std::uint16_t>(fx[1]) << 8);
+            std::uint32_t mxcsr = static_cast<std::uint32_t>(fx[24]) |
+                                  (static_cast<std::uint32_t>(fx[25]) << 8) |
+                                  (static_cast<std::uint32_t>(fx[26]) << 16) |
+                                  (static_cast<std::uint32_t>(fx[27]) << 24);
+            if (fcw != 0x037FU || mxcsr != 0x1F80U) return false;
+            for (int i = 160; i < 416; ++i) {
+                if (fx[i] != 0) return false;
+            }
+            return true;
+        };
+
+        bool first_boot_clean = check_clean_fxsave(g_fpu_init_fxsave);
+
+        // Re-init same TCB with SetContext after child dirtied its xmm/MXCSR -> must reset cleanly!
+        __builtin_memset(g_fpu_init_fxsave, 0xFF, sizeof(g_fpu_init_fxsave));
+        oz::sys_tcb_set_context(tcb, reinterpret_cast<std::uint64_t>(fpu_clean_worker_entry), STK_VA + 16384 - 8);
+        oz::sys_tcb_bind_baton(tcb, bat);
+        oz::sys_baton_switch(bat, 50000);
+        bool reinit_clean = check_clean_fxsave(g_fpu_init_fxsave);
+
+        oz::sys_cap_delete(bat);
+        oz::sys_cap_delete(tcb);
+        oz::sys_vspace_unmap_range(oz::CAP_SELF_VSPACE, STK_VA, 16384);
+        oz::sys_cap_delete(stk);
+
+        TEST_REPORT("KTEST", "Eager FPU/SSE isolation: new thread & SetContext reset (FCW=0x037F, MXCSR=0x1F80, xmm=0)",
+                    first_boot_clean && reinit_clean);
+    }
+
+    // 2. Preservation across BatonOp::Switch, IPC Call/Reply & IRQ preemption
+    {
+        auto verify_fxsave_matches = [](const std::uint8_t* got, const std::uint8_t* expected) -> bool {
+            if (got[0] != expected[0] || got[1] != expected[1]) return false;
+            if (got[24] != expected[24] || got[25] != expected[25] ||
+                got[26] != expected[26] || got[27] != expected[27]) return false;
+            for (int i = 160; i < 416; ++i) {
+                if (got[i] != expected[i]) return false;
+            }
+            return true;
+        };
+
+        // (a) BatonOp::Switch
+        std::uint32_t t_sw = ktest_make_worker(fpu_clobber_switch_worker, 0x700931000000ULL);
+        std::uint32_t b_sw = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_sw, b_sw);
+        {
+            __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
+            std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
+            std::uint64_t bat_cptr = oz::to_root_cptr(b_sw);
+            std::uint64_t op = static_cast<std::uint64_t>(oz::BatonOp::Switch);
+            __asm__ volatile(
+                "xor %%r10d, %%r10d\n"
+                "xor %%r8d, %%r8d\n"
+                "xor %%r9d, %%r9d\n"
+                "xor %%r12d, %%r12d\n"
+                "xor %%r13d, %%r13d\n"
+                "fxrstor64 (%3)\n"
+                "syscall\n"
+                "fxsave64 (%4)\n"
+                : "+a"(ctrl), "+D"(bat_cptr), "+S"(op)
+                : "r"(g_fpu_pat_a), "r"(g_fpu_out_fxsave), "d"(50000ULL)
+                : "rcx", "r11", "r8", "r9", "r10", "r12", "r13", "memory"
+            );
+        }
+        bool switch_preserved = verify_fxsave_matches(g_fpu_out_fxsave, g_fpu_pat_a);
+        oz::sys_cap_delete(b_sw);
+        oz::sys_cap_delete(t_sw);
+
+        // (b) IPC Call / Reply
+        oz::sys_channel_create(oz::CAP_RAM, &g_fpu_ep_cli, &g_fpu_ep_srv);
+        g_fpu_srv_ran = false;
+        std::uint32_t t_ipc = ktest_make_worker(fpu_ipc_srv_worker, 0x700932000000ULL);
+        std::uint32_t b_ipc = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_ipc, b_ipc);
+        oz::sys_baton_switch(b_ipc, 50000);
+        {
+            __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
+            std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
+            std::uint64_t ep_cptr = oz::to_root_cptr(g_fpu_ep_cli);
+            std::uint64_t d0 = 0x11;
+            __asm__ volatile(
+                "xor %%r10d, %%r10d\n"
+                "xor %%r8d, %%r8d\n"
+                "xor %%r9d, %%r9d\n"
+                "xor %%r12d, %%r12d\n"
+                "xor %%r13d, %%r13d\n"
+                "fxrstor64 (%3)\n"
+                "syscall\n"
+                "fxsave64 (%4)\n"
+                : "+a"(ctrl), "+D"(ep_cptr), "+S"(d0)
+                : "r"(g_fpu_pat_a), "r"(g_fpu_out_fxsave), "d"(0ULL)
+                : "rcx", "r11", "r8", "r9", "r10", "r12", "r13", "memory"
+            );
+        }
+        bool ipc_preserved = g_fpu_srv_ran && verify_fxsave_matches(g_fpu_out_fxsave, g_fpu_pat_a);
+        oz::sys_baton_switch(b_ipc, 50000);
+        oz::sys_cap_delete(b_ipc);
+        oz::sys_cap_delete(t_ipc);
+        oz::sys_cap_delete(g_fpu_ep_cli);
+        oz::sys_cap_delete(g_fpu_ep_srv);
+
+        // (c) IRQ preemption
+        g_fpu_irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4F);
+        g_fpu_irq_ep = oz::sys_irq_configure_budget_ep(g_fpu_irq_cap, 50000);
+        g_fpu_irq_handled = false;
+        std::uint32_t t_irq = ktest_make_worker(fpu_irq_handler_worker, 0x700933000000ULL);
+        std::uint32_t b_irq = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_irq, b_irq);
+        oz::sys_baton_switch(b_irq, 50000);
+        {
+            __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
+            std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
+            std::uint64_t irq_cptr = oz::to_root_cptr(g_fpu_irq_cap);
+            std::uint64_t trig_op = static_cast<std::uint64_t>(oz::IRQOp::Trigger);
+            __asm__ volatile(
+                "xor %%r10d, %%r10d\n"
+                "xor %%r8d, %%r8d\n"
+                "xor %%r9d, %%r9d\n"
+                "xor %%r12d, %%r12d\n"
+                "xor %%r13d, %%r13d\n"
+                "fxrstor64 (%3)\n"
+                "syscall\n"
+                "fxsave64 (%4)\n"
+                : "+a"(ctrl), "+D"(irq_cptr), "+S"(trig_op)
+                : "r"(g_fpu_pat_c), "r"(g_fpu_out_fxsave), "d"(0ULL)
+                : "rcx", "r11", "r8", "r9", "r10", "r12", "r13", "memory"
+            );
+        }
+        bool irq_preserved = g_fpu_irq_handled && verify_fxsave_matches(g_fpu_out_fxsave, g_fpu_pat_c);
+        oz::sys_irq_configure_budget(g_fpu_irq_cap, 0, 0);
+        oz::sys_baton_switch(b_irq, 50000);
+        oz::sys_cap_delete(b_irq);
+        oz::sys_cap_delete(t_irq);
+        oz::sys_cap_delete(g_fpu_irq_cap);
+
+        TEST_REPORT("KTEST", "Eager FPU/SSE preservation across BatonOp::Switch, IPC Call/Reply & IRQ preemption",
+                    switch_preserved && ipc_preserved && irq_preserved);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -9585,6 +9827,7 @@ extern "C" void _start() {
     oz::ktest::run_kernel_invocation_unification_tests();
     oz::ktest::run_code_review_regression_tests();
     oz::ktest::run_strict_permission_model_tests();
+    oz::ktest::run_sse_fpu_isolation_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
