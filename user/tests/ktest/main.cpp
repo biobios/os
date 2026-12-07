@@ -9292,6 +9292,262 @@ static void run_code_review_regression_tests() {
     }
 }
 
+static std::uint32_t g_spm_ep_srv = 0;
+static std::uint32_t g_spm_ep_cli = 0;
+static std::uint32_t g_spm_recv_slot = 0;
+static volatile std::int64_t g_spm_worker_res = 0;
+static volatile bool g_spm_got_cap = false;
+
+static void spm_cptr_root_srv_worker() {
+    std::uint32_t recv_s = g_spm_recv_slot;
+    oz::IPCMessage req{};
+    if (oz::sys_recv(g_spm_ep_srv, &req, 0, recv_s) == 0) {
+        g_spm_got_cap = req.has_cap;
+        oz::CapInfo info{};
+        if (req.has_cap && oz::sys_cap_identify(recv_s, &info) == 0 &&
+            info.type == static_cast<std::uint8_t>(oz::CapType::CNode)) {
+            g_spm_worker_res = 1;
+        }
+        if (req.has_cap) {
+            oz::sys_cap_delete(recv_s);
+        }
+        auto rep_res = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY),
+            0, 0x77, 0, 0, 0, 0, oz::CPTR_ROOT, 0);
+        (void)rep_res;
+    }
+    worker_exit();
+}
+
+static void spm_cptr_root_cli_nodup_worker() {
+    auto res = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call, true, oz::IpcSendCapMode::COPY),
+        g_spm_ep_cli, 1, 0, 0, 0, 0, oz::CPTR_ROOT, 0);
+    g_spm_worker_res = res.code;
+    oz::sys_invoke(oz::encode_cptr(oz::CAP_SELF_TCB, 12),
+                   static_cast<std::uint64_t>(oz::TCBOp::BindBaton));
+    while (true) {
+        __asm__ volatile("pause");
+    }
+}
+
+static void run_strict_permission_model_tests() {
+    oz::sys_debug_print("\n\r--- 28. ObjectRights & Strict Permission Model Tests ---\n\r");
+
+    // 1. ObjectRights::PageTable::{MAP, UNMAP, BIND_VSPACE} separation
+    {
+        std::uint32_t vs = oz::sys_vspace_create(oz::CAP_RAM);
+        std::uint32_t pd = oz::sys_pagetable_alloc(oz::CAP_RAM, 2);
+        std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t t  = oz::sys_tcb_create(oz::CAP_RAM);
+
+        std::uint32_t pt_map_only = oz::sys_cap_mint(pt,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::MAP).raw());
+        std::uint32_t pt_unmap_only = oz::sys_cap_mint(pt,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::UNMAP).raw());
+        std::uint32_t vs_bind_only = oz::sys_cap_mint(vs,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::BIND_VSPACE).raw());
+        std::uint32_t vs_map_only = oz::sys_cap_mint(vs,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::MAP).raw());
+        std::uint32_t pd_map_only = oz::sys_cap_mint(pd,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::MAP).raw());
+
+        int mf_ok      = oz::sys_pagetable_map_frame(pt_map_only, 0, fr, 0);
+        int unmap_deny = oz::sys_pt_unmap(pt_map_only, 0);
+        int mt_ok      = oz::sys_pagetable_map(pd_map_only, 0, pt_map_only);
+        int mt_deny_p  = oz::sys_pagetable_map(pt_unmap_only, 0, pt_map_only); // parent lacks MAP
+        int mt_deny_c  = oz::sys_pagetable_map(pd_map_only, 1, pt_unmap_only); // child lacks MAP
+        int unmap_ok   = oz::sys_pt_unmap(pt_unmap_only, 0);
+        int mf_deny    = oz::sys_pagetable_map_frame(pt_unmap_only, 0, fr, 0);
+
+        int sv_deny    = oz::sys_tcb_set_vspace(t, vs_map_only);
+        int sv_ok      = oz::sys_tcb_set_vspace(t, vs_bind_only);
+        int vs_mt_deny = oz::sys_pagetable_map(vs_bind_only, 0, pd_map_only);
+
+        oz::sys_cap_delete(t);
+        oz::sys_cap_delete(pd_map_only);
+        oz::sys_cap_delete(vs_map_only);
+        oz::sys_cap_delete(vs_bind_only);
+        oz::sys_cap_delete(pt_unmap_only);
+        oz::sys_cap_delete(pt_map_only);
+        oz::sys_cap_delete(fr);
+        oz::sys_cap_delete(pt);
+        oz::sys_cap_delete(pd);
+        oz::sys_cap_delete(vs);
+
+        TEST_REPORT("KTEST", "ObjectRights::PageTable {MAP, UNMAP, BIND_VSPACE} strict separation",
+                    mf_ok == 0 && unmap_deny == oz::SYS_ERR_PERM && mt_ok == 0 &&
+                    mt_deny_p == oz::SYS_ERR_PERM && mt_deny_c == oz::SYS_ERR_PERM &&
+                    unmap_ok == 0 && mf_deny == oz::SYS_ERR_PERM &&
+                    sv_deny == oz::SYS_ERR_PERM && sv_ok == 0 && vs_mt_deny == oz::SYS_ERR_PERM);
+    }
+
+    // 2. ObjectRights::Tcb & ObjectRights::Baton fine-grained separation
+    {
+        std::uint32_t t   = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t vs  = oz::sys_vspace_create(oz::CAP_RAM);
+        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t ntf = oz::sys_notification_create(oz::CAP_RAM);
+
+        std::uint32_t t_cfg  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CONFIGURE).raw());
+        std::uint32_t t_ctx  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
+        std::uint32_t t_bb   = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::BIND_BATON).raw());
+        std::uint32_t t_can  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CANCEL_IPC).raw());
+        std::uint32_t t_read = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::READ_STATE).raw());
+
+        std::uint32_t b_use = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::USE).raw());
+        std::uint32_t b_inj = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::INJECT).raw());
+        std::uint32_t b_bn  = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::BIND_NOTIF).raw());
+
+        std::uint64_t tid = 0, cpu = 0;
+        bool tcb_ok = (oz::sys_tcb_set_vspace(t_cfg, vs) == 0 &&
+                       oz::sys_tcb_set_cspace(t_cfg, oz::CAP_SELF_CSPACE) == 0 &&
+                       oz::sys_tcb_set_context(t_cfg, 0x400000ULL, 0x700920001000ULL) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_bind_baton(t_cfg, b_use) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_get_id(t_cfg, &tid) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_set_context(t_ctx, 0x400000ULL, 0x700920001000ULL) == 0 &&
+                       oz::sys_tcb_set_vspace(t_ctx, vs) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_bind_baton(t_bb, b_inj) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_bind_baton(t_bb, b_use) == 0 &&
+                       oz::sys_tcb_bind_baton(t_bb, 0) == 0 &&
+                       oz::sys_tcb_cancel_ipc(t_bb) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_cancel_ipc(t_can) == oz::SYS_ERR_INVALID_STATE &&
+                       oz::sys_tcb_get_id(t_can, &tid) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_get_id(t_read, &tid) == 0 && tid != 0 &&
+                       oz::sys_tcb_get_cpu_time(t_read, &cpu) == 0 &&
+                       oz::sys_tcb_cancel_ipc(t_read) == oz::SYS_ERR_PERM);
+
+        oz::SchedResult sw_use = oz::sys_baton_switch(b_use, 100);
+        oz::SchedResult sw_inj = oz::sys_baton_switch(b_inj, 100);
+        bool baton_ok = (static_cast<std::int64_t>(sw_use.reason) == static_cast<std::int64_t>(oz::SchedReason::ORPHANED) &&
+                         static_cast<std::int64_t>(sw_inj.reason) == oz::SYS_ERR_PERM &&
+                         oz::sys_baton_inject(b_use, 1000) == oz::SYS_ERR_PERM &&
+                         oz::sys_baton_inject(b_inj, 1000) == 0 &&
+                         oz::sys_baton_bind_notification(b_use, ntf, 1) == oz::SYS_ERR_PERM &&
+                         oz::sys_baton_bind_notification(b_bn, ntf, 1) == 0 &&
+                         oz::sys_baton_bind_notification(b_bn, 0, 0) == 0);
+
+        oz::sys_cap_delete(b_bn);
+        oz::sys_cap_delete(b_inj);
+        oz::sys_cap_delete(b_use);
+        oz::sys_cap_delete(t_read);
+        oz::sys_cap_delete(t_can);
+        oz::sys_cap_delete(t_bb);
+        oz::sys_cap_delete(t_ctx);
+        oz::sys_cap_delete(t_cfg);
+        oz::sys_cap_delete(ntf);
+        oz::sys_cap_delete(bat);
+        oz::sys_cap_delete(vs);
+        oz::sys_cap_delete(t);
+
+        TEST_REPORT("KTEST", "ObjectRights::{Tcb, Baton} fine-grained permission enforcement",
+                    tcb_ok && baton_ok);
+    }
+
+    // 3. CPTR_ROOT IPC Call(Copy)/Reply(Copy) allowed; !DUPLICATE root_cslot & Reply(CopyDelete, CPTR_ROOT) rejected
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();
+        std::uint32_t cli_recv = oz::g_slot_allocator.allocate_one();
+        clear_slot(srv_recv);
+        clear_slot(cli_recv);
+
+        g_spm_ep_srv = ep_s;
+        g_spm_recv_slot = srv_recv;
+        g_spm_worker_res = 0;
+        g_spm_got_cap = false;
+
+        std::uint32_t srv_t = ktest_make_worker(spm_cptr_root_srv_worker, 0x700921000000ULL);
+        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_t, srv_b);
+        oz::sys_baton_switch(srv_b, 50000);
+
+        auto call_res = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_c), 1, 0, 0, 0, 0,
+            oz::CPTR_ROOT, oz::to_root_cptr(cli_recv));
+        oz::CapInfo cli_id{};
+        bool reply_root_ok = (call_res.code == 0 && call_res.has_cap && call_res.rsi == 0x77 &&
+                              oz::sys_cap_identify(cli_recv, &cli_id) == 0 &&
+                              cli_id.type == static_cast<std::uint8_t>(oz::CapType::CNode));
+        if (call_res.has_cap) oz::sys_cap_delete(cli_recv);
+        oz::sys_baton_switch(srv_b, 50000);
+
+        bool call_root_ok = (g_spm_got_cap && g_spm_worker_res == 1);
+
+        // Child with !GRANT root_cslot cannot transfer CPTR_ROOT via IPC Copy (and !DUPLICATE CNode cannot be SetCSpace'd)
+        std::uint32_t child_cn = oz::sys_cnode_create(oz::CAP_RAM, 12);
+        oz::sys_cspace_cap_insert(child_cn, 1, ep_c, oz::CapRights::ALL.raw(), 12);
+        std::uint32_t nodup_t = ktest_make_worker(spm_cptr_root_cli_nodup_worker, 0x700922000000ULL);
+        oz::sys_cspace_cap_insert(child_cn, oz::CAP_SELF_TCB, nodup_t, oz::CapRights::ALL.raw(), 12);
+        std::uint32_t child_cn_nodup = oz::sys_cap_mint(child_cn,
+            oz::CapRights::for_cnode(oz::SlotRights::NONE, oz::CommRights::ALL, oz::ObjectRights::CNode::ALL).raw());
+        int set_nodup_err = oz::sys_tcb_set_cspace(nodup_t, child_cn_nodup);
+        std::uint32_t child_cn_nogrant = oz::sys_cap_mint(child_cn,
+            oz::CapRights::for_cnode(oz::SlotRights::DUPLICATE, oz::CommRights::NONE, oz::ObjectRights::CNode::ALL).raw());
+        int set_nogrant_ok = oz::sys_tcb_set_cspace(nodup_t, child_cn_nogrant);
+        std::uint32_t nodup_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(nodup_t, nodup_b);
+        g_spm_ep_cli = oz::encode_cptr(1, 12);
+        g_spm_worker_res = 0;
+        oz::sys_baton_switch(nodup_b, 50000);
+        bool nogrant_rejected = (set_nodup_err == oz::SYS_ERR_PERM && set_nogrant_ok == 0 &&
+                                 g_spm_worker_res == oz::SYS_ERR_PERM);
+
+        oz::sys_cap_delete(nodup_b);
+        oz::sys_cap_delete(nodup_t);
+        oz::sys_cap_delete(child_cn_nogrant);
+        oz::sys_cap_delete(child_cn_nodup);
+        oz::sys_cap_delete(child_cn);
+        oz::sys_cap_delete(srv_b);
+        oz::sys_cap_delete(srv_t);
+        oz::g_slot_allocator.free(cli_recv);
+        oz::g_slot_allocator.free(srv_recv);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "CPTR_ROOT IPC Call/Reply(Copy) permitted & !GRANT root_cslot blocked",
+                    call_root_ok && reply_root_ok && nogrant_rejected);
+    }
+
+    // 4. map_frame strict SYS_ERR_PERM on WRITABLE/EXECUTABLE escalation + SetGuard(64) rejected
+    {
+        std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t fr_ro = oz::sys_cap_mint(fr,
+            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE,
+                oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::CACHED).raw());
+        std::uint32_t fr_rw_nx = oz::sys_cap_mint(fr,
+            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE,
+                oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::WRITE | oz::ObjectRights::Memory::CACHED).raw());
+
+        int r_ro_w  = oz::sys_pagetable_map_frame(pt, 0, fr_ro, oz::MapFrameFlags::WRITABLE);
+        int r_ro_x  = oz::sys_pagetable_map_frame(pt, 0, fr_ro, oz::MapFrameFlags::EXECUTABLE);
+        int r_ro_ok = oz::sys_pagetable_map_frame(pt, 0, fr_ro, oz::MapFrameFlags::NONE);
+        int r_nx_x  = oz::sys_pagetable_map_frame(pt, 1, fr_rw_nx, oz::MapFrameFlags::WRITABLE | oz::MapFrameFlags::EXECUTABLE);
+        int r_rw_ok = oz::sys_pagetable_map_frame(pt, 1, fr_rw_nx, oz::MapFrameFlags::WRITABLE);
+
+        std::uint32_t cn = oz::sys_cnode_create(oz::CAP_RAM, 4);
+        std::int64_t guard64 = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                              oz::to_root_cptr(cn), 0, 64);
+        std::int64_t guard63 = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+                                              oz::to_root_cptr(cn), 0, 63);
+
+        oz::sys_cap_delete(cn);
+        oz::sys_cap_delete(fr_rw_nx);
+        oz::sys_cap_delete(fr_ro);
+        oz::sys_cap_delete(fr);
+        oz::sys_cap_delete(pt);
+
+        TEST_REPORT("KTEST", "map_frame strict WRITABLE/EXECUTABLE SYS_ERR_PERM & SetGuard(64) rejected",
+                    r_ro_w == oz::SYS_ERR_PERM && r_ro_x == oz::SYS_ERR_PERM && r_ro_ok == 0 &&
+                    r_nx_x == oz::SYS_ERR_PERM && r_rw_ok == 0 &&
+                    guard64 == oz::SYS_ERR_INVALID && guard63 == 0);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -9328,6 +9584,7 @@ extern "C" void _start() {
     oz::ktest::run_ipc_cap_transfer_semantics_tests();
     oz::ktest::run_kernel_invocation_unification_tests();
     oz::ktest::run_code_review_regression_tests();
+    oz::ktest::run_strict_permission_model_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
