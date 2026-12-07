@@ -2197,33 +2197,40 @@ static void run_hierarchical_pagetable_tests() {
         std::uint32_t data_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         oz::sys_pagetable_map_frame(pt_shared, 0, data_frame, 0x03);
 
-        // Mint read-only copy (drop WRITE right)
-        std::uint32_t pt_ro = oz::sys_cap_mint(pt_shared,
-            static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT));
+        // Mint MAP-only copy (allows MapTable/MapFrame, drops UNMAP/BIND_VSPACE)
+        std::uint32_t pt_map_only = oz::sys_cap_mint(pt_shared,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::MAP).raw());
+        // Mint UNMAP-only copy (lacks PageTable::MAP)
+        std::uint32_t pt_no_map = oz::sys_cap_mint(pt_shared,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::UNMAP).raw());
 
         constexpr std::uint64_t VA_RW = 0x380000000000ULL;
         constexpr std::uint64_t VA_RO = 0x380000200000ULL; // 2MB offset (same Level 2 PD)
+        constexpr std::uint64_t VA_NO = 0x380000400000ULL;
 
         int map_rw = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, pt_shared, VA_RW, 0x01, 4096);
-        int map_ro = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, pt_ro, VA_RO, 0x00, 4096);
+        int map_ro = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, pt_map_only, VA_RO, 0x00, 4096);
+        int map_nomap_child = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, pt_no_map, VA_NO, 0x00, 4096);
 
-        bool map_both_ok = (map_rw == 0 && map_ro == 0);
+        bool map_both_ok = (map_rw == 0 && map_ro == 0 && map_nomap_child == oz::SYS_ERR_PERM);
 
-        // Write via RW alias, read via RO alias
+        // Write via VA_RW, read via VA_RO (shared PT)
         *reinterpret_cast<volatile std::uint32_t*>(VA_RW) = 0xBEEFCAFE;
         std::uint32_t read_back = *reinterpret_cast<volatile std::uint32_t*>(VA_RO);
         bool shared_data_ok = (read_back == 0xBEEFCAFE);
 
-        // Attempting to map frame through pt_ro must fail due to missing WRITE / PageTable::MAP right
+        // Attempting to map frame through pt_no_map must fail due to missing PageTable::MAP right
         std::uint32_t extra_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
-        int ro_map_attempt = oz::sys_pagetable_map_frame(pt_ro, 1, extra_frame, 0x01);
-        bool ro_enforced = (ro_map_attempt != 0);
+        int ro_map_attempt = oz::sys_pagetable_map_frame(pt_no_map, 1, extra_frame, 0x01);
+        bool ro_enforced = (ro_map_attempt == oz::SYS_ERR_PERM);
 
-        oz::sys_cap_revoke(pt_ro);
+        oz::sys_cap_revoke(pt_no_map);
+        oz::sys_cap_revoke(pt_map_only);
         oz::sys_cap_revoke(pt_shared);
 
         oz::sys_cap_delete(pt_shared);
-        oz::sys_cap_delete(pt_ro);
+        oz::sys_cap_delete(pt_map_only);
+        oz::sys_cap_delete(pt_no_map);
         oz::sys_cap_delete(data_frame);
         oz::sys_cap_delete(extra_frame);
 

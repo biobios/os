@@ -14,16 +14,39 @@ enum class Syscall : std::uint64_t {
 
 // ===========================================================================
 // Capability Invocation Operation Enums
+// 共通規約:
+//   - rdi: 対象 Cap CPTR, rsi: Op 番号 (GENERIC_OP_DERIVE=0xDE81 共通対応)
+//   - rdx..r9 / (CapMode=NONE 時の r12): payload[0..4] (または payload[0..5])
+//   - r12 (CapMode!=NONE 時): 入力 Cap CPTR (in.slot)
+//   - r13: 出力先空スロット CPTR (out.slot; 親 CNode に ObjectRights::CNode::INSERT 必須)
+//   - 戻り値: rax=0 (または IPC_FLAG_ATTACH_CAP) / 負数は Tier1 エラー,
+//            rsi=操作ステータス (Tier2: 0 / SYS_ERR_*), rdx..r12=追加戻り値
 // ===========================================================================
 
 enum class CNodeOp : std::uint32_t {
+    // Copy:     CapMode=NONE, rdx=dest_cptr, r10=src_cptr, r8=new_rights
+    //           -> out: (rsi=0) | req: dest親 INSERT, src DUPLICATE
     Copy     = 1,
+    // Mint:     CapMode=NONE, rdx=dest_cptr, r10=src_cptr, r8=new_rights, r9=badge
+    //           -> out: (rsi=0) | req: dest親 INSERT, src DUPLICATE (badge!=0 は未バッジ SendEndpoint/Notification のみ)
     Mint     = 2,
+    // Delete:   CapMode=NONE, rdx=target_cptr
+    //           -> out: (rsi=0) | req: target親 REMOVE
     Delete   = 5,
+    // Revoke:   CapMode=NONE, rdx=target_cptr
+    //           -> out: (rsi=0) | req: target REVOKE
     Revoke   = 6,
+    // SetGuard: CapMode=NONE, rdx=target_cptr, r10=guard_val, r8=guard_size (0..63)
+    //           -> out: (rsi=0) | req: target親 INSERT|REMOVE
     SetGuard = 8,
+    // Identify: CapMode=NONE, rdx=target_cptr
+    //           -> out: (rsi=0, rdx=packed_meta, r10=size) | req: target親 LOOKUP (走査時)
     Identify = 9,
+    // Write:    CapMode=NONE, rdx=len (0..32), r10/r8/r9/r12=bytes[0..31]
+    //           -> out: (rsi=0) | req: なし
     Write    = 10,
+    // Derive:   CapMode=NONE, rdx=src_cptr, r10=requested_rights, r13=dest_cptr
+    //           -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: receiver INSERT, out親 INSERT, src DUPLICATE
     Derive   = 11,
 };
 
@@ -31,38 +54,70 @@ enum class TCBOp : std::uint32_t {
     // 1: reserved (eliminated: TCBOp::Configure; split into SetCSpace/SetVSpace/SetContext)
     // 2: reserved (eliminated: TCBOp::Resume)
     // 3: reserved (eliminated: TCBOp::Suspend)
+    // SetFaultEp:     CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=ep_cptr (SendEndpoint/RecvEndpoint)
+    //                 -> out: (rsi=0) | req: TCB CONFIGURE
     SetFaultEp       = 4,
     // 5: reserved (eliminated: TCBOp::BindExitNotif)
+    // BindSchedNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
+    //                 -> out: (rsi=0) | req: TCB CONFIGURE, notif WRITE
     BindSchedNotif   = 6,
     SetChannelMode   = 7,
     BindChannelNotif = 8,
     // 9: reserved (eliminated: TCBOp::SetIpcWindows)
+    // CancelIPC:      CapMode=NONE -> out: (rsi=0) | req: TCB CANCEL_IPC
     CancelIPC        = 10,
+    // GetCPUTime:     CapMode=NONE -> out: (rsi=0, rdx=total_cpu_cycles) | req: TCB READ_STATE
     GetCPUTime       = 11,
+    // BindBaton:      CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=baton_cptr
+    //                 -> out: (rsi=0) | req: TCB BIND_BATON, baton USE
     BindBaton        = 12,
+    // GetId:          CapMode=NONE -> out: (rsi=0, rdx=thread_id) | req: TCB READ_STATE
     GetId            = 13,
     // 14: reserved (eliminated: TCBOp::Yield)
     // 15: reserved (eliminated: TCBOp::Exit)
+    // Derive:         CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //                 -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive           = 16,
+    // SetCSpace:      CapMode=COPY/COPY_EXT(必須), r12=cnode_cptr
+    //                 -> out: (rsi=0) | req: TCB CONFIGURE, in DUPLICATE
     SetCSpace        = 17,
+    // SetVSpace:      CapMode=COPY/COPY_EXT(必須), r12=vspace_cptr (L4 PageTable/VSpace)
+    //                 -> out: (rsi=0) | req: TCB CONFIGURE, in BIND_VSPACE
     SetVSpace        = 18,
+    // SetContext:     CapMode=NONE, rdx=rip, r10=user_rsp
+    //                 -> out: (rsi=0) | req: TCB SET_CONTEXT
     SetContext       = 19,
 };
 
 enum class NotifOp : std::uint32_t {
+    // Signal:       CapMode=NONE, rdx=badge -> out: (rsi=0) | req: Notification WRITE
     Signal       = 1,
+    // Wait:         CapMode=NONE -> out: (rsi=0, rdx=badge) | req: Notification READ
     Wait         = 2,
+    // Poll:         CapMode=NONE -> out: (rsi=0/SYS_ERR_WOULDBLOCK, rdx=badge) | req: Notification READ
     Poll         = 3,
+    // BindParent:   CapMode=COPY/COPY_EXT(必須), rdx=badge, r12=parent_notif_cptr
+    //               -> out: (rsi=0) | req: child WRITE, parent WRITE
     BindParent   = 4,
+    // UnbindParent: CapMode=NONE -> out: (rsi=0) | req: Notification WRITE
     UnbindParent = 5,
+    // Derive:       CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //               -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive       = 6,
 };
 
 enum class PTOp : std::uint32_t {
+    // MapFrame: CapMode=COPY/COPY_EXT(必須), rdx=index, r10=page_offset, r8=MapFrameFlags, r12=frame_cptr
+    //           -> out: (rsi=0) | req: PT MAP, frame Memory::READ (+要求フラグに応じ WRITE/EXECUTE/NOCACHE)
     MapFrame = 1,
+    // MapTable: CapMode=COPY/COPY_EXT(必須), rdx=index, r12=child_pt_cptr
+    //           -> out: (rsi=0) | req: parent PT MAP, child PT MAP
     MapTable = 2,
     MapChild = MapTable,
+    // Unmap:    CapMode=NONE, rdx=index -> out: (rsi=0) | req: PT UNMAP
     Unmap    = 3,
+    // Derive:   CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //           -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive   = 4,
 };
 
@@ -74,51 +129,97 @@ inline constexpr std::uint64_t NO_CACHE   = 0x10ULL;
 } // namespace MapFrameFlags
 
 enum class RecvEndpointOp : std::uint64_t {
-    CreateSendEndpoint = 1, // 送信エンドポイント新規生成 (rdx=requested_rights, r10=badge, r8=mode, r13=dest_cptr)
-    DeriveSendEndpoint = 2, // 既存送信エンドポイントからの派生 (rdx=requested_rights, r10=badge, r12=parent_send_ep_cptr, r13=dest_cptr)
-    BindNotification   = 3, // 通知オブジェクトのバインド (rdx=badge, r12=notif_cptr)
-    UnbindNotification = 4, // 通知オブジェクトのアンバインド
+    // CreateSendEndpoint: CapMode=NONE, rdx=requested_rights, r10=badge, r8=mode, r13=dest_cptr
+    //                     -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: RecvEP CREATE_SEND & DUPLICATE, out親 INSERT
+    CreateSendEndpoint = 1,
+    // DeriveSendEndpoint: CapMode=COPY/COPY_EXT(必須), rdx=requested_rights, r10=badge, r12=parent_send_ep_cptr, r13=dest_cptr
+    //                     -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: RecvEP CREATE_SEND, parent DUPLICATE, out親 INSERT
+    DeriveSendEndpoint = 2,
+    // BindNotification:   CapMode=COPY/COPY_EXT(必須), rdx=badge, r12=notif_cptr
+    //                     -> out: (rsi=0) | req: RecvEP BIND_NOTIF, notif WRITE
+    BindNotification   = 3,
+    // UnbindNotification: CapMode=NONE -> out: (rsi=0) | req: RecvEP BIND_NOTIF
+    UnbindNotification = 4,
 };
 
 enum class RamOp : std::uint32_t {
+    // Retype:  CapMode=NONE, rdx=ObjectType, r10=arg, r13=dest_cptr
+    //          -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: Ram RETYPE, out親 INSERT
     Retype  = 1,
+    // Slice:   CapMode=NONE, rdx=page_count (0で残り全量), r13=dest_cptr
+    //          -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: Ram SLICE, out親 INSERT
     Slice   = 2,
+    // Reset:   CapMode=NONE -> out: (rsi=0) | req: Ram RESET
     Reset   = 3,
+    // GetInfo: CapMode=NONE -> out: (rsi=0, rdx=total_pages, r10=remaining_pages) | req: なし
     GetInfo = 4,
+    // Derive:  CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //          -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive  = 5,
 };
 
 enum class SlabOp : std::uint32_t {
+    // Create: CapMode=NONE, rdx=ObjectType, r13=dest_cptr
+    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: Slab CREATE, out親 INSERT
     Create = 1,
+    // Reset:  CapMode=NONE -> out: (rsi=0) | req: Slab RESET
     Reset  = 2,
+    // Derive: CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive = 3,
 };
 
 enum class BatonOp : std::uint32_t {
+    // Switch:    CapMode=NONE, rdx=quantum_us (0で注入なし)
+    //            -> out: (rsi=SchedReason/SYS_ERR_*, rdx=detail) | req: Baton USE
     Switch    = 1,
+    // Inject:    CapMode=NONE, rdx=budget_us -> out: (rsi=0) | req: Baton INJECT
     Inject    = 2,
+    // BindNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
+    //            -> out: (rsi=0) | req: Baton BIND_NOTIF, (notif WRITE)
     BindNotif = 4,
+    // Derive:    CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //            -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive    = 5,
 };
 
 enum class IRQOp : std::uint32_t {
+    // SetNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
+    //                  -> out: (rsi=0) | req: IRQHandler SET_NOTIFICATION, (notif WRITE)
     SetNotification = 1,
+    // ConfigureBudget: CapMode=NONE, rdx=budget_us, r13=dest_cptr (未発行かつbudget>0時は必須、既発行時は0)
+    //                  -> out: (新規発行時は rax|=IPC_FLAG_ATTACH_CAP), (rsi=0) | req: IRQHandler CONFIGURE_BUDGET, (out親 INSERT)
     ConfigureBudget = 2,
+    // Trigger:         CapMode=NONE -> out: (rsi=0) | req: IRQHandler TRIGGER
     Trigger         = 3,
+    // Derive:          CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //                  -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive          = 4,
 };
 
 enum class IOPortOp : std::uint32_t {
+    // Create: CapMode=NONE, rdx=base_port, r10=port_count, r13=dest_cptr
+    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: IOPort DUPLICATE, out親 INSERT
     Create = 1,
+    // In:     CapMode=NONE, rdx=port, r10=width(1/2/4) -> out: (rsi=0, rdx=value) | req: IOPort PORT_IN
     In     = 2,
+    // Out:    CapMode=NONE, rdx=port, r10=width(1/2/4), r8=value -> out: (rsi=0) | req: IOPort PORT_OUT
     Out    = 3,
+    // Derive: CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive = 4,
 };
 
 enum class FrameOp : std::uint32_t {
+    // GetPhys:        CapMode=NONE -> out: (rsi=0, rdx=phys_base) | req: Memory::READ
     GetPhys        = 1,
+    // GetSize:        CapMode=NONE -> out: (rsi=0, rdx=byte_size) | req: Memory::READ
     GetSize        = 2,
+    // Derive:         CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    //                 -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive         = 3,
+    // DeriveSubFrame: CapMode=NONE, rdx=offset_pages, r10=count_pages, r8=req_rights, r13=dest_cptr
+    //                 -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: Frame DUPLICATE & Memory::SUB_FRAME, out親 INSERT
     DeriveSubFrame = 4,
 };
 
@@ -132,11 +233,14 @@ constexpr std::uint32_t GENERIC_OP_DERIVE = 0xDE81U;
 // Bits [2:0]  : Syscall (1..4)
 // Bit  [3]    : IPC_FLAG_NONBLOCK
 // Bits [5:4]  : IpcSendCapMode (r12 role & transfer mode)
+//               Note: COPY_EXT (=2) is interpreted contextually:
+//                 - Syscall::Call              -> COPY_REVOKE (auto-revoked on Reply)
+//                 - Syscall::Reply / ReplyRecv -> COPY_DELETE (source slot deleted on Reply)
 // Bits [63:6] : Reserved (must be 0)
 enum class IpcSendCapMode : std::uint64_t {
     NONE        = 0,
     COPY        = 1,
-    COPY_EXT    = 2,
+    COPY_EXT    = 2, // Call: COPY_REVOKE / Reply, ReplyRecv: COPY_DELETE
     COPY_REVOKE = COPY_EXT,
     COPY_DELETE = COPY_EXT,
     RESERVED    = 3,

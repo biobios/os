@@ -23,7 +23,7 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
 
         case NotifOp::Signal: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!resolved.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::uint64_t badge = (notif_cap->badge != 0) ? notif_cap->badge : args.payload[0];
             notif->signal(badge);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -31,7 +31,7 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
 
         case NotifOp::Wait: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->has_rights(CapRights::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!resolved.slot->rights().has_object(ObjectRights::Notification::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             Thread* current = static_cast<Thread*>(ctx);
             if (notif->has_signals()) {
@@ -53,7 +53,7 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
 
         case NotifOp::Poll: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->has_rights(CapRights::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!resolved.slot->rights().has_object(ObjectRights::Notification::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (!notif->has_signals()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK)));
             }
@@ -65,11 +65,11 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
             auto in = resolve_invocation_input_cap(ctx, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!resolved.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (in.slot->type() != CapType::Notification) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!in.slot->has_rights(CapRights::WRITE)) {
+            if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             auto parent_notif_cap = TypedCap<NotificationData>::from(in.slot);
@@ -84,7 +84,7 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
 
         case NotifOp::UnbindParent: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!resolved.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             notif->unbind_parent();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
@@ -180,7 +180,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const
             if (in.slot->type() != CapType::Notification) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!in.slot->has_rights(CapRights::WRITE)) {
+            if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             auto notif_data = TypedCap<NotificationData>::from(in.slot);

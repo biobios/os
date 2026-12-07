@@ -101,13 +101,9 @@ int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) 
         return static_cast<int>(SYS_ERR_BUSY);
     }
 
-    PageFlags pflags = PageFlags::Present | PageFlags::User;
-    if (child_slot->has_rights(CapRights::WRITE)) {
-        pflags = pflags | PageFlags::Writable;
-    }
-    if (!child_slot->has_rights(CapRights::EXEC)) {
-        pflags = pflags | PageFlags::NoExecute;
-    }
+    // Intermediate page table entries stay Present | User | Writable (no NX propagation);
+    // effective R/W/X/CacheDisable permissions are enforced solely at L1 leaf frames.
+    PageFlags pflags = PageFlags::Present | PageFlags::User | PageFlags::Writable;
 
     child_pt->add_ref();
     (*hw)[idx].set(child_pt->phys_addr(), pflags);

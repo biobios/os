@@ -465,7 +465,8 @@ inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uin
     slot->init_header(CapType::Frame, 0, rights);
 }
 
-inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level, CapRights rights = CapRights::ALL) {
+inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level,
+                                       CapRights rights = CapRights::for_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::PageTable::ALL)) {
     slot->clear_without_release();
     auto cap = TypedCap<PageTableData>(slot);
     *cap = PageTableData{

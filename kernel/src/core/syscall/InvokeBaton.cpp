@@ -18,7 +18,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     if (!slot || slot->type() != CapType::Baton) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
     }
-    if (!slot->has_rights(CapRights::WRITE)) {
+    if (!slot->rights().has_object(ObjectRights::Baton::USE)) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_PERM));
     }
     if (cur->is_irq_handling()) {
@@ -194,7 +194,7 @@ IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
     if (!slot || slot->type() != CapType::Baton) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    if (!slot->has_rights(CapRights::WRITE)) {
+    if (!slot->rights().has_object(ObjectRights::Baton::INJECT)) {
         return IpcPayload(SYS_ERR_PERM);
     }
 
@@ -222,7 +222,7 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     if (!slot || slot->type() != CapType::Baton) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    if (!slot->has_rights(CapRights::WRITE)) {
+    if (!slot->rights().has_object(ObjectRights::Baton::BIND_NOTIF)) {
         return IpcPayload(SYS_ERR_PERM);
     }
 
@@ -235,7 +235,7 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
         if (notif_slot->type() != CapType::Notification) {
             return IpcPayload(SYS_ERR_INVALID_TYPE);
         }
-        if (!notif_slot->has_rights(CapRights::WRITE)) {
+        if (!notif_slot->rights().has_object(ObjectRights::Notification::WRITE)) {
             return IpcPayload(SYS_ERR_PERM);
         }
         auto notif_cap = TypedCap<NotificationData>::from(notif_slot);

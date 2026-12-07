@@ -24,14 +24,14 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
             auto in = resolve_invocation_input_cap(ctx, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->has_rights(CapRights::BIND)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::SET_NOTIFICATION)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             Notification* notif = nullptr;
             std::uint64_t badge = args.payload[0];
             if (in.slot != nullptr) {
                 if (in.slot->type() != CapType::Notification) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
                 }
-                if (!in.slot->has_rights(CapRights::WRITE)) {
+                if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 }
                 if (auto notif_cap = TypedCap<NotificationData>::from(in.slot)) {
@@ -50,7 +50,7 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
             auto out = resolve_invocation_output_slot(ctx, args, false);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+            if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::uint64_t budget_us = args.payload[0];
@@ -115,7 +115,7 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
 
         case IRQOp::Trigger: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->has_rights(CapRights::WRITE)) {
+            if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::TRIGGER)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             oz::x86_64::sendLAPICIPI(handler.vector);

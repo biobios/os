@@ -59,19 +59,20 @@ namespace ObjectRights {
     };
     // PageTable
     enum class PageTable : std::uint16_t {
-        NONE  = 0,
-        MAP   = 1 << 0,
-        UNMAP = 1 << 1,
-        ALL   = 0xFFFF,
+        NONE        = 0,
+        MAP         = 1 << 0, // MapFrame / MapTable (親へのマッピング・子としての組込み許可)
+        UNMAP       = 1 << 1, // Unmap (エントリ解除許可)
+        BIND_VSPACE = 1 << 2, // TCBOp::SetVSpace (L4 VSpace としてのバインド許可)
+        ALL         = 0xFFFF,
     };
     // TCB
     enum class Tcb : std::uint16_t {
         NONE        = 0,
-        SUSPEND     = 1 << 0,
-        RESUME      = 1 << 1,
-        WRITE_REGS  = 1 << 2,
-        READ_REGS   = 1 << 3,
-        SET_PARAMS  = 1 << 4,
+        CONFIGURE   = 1 << 0, // SetCSpace, SetVSpace, SetFaultEp, BindSchedNotif
+        SET_CONTEXT = 1 << 1, // SetContext
+        BIND_BATON  = 1 << 2, // BindBaton
+        CANCEL_IPC  = 1 << 3, // CancelIPC
+        READ_STATE  = 1 << 4, // GetCPUTime, GetId
         ALL         = 0xFFFF,
     };
     // CNode
@@ -107,9 +108,26 @@ namespace ObjectRights {
     };
     // Baton
     enum class Baton : std::uint16_t {
-        NONE = 0,
-        USE  = 1 << 0,
-        ALL  = 0xFFFF,
+        NONE       = 0,
+        USE        = 1 << 0, // BatonOp::Switch, TCBOp::BindBaton
+        INJECT     = 1 << 1, // BatonOp::Inject
+        BIND_NOTIF = 1 << 2, // BatonOp::BindNotif
+        ALL        = 0xFFFF,
+    };
+    // Notification
+    enum class Notification : std::uint16_t {
+        NONE  = 0,
+        READ  = 1 << 0, // NotifOp::Wait, Poll
+        WRITE = 1 << 1, // NotifOp::Signal, BindParent, UnbindParent, バインド対象通知先
+        ALL   = 0xFFFF,
+    };
+    // IRQHandler
+    enum class IRQHandler : std::uint16_t {
+        NONE             = 0,
+        CONFIGURE_BUDGET = 1 << 1, // IRQOp::ConfigureBudget (旧 CapRights::WRITE 互換)
+        TRIGGER          = 1 << 1, // IRQOp::Trigger (旧 CapRights::WRITE 互換)
+        SET_NOTIFICATION = 1 << 2, // IRQOp::SetNotification (旧 CapRights::BIND 互換)
+        ALL              = 0xFFFF,
     };
     // RecvEndpoint
     enum class RecvEndpoint : std::uint16_t {
@@ -167,6 +185,24 @@ namespace ObjectRights {
     }
     inline constexpr RecvEndpoint operator&(RecvEndpoint a, RecvEndpoint b) {
         return static_cast<RecvEndpoint>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Baton operator|(Baton a, Baton b) {
+        return static_cast<Baton>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Baton operator&(Baton a, Baton b) {
+        return static_cast<Baton>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Notification operator|(Notification a, Notification b) {
+        return static_cast<Notification>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Notification operator&(Notification a, Notification b) {
+        return static_cast<Notification>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr IRQHandler operator|(IRQHandler a, IRQHandler b) {
+        return static_cast<IRQHandler>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr IRQHandler operator&(IRQHandler a, IRQHandler b) {
+        return static_cast<IRQHandler>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
 }
 
@@ -232,6 +268,18 @@ struct CapRights {
     constexpr bool has_object(ObjectRights::Slab s) const {
         return (object & static_cast<std::uint16_t>(s)) == static_cast<std::uint16_t>(s);
     }
+    constexpr bool has_object(ObjectRights::Tcb t) const {
+        return (object & static_cast<std::uint16_t>(t)) == static_cast<std::uint16_t>(t);
+    }
+    constexpr bool has_object(ObjectRights::Baton b) const {
+        return (object & static_cast<std::uint16_t>(b)) == static_cast<std::uint16_t>(b);
+    }
+    constexpr bool has_object(ObjectRights::Notification n) const {
+        return (object & static_cast<std::uint16_t>(n)) == static_cast<std::uint16_t>(n);
+    }
+    constexpr bool has_object(ObjectRights::IRQHandler irq) const {
+        return (object & static_cast<std::uint16_t>(irq)) == static_cast<std::uint16_t>(irq);
+    }
 
     constexpr bool is_subset_of(const CapRights& parent) const {
         bool slot_ok   = (static_cast<std::uint8_t>(slot) & ~static_cast<std::uint8_t>(parent.slot)) == 0;
@@ -260,6 +308,21 @@ struct CapRights {
     }
     static constexpr CapRights for_slab(SlotRights s, CommRights c, ObjectRights::Slab sb) {
         return CapRights(s, c, static_cast<std::uint16_t>(sb));
+    }
+    static constexpr CapRights for_pagetable(SlotRights s, CommRights c, ObjectRights::PageTable pt) {
+        return CapRights(s, c, static_cast<std::uint16_t>(pt));
+    }
+    static constexpr CapRights for_tcb(SlotRights s, CommRights c, ObjectRights::Tcb t) {
+        return CapRights(s, c, static_cast<std::uint16_t>(t));
+    }
+    static constexpr CapRights for_baton(SlotRights s, CommRights c, ObjectRights::Baton b) {
+        return CapRights(s, c, static_cast<std::uint16_t>(b));
+    }
+    static constexpr CapRights for_notification(SlotRights s, CommRights c, ObjectRights::Notification n) {
+        return CapRights(s, c, static_cast<std::uint16_t>(n));
+    }
+    static constexpr CapRights for_irq_handler(SlotRights s, CommRights c, ObjectRights::IRQHandler irq) {
+        return CapRights(s, c, static_cast<std::uint16_t>(irq));
     }
 
     // 互換用静的定数の宣言
