@@ -44,6 +44,11 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             auto ib = TypedCap<IOPortData>::from(b);
             return ia && ib && (ia->base_port == ib->base_port) && (ia->port_count == ib->port_count);
         }
+        case CapType::IRQHandler: {
+            auto ia = TypedCap<IRQHandlerData>::from(a);
+            auto ib = TypedCap<IRQHandlerData>::from(b);
+            return ia && ib && (ia->vector == ib->vector) && (ia->handler == ib->handler);
+        }
         default:
             // KernelObject 参照型（Ram, ObjectSlab, TCB, PageTable, Channel, Notification, CNode 等）
             if (a->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
@@ -58,8 +63,7 @@ inline bool cap_derive_slot(
     Capability* arg1_cap,
     Capability* dest_slot,
     CapRights requested_rights,
-    std::uint64_t badge = 0,
-    bool is_reply = false
+    std::uint64_t badge = 0
 ) {
     // =========================================================================
     // フェーズ 1: 事前検証（Pre-condition Check）- スロット変更前に全条件を検査
@@ -106,19 +110,6 @@ inline bool cap_derive_slot(
         }
         // CNode は ObjectRights を不透明（Opaque）として扱い、親 Cap の型固有権限をそのまま透過継承する
         final_rights = CapRights(requested_rights.slot, requested_rights.comm, arg1_cap->rights().object);
-    } else if (receiver->type() == CapType::SendEndpoint || receiver->type() == CapType::RecvEndpoint) {
-        // [パターン C: IPC 委譲派生（カーネル内部呼び出し）]
-        if (!requested_rights.is_subset_of(arg1_cap->rights())) {
-            return false;
-        }
-        // エンドポイントおよび委譲対象 Cap の双方に GRANT 権限（Reply 時は GRANT_REPLY も可）が必要
-        bool ep_grant_ok = receiver->rights().has(CommRights::GRANT) ||
-                           (is_reply && receiver->rights().has(CommRights::GRANT_REPLY));
-        bool cap_grant_ok = arg1_cap->rights().has(CommRights::GRANT) ||
-                            (is_reply && arg1_cap->rights().has(CommRights::GRANT_REPLY));
-        if (!ep_grant_ok || !cap_grant_ok) {
-            return false;
-        }
     } else {
         return false;
     }

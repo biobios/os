@@ -130,6 +130,10 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
         return static_cast<int>(SYS_ERR_BUSY);
     }
 
+    if ((req_flags & MapFrameFlags::NO_CACHE) && !frame_slot->has_rights(CapRights::NOCACHE)) {
+        return static_cast<int>(SYS_ERR_PERM);
+    }
+
     PageFlags pflags = PageFlags::Present | PageFlags::User;
     if ((req_flags & MapFrameFlags::WRITABLE) && frame_slot->has_rights(CapRights::WRITE)) {
         pflags = pflags | PageFlags::Writable;
@@ -138,9 +142,8 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
         pflags = pflags | PageFlags::NoExecute;
     }
     if ((frame->frame_flags & FRAME_FLAG_IS_DEVICE) ||
-        (req_flags & MapFrameFlags::NO_CACHE) ||
-        frame_slot->has_rights(CapRights::NOCACHE) ||
-        !frame_slot->has_rights(CapRights::CACHED)) {
+        !frame_slot->has_rights(CapRights::CACHED) ||
+        ((req_flags & MapFrameFlags::NO_CACHE) && frame_slot->has_rights(CapRights::NOCACHE))) {
         pflags = pflags | PageFlags::CacheDisable;
     }
 

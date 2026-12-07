@@ -243,6 +243,9 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
             return IpcPayload(SYS_ERR_INVALID);
         }
         notif = notif_cap->notification;
+        if (notif_cap->badge != 0) {
+            badge = notif_cap->badge;
+        }
     }
 
     baton->bound_notif = notif;

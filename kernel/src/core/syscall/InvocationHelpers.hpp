@@ -98,7 +98,7 @@ inline InvocationOutcome handle_object_derive(ExecutionContext* ctx, Capability*
     CapRights requested_rights = CapRights::from_raw(static_cast<std::uint32_t>(args.payload[0]));
     std::uint64_t badge = args.payload[1];
 
-    if (!cap_derive_slot(receiver_slot, parent_slot, out.slot, requested_rights, badge, false)) {
+    if (!cap_derive_slot(receiver_slot, parent_slot, out.slot, requested_rights, badge)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
     return InvocationOutcome::capAttached();

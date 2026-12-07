@@ -142,7 +142,7 @@ public:
         release();
     }
 
-    int create_object(ObjectType type, Capability* dest_slot);
+    int create_object(ObjectType type, Capability* dest_slot, CapRights parent_rights = CapRights::ALL);
 };
 static_assert(sizeof(ObjectSlab) <= 256, "ObjectSlab header must fit in first 256 bytes");
 
@@ -295,7 +295,8 @@ public:
         return new (mem) Baton(true);
     }
 
-    RamObject* slice(std::size_t req_pages, Capability* dest_slot) {
+    RamObject* slice(std::size_t req_pages, Capability* dest_slot,
+                     CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
         if (!dest_slot || !dest_slot->is_null()) return nullptr;
         std::size_t actual_pages = req_pages;
         if (req_pages == 0) {
@@ -308,7 +309,7 @@ public:
             std::uintptr_t child_phys = 0;
             if (!alloc_pages(actual_pages, 1, child_phys, false)) return nullptr;
             auto* child = new (meta) RamObject(child_phys, actual_pages);
-            init_ram_slot(dest_slot, child);
+            init_ram_slot(dest_slot, child, rights);
             cdt_insert_child(&children_root_, child->children_root_ptr());
             cdt_insert_child(&children_root_, dest_slot);
             return child;
@@ -319,7 +320,7 @@ public:
         std::uintptr_t child_phys = 0;
         if (!alloc_pages(req_pages, 1, child_phys, false)) return nullptr;
         auto* child = new (meta) RamObject(child_phys, req_pages);
-        init_ram_slot(dest_slot, child);
+        init_ram_slot(dest_slot, child, rights);
         cdt_insert_child(&children_root_, child->children_root_ptr());
         cdt_insert_child(&children_root_, dest_slot);
         return child;

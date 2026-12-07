@@ -11,9 +11,10 @@ void release_slab_backed_object(KernelObject* obj) {
     slab->free_slot(idx);
 }
 
-int ObjectSlab::create_object(ObjectType type, Capability* dest_slot) {
+int ObjectSlab::create_object(ObjectType type, Capability* dest_slot, CapRights parent_rights) {
     if (!dest_slot || !dest_slot->is_null()) return static_cast<int>(SYS_ERR_INVALID);
 
+    CapRights child_rights(parent_rights.slot, parent_rights.comm, CapRights::ALL.object);
     std::size_t idx = 0;
     switch (type) {
         case ObjectType::RecvEndpoint: {
@@ -25,7 +26,7 @@ int ObjectSlab::create_object(ObjectType type, Capability* dest_slot) {
             }
             auto* ep = new (mem) Endpoint(true);
             ep->setSlabBacked(true);
-            init_recv_endpoint_slot(dest_slot, ep, CapRights::ALL);
+            init_recv_endpoint_slot(dest_slot, ep, child_rights);
             cdt_insert_child(&children_root_, dest_slot);
             return 0;
         }
@@ -38,7 +39,7 @@ int ObjectSlab::create_object(ObjectType type, Capability* dest_slot) {
             }
             auto* notif = new (mem) Notification(true);
             notif->setSlabBacked(true);
-            init_notification_slot(dest_slot, notif, CapRights::ALL);
+            init_notification_slot(dest_slot, notif, child_rights);
             cdt_insert_child(&children_root_, dest_slot);
             return 0;
         }
@@ -51,7 +52,7 @@ int ObjectSlab::create_object(ObjectType type, Capability* dest_slot) {
             }
             auto* baton = new (mem) Baton(true);
             baton->setSlabBacked(true);
-            init_baton_slot(dest_slot, baton, CapRights::ALL);
+            init_baton_slot(dest_slot, baton, child_rights);
             cdt_insert_child(&children_root_, dest_slot);
             return 0;
         }
@@ -63,7 +64,7 @@ int ObjectSlab::create_object(ObjectType type, Capability* dest_slot) {
                     : static_cast<int>(SYS_ERR_NO_MEMORY);
             }
             TCB* tcb = detail::construct_tcb_in_block(mem, true);
-            init_tcb_slot(dest_slot, tcb, CapRights::ALL);
+            init_tcb_slot(dest_slot, tcb, child_rights);
             cdt_insert_child(&children_root_, dest_slot);
             return 0;
         }

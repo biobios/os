@@ -24,7 +24,8 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
         case NotifOp::Signal: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!resolved.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            notif->signal(args.payload[0]);
+            std::uint64_t badge = (notif_cap->badge != 0) ? notif_cap->badge : args.payload[0];
+            notif->signal(badge);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -68,12 +69,16 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
             if (in.slot->type() != CapType::Notification) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
+            if (!in.slot->has_rights(CapRights::WRITE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
             auto parent_notif_cap = TypedCap<NotificationData>::from(in.slot);
             if (!parent_notif_cap || !parent_notif_cap->notification) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             auto* parent_notif = parent_notif_cap->notification;
-            int res = notif->bind_parent(parent_notif, args.payload[0]);
+            std::uint64_t badge = (parent_notif_cap->badge != 0) ? parent_notif_cap->badge : args.payload[0];
+            int res = notif->bind_parent(parent_notif, badge);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -151,6 +156,10 @@ InvocationOutcome dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const
             if (!req_rights.is_subset_of(in.slot->rights())) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
+            if (!CapRights(req_rights.slot, req_rights.comm, 0)
+                     .is_subset_of(CapRights(resolved.slot->rights().slot, resolved.slot->rights().comm, 0))) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
 
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = parent_send->mode;
@@ -176,7 +185,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const
             }
             auto notif_data = TypedCap<NotificationData>::from(in.slot);
             if (!notif_data || !notif_data->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            std::uint64_t badge = args.payload[0];
+            std::uint64_t badge = (notif_data->badge != 0) ? notif_data->badge : args.payload[0];
             ep->bind_notification(notif_data->notification, badge);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }

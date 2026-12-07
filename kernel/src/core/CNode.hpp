@@ -77,9 +77,12 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
         return {nullptr, &root_slot, root_parent_rights, 0};
     }
 
-    // 2. 階層走査: root_slot が CNode であることを検証
+    // 2. 階層走査: root_slot が CNode であり LOOKUP 権限を持つことを検証
     if (root_slot.type() != CapType::CNode) {
         return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+    }
+    if (!root_slot.rights().has_object(ObjectRights::CNode::LOOKUP)) {
+        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
     }
 
     auto root_cap = TypedCap<CNodeData>::from(&root_slot);

@@ -8088,7 +8088,7 @@ static void run_kernel_invocation_unification_tests() {
                                 oz::sys_notification_signal(s_d1, 1) == oz::SYS_ERR_PERM);
             bool d2_works    = (oz::sys_notification_signal(s_d2, 0x22) == 0);
             std::uint64_t badge = 0;
-            bool poll_ok     = (oz::sys_notification_poll(base_notif, &badge) == 0 && badge == 0x22);
+            bool poll_ok     = (oz::sys_notification_poll(base_notif, &badge) == 0 && badge == 0x11);
 
             oz::sys_cap_delete(s_fr);
             oz::sys_cap_delete(s_se);

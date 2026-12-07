@@ -4,11 +4,14 @@
 namespace oz {
 
 InvocationOutcome dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-    }
     if (!resolved.slot || resolved.slot->type() != CapType::CNode) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    if (args.op == GENERIC_OP_DERIVE) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+    if (args.send_cap_mode != IpcSendCapMode::NONE) {
+        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
     }
     auto cnode_cap = TypedCap<CNodeData>::from(resolved.slot);
     if (!cnode_cap || !cnode_cap->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -23,7 +26,6 @@ InvocationOutcome dispatch_cnode_invocation(ExecutionContext* ctx, const Resolve
     };
 
     auto op = static_cast<CNodeOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) op = CNodeOp::Derive;
     switch (op) {
         case CNodeOp::Derive: {
             // payload[0] = src_cptr, payload[1] = requested_rights, r13 = dest_cptr
@@ -41,7 +43,7 @@ InvocationOutcome dispatch_cnode_invocation(ExecutionContext* ctx, const Resolve
 
             CapRights requested_rights = CapRights::from_raw(static_cast<std::uint32_t>(args.payload[1]));
 
-            if (!cap_derive_slot(resolved.slot, res_src.slot, out.slot, requested_rights, 0, false)) {
+            if (!cap_derive_slot(resolved.slot, res_src.slot, out.slot, requested_rights, 0)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::capAttached();

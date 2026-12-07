@@ -150,7 +150,7 @@ InvocationOutcome dispatch_ioport_invocation(ExecutionContext* ctx, const Resolv
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-            if (!resolved.slot->rights().has(SlotRights::REVOKE) && !resolved.slot->rights().has(SlotRights::DUPLICATE)) {
+            if (!resolved.slot->rights().has(SlotRights::DUPLICATE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
 

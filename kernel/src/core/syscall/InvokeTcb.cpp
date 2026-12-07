@@ -278,10 +278,11 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
             if (in.slot->type() != CapType::Notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            if (!in.slot->has_rights(CapRights::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             auto notif_cap = TypedCap<NotificationData>::from(in.slot);
             if (!notif_cap || !notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             target_thread->sched_notif = notif_cap->notification;
-            target_thread->sched_badge = args.payload[0];
+            target_thread->sched_badge = (notif_cap->badge != 0) ? notif_cap->badge : args.payload[0];
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
