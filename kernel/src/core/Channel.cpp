@@ -51,7 +51,6 @@ Endpoint::~Endpoint() {
     // 逆引き強制アンバインド
     for_each_registered_thread([this](Thread* t) {
         if (!t) return;
-        if (t->fault_ep == this) t->fault_ep = nullptr;
         if (t->blocking_ep == this) t->blocking_ep = nullptr;
     });
 }

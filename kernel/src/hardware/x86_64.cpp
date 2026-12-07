@@ -157,10 +157,12 @@ namespace {
         }
 
         Thread* current = oz::get_cpu_local().current_thread;
-        if (current && current->fault_ep) {
-            Endpoint* ep = current->fault_ep;
+        Endpoint* fault_ep = current ? current->get_fault_ep() : nullptr;
+        if (current && fault_ep && fault_ep->is_server_alive()) {
+            Endpoint* ep = fault_ep;
+            std::uint64_t fbadge = current->get_fault_badge();
             current->fault_addr = cr2;
-            current->ipc_badge = current->fault_badge;
+            current->ipc_badge = fbadge;
             current->ipc_has_grant = false;
             current->reply_grant_allowed = false;
             current->ipc_has_send_cap = false;
@@ -177,7 +179,7 @@ namespace {
                 pager->blocking_ep = nullptr;
                 consume_or_release_recv_placeholder(pager);
                 IpcPayload pf_payload(0, cr2, error_code, rip, rsp);
-                set_ipc_message_result(pager, 0, current->fault_badge, pf_payload);
+                set_ipc_message_result(pager, 0, fbadge, pf_payload);
 
                 CallNode* root = (current->call_root != nullptr)
                                      ? current->call_root
@@ -343,9 +345,15 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
     }
 
     Baton* b = cur->get_active_baton();
-    if (cur->own_baton == b) cur->own_baton = nullptr;
+    bool had_own = (cur->own_baton == b);
+    if (had_own) cur->own_baton = nullptr;
     if (b) {
+        b->add_ref();
         Thread* next = sched.popBatonAndReturnToCaller(cur, b, SchedReason::FAULT, now, vec, true, true);
+        if (!cur->own_baton_cslot.is_null()) {
+            cdt_remove_and_reparent(&cur->own_baton_cslot);
+        }
+        b->release();
         if (next) {
             return {next, DispatchMode::Normal};
         }

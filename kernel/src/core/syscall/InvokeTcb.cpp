@@ -23,34 +23,46 @@ bool is_chain_or_frozen(const Baton* b) {
            b->state == BatonState::WAIT_START;
 }
 
-InvocationOutcome tcb_unbind_baton(ExecutionContext* ctx, Thread* target_thread, Thread* cur_t) {
+InvocationOutcome tcb_unbind_baton(ExecutionContext* ctx, TCB* target_tcb, Thread* target_thread, Thread* cur_t) {
     Scheduler& sched = Kernel::instance().getScheduler();
     Baton* old_own = target_thread->own_baton;
-    if (!old_own) {
+    if (!old_own && target_thread->own_baton_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
-    if (is_baton_lent_to_other_chain(old_own, target_thread)) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-    }
-    if (old_own->state == BatonState::WAIT_RETURN || old_own->state == BatonState::WAIT_START) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-    }
-    bool was_self_active = (static_cast<ExecutionContext*>(target_thread) == ctx &&
-                            target_thread->get_active_baton() == old_own &&
-                            sched.running_baton == old_own);
-    if (old_own->state == BatonState::RUNNING && !was_self_active) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-    }
+    if (old_own) {
+        if (is_baton_lent_to_other_chain(old_own, target_thread)) {
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+        }
+        if (old_own->state == BatonState::WAIT_RETURN || old_own->state == BatonState::WAIT_START) {
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+        }
+        bool was_self_active = (static_cast<ExecutionContext*>(target_thread) == ctx &&
+                                target_thread->get_active_baton() == old_own &&
+                                sched.running_baton == old_own);
+        if (old_own->state == BatonState::RUNNING && !was_self_active) {
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+        }
 
-    old_own->thread = nullptr;
-    target_thread->own_baton = nullptr;
-    if (was_self_active) {
-        set_invocation_result(cur_t, IpcPayload(0));
-        std::uint64_t now = oz::x86_64::rdtsc();
-        Thread* next = sched.popBatonAndReturnToCaller(
-            cur_t, old_own, SchedReason::ORPHANED, now, 0, false, true);
-        return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+        target_tcb->add_ref();
+        old_own->add_ref();
+        old_own->thread = nullptr;
+        target_thread->detach_own_baton_cslot();
+        if (was_self_active) {
+            set_invocation_result(cur_t, IpcPayload(0));
+            std::uint64_t now = oz::x86_64::rdtsc();
+            Thread* next = sched.popBatonAndReturnToCaller(
+                cur_t, old_own, SchedReason::ORPHANED, now, 0, false, true);
+            old_own->release();
+            target_tcb->release();
+            return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+        }
+        old_own->release();
+        target_tcb->release();
+        return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
+    target_tcb->add_ref();
+    target_thread->detach_own_baton_cslot();
+    target_tcb->release();
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
@@ -74,7 +86,7 @@ std::int64_t validate_rebind_switch_target(Thread* attach_target, Thread* cur_t,
     return 0;
 }
 
-InvocationOutcome tcb_bind_baton(ExecutionContext* ctx, Thread* target_thread, Thread* cur_t, Capability* baton_slot) {
+InvocationOutcome tcb_bind_baton(ExecutionContext* ctx, TCB* target_tcb, Thread* target_thread, Thread* cur_t, Capability* baton_slot, CNode* baton_parent_cnode) {
     if (baton_slot->type() != CapType::Baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     if (!baton_slot->rights().has_object(ObjectRights::Baton::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
@@ -117,24 +129,61 @@ InvocationOutcome tcb_bind_baton(ExecutionContext* ctx, Thread* target_thread, T
         }
     }
 
+    target_tcb->add_ref();
+    if (baton_parent_cnode) {
+        baton_parent_cnode->add_ref();
+    }
+    new_baton->add_ref();
+
     BatonNotifyTx tx(new_baton);
     if (new_baton->thread && new_baton->thread != target_ctx) {
         Thread* prev_t = static_cast<Thread*>(new_baton->thread);
-        if (prev_t->own_baton == new_baton) prev_t->own_baton = nullptr;
+        if (prev_t->own_baton == new_baton) {
+            prev_t->detach_own_baton_cslot();
+        }
     }
 
     if (target_thread->own_baton && target_thread->own_baton != new_baton) {
         target_thread->own_baton->thread = nullptr;
     }
-    target_thread->own_baton = new_baton;
-    new_baton->thread = attach_target;
+    target_thread->detach_own_baton_cslot();
 
-    if (is_rebind_switch && ctx != target_ctx) {
+    bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+    bool src_alive = (baton_parent_cnode != nullptr)
+        ? (!baton_slot->is_null())
+        : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !baton_slot->is_null());
+
+    bool bound = false;
+    if (target_alive && src_alive) {
+        bound = cap_bind_slot(&target_thread->own_baton_cslot, baton_slot,
+                              BindingSlotKind::ThreadOwnBaton, target_thread);
+        if (bound) {
+            target_thread->own_baton = new_baton;
+            new_baton->thread = attach_target;
+        }
+    }
+
+    if (is_rebind_switch && ctx != target_ctx && bound) {
         tx.commit();
+        new_baton->release();
+        if (baton_parent_cnode) {
+            baton_parent_cnode->release();
+        }
+        target_tcb->release();
         set_invocation_result(cur_t, IpcPayload(0), false, true);
         return InvocationOutcome::dispatch(attach_target, DispatchMode::Normal);
     }
 
+    tx.commit();
+    new_baton->release();
+    if (baton_parent_cnode) {
+        baton_parent_cnode->release();
+    }
+    target_tcb->release();
+
+    if (!bound) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
@@ -215,7 +264,39 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
             auto* target_vspace = static_cast<VSpace*>(pt_cap->self_pt);
-            target_thread->pml4_phys = target_vspace->getPhysicalPML4();
+            ThreadState saved_state = target_thread->state;
+
+            target_tcb->add_ref();
+            if (in.parent_cnode) {
+                in.parent_cnode->add_ref();
+            }
+            target_thread->clear_pml4_cache();
+            if (!target_thread->vspace_cslot.is_null()) {
+                cdt_remove_and_reparent(&target_thread->vspace_cslot);
+            }
+
+            bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+            bool src_alive = (in.parent_cnode != nullptr)
+                ? (!in.slot->is_null())
+                : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+            bool bound = false;
+            if (target_alive && src_alive) {
+                bound = cap_bind_slot(&target_thread->vspace_cslot, in.slot,
+                                      BindingSlotKind::ThreadVSpace, target_thread);
+                if (bound) {
+                    target_thread->pml4_phys = target_vspace->getPhysicalPML4();
+                    if (saved_state == ThreadState::Runnable) {
+                        target_thread->state = ThreadState::Runnable;
+                    }
+                }
+            }
+            if (in.parent_cnode) {
+                in.parent_cnode->release();
+            }
+            target_tcb->release();
+            if (!bound) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -250,21 +331,42 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (!in.slot) {
-                target_tcb->setFaultEndpoint(nullptr);
-                target_thread->fault_badge = 0;
-                return InvocationOutcome::payloadOnly(IpcPayload(0));
+            if (in.slot) {
+                if (in.slot->type() != CapType::SendEndpoint && in.slot->type() != CapType::RecvEndpoint) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+                }
+                if (in.slot->type() == CapType::SendEndpoint) {
+                    auto ep_cap = TypedCap<SendEndpointData>::from(in.slot);
+                    if (!ep_cap || !ep_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                } else {
+                    auto recv_cap = TypedCap<RecvEndpointData>::from(in.slot);
+                    if (!recv_cap || !recv_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
             }
-            if (in.slot->type() != CapType::SendEndpoint && in.slot->type() != CapType::RecvEndpoint) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+
+            target_tcb->add_ref();
+            if (in.parent_cnode) {
+                in.parent_cnode->add_ref();
             }
-            if (auto ep_cap = TypedCap<SendEndpointData>::from(in.slot)) {
-                target_tcb->setFaultEndpoint(ep_cap->endpoint);
-                target_thread->fault_badge = ep_cap->badge;
-            } else if (auto recv_cap = TypedCap<RecvEndpointData>::from(in.slot)) {
-                target_tcb->setFaultEndpoint(recv_cap->endpoint);
-                target_thread->fault_badge = 0;
-            } else {
+            if (!target_thread->fault_ep_cslot.is_null()) {
+                cdt_remove_and_reparent(&target_thread->fault_ep_cslot);
+            }
+
+            bool ok = true;
+            if (in.slot) {
+                bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+                bool src_alive = (in.parent_cnode != nullptr)
+                    ? (!in.slot->is_null())
+                    : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                ok = target_alive && src_alive &&
+                     cap_bind_slot(&target_thread->fault_ep_cslot, in.slot,
+                                   BindingSlotKind::ThreadFaultEp, target_thread);
+            }
+            if (in.parent_cnode) {
+                in.parent_cnode->release();
+            }
+            target_tcb->release();
+            if (!ok) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -275,17 +377,42 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (!in.slot) {
-                target_thread->sched_notif = nullptr;
-                target_thread->sched_badge = 0;
-                return InvocationOutcome::payloadOnly(IpcPayload(0));
+            std::uint64_t effective_badge = args.payload[0];
+            if (in.slot) {
+                if (in.slot->type() != CapType::Notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+                if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                auto notif_cap = TypedCap<NotificationData>::from(in.slot);
+                if (!notif_cap || !notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                if (notif_cap->badge != 0) {
+                    effective_badge = notif_cap->badge;
+                }
             }
-            if (in.slot->type() != CapType::Notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto notif_cap = TypedCap<NotificationData>::from(in.slot);
-            if (!notif_cap || !notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            target_thread->sched_notif = notif_cap->notification;
-            target_thread->sched_badge = (notif_cap->badge != 0) ? notif_cap->badge : args.payload[0];
+
+            target_tcb->add_ref();
+            if (in.parent_cnode) {
+                in.parent_cnode->add_ref();
+            }
+            if (!target_thread->sched_notif_cslot.is_null()) {
+                cdt_remove_and_reparent(&target_thread->sched_notif_cslot);
+            }
+
+            bool ok = true;
+            if (in.slot) {
+                bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+                bool src_alive = (in.parent_cnode != nullptr)
+                    ? (!in.slot->is_null())
+                    : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                ok = target_alive && src_alive &&
+                     cap_bind_slot(&target_thread->sched_notif_cslot, in.slot,
+                                   BindingSlotKind::ThreadSchedNotif, target_thread, effective_badge, true);
+            }
+            if (in.parent_cnode) {
+                in.parent_cnode->release();
+            }
+            target_tcb->release();
+            if (!ok) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -373,9 +500,9 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE)));
             }
             if (!in.slot) {
-                return tcb_unbind_baton(ctx, target_thread, cur_t);
+                return tcb_unbind_baton(ctx, target_tcb, target_thread, cur_t);
             }
-            return tcb_bind_baton(ctx, target_thread, cur_t, in.slot);
+            return tcb_bind_baton(ctx, target_tcb, target_thread, cur_t, in.slot, in.parent_cnode);
         }
 
         case TCBOp::GetId: {

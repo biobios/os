@@ -5,9 +5,12 @@
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/IRQHandler.hpp"
+#include "core/PageTableObject.hpp"
+#include "core/Kernel.hpp"
 #include "core/Scheduler.hpp"
 #include "core/CartesianTree.hpp"
 #include "core/KernelUtils.hpp"
+#include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 
 namespace oz {
@@ -488,6 +491,21 @@ Thread::~Thread() {
         this->own_baton = nullptr;
     }
 
+    // キャッシュを先行クリアして内部 CSlot 解放フックの再入退避を防ぐ
+    this->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
+    if (!own_baton_cslot.is_null()) {
+        cdt_remove_and_reparent(&own_baton_cslot);
+    }
+    if (!sched_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&sched_notif_cslot);
+    }
+    if (!fault_ep_cslot.is_null()) {
+        cdt_remove_and_reparent(&fault_ep_cslot);
+    }
+    if (!vspace_cslot.is_null()) {
+        cdt_remove_and_reparent(&vspace_cslot);
+    }
+
     unbind_thread_from_all_batons(this);
 
     unregister_thread(this);
@@ -496,6 +514,64 @@ Thread::~Thread() {
         cpu.current_thread = nullptr;
         cpu.current_trap_frame_end = 0;
         oz::x86_64::setKernelStack(0);
+    }
+}
+
+void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
+    if (!t || !old_pt) return;
+    std::uintptr_t my_phys = old_pt->phys_addr();
+    if (t->pml4_phys.get() != my_phys) return;
+
+    t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
+    if (!t->is_dead()) {
+        Thread* cur = g_scheduler_ptr ? g_scheduler_ptr->getCurrentThread() : nullptr;
+        if (t->blocking_ep) {
+            if (t->state == ThreadState::BlockedOnRecv) {
+                t->blocking_ep->remove_recv_waiter(t);
+            } else if (t->state == ThreadState::BlockedOnCall) {
+                t->blocking_ep->remove_send_waiter(t);
+            }
+            t->blocking_ep = nullptr;
+        }
+        consume_or_release_recv_placeholder(t);
+        remove_thread_from_all_notifications(t);
+        for (std::size_t i = 0; i < 256; ++i) {
+            if (g_irq_handlers[i].inflight_handler == t) {
+                g_irq_handlers[i].inflight_handler = nullptr;
+            }
+        }
+        if (t != cur) {
+            t->state = ThreadState::Unconfigured;
+            teardown_call_chain_on_death(t, false);
+        } else {
+            cleanup_ipc_send_slot(t);
+        }
+    }
+    if ((x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {
+        Kernel::instance().getKernelSpace().activate();
+    }
+}
+
+void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
+    if (!t || !old_ep || t->is_dead()) return;
+    if (t->state == ThreadState::BlockedOnCall && t->blocking_ep == old_ep &&
+        t->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+        old_ep->remove_send_waiter(t);
+        t->blocking_ep = nullptr;
+        t->pending_fault_vector = static_cast<std::uint8_t>(t->trap_frame.trap_num);
+        oz::unblock_thread(t);
+    }
+}
+
+void Thread::on_own_baton_cslot_released(Thread* t, Baton* old_baton) {
+    if (!t || !old_baton) return;
+    if (t->own_baton != old_baton) return;
+    t->own_baton = nullptr;
+    if (old_baton->state != BatonState::IDLE) {
+        old_baton->detach_from_execution();
+    } else if (old_baton->thread == t) {
+        BatonNotifyTx tx(old_baton);
+        old_baton->thread = nullptr;
     }
 }
 

@@ -4201,6 +4201,7 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_tcb_bind_baton(v_tcb, v_baton);
 
         // Evict child_vs -> v_tcb must become Unconfigured (Switch returns SYS_ERR_INVALID_STATE)
+        oz::sys_cap_revoke(child_vs);
         oz::sys_cap_delete(child_vs);
         oz::SchedResult sw = oz::sys_baton_switch(v_baton, 50000);
         bool unconfigured_ok = (static_cast<std::int64_t>(sw.reason) == oz::SYS_ERR_INVALID_STATE);
@@ -5062,6 +5063,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, vs1,
                             reinterpret_cast<std::uint64_t>(ts_reconfig_v1_worker), 0x700415004000ULL);
         // Destroy vs1 -> dummy_tcb transitions to Unconfigured
+        oz::sys_cap_revoke(vs1);
         oz::sys_cap_delete(vs1);
         oz::SchedResult pre_sw = oz::sys_baton_switch(d_bat, 50000);
         bool uncfg_after_vs_del = (static_cast<std::int64_t>(pre_sw.reason) == oz::SYS_ERR_INVALID_STATE);
@@ -5167,6 +5169,7 @@ void run_frozen_subchain_lifecycle_tests() {
             oz::sys_tcb_bind_baton(b_tcb, b_bat);
 
             oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::sys_cap_revoke(c_bat);
             oz::sys_cap_delete(c_bat); // destroy frozen tail C's Baton
             g_fs_b_sw_reason = oz::SchedReason::TIMEOUT;
             oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
@@ -5233,6 +5236,7 @@ void run_frozen_subchain_lifecycle_tests() {
             oz::sys_tcb_bind_baton(b_tcb, b_bat);
 
             oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::sys_cap_revoke(c_vs);
             oz::sys_cap_delete(c_vs); // evict C's VSpace while frozen under B
             g_fs_b_sw_reason = oz::SchedReason::ORPHANED;
             oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
@@ -6984,6 +6988,7 @@ static void run_ipc_recv_placeholder_tests() {
             bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
                            ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
 
+            oz::sys_cap_revoke(c_vs);
             oz::sys_cap_delete(c_vs); // Evicts VSpace & cleans Placeholder
             vs_destroy_ok = (sw.reason == oz::SchedReason::BLOCKED && had_ph &&
                              verify_slot_clean(r_slot, sample));
@@ -8678,6 +8683,7 @@ static void run_code_review_regression_tests() {
             std::uint32_t vs520 = oz::sys_vspace_create(sub_ram);
             std::int64_t r_vs = oz::TCBHandle::borrow(tcb520).set_vspace(oz::to_root_cptr(vs520));
             std::int64_t r_cs = oz::TCBHandle::borrow(tcb520).set_cspace(oz::CAP_SELF_CSPACE);
+            oz::sys_cap_revoke(vs520);
             oz::sys_cap_delete(vs520);
             std::int64_t r_ctx = oz::TCBHandle::borrow(tcb520).set_context(0x400000ULL, 0x700900001000ULL);
             evict_520_ok = (r_vs == 0 && r_cs == 0 && r_ctx == oz::SYS_ERR_INVALID_STATE);

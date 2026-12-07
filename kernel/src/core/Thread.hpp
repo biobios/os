@@ -13,6 +13,7 @@ class Endpoint;
 using ChannelEndpoint = Endpoint;
 class Notification;
 class IRQHandler;
+class PageTableObject;
 struct DispatchDecision;
 
 inline constexpr std::uint8_t IPC_SEND_FLAG_AUTOREVOKE = (1u << 0);
@@ -46,12 +47,6 @@ public:
     Thread* next{nullptr};              // Optional linked list pointer
     Thread* next_waiter{nullptr};       // For Notification wait queue / Channel wait queue
 
-    Endpoint* fault_ep{nullptr};
-
-    // Parent scheduler notification
-    Notification* sched_notif{nullptr};
-    std::uint64_t sched_badge{0};
-
     // IPC reply authorization & Phase 2 continuation state
     bool reply_grant_allowed{false};
     bool ipc_reply_completed{false};
@@ -59,11 +54,31 @@ public:
     // Minimal continuation / fault state (all registers live directly in trap_frame)
     std::uint64_t fault_addr{0};
     std::uint64_t ipc_badge{0};
-    std::uint64_t fault_badge{0};
     bool          ipc_has_grant{false};
     std::uint8_t  pending_fault_vector{0};
     bool          ipc_has_send_cap{false};
     std::uint8_t  ipc_send_flags{0};
+
+    inline Endpoint* get_fault_ep() const {
+        auto cap = TypedCap<SendEndpointData>::from(&fault_ep_cslot);
+        return cap ? cap->endpoint : nullptr;
+    }
+    inline std::uint64_t get_fault_badge() const {
+        auto cap = TypedCap<SendEndpointData>::from(&fault_ep_cslot);
+        return cap ? cap->badge : 0;
+    }
+    inline Notification* get_sched_notif() const {
+        auto cap = TypedCap<NotificationData>::from(&sched_notif_cslot);
+        return cap ? cap->notification : nullptr;
+    }
+    inline std::uint64_t get_sched_badge() const {
+        auto cap = TypedCap<NotificationData>::from(&sched_notif_cslot);
+        return cap ? cap->badge : 0;
+    }
+
+    static void on_vspace_cslot_released(Thread* t, PageTableObject* old_pt);
+    static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
+    static void on_own_baton_cslot_released(Thread* t, Baton* old_baton);
 
     Baton* get_active_baton() const override {
         if (call_next != nullptr) {
@@ -133,6 +148,21 @@ public:
     Endpoint* blocking_ep{nullptr};
     CdtNode recv_placeholder_root{};
     Capability ipc_send_slot{};
+    Capability vspace_cslot{};
+    Capability fault_ep_cslot{};
+    Capability sched_notif_cslot{};
+    Capability own_baton_cslot{};
+
+    inline void clear_pml4_cache() {
+        pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
+    }
+
+    inline void detach_own_baton_cslot() {
+        own_baton = nullptr;
+        if (!own_baton_cslot.is_null()) {
+            cdt_remove_and_reparent(&own_baton_cslot);
+        }
+    }
 
     Thread* reg_prev_{nullptr};
     Thread* reg_next_{nullptr};

@@ -301,6 +301,8 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         Kernel::instance().getScheduler().running_baton = root_baton;
         Kernel::instance().getScheduler().root_baton = root_baton;
         init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
+        cap_bind_slot(&init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON),
+                      BindingSlotKind::ThreadOwnBaton, init_thread);
         dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
         // 11. Setup Root IRQ sub-CNode capability (Slot 249)
@@ -471,6 +473,8 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
 
     // Slot 0: VSpace (Level 4 PageTableObject)
     init_pagetable_object_slot(init_root_cnode->getSlot(0), vspace, 4, CapRights::ALL);
+    cap_bind_slot(&user_thread->vspace_cslot, init_root_cnode->getSlot(0),
+                  BindingSlotKind::ThreadVSpace, user_thread);
 
     user_thread->pml4_phys = as_obj->getArchContext().getPhysicalPML4();
     user_thread->trap_frame = TrapFrame{};

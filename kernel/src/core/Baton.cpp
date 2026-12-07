@@ -138,18 +138,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
     }
 }
 
-Baton::~Baton() {
-    if (reg_prev_) {
-        reg_prev_->reg_next_ = reg_next_;
-    } else if (s_baton_list_head == this) {
-        s_baton_list_head = reg_next_;
-    }
-    if (reg_next_) {
-        reg_next_->reg_prev_ = reg_prev_;
-    }
-    reg_prev_ = nullptr;
-    reg_next_ = nullptr;
-
+void Baton::detach_from_execution() {
     Scheduler& sched = Kernel::instance().getScheduler();
     CpuLocal& cpu = get_cpu_local();
     bool is_active_on_current = (cpu.current_thread != nullptr &&
@@ -253,25 +242,42 @@ Baton::~Baton() {
         }
     }
 
-    for_each_registered_thread([this](Thread* t) {
-        if (!t) return;
-        if (t->own_baton == this) t->own_baton = nullptr;
-    });
-
-    if (sched.root_baton == this) {
-        sched.root_baton = nullptr;
-    }
-    bound_irq_handler = nullptr;
-    prev_nested_irq_baton = nullptr;
     thread = nullptr;
     caller_baton = nullptr;
     callee_baton = nullptr;
     tail_baton = nullptr;
     sub_min_baton = nullptr;
+    state = BatonState::IDLE;
+}
+
+Baton::~Baton() {
+    if (reg_prev_) {
+        reg_prev_->reg_next_ = reg_next_;
+    } else if (s_baton_list_head == this) {
+        s_baton_list_head = reg_next_;
+    }
+    if (reg_next_) {
+        reg_next_->reg_prev_ = reg_prev_;
+    }
+    reg_prev_ = nullptr;
+    reg_next_ = nullptr;
+
+    detach_from_execution();
+
+    for_each_registered_thread([this](Thread* t) {
+        if (!t) return;
+        if (t->own_baton == this) t->own_baton = nullptr;
+    });
+
+    Scheduler& sched = Kernel::instance().getScheduler();
+    if (sched.root_baton == this) {
+        sched.root_baton = nullptr;
+    }
+    bound_irq_handler = nullptr;
+    prev_nested_irq_baton = nullptr;
     if (!bound_notif_cslot.is_null()) {
         cdt_remove_and_reparent(&bound_notif_cslot);
     }
-    state = BatonState::IDLE;
 }
 
 bool Baton::is_dispatch_ready() const {

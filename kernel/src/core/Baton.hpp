@@ -65,6 +65,8 @@ public:
     explicit Baton(bool untyped = false);
     ~Baton() override;
 
+    void detach_from_execution();
+
     inline void resetCartesian() {
         cartesian_parent = nullptr;
         cartesian_left = nullptr;

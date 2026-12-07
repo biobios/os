@@ -154,13 +154,25 @@ void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* tar
                 static_cast<Notification*>(owner),
                 static_cast<Notification*>(target));
             break;
+        case BindingSlotKind::ThreadVSpace:
+            Thread::on_vspace_cslot_released(
+                static_cast<Thread*>(owner),
+                static_cast<PageTableObject*>(target));
+            break;
+        case BindingSlotKind::ThreadFaultEp:
+            Thread::on_fault_ep_cslot_released(
+                static_cast<Thread*>(owner),
+                static_cast<Endpoint*>(target));
+            break;
+        case BindingSlotKind::ThreadOwnBaton:
+            Thread::on_own_baton_cslot_released(
+                static_cast<Thread*>(owner),
+                static_cast<Baton*>(target));
+            break;
         case BindingSlotKind::EndpointBoundNotif:
         case BindingSlotKind::BatonBoundNotif:
         case BindingSlotKind::IrqNotif:
-        case BindingSlotKind::ThreadVSpace:
-        case BindingSlotKind::ThreadFaultEp:
         case BindingSlotKind::ThreadSchedNotif:
-        case BindingSlotKind::ThreadOwnBaton:
         default:
             break;
     }

@@ -105,29 +105,16 @@ public:
     Thread* getThread() const { return thread_; }
     std::uint64_t getThreadId() const { return thread_ ? thread_->id : 0; }
 
-    void setFaultEndpoint(Endpoint* ep) {
-        if (thread_) {
-            thread_->fault_ep = ep;
-        }
-    }
-
     Endpoint* getFaultEndpoint() const {
-        return thread_ ? thread_->fault_ep : nullptr;
-    }
-
-    void setSchedNotification(Notification* notif, std::uint64_t badge) {
-        if (thread_) {
-            thread_->sched_notif = notif;
-            thread_->sched_badge = badge;
-        }
+        return thread_ ? thread_->get_fault_ep() : nullptr;
     }
 
     Notification* getSchedNotification() const {
-        return thread_ ? thread_->sched_notif : nullptr;
+        return thread_ ? thread_->get_sched_notif() : nullptr;
     }
 
     std::uint64_t getSchedBadge() const {
-        return thread_ ? thread_->sched_badge : 0;
+        return thread_ ? thread_->get_sched_badge() : 0;
     }
 
     // Cancel blocked IPC and revoke pending replies

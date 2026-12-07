@@ -34,16 +34,6 @@ Notification::~Notification() {
 
     teardown();
 
-    // Reverse unbind BEFORE waking waiters so self-bound waiter BatonNotifyTx
-    // cannot re-enter this->signal() while destroying.
-    for_each_registered_thread([this](Thread* t) {
-        if (!t) return;
-        if (t->sched_notif == this) {
-            t->sched_notif = nullptr;
-            t->sched_badge = 0;
-        }
-    });
-
     // Wake up all waiters with SYS_ERR_CANCELLED on destruction
     while (Thread* t = pop_waiter()) {
         set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0);

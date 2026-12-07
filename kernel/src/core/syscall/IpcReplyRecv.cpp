@@ -339,7 +339,7 @@ bool try_rendezvous_send_waiter(
             }
         }
 
-        std::uint64_t sender_badge = is_fault_sender ? sender->fault_badge : sender->ipc_badge;
+        std::uint64_t sender_badge = is_fault_sender ? sender->get_fault_badge() : sender->ipc_badge;
         IpcPayload s_out_payload = is_fault_sender
             ? IpcPayload(0, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp, 0)
             : IpcPayload(sender->trap_frame.rsi, sender->trap_frame.rdx, sender->trap_frame.r10,
