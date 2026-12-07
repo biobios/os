@@ -36,15 +36,6 @@ namespace oz {
 // Syscall Data Structures
 // ===========================================================================
 
-struct SyscallResult {
-    std::uint64_t rax{0};
-    std::uint64_t rdx{0};
-
-    constexpr SyscallResult(std::uint64_t rax = 0, std::uint64_t rdx = 0) : rax(rax), rdx(rdx) {}
-    constexpr SyscallResult(std::int64_t rax) : rax(static_cast<std::uint64_t>(rax)), rdx(0) {}
-    constexpr SyscallResult(int rax) : rax(static_cast<std::uint64_t>(static_cast<std::int64_t>(rax))), rdx(0) {}
-};
-
 struct IpcPayload {
     union {
         std::uint64_t data[6]{0, 0, 0, 0, 0, 0};
@@ -71,47 +62,8 @@ struct IpcPayload {
         : data{static_cast<std::uint64_t>(static_cast<std::int64_t>(status)), 0, 0, 0, 0, 0} {}
 };
 
-struct SyscallArgs {
-    std::uint64_t rdi;
-    std::uint64_t rsi;
-    std::uint64_t rdx;
-    std::uint64_t r10;
-    std::uint64_t r8;
-    std::uint64_t r9;
-    Syscall number;
-};
-
 // User virtual address upper bound
 inline constexpr std::uintptr_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
-
-// ===========================================================================
-// Capability Resolution & Type Traits (Refactoring Proposal 5)
-// ===========================================================================
-
-template <typename T>
-struct CapTraits;
-
-template <> struct CapTraits<RamObject>       { static constexpr CapType type = CapType::Ram; };
-template <> struct CapTraits<ObjectSlab>      { static constexpr CapType type = CapType::ObjectSlab; };
-template <> struct CapTraits<Endpoint>        { static constexpr CapType type = CapType::RecvEndpoint; };
-template <> struct CapTraits<Notification>    { static constexpr CapType type = CapType::Notification; };
-template <> struct CapTraits<TCB>             { static constexpr CapType type = CapType::TCB; };
-template <> struct CapTraits<Baton>           { static constexpr CapType type = CapType::Baton; };
-template <> struct CapTraits<PageTableObject> { static constexpr CapType type = CapType::PageTable; };
-template <> struct CapTraits<IRQHandler>      { static constexpr CapType type = CapType::IRQHandler; };
-template <> struct CapTraits<CNode>           { static constexpr CapType type = CapType::CNode; };
-
-template <typename T>
-struct CapResult {
-    T* value = nullptr;
-    std::int64_t error = 0; // SYS_ERR_* or 0 on success
-
-    constexpr bool ok() const { return value != nullptr && error == 0; }
-    constexpr explicit operator bool() const { return ok(); }
-    constexpr T* operator->() const { return value; }
-    constexpr T& operator*() const { return *value; }
-    constexpr T* get() const { return value; }
-};
 
 // ===========================================================================
 // TrapFrame Result Helpers (Tier 1 / Tier 2 ABI Separation)

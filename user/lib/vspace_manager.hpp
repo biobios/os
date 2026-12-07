@@ -8,7 +8,7 @@
 
 namespace oz {
 
-constexpr std::uint64_t PTE_USER_RW = 0x01;
+constexpr std::uint64_t PTE_USER_RW = MapFrameFlags::WRITABLE;
 
 class VSpaceManager {
 public:

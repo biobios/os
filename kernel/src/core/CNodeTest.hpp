@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/CNode.hpp"
-#include "core/syscall/SyscallDispatch.hpp"
 #include "utils/utils.hpp"
 #include <cstdint>
 
@@ -51,7 +50,7 @@ inline int test_cnode_and_slotref_algorithms() {
     std::uint64_t cptr_depth60 = encode_cptr(1, 60);
     if (compose_cptr(cptr_depth60, 5, 4) != CPTR_NULL) return 39; // 60 + 4 = 64 > 63
 
-    // 3. SyscallArgExtractor with SlotRef
+    // 3. resolve_cslot permission & slot rights verification
     alignas(64) Capability root_slots[16];
     CNode root_cnode_obj(4, root_slots);
     CNode* root_cnode = &root_cnode_obj;
@@ -70,18 +69,13 @@ inline int test_cnode_and_slotref_algorithms() {
 
     std::uint64_t target_cptr = encode_cptr(7, 4);
 
-    // Extraction with matching rights
-    auto res_ok = SyscallArgExtractor<SlotRef<CapRights::READ, cnode_insert>>::extract(root_slot, target_cptr);
-    if (!res_ok.ok()) return 4;
-    if (res_ok.value->parent() != root_cnode || res_ok.value->slot() != s7) return 5;
-
-    // Extraction with required parent right missing
-    auto res_bad_parent = SyscallArgExtractor<SlotRef<CapRights::READ, CapRights::REVOKE>>::extract(root_slot, target_cptr);
-    if (res_bad_parent.ok() || res_bad_parent.error != SYS_ERR_PERM) return 6;
-
-    // Extraction with required slot right missing
-    auto res_bad_slot = SyscallArgExtractor<SlotRef<CapRights::DUPLICATE, cnode_insert>>::extract(root_slot, target_cptr);
-    if (res_bad_slot.ok() || res_bad_slot.error != SYS_ERR_PERM) return 7;
+    ResolvedSlot res = resolve_cslot(root_slot, target_cptr);
+    if (res.error != 0) return 4;
+    if (res.parent_cnode != root_cnode || res.slot != s7) return 5;
+    if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) return 5;
+    if (res.parent_rights.has(SlotRights::REVOKE)) return 6;
+    if (!res.slot->has_rights(CapRights::READ)) return 7;
+    if (res.slot->has_rights(CapRights::DUPLICATE)) return 7;
 
     return 0;
 }

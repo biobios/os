@@ -230,16 +230,16 @@ inline SpawnedProcess spawn_process(
         std::uint64_t map_size = (memsz + vaddr_offset + 0xFFF) & ~0xFFFULL;
         std::uint64_t num_pages = map_size / 4096;
 
-        std::uint64_t flags = 0;
-        if (phdr_entry->p_flags & elf::PF_W) flags |= 0x01; // Writable
-        if (phdr_entry->p_flags & elf::PF_X) flags |= 0x02; // Executable
+        std::uint64_t flags = MapFrameFlags::NONE;
+        if (phdr_entry->p_flags & elf::PF_W) flags |= MapFrameFlags::WRITABLE; // Writable
+        if (phdr_entry->p_flags & elf::PF_X) flags |= MapFrameFlags::EXECUTABLE; // Executable
 
         for (std::uint64_t p = 0; p < num_pages; ++p) {
             std::uint32_t page_frame = sys_frame_alloc(untyped_cap, 1);
             if (page_frame == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
             // Map into parent's staging area (Read/Write = 0x01)
-            if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, page_frame, staging_vaddr, 0x01, 4096) != 0) {
+            if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, page_frame, staging_vaddr, MapFrameFlags::WRITABLE, 4096) != 0) {
                 sys_cap_delete(page_frame);
                 return fail_cleanup();
             }
@@ -279,7 +279,7 @@ inline SpawnedProcess spawn_process(
         std::uint32_t stack_frame = sys_frame_alloc(untyped_cap, 1);
         if (stack_frame == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 
-        if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, stack_frame, staging_vaddr, 0x01, 4096) != 0) {
+        if (sys_vspace_map_with_pagetables(self_vspace_cap, untyped_cap, stack_frame, staging_vaddr, MapFrameFlags::WRITABLE, 4096) != 0) {
             sys_cap_delete(stack_frame);
             return fail_cleanup();
         }
@@ -296,7 +296,7 @@ inline SpawnedProcess spawn_process(
 
         sys_vspace_unmap(self_vspace_cap, staging_vaddr);
 
-        if (sys_vspace_map_with_pagetables(result.vspace_cap, untyped_cap, stack_frame, stack_base_vaddr + p * 4096, 0x01, 4096) != 0) {
+        if (sys_vspace_map_with_pagetables(result.vspace_cap, untyped_cap, stack_frame, stack_base_vaddr + p * 4096, MapFrameFlags::WRITABLE, 4096) != 0) {
             sys_cap_delete(stack_frame);
             return fail_cleanup();
         }

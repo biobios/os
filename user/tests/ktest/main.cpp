@@ -2529,21 +2529,6 @@ static void run_cnode_and_cptr_tests() {
         TEST_REPORT("KTEST", "resolve_cslot intermediate validation & permissions",
                     not_cnode_ok && no_read_ok);
     }
-
-    // 9. SlotRef type safety and accessors
-    {
-        CNode* cnode = make_test_cnode1(4);
-
-        Capability* s7 = cnode->getSlot(7);
-        init_frame_slot(s7, 0x40000, 1, CapRights::READ | CapRights::WRITE);
-
-        SlotRef<CapRights::READ, CapRights::WRITE> ref(cnode, s7, CapRights::ALL);
-        bool valid_ok = ref.is_valid() && static_cast<bool>(ref);
-        bool parent_ok = (ref.parent() == cnode && ref.parent_rights() == CapRights::ALL);
-        bool slot_ok = (ref.slot() == s7 && ref->type() == CapType::Frame && (*ref).type() == CapType::Frame);
-
-        TEST_REPORT("KTEST", "SlotRef type safety and accessors", valid_ok && parent_ok && slot_ok);
-    }
 }
 
 void run_invocation_pipeline_tests() {

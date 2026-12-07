@@ -66,6 +66,13 @@ enum class PTOp : std::uint32_t {
     Derive   = 4,
 };
 
+namespace MapFrameFlags {
+inline constexpr std::uint64_t NONE       = 0x00ULL;
+inline constexpr std::uint64_t WRITABLE   = 0x01ULL;
+inline constexpr std::uint64_t EXECUTABLE = 0x02ULL;
+inline constexpr std::uint64_t NO_CACHE   = 0x10ULL;
+} // namespace MapFrameFlags
+
 enum class RecvEndpointOp : std::uint64_t {
     CreateSendEndpoint = 1, // 送信エンドポイント新規生成 (rdx=requested_rights, r10=badge, r8=mode, r13=dest_cptr)
     DeriveSendEndpoint = 2, // 既存送信エンドポイントからの派生 (rdx=requested_rights, r10=badge, r12=parent_send_ep_cptr, r13=dest_cptr)

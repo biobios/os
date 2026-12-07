@@ -147,33 +147,4 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
 class ExecutionContext;
 ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cptr);
 
-template <CapRights RequiredSlotRights = CapRights::NONE, CapRights RequiredParentRights = CapRights::NONE>
-class SlotRef {
-private:
-    CNode*      parent_cnode_{nullptr};
-    Capability* slot_{nullptr};
-    CapRights   parent_rights_{CapRights::NONE};
-
-public:
-    constexpr SlotRef() = default;
-    constexpr SlotRef(CNode* parent, Capability* slot, CapRights parent_rights)
-        : parent_cnode_(parent), slot_(slot), parent_rights_(parent_rights) {}
-
-    CNode* parent() const { return parent_cnode_; }
-    Capability* slot() const { return slot_; }
-    CapRights parent_rights() const { return parent_rights_; }
-
-    Capability* operator->() const { return slot_; }
-    Capability& operator*() const { return *slot_; }
-
-    bool is_valid() const { return slot_ != nullptr; }
-    explicit operator bool() const { return is_valid(); }
-
-    template <typename T>
-    T* object() const {
-        if (!slot_ || slot_->is_null()) return nullptr;
-        return static_cast<T*>(slot_->object());
-    }
-};
-
 } // namespace oz

@@ -1,4 +1,5 @@
 #include "core/PageTableObject.hpp"
+#include <oz/SyscallNumbers.hpp>
 #include "core/Thread.hpp"
 #include "core/Channel.hpp"
 #include "core/Notification.hpp"
@@ -129,14 +130,14 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     }
 
     PageFlags pflags = PageFlags::Present | PageFlags::User;
-    if ((req_flags & 0x01) && frame_slot->has_rights(CapRights::WRITE)) {
+    if ((req_flags & MapFrameFlags::WRITABLE) && frame_slot->has_rights(CapRights::WRITE)) {
         pflags = pflags | PageFlags::Writable;
     }
-    if (!((req_flags & 0x02) && frame_slot->has_rights(CapRights::EXEC))) {
+    if (!((req_flags & MapFrameFlags::EXECUTABLE) && frame_slot->has_rights(CapRights::EXEC))) {
         pflags = pflags | PageFlags::NoExecute;
     }
     if ((frame->frame_flags & FRAME_FLAG_IS_DEVICE) ||
-        (req_flags & 0x10) ||
+        (req_flags & MapFrameFlags::NO_CACHE) ||
         frame_slot->has_rights(CapRights::NOCACHE) ||
         !frame_slot->has_rights(CapRights::CACHED)) {
         pflags = pflags | PageFlags::CacheDisable;

@@ -1,5 +1,4 @@
 #include "core/syscall/SyscallHandlers.hpp"
-#include "core/syscall/SyscallDispatch.hpp"
 #include "core/CNode.hpp"
 
 namespace oz {
