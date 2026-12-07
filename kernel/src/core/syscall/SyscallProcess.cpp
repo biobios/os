@@ -68,18 +68,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             Scheduler& sched = Kernel::instance().getScheduler();
             Baton* cur_b = cur->get_active_baton();
             if (!cur_b) cur_b = sched.running_baton;
-            baton->caller_baton = cur_b;
-            if (cur_b) {
-                cur_b->callee_baton = baton;
-                cur_b->state = BatonState::WAIT_RETURN;
-            }
-            baton->state = BatonState::WAIT_RETURN;
-            true_target->state = BatonState::RUNNING;
-            cartesianPush(sched.cartesian_root, cur_b, baton);
-            sched.cartesian_root = cartesianZipMerge(sched.cartesian_root, baton->sub_min_baton);
-            baton->sub_min_baton = nullptr;
-            baton->tail_baton = nullptr;
-            sched.running_baton = true_target;
+            sched.spliceFrozenSubchain(cur_b, baton);
             Thread* next = sched.popBatonAndReturnToCaller(
                 actual_t, true_target, reason, oz::x86_64::rdtsc(), detail, use_detail, orphan_target);
             return {next, DispatchMode::Normal};
@@ -96,11 +85,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
         Thread* actual_t = static_cast<Thread*>(actual_target);
         if (actual_t->pending_fault_vector != 0) {
-            std::uint8_t vec = actual_t->pending_fault_vector;
-            actual_t->pending_fault_vector = 0;
-            actual_t->state = ThreadState::Dead;
-            if (actual_t->own_baton == true_target) actual_t->own_baton = nullptr;
-            true_target->thread = nullptr;
+            std::uint8_t vec = actual_t->consume_pending_fault_and_die(true_target);
             return unwind_frozen_invalid(SchedReason::FAULT, vec, true, true);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
@@ -122,11 +107,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
         Thread* target_t = static_cast<Thread*>(target);
         if (target_t->pending_fault_vector != 0) {
-            std::uint8_t vec = target_t->pending_fault_vector;
-            target_t->pending_fault_vector = 0;
-            target_t->state = ThreadState::Dead;
-            if (target_t->own_baton == baton) target_t->own_baton = nullptr;
-            baton->thread = nullptr;
+            std::uint8_t vec = target_t->consume_pending_fault_and_die(baton);
             set_baton_switch_result(cur, SchedReason::FAULT, vec);
             return {cur, DispatchMode::Normal};
         }
@@ -152,35 +133,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     if (!current_baton) current_baton = sched.running_baton;
 
     if (baton->state == BatonState::WAIT_START) {
-        Baton* true_target = baton->tail_baton ? baton->tail_baton : baton;
-
-        baton->caller_baton = current_baton;
-        if (current_baton) {
-            current_baton->callee_baton = baton;
-            current_baton->state = BatonState::WAIT_RETURN;
-        }
-
-        baton->state = BatonState::WAIT_RETURN;
-        true_target->state = BatonState::RUNNING;
-
-        cartesianPush(sched.cartesian_root, current_baton, baton);
-        sched.cartesian_root = cartesianZipMerge(sched.cartesian_root, baton->sub_min_baton);
-        baton->sub_min_baton = nullptr;
-
-        if (true_target != baton) {
-            Baton* ancestors[32];
-            int anc_count = 0;
-            Baton* curr = true_target;
-            while (curr && anc_count < 32) {
-                ancestors[anc_count++] = curr;
-                curr = curr->cartesian_parent;
-            }
-            for (int i = anc_count - 1; i >= 0; --i) {
-                cartesianPushDown(ancestors[i]);
-            }
-        }
-
-        sched.running_baton = true_target;
+        sched.spliceFrozenSubchain(current_baton, baton);
         sched.rearmLapicTimerFromCartesianRoot();
         return {static_cast<Thread*>(actual_target), DispatchMode::Normal};
     }

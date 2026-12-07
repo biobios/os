@@ -44,12 +44,7 @@ Thread* Scheduler::unwindToValidCaller(
         running_baton = caller_b;
 
         Thread* c = static_cast<Thread*>(caller_b->thread);
-        bool is_valid = (c != nullptr &&
-                         !c->is_dead() &&
-                         c->state == ThreadState::Runnable &&
-                         c->pml4_phys.get() != 0 &&
-                         c->pending_fault_vector == 0);
-        if (is_valid) {
+        if (c && c->is_dispatchable()) {
             set_baton_switch_result(c, reason, detail_rdx);
             if (g_current_irq_baton == nullptr) {
                 rearmLapicTimerFromCartesianRoot();
@@ -62,12 +57,9 @@ Thread* Scheduler::unwindToValidCaller(
         std::uint64_t next_detail = 0;
         if (c && c->pending_fault_vector != 0) {
             next_reason = SchedReason::FAULT;
-            next_detail = c->pending_fault_vector;
-            c->pending_fault_vector = 0;
-            c->state = ThreadState::Dead;
+            next_detail = c->consume_pending_fault_and_die(caller_b, false);
             consume_or_release_recv_placeholder(c);
             cleanup_ipc_send_slot(c);
-            caller_b->thread = nullptr;
         } else if (c && !c->is_dead() && c->pml4_phys.get() == 0) {
             next_reason = SchedReason::FAULT;
             c->state = ThreadState::Unconfigured;
@@ -139,8 +131,7 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
         if (active_b == nullptr || running_baton != active_b) {
             if (running_baton) {
                 Thread* rb_t = static_cast<Thread*>(running_baton->thread);
-                if (rb_t && !rb_t->is_dead() && rb_t->state == ThreadState::Runnable &&
-                    rb_t->pml4_phys.get() != 0 && rb_t->pending_fault_vector == 0) {
+                if (rb_t && rb_t->is_dispatchable()) {
                     rearmLapicTimerFromCartesianRoot();
                     return {rb_t, DispatchMode::Normal};
                 }
@@ -152,8 +143,7 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
         }
     }
 
-    if (int_t->is_dead() || int_t->state != ThreadState::Runnable ||
-        int_t->pml4_phys.get() == 0 || int_t->pending_fault_vector != 0) {
+    if (!int_t->is_dispatchable()) {
         if (int_t->is_irq_handling()) {
             return perform_irq_timeout_unwind(int_t->get_active_baton());
         }
@@ -162,10 +152,8 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
         bool use_detail = false;
         if (int_t->pending_fault_vector != 0) {
             r = SchedReason::FAULT;
-            detail = int_t->pending_fault_vector;
+            detail = int_t->consume_pending_fault_and_die(nullptr);
             use_detail = true;
-            int_t->pending_fault_vector = 0;
-            int_t->state = ThreadState::Dead;
         } else if (!int_t->is_dead() && int_t->pml4_phys.get() == 0) {
             r = SchedReason::FAULT;
             int_t->state = ThreadState::Unconfigured;
@@ -197,6 +185,94 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
     return {int_t, DispatchMode::IrqResume};
 }
 
+void Scheduler::deductIrqBatonBudget(Baton* irq_b) {
+    if (!irq_b) return;
+    std::uint32_t cur_ticks = oz::x86_64::getLAPICCurrentCount();
+    std::uint32_t init_ticks = irq_b->saved_frame.lapic_initial_ticks;
+    std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
+    if (ticks_per_us == 0) ticks_per_us = 1;
+    std::uint64_t elapsed_us = (init_ticks >= cur_ticks)
+        ? ((init_ticks - cur_ticks) / ticks_per_us)
+        : irq_b->remaining;
+    if (irq_b->remaining > elapsed_us) {
+        irq_b->remaining -= elapsed_us;
+    } else {
+        irq_b->remaining = 0;
+    }
+}
+
+bool Scheduler::unlinkIrqBatonFromStack(Baton* irq_b) {
+    if (!irq_b) return false;
+    bool was_top = (g_current_irq_baton == irq_b);
+    if (was_top) {
+        g_current_irq_baton = irq_b->prev_nested_irq_baton;
+        irq_b->prev_nested_irq_baton = nullptr;
+    } else {
+        Baton* curr = g_current_irq_baton;
+        while (curr && curr->prev_nested_irq_baton != irq_b) {
+            curr = curr->prev_nested_irq_baton;
+        }
+        if (curr) {
+            curr->prev_nested_irq_baton = irq_b->prev_nested_irq_baton;
+        }
+        irq_b->prev_nested_irq_baton = nullptr;
+    }
+    return was_top;
+}
+
+DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pending) {
+    Thread* cand = pending.next;
+    if (cand && cand->is_dispatchable()) {
+        if (pending.mode != DispatchMode::Normal ||
+            cand->is_irq_handling() ||
+            running_baton == cand->get_active_baton()) {
+            return pending;
+        }
+    }
+    if (running_baton) {
+        Thread* rb_t = static_cast<Thread*>(running_baton->thread);
+        if (rb_t && rb_t->is_dispatchable()) {
+            return {rb_t, DispatchMode::Normal};
+        }
+        return {unwindToValidCaller(running_baton, SchedReason::ORPHANED, 0), DispatchMode::Normal};
+    }
+    return {nullptr, DispatchMode::Normal};
+}
+
+Baton* Scheduler::spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root) {
+    Baton* true_target = frozen_root->tail_baton ? frozen_root->tail_baton : frozen_root;
+
+    frozen_root->caller_baton = caller_b;
+    if (caller_b) {
+        caller_b->callee_baton = frozen_root;
+        caller_b->state = BatonState::WAIT_RETURN;
+    }
+
+    frozen_root->state = BatonState::WAIT_RETURN;
+    true_target->state = BatonState::RUNNING;
+
+    cartesianPush(cartesian_root, caller_b, frozen_root);
+    cartesian_root = cartesianZipMerge(cartesian_root, frozen_root->sub_min_baton);
+    frozen_root->sub_min_baton = nullptr;
+    frozen_root->tail_baton = nullptr;
+
+    if (true_target != frozen_root) {
+        Baton* ancestors[32];
+        int anc_count = 0;
+        Baton* curr = true_target;
+        while (curr && anc_count < 32) {
+            ancestors[anc_count++] = curr;
+            curr = curr->cartesian_parent;
+        }
+        for (int i = anc_count - 1; i >= 0; --i) {
+            cartesianPushDown(ancestors[i]);
+        }
+    }
+
+    running_baton = true_target;
+    return true_target;
+}
+
 DispatchDecision Scheduler::demoteIrqOnBlockOrExit(Baton* irq_b, bool is_timeout) {
     if (!irq_b || !irq_b->is_irq_baton) {
         return {nullptr, DispatchMode::Normal};
@@ -208,33 +284,10 @@ DispatchDecision Scheduler::demoteIrqOnBlockOrExit(Baton* irq_b, bool is_timeout
     if (is_timeout) {
         irq_b->remaining = 0;
     } else {
-        std::uint32_t cur_ticks = oz::x86_64::getLAPICCurrentCount();
-        std::uint32_t init_ticks = irq_b->saved_frame.lapic_initial_ticks;
-        std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
-        if (ticks_per_us == 0) ticks_per_us = 1;
-        std::uint64_t elapsed_us = (init_ticks >= cur_ticks)
-            ? ((init_ticks - cur_ticks) / ticks_per_us)
-            : irq_b->remaining;
-        if (irq_b->remaining > elapsed_us) {
-            irq_b->remaining -= elapsed_us;
-        } else {
-            irq_b->remaining = 0;
-        }
+        deductIrqBatonBudget(irq_b);
     }
 
-    if (g_current_irq_baton == irq_b) {
-        g_current_irq_baton = irq_b->prev_nested_irq_baton;
-        irq_b->prev_nested_irq_baton = nullptr;
-    } else {
-        Baton* curr = g_current_irq_baton;
-        while (curr && curr->prev_nested_irq_baton != irq_b) {
-            curr = curr->prev_nested_irq_baton;
-        }
-        if (curr) {
-            curr->prev_nested_irq_baton = irq_b->prev_nested_irq_baton;
-            irq_b->prev_nested_irq_baton = nullptr;
-        }
-    }
+    unlinkIrqBatonFromStack(irq_b);
 
     if (irq && irq->virtual_root.call_next != nullptr) {
         cut_call_chain_after(&irq->virtual_root, nullptr, nullptr);
@@ -268,28 +321,8 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
     Thread* actual_target = static_cast<Thread*>(true_target->thread);
 
     if (rb->state == BatonState::WAIT_START) {
-        rb->caller_baton = nullptr;
-        rb->state = BatonState::WAIT_RETURN;
-        true_target->state = BatonState::RUNNING;
-
-        cartesianPush(cartesian_root, nullptr, rb);
-        cartesian_root = cartesianZipMerge(cartesian_root, rb->sub_min_baton);
-        rb->sub_min_baton = nullptr;
-        rb->tail_baton = nullptr;
-
-        if (true_target != rb) {
-            Baton* ancestors[32];
-            int anc_count = 0;
-            Baton* curr = true_target;
-            while (curr && anc_count < 32) {
-                ancestors[anc_count++] = curr;
-                curr = curr->cartesian_parent;
-            }
-            for (int i = anc_count - 1; i >= 0; --i) {
-                cartesianPushDown(ancestors[i]);
-            }
-        }
-        running_baton = true_target;
+        true_target = spliceFrozenSubchain(nullptr, rb);
+        actual_target = static_cast<Thread*>(true_target->thread);
 
         if (!actual_target || actual_target->is_dead()) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::ORPHANED, now, 0, true, true);
@@ -301,11 +334,7 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, 0, true, false);
         }
         if (actual_target->pending_fault_vector != 0) {
-            std::uint8_t vec = actual_target->pending_fault_vector;
-            actual_target->pending_fault_vector = 0;
-            actual_target->state = ThreadState::Dead;
-            if (actual_target->own_baton == true_target) actual_target->own_baton = nullptr;
-            true_target->thread = nullptr;
+            std::uint8_t vec = actual_target->consume_pending_fault_and_die(true_target);
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::FAULT, now, vec, true, true);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
@@ -325,10 +354,7 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
     running_baton = rb;
 
     if (actual_target->pending_fault_vector != 0) {
-        std::uint8_t vec = actual_target->pending_fault_vector;
-        actual_target->pending_fault_vector = 0;
-        actual_target->state = ThreadState::Dead;
-        if (actual_target->own_baton == rb) actual_target->own_baton = nullptr;
+        std::uint8_t vec = actual_target->consume_pending_fault_and_die(rb);
         return popBatonAndReturnToCaller(actual_target, rb, SchedReason::FAULT, now, vec, true, true);
     }
 

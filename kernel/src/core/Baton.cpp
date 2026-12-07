@@ -71,11 +71,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
 
     auto is_valid_parent_thread = [](const Baton* p) -> bool {
         if (!p || !p->thread) return false;
-        const Thread* t = static_cast<const Thread*>(p->thread);
-        return !t->is_dead() &&
-               t->state == ThreadState::Runnable &&
-               t->pml4_phys.get() != 0 &&
-               t->pending_fault_vector == 0;
+        return static_cast<const Thread*>(p->thread)->is_dispatchable();
     };
 
     while (prev != nullptr && prev != root) {
@@ -87,10 +83,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         std::uint64_t next_detail = 0;
         if (pt && pt->pending_fault_vector != 0) {
             next_reason = SchedReason::FAULT;
-            next_detail = pt->pending_fault_vector;
-            pt->pending_fault_vector = 0;
-            pt->state = ThreadState::Dead;
-            prev->thread = nullptr;
+            next_detail = pt->consume_pending_fault_and_die(prev, false);
         } else if (pt && !pt->is_dead() && pt->pml4_phys.get() == 0) {
             next_reason = SchedReason::FAULT;
             pt->state = ThreadState::Unconfigured;

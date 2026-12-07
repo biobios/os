@@ -256,29 +256,19 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             if (irq && irq->inflight_handler == t) {
                 irq->inflight_handler = nullptr;
             }
-            if (call_b) {
-                bool was_top = (g_current_irq_baton == call_b);
-                if (was_top) {
-                    g_current_irq_baton = call_b->prev_nested_irq_baton;
-                    call_b->prev_nested_irq_baton = nullptr;
-                } else {
-                    Baton* prev_b = g_current_irq_baton;
-                    while (prev_b && prev_b->prev_nested_irq_baton != call_b) {
-                        prev_b = prev_b->prev_nested_irq_baton;
-                    }
-                    if (prev_b) {
-                        prev_b->prev_nested_irq_baton = call_b->prev_nested_irq_baton;
-                    }
-                    call_b->prev_nested_irq_baton = nullptr;
-                }
+            if (call_b && sched) {
+                bool was_top = sched->unlinkIrqBatonFromStack(call_b);
                 SavedInterruptFrame sf = call_b->saved_frame;
                 call_b->saved_frame.clear();
                 if (was_top) {
                     handled_running_baton = true;
-                    if (set_pending_decision && sched) {
+                    if (set_pending_decision) {
                         sched->pending_destruction_decision = sched->resumeInterruptedContext(sf, now);
                     }
                 }
+            } else if (call_b) {
+                call_b->prev_nested_irq_baton = nullptr;
+                call_b->saved_frame.clear();
             }
             return handled_running_baton;
         }
@@ -312,22 +302,15 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         if (call_b_is_running) {
             handled_running_baton = true;
             if (set_pending_decision && sched) {
-                if (caller && !caller->is_dead() && caller->state == ThreadState::Runnable &&
-                    caller->pml4_phys.get() != 0 && caller->pending_fault_vector == 0) {
+                if (caller && caller->is_dispatchable()) {
                     sched->pending_destruction_decision = {caller, DispatchMode::Normal};
                 } else if (call_b->is_irq_baton) {
                     if (caller && caller->pending_fault_vector != 0) {
-                        caller->pending_fault_vector = 0;
-                        caller->state = ThreadState::Dead;
+                        caller->consume_pending_fault_and_die(nullptr);
                     }
                     sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
                 } else if (caller && caller->pending_fault_vector != 0) {
-                    std::uint8_t vec = caller->pending_fault_vector;
-                    caller->pending_fault_vector = 0;
-                    caller->state = ThreadState::Dead;
-                    if (caller->own_baton == call_b) {
-                        caller->own_baton = nullptr;
-                    }
+                    std::uint8_t vec = caller->consume_pending_fault_and_die(call_b);
                     Thread* next = sched->popBatonAndReturnToCaller(
                         caller, call_b, SchedReason::FAULT, now, vec, true, true);
                     sched->pending_destruction_decision = {next, DispatchMode::Normal};

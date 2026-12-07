@@ -167,7 +167,7 @@ void pt_shadow_release(CdtNode* node) {
 
     std::uintptr_t node_addr = reinterpret_cast<std::uintptr_t>(node);
     auto* parent_pt = reinterpret_cast<PageTableObject*>(node_addr & ~PageTableObject::BLOCK_MASK);
-    std::size_t idx = (node_addr & 0x3FFFULL) / sizeof(CdtNode);
+    std::size_t idx = static_cast<std::size_t>(node - parent_pt->shadow_slots());
 
     PageTable* hw = parent_pt->hw_table();
     PageTableObject* child_pt = nullptr;

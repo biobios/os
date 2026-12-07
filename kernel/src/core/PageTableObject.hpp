@@ -40,6 +40,18 @@ public:
     int map_frame(std::uint64_t pt_idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags);
     int unmap_entry(std::size_t idx);
 
+    bool resolve_index(std::uint64_t vaddr_or_index, std::size_t& out_index) const {
+        std::size_t idx = static_cast<std::size_t>(vaddr_or_index);
+        if (vaddr_or_index >= 512) {
+            idx = static_cast<std::size_t>((vaddr_or_index >> (12 + (level_ - 1) * 9)) & 0x1FFULL);
+        }
+        if (idx >= 512 || (level_ == 4 && idx >= 256)) {
+            return false;
+        }
+        out_index = idx;
+        return true;
+    }
+
     void evict_pml4_from_threads_and_cr3();
 
     // VSpace 互換用アクセサ

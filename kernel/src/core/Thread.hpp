@@ -76,6 +76,42 @@ public:
         return call_prev != nullptr && call_next == nullptr;
     }
 
+    inline bool is_dispatchable() const {
+        return !is_dead() &&
+               state == ThreadState::Runnable &&
+               pml4_phys.get() != 0 &&
+               pending_fault_vector == 0;
+    }
+
+    inline std::uint8_t consume_pending_fault_and_die(Baton* baton_to_detach = nullptr, bool detach_own_baton = true) {
+        std::uint8_t vec = pending_fault_vector;
+        pending_fault_vector = 0;
+        state = ThreadState::Dead;
+        if (baton_to_detach) {
+            if (detach_own_baton && own_baton == baton_to_detach) {
+                own_baton = nullptr;
+            }
+            if (baton_to_detach->thread == this) {
+                baton_to_detach->thread = nullptr;
+            }
+        }
+        return vec;
+    }
+
+    inline void init_user_context(std::uint64_t rip, std::uint64_t user_rsp) {
+        trap_frame = TrapFrame{};
+        trap_frame.rip = rip;
+        trap_frame.cs = USER_CS_SELECTOR;
+        trap_frame.rflags = USER_RFLAGS_FIXED;
+        trap_frame.rsp = user_rsp;
+        trap_frame.ss = USER_DS_SELECTOR;
+        trap_frame.trap_num = TRAP_NUM_SYSCALL;
+        user_fs_base = 0;
+        user_gs_base = 0;
+        pending_fault_vector = 0;
+        state = ThreadState::Runnable;
+    }
+
     Endpoint* blocking_ep{nullptr};
     CdtNode recv_placeholder_root{};
     Capability ipc_send_slot{};

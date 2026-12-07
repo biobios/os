@@ -59,8 +59,6 @@ inline int test_cnode_and_slotref_algorithms() {
     constexpr CapRights cnode_rw = CapRights::for_cnode(
         SlotRights::NONE, CommRights::NONE,
         ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE);
-    constexpr CapRights cnode_insert = CapRights::for_cnode(
-        SlotRights::NONE, CommRights::NONE, ObjectRights::CNode::INSERT);
     init_cnode_slot(&root_slot, root_cnode, cnode_rw);
 
     // Initialize slot 7 in root_cnode

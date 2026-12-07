@@ -14,10 +14,7 @@ void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
         .reserved = {0, 0, 0}
     };
     if (ep) ep->on_recv_cap_created();
-    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
-    slot->flags = static_cast<std::uint8_t>(CapType::RecvEndpoint)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+    slot->init_header(CapType::RecvEndpoint, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, std::uint64_t badge, std::uint64_t mode) {
@@ -30,10 +27,7 @@ void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, s
         .reserved = 0
     };
     if (ep) ep->on_send_cap_created();
-    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
-    slot->flags = static_cast<std::uint8_t>(CapType::SendEndpoint)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+    slot->init_header(CapType::SendEndpoint, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
@@ -46,9 +40,7 @@ void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* ha
         .reserved = {0, 0}
     };
     h->on_cap_created();
-    CapRights r = CapRights::ALL;
-    slot->flags = static_cast<std::uint8_t>(CapType::IRQHandler)
-                | (static_cast<std::uint64_t>(r.raw()) << 32);
+    slot->init_header(CapType::IRQHandler, 0, CapRights::ALL);
 }
 
 void on_irq_handler_cap_created(Capability* slot) {
@@ -184,27 +176,10 @@ void cdt_remove_and_reparent(CdtNode* target) {
 void cdt_revoke_subtree(CdtNode* root) {
     if (!root || root->is_null_node()) return;
 
-    root->set_node_flag(SLOT_FLAG_IN_REVOKE);
+    bool was_in_revoke = root->has_node_flag(SLOT_FLAG_IN_REVOKE);
+    cdt_revoke_children(root);
 
-    while (CdtNode* curr = root->cdt_next_child) {
-        while (curr->cdt_next_child != nullptr) {
-            curr = curr->cdt_next_child;
-        }
-        CdtNode* p = curr->cdt_parent;
-        p->cdt_next_child = curr->cdt_next_sibling;
-
-        curr->cdt_parent       = nullptr;
-        curr->cdt_next_sibling = nullptr;
-        if (curr->has_node_flag(SLOT_FLAG_IN_REVOKE)) {
-            curr->set_node_flag(SLOT_FLAG_PENDING_DELETE);
-        } else {
-            release_cdt_node(curr);
-        }
-    }
-
-    root->clear_node_flag(SLOT_FLAG_IN_REVOKE);
-
-    if (root->has_node_flag(SLOT_FLAG_PENDING_DELETE)) {
+    if (!was_in_revoke && root->has_node_flag(SLOT_FLAG_PENDING_DELETE)) {
         root->clear_node_flag(SLOT_FLAG_PENDING_DELETE);
         cdt_remove_and_reparent(root);
     }

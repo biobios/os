@@ -171,6 +171,12 @@ struct alignas(64) Capability : public CdtNode {
         cdt_next_sibling = nullptr;
     }
 
+    void init_header(CapType t, std::uint8_t sflags, CapRights r) {
+        flags = static_cast<std::uint8_t>(t)
+              | (static_cast<std::uint64_t>(sflags) << 8)
+              | (static_cast<std::uint64_t>(r.raw()) << 32);
+    }
+
     void release_and_clear();
 };
 static_assert(sizeof(Capability) == 64, "Capability slot must be exactly 64 bytes");
@@ -379,9 +385,7 @@ inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uin
         .badge = badge,
         .reserved = {0, 0}
     };
-    slot->flags = static_cast<std::uint8_t>(CapType::TCB)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+    slot->init_header(CapType::TCB, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights = CapRights::ALL);
@@ -398,9 +402,7 @@ inline void init_notification_slot(Capability* slot, Notification* notif, CapRig
         .badge = badge,
         .reserved = {0, 0}
     };
-    slot->flags = static_cast<std::uint8_t>(CapType::Notification)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+    slot->init_header(CapType::Notification, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, std::uint64_t badge = 0) {
@@ -411,9 +413,7 @@ inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, st
         .badge = badge,
         .reserved = {0, 0}
     };
-    slot->flags = static_cast<std::uint8_t>(CapType::Baton)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+    slot->init_header(CapType::Baton, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = CapRights::ALL,
@@ -427,10 +427,7 @@ inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = C
         .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
         .reserved = 0
     };
-    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
-    slot->flags = static_cast<std::uint8_t>(CapType::CNode)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+    slot->init_header(CapType::CNode, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_ram_slot(Capability* slot, RamObject* ram,
@@ -441,9 +438,7 @@ inline void init_ram_slot(Capability* slot, RamObject* ram,
         .ram = ram,
         .reserved = {0, 0, 0}
     };
-    slot->flags = static_cast<std::uint8_t>(CapType::Ram)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+    slot->init_header(CapType::Ram, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_slab_slot(Capability* slot, ObjectSlab* slab,
@@ -454,9 +449,7 @@ inline void init_slab_slot(Capability* slot, ObjectSlab* slab,
         .slab = slab,
         .reserved = {0, 0, 0}
     };
-    slot->flags = static_cast<std::uint8_t>(CapType::ObjectSlab)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(rights.raw()) << 32);
+    slot->init_header(CapType::ObjectSlab, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
@@ -469,9 +462,7 @@ inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uin
         .frame_flags = frame_flags,
         .reserved = {0, 0}
     };
-    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
-    slot->flags = static_cast<std::uint8_t>(CapType::Frame)
-                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+    slot->init_header(CapType::Frame, 0, rights);
 }
 
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level, CapRights rights = CapRights::ALL) {
@@ -481,11 +472,8 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
         .self_pt = pt_obj,
         .reserved = {0, 0, 0}
     };
-    CapRights default_r = (rights == CapRights::ALL) ? CapRights::ALL : rights;
     CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
-    slot->flags = static_cast<std::uint8_t>(t)
-                | (static_cast<std::uint64_t>(SLOT_FLAG_HAS_KERNEL_OBJECT) << 8)
-                | (static_cast<std::uint64_t>(default_r.raw()) << 32);
+    slot->init_header(t, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {
@@ -499,8 +487,7 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
     };
     CapRights r = CapRights(SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::ALL,
                             static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
-    slot->flags = static_cast<std::uint8_t>(CapType::IOPort)
-                | (static_cast<std::uint64_t>(r.raw()) << 32);
+    slot->init_header(CapType::IOPort, 0, r);
 }
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler);
@@ -514,9 +501,7 @@ inline void init_placeholder_slot(Capability* slot, Thread* owner_thread, CNode*
         .parent_cnode = parent_cnode,
         .reserved = {0, 0}
     };
-    slot->set_type(CapType::Placeholder);
-    slot->set_rights(CapRights::NONE);
-    slot->clear_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT);
+    slot->init_header(CapType::Placeholder, 0, CapRights::NONE);
 }
 
 } // namespace oz

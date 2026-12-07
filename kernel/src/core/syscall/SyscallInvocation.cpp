@@ -400,17 +400,7 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             }
 
             BatonNotifyTx tx(target_ctx->get_active_baton());
-            target_thread->trap_frame = TrapFrame{};
-            target_thread->trap_frame.rip = rip;
-            target_thread->trap_frame.cs = USER_CS_SELECTOR;
-            target_thread->trap_frame.rflags = USER_RFLAGS_FIXED;
-            target_thread->trap_frame.rsp = user_rsp;
-            target_thread->trap_frame.ss = USER_DS_SELECTOR;
-            target_thread->trap_frame.trap_num = TRAP_NUM_SYSCALL;
-            target_thread->user_fs_base = 0;
-            target_thread->user_gs_base = 0;
-            target_thread->pending_fault_vector = 0;
-            target_thread->state = ThreadState::Runnable;
+            target_thread->init_user_context(rip, user_rsp);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -490,20 +480,12 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
                     Baton* chain_b = sched.running_baton;
                     oz::unblock_thread_raw(target_thread);
                     set_invocation_result(cur_t, IpcPayload(0));
-                    if (!target_thread->is_dead() &&
-                        target_thread->state == ThreadState::Runnable &&
-                        target_thread->pml4_phys.get() != 0 &&
-                        target_thread->pending_fault_vector == 0) {
+                    if (target_thread->is_dispatchable()) {
                         return InvocationOutcome::dispatch(target_thread, DispatchMode::Normal);
                     }
                     std::uint64_t now = oz::x86_64::rdtsc();
                     if (target_thread->pending_fault_vector != 0) {
-                        std::uint8_t vec = target_thread->pending_fault_vector;
-                        target_thread->pending_fault_vector = 0;
-                        target_thread->state = ThreadState::Dead;
-                        if (target_thread->own_baton == chain_b) {
-                            target_thread->own_baton = nullptr;
-                        }
+                        std::uint8_t vec = target_thread->consume_pending_fault_and_die(chain_b);
                         Thread* next = sched.popBatonAndReturnToCaller(
                             target_thread, chain_b, SchedReason::FAULT, now, vec, true, true);
                         return InvocationOutcome::dispatch(next, DispatchMode::Normal);
@@ -774,12 +756,8 @@ InvocationOutcome dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSl
             if (in.slot->type() != CapType::Frame || !in.slot->has_rights(CapRights::READ)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            std::uint64_t vaddr_or_index = args.payload[0];
-            std::size_t index = vaddr_or_index;
-            if (vaddr_or_index >= 512) {
-                index = (vaddr_or_index >> (12 + (pt_obj->level() - 1) * 9)) & 0x1FF;
-            }
-            if (index >= 512 || (pt_obj->level() == 4 && index >= 256)) {
+            std::size_t index = 0;
+            if (!pt_obj->resolve_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::uint64_t page_offset = args.payload[1];
@@ -798,12 +776,8 @@ InvocationOutcome dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSl
             if (in.slot->type() != CapType::PageTable && in.slot->type() != CapType::VSpace) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            std::uint64_t vaddr_or_index = args.payload[0];
-            std::size_t index = vaddr_or_index;
-            if (vaddr_or_index >= 512) {
-                index = (vaddr_or_index >> (12 + (pt_obj->level() - 1) * 9)) & 0x1FF;
-            }
-            if (index >= 512 || (pt_obj->level() == 4 && index >= 256)) {
+            std::size_t index = 0;
+            if (!pt_obj->resolve_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             int res = pt_obj->map_child_table(index, in.slot);
@@ -815,10 +789,9 @@ InvocationOutcome dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSl
             if (!resolved.slot->has_rights(CapRights::WRITE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            std::uint64_t vaddr_or_index = args.payload[0];
-            std::size_t index = vaddr_or_index;
-            if (vaddr_or_index >= 512) {
-                index = (vaddr_or_index >> (12 + (pt_obj->level() - 1) * 9)) & 0x1FF;
+            std::size_t index = 0;
+            if (!pt_obj->resolve_index(args.payload[0], index)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(pt_obj->unmap_entry(index)));
         }
@@ -1231,18 +1204,7 @@ static DispatchDecision handle_reply_recv_internal(
             }
             IRQHandler* irq = b_baton ? b_baton->bound_irq_handler : nullptr;
             if (b_baton) {
-                std::uint32_t cur_ticks = oz::x86_64::getLAPICCurrentCount();
-                std::uint32_t init_ticks = b_baton->saved_frame.lapic_initial_ticks;
-                std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
-                if (ticks_per_us == 0) ticks_per_us = 1;
-                std::uint64_t elapsed_us = (init_ticks >= cur_ticks)
-                    ? ((init_ticks - cur_ticks) / ticks_per_us)
-                    : b_baton->remaining;
-                if (b_baton->remaining > elapsed_us) {
-                    b_baton->remaining -= elapsed_us;
-                } else {
-                    b_baton->remaining = 0;
-                }
+                sched.deductIrqBatonBudget(b_baton);
             }
 
             prev_node->call_next = nullptr;
@@ -1252,19 +1214,7 @@ static DispatchDecision handle_reply_recv_internal(
             if (b_baton) {
                 b_baton->thread = nullptr;
                 b_baton->state = BatonState::IDLE;
-                if (g_current_irq_baton == b_baton) {
-                    g_current_irq_baton = b_baton->prev_nested_irq_baton;
-                    b_baton->prev_nested_irq_baton = nullptr;
-                } else {
-                    Baton* prev_b = g_current_irq_baton;
-                    while (prev_b && prev_b->prev_nested_irq_baton != b_baton) {
-                        prev_b = prev_b->prev_nested_irq_baton;
-                    }
-                    if (prev_b) {
-                        prev_b->prev_nested_irq_baton = b_baton->prev_nested_irq_baton;
-                    }
-                    b_baton->prev_nested_irq_baton = nullptr;
-                }
+                sched.unlinkIrqBatonFromStack(b_baton);
                 phase1_irq_sf = b_baton->saved_frame;
                 b_baton->saved_frame.clear();
             }
@@ -1291,18 +1241,13 @@ static DispatchDecision handle_reply_recv_internal(
             if (client->pending_fault_vector != 0) {
                 consume_or_release_recv_placeholder(client);
                 cleanup_ipc_send_slot(client);
-                std::uint8_t vec = client->pending_fault_vector;
-                client->pending_fault_vector = 0;
-                client->state = ThreadState::Dead;
+                std::uint8_t vec = client->consume_pending_fault_and_die(b_baton, prev_node->call_prev == nullptr);
                 prev_node->call_next = nullptr;
                 if (prev_node->call_prev == nullptr) {
                     prev_node->call_root = nullptr;
                 }
                 cur->call_prev = nullptr;
                 cur->call_root = nullptr;
-                if (b_baton && client->own_baton == b_baton && prev_node->call_prev == nullptr) {
-                    client->own_baton = nullptr;
-                }
                 phase1_relinquished = true;
                 phase1_next = sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true);
             } else if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
@@ -1435,24 +1380,7 @@ static DispatchDecision handle_reply_recv_internal(
                 if (is_copy_delete || client_has_send_cap) {
                     DispatchDecision pending_dec = sched.takePendingDestructionDecision();
                     if (!is_call_baton_active()) {
-                        Thread* cand = pending_dec.next;
-                        if (cand && !cand->is_dead() && cand->state == ThreadState::Runnable &&
-                            cand->pml4_phys.get() != 0 && cand->pending_fault_vector == 0 &&
-                            (pending_dec.mode != DispatchMode::Normal ||
-                             (!cand->is_irq_handling() && sched.running_baton == cand->get_active_baton()) ||
-                             cand->is_irq_handling())) {
-                            phase1_next = cand;
-                        } else if (Baton* rb = sched.running_baton) {
-                            Thread* rb_t = static_cast<Thread*>(rb->thread);
-                            if (rb_t && !rb_t->is_dead() && rb_t->state == ThreadState::Runnable &&
-                                rb_t->pml4_phys.get() != 0 && rb_t->pending_fault_vector == 0) {
-                                phase1_next = rb_t;
-                            } else {
-                                phase1_next = sched.unwindToValidCaller(rb, SchedReason::ORPHANED, 0);
-                            }
-                        } else {
-                            phase1_next = nullptr;
-                        }
+                        phase1_next = sched.resolvePostDestructionDecision(pending_dec).next;
                     } else if (client->is_dead() || client->state != ThreadState::Runnable ||
                                client->pml4_phys.get() == 0) {
                         if (!client->is_dead() && client->pml4_phys.get() == 0) {
@@ -2125,30 +2053,9 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         return outcome.decision;
     }
 
-    auto resolve_safe_fallback = [&](DispatchDecision p) -> DispatchDecision {
-        Thread* cand = p.next;
-        if (cand && !cand->is_dead() && cand->state == ThreadState::Runnable &&
-            cand->pml4_phys.get() != 0 && cand->pending_fault_vector == 0) {
-            if (p.mode != DispatchMode::Normal ||
-                (!cand->is_irq_handling() && sched.running_baton == cand->get_active_baton()) ||
-                cand->is_irq_handling()) {
-                return p;
-            }
-        }
-        if (sched.running_baton) {
-            Thread* rb_t = static_cast<Thread*>(sched.running_baton->thread);
-            if (rb_t && !rb_t->is_dead() && rb_t->state == ThreadState::Runnable &&
-                rb_t->pml4_phys.get() != 0 && rb_t->pending_fault_vector == 0) {
-                return {rb_t, DispatchMode::Normal};
-            }
-            return {sched.unwindToValidCaller(sched.running_baton, SchedReason::ORPHANED, 0), DispatchMode::Normal};
-        }
-        return {nullptr, DispatchMode::Normal};
-    };
-
     // 1. Check self-TCB destruction BEFORE writing TrapFrame
     if (cpu.current_thread == nullptr || cur->is_dead()) {
-        return resolve_safe_fallback(pending);
+        return sched.resolvePostDestructionDecision(pending);
     }
 
     // 2. Write invocation result payload safely while cur is confirmed alive
@@ -2166,7 +2073,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         std::uint64_t now = oz::x86_64::rdtsc();
         if (cur->call_prev != nullptr || cur->call_next != nullptr) {
             if (teardown_call_chain_on_death(cur, true)) {
-                return resolve_safe_fallback(sched.takePendingDestructionDecision());
+                return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
             }
         }
         if (cur->is_irq_handling()) {
@@ -2181,7 +2088,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
         if (!cur->is_irq_handling()) {
             cur->state = (cur->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
         }
-        return resolve_safe_fallback(pending);
+        return sched.resolvePostDestructionDecision(pending);
     }
 
     return {cur, DispatchMode::Normal};

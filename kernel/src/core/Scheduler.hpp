@@ -55,6 +55,10 @@ public:
     DispatchDecision demoteIrqOnBlockOrExit(Baton* irq_b, bool is_timeout);
     DispatchDecision perform_irq_timeout_unwind(Baton* irq_b);
     Thread* prepareRootBatonResume(Baton* rb, std::uint64_t now);
+    DispatchDecision resolvePostDestructionDecision(DispatchDecision pending);
+    void deductIrqBatonBudget(Baton* irq_b);
+    bool unlinkIrqBatonFromStack(Baton* irq_b);
+    Baton* spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root);
     DispatchDecision tick();
 
     ExecutionContext* getCurrentContext() {

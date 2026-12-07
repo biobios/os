@@ -54,17 +54,7 @@ inline std::int64_t configure_execution_context(
     if (err != 0) return err;
     Thread* t = static_cast<Thread*>(ctx);
     t->pml4_phys = vspace->getPhysicalPML4();
-    t->trap_frame = TrapFrame{};
-    t->trap_frame.rip = rip;
-    t->trap_frame.cs = USER_CS_SELECTOR;
-    t->trap_frame.rflags = USER_RFLAGS_FIXED;
-    t->trap_frame.rsp = user_rsp;
-    t->trap_frame.ss = USER_DS_SELECTOR;
-    t->trap_frame.trap_num = TRAP_NUM_SYSCALL;
-    t->user_fs_base = 0;
-    t->user_gs_base = 0;
-    t->pending_fault_vector = 0;
-    t->state = ThreadState::Runnable;
+    t->init_user_context(rip, user_rsp);
     return 0;
 }
 

@@ -5,6 +5,26 @@
 
 namespace oz {
 
+inline void acquire_slot_references(Capability* slot) {
+    if (!slot || slot->is_null()) return;
+    if (slot->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
+        if (KernelObject* obj = slot->object()) {
+            obj->add_ref();
+        }
+    }
+    if (slot->type() == CapType::RecvEndpoint) {
+        if (auto ep_cap = TypedCap<RecvEndpointData>::from(slot)) {
+            if (ep_cap->endpoint) ep_cap->endpoint->on_recv_cap_created();
+        }
+    } else if (slot->type() == CapType::SendEndpoint) {
+        if (auto ep_cap = TypedCap<SendEndpointData>::from(slot)) {
+            if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
+        }
+    } else if (slot->type() == CapType::IRQHandler) {
+        on_irq_handler_cap_created(slot);
+    }
+}
+
 // 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、KernelObject ポインタの一致検証）
 inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
     if (!a || !b || a->is_null() || b->is_null()) return false;
@@ -136,22 +156,7 @@ inline bool cap_derive_slot(
     }
 
     // 10. KernelObject 参照カウント加算
-    if (dest_slot->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-        if (KernelObject* obj = dest_slot->object()) {
-            obj->add_ref();
-        }
-    }
-    if (dest_slot->type() == CapType::RecvEndpoint) {
-        if (auto ep_cap = TypedCap<RecvEndpointData>::from(dest_slot)) {
-            if (ep_cap->endpoint) ep_cap->endpoint->on_recv_cap_created();
-        }
-    } else if (dest_slot->type() == CapType::SendEndpoint) {
-        if (auto ep_cap = TypedCap<SendEndpointData>::from(dest_slot)) {
-            if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
-        }
-    } else if (dest_slot->type() == CapType::IRQHandler) {
-        on_irq_handler_cap_created(dest_slot);
-    }
+    acquire_slot_references(dest_slot);
 
     // 11. CDT 派生ツリーへ挿入（親ノードは arg1_cap）
     cdt_insert_child(arg1_cap, dest_slot);
@@ -187,22 +192,7 @@ inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     dest_slot->flags = src_slot->flags;
     dest_slot->clear_slot_flag(SLOT_FLAG_IN_REVOKE | SLOT_FLAG_PENDING_DELETE);
 
-    if (dest_slot->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-        if (KernelObject* obj = dest_slot->object()) {
-            obj->add_ref();
-        }
-    }
-    if (dest_slot->type() == CapType::RecvEndpoint) {
-        if (auto ep_cap = TypedCap<RecvEndpointData>::from(dest_slot)) {
-            if (ep_cap->endpoint) ep_cap->endpoint->on_recv_cap_created();
-        }
-    } else if (dest_slot->type() == CapType::SendEndpoint) {
-        if (auto ep_cap = TypedCap<SendEndpointData>::from(dest_slot)) {
-            if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
-        }
-    } else if (dest_slot->type() == CapType::IRQHandler) {
-        on_irq_handler_cap_created(dest_slot);
-    }
+    acquire_slot_references(dest_slot);
 
     cdt_insert_child(src_slot, dest_slot);
     return true;
