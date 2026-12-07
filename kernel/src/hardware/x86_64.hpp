@@ -90,6 +90,7 @@ std::uint8_t getLocalAPICID();
 void initAPICTimer(std::uint8_t interrupt_vector);
 void calibrateTimers();
 void setLAPICOneShot(std::uint64_t time_budget_us, std::uint8_t vector = 32);
+std::uint32_t usToLAPICTicksClamped(std::uint64_t time_budget_us);
 void setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector = 32);
 void stopLAPICTimer();
 std::uint32_t getLAPICCurrentCount();

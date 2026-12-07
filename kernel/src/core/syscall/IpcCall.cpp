@@ -191,13 +191,13 @@ DispatchDecision finalize_kernel_invocation(
             return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
         }
         std::uint64_t now = oz::x86_64::rdtsc();
+        if (cur->call_prev != nullptr && cur->call_prev->is_virtual_irq) {
+            return sched.perform_irq_timeout_unwind(cur->get_active_baton());
+        }
         if (cur->call_prev != nullptr || cur->call_next != nullptr) {
             if (teardown_call_chain_on_death(cur, true)) {
                 return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
             }
-        }
-        if (cur->is_irq_handling()) {
-            return sched.perform_irq_timeout_unwind(cur->get_active_baton());
         }
         Thread* next = sched.popBatonAndReturnToCaller(cur, cur->get_active_baton(), SchedReason::FAULT, now);
         return {next, DispatchMode::Normal};

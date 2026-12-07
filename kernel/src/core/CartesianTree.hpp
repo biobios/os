@@ -20,6 +20,20 @@ inline void cartesianPushDown(Baton* node) {
     node->lazy_delta = 0;
 }
 
+inline void cartesianPushDownPathTo(Baton* node) {
+    if (!node) return;
+    Baton* ancestors[64];
+    int count = 0;
+    Baton* curr = node;
+    while (curr && count < 64) {
+        ancestors[count++] = curr;
+        curr = curr->cartesian_parent;
+    }
+    for (int i = count - 1; i >= 0; --i) {
+        cartesianPushDown(ancestors[i]);
+    }
+}
+
 /**
  * @brief 単調スタックによる末尾へのインクリメンタル Push (償却 O(1))
  * 新規バトン target をチェーン末尾に追加する処理。
@@ -31,6 +45,8 @@ inline void cartesianPush(Baton*& root, Baton* running, Baton* target) {
         root = target;
         return;
     }
+
+    cartesianPushDownPathTo(running);
 
     Baton* curr = running;
     Baton* last_popped = nullptr;
@@ -62,7 +78,7 @@ inline void cartesianPush(Baton*& root, Baton* running, Baton* target) {
  */
 inline void cartesianPopLeaf(Baton*& root, Baton* leaf) {
     if (!leaf) return;
-    cartesianPushDown(leaf);
+    cartesianPushDownPathTo(leaf);
     Baton* child = leaf->cartesian_left;
     Baton* p = leaf->cartesian_parent;
 

@@ -234,7 +234,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             t->call_root = nullptr;
             if (call_b) {
                 if (sched && sched->running_baton == call_b) {
-                    std::uint64_t consumed_us = sched->computeAndDeductBatonBudget(leaf ? leaf : t, call_b, now);
+                    std::uint64_t consumed_us = sched->chargeActiveChain(leaf ? leaf : t, now);
                     cartesianPopLeaf(sched->cartesian_root, call_b);
                     call_b->state = BatonState::IDLE;
                     call_b->thread = nullptr;
@@ -280,6 +280,17 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 irq->inflight_handler = nullptr;
             }
             if (call_b && sched) {
+                if (g_current_irq_baton != call_b) {
+                    for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
+                        if (hb != call_b &&
+                            (hb->prev_nested_irq_baton == call_b || hb->saved_frame.interrupted_context == t)) {
+                            hb->saved_frame.interrupted_context = call_b->saved_frame.interrupted_context;
+                            hb->saved_frame.lapic_remaining_ticks = call_b->saved_frame.lapic_remaining_ticks;
+                            hb->saved_frame.entry_tsc = call_b->saved_frame.entry_tsc;
+                            hb->saved_frame.target_replaced = call_b->saved_frame.target_replaced;
+                        }
+                    }
+                }
                 bool was_top = sched->unlinkIrqBatonFromStack(call_b);
                 SavedInterruptFrame sf = call_b->saved_frame;
                 call_b->saved_frame.clear();
@@ -309,6 +320,15 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         BatonNotifyTx call_tx(call_b);
         if (call_b) {
             call_b->thread = caller;
+            if (call_b->is_irq_baton && g_current_irq_baton != call_b && caller) {
+                for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
+                    if (hb != call_b && hb->saved_frame.interrupted_context == t) {
+                        hb->saved_frame.interrupted_context = caller;
+                        hb->saved_frame.lapic_remaining_ticks = 0;
+                        hb->saved_frame.target_replaced = true;
+                    }
+                }
+            }
         }
         if (caller) {
             consume_or_release_recv_placeholder(caller);
@@ -399,7 +419,6 @@ Thread::~Thread() {
     CpuLocal& cpu = get_cpu_local();
     bool is_self = (cpu.current_thread == this);
     bool was_irq = this->is_irq_handling();
-    Baton* self_irq_b = was_irq ? this->get_active_baton() : nullptr;
 
     detach_ipc_wait_state();
     while (consume_or_release_recv_placeholder(this)) {}
@@ -415,17 +434,6 @@ Thread::~Thread() {
         }
     }
 
-    if (was_irq && self_irq_b) {
-        for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
-            if (hb != self_irq_b && hb->saved_frame.interrupted_context == this) {
-                hb->saved_frame.interrupted_context = self_irq_b->saved_frame.interrupted_context;
-                hb->saved_frame.lapic_remaining_ticks = self_irq_b->saved_frame.lapic_remaining_ticks;
-                hb->saved_frame.entry_tsc = self_irq_b->saved_frame.entry_tsc;
-                hb->saved_frame.target_replaced = self_irq_b->saved_frame.target_replaced;
-            }
-        }
-    }
-
     if (sched) {
         bool chain_handled = teardown_call_chain_on_death(this, true);
         if (!chain_handled) {
@@ -437,7 +445,7 @@ Thread::~Thread() {
                 }
             } else if (b && sched->running_baton == b) {
                 std::uint64_t now = oz::x86_64::rdtsc();
-                std::uint64_t consumed_us = sched->computeAndDeductBatonBudget(this, b, now);
+                std::uint64_t consumed_us = sched->chargeActiveChain(this, now);
                 cartesianPopLeaf(sched->cartesian_root, b);
                 b->state = BatonState::IDLE;
                 Baton* caller_b = b->caller_baton;

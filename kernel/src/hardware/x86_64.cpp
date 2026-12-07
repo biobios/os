@@ -206,6 +206,10 @@ namespace {
                 ep->get_bound_notification()->signal(ep->get_bound_badge());
             }
 
+            if (current->is_irq_handling()) {
+                return Kernel::instance().getScheduler().demoteIrqOnBlockOrExit(current->get_active_baton(), false);
+            }
+
             std::uint64_t now = oz::x86_64::rdtsc();
             Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
                 current, current->get_active_baton(), SchedReason::BLOCKED, now);
@@ -273,15 +277,11 @@ namespace {
 
         std::uint32_t rem_ticks = oz::x86_64::getLAPICCurrentCount();
         std::uint64_t entry_tsc = oz::x86_64::rdtsc();
-        std::uint64_t ticks_per_us = oz::x86_64::getLAPICTicksPerUs();
-        if (ticks_per_us == 0) ticks_per_us = 1;
 
         oz::Baton* irq_baton = &handler->virtual_baton;
         irq_baton->saved_frame.interrupted_context = current;
         irq_baton->saved_frame.lapic_remaining_ticks = rem_ticks;
-        std::uint64_t init_ticks = irq_baton->remaining * ticks_per_us;
-        if (init_ticks > 0xFFFFFFFFULL) init_ticks = 0xFFFFFFFFULL;
-        irq_baton->saved_frame.lapic_initial_ticks = static_cast<std::uint32_t>(init_ticks);
+        irq_baton->saved_frame.lapic_initial_ticks = oz::x86_64::usToLAPICTicksClamped(irq_baton->remaining);
         irq_baton->saved_frame.entry_tsc = entry_tsc;
         irq_baton->saved_frame.irq_vector = vector;
         irq_baton->saved_frame.target_replaced = false;
@@ -327,6 +327,10 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
         }
     }
 
+    if (cur->call_prev != nullptr && cur->call_prev->is_virtual_irq) {
+        return sched.perform_irq_timeout_unwind(cur->get_active_baton());
+    }
+
     if (cur->call_prev != nullptr || cur->call_next != nullptr) {
         if (teardown_call_chain_on_death(cur, true)) {
             DispatchDecision dec = sched.takePendingDestructionDecision();
@@ -335,10 +339,6 @@ oz::DispatchDecision oz::terminate_current_on_unhandled_fault(oz::Thread* cur, s
             }
         }
         dumpTrapAndHalt(exceptionName(vec), &cur->trap_frame);
-    }
-
-    if (cur->is_irq_handling()) {
-        return sched.perform_irq_timeout_unwind(cur->get_active_baton());
     }
 
     Baton* b = cur->get_active_baton();
@@ -552,23 +552,33 @@ void oz::x86_64::calibrateTimers() {
     dprint("\n\r");
 }
 
+std::uint32_t oz::x86_64::usToLAPICTicksClamped(std::uint64_t time_budget_us) {
+    if (time_budget_us == 0) {
+        return 0;
+    }
+    std::uint64_t tpu = s_lapic_ticks_per_us ? s_lapic_ticks_per_us : 1;
+    std::uint64_t max_us = 0xFFFFFFFFULL / tpu;
+    if (time_budget_us > max_us) {
+        return 0xFFFFFFFFU;
+    }
+    std::uint64_t ticks = time_budget_us * tpu;
+    return static_cast<std::uint32_t>(ticks == 0 ? 1 : ticks);
+}
+
 void oz::x86_64::setLAPICOneShot(std::uint64_t time_budget_us, std::uint8_t vector) {
     volatile std::uint32_t* lvt_timer = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00320ULL);
     volatile std::uint32_t* initial_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00380ULL);
 
-    if (time_budget_us == 0) {
+    std::uint32_t ticks = usToLAPICTicksClamped(time_budget_us);
+    if (ticks == 0) {
         *initial_count = 0;
         *lvt_timer = (1 << 16) | vector; // Masked
         return;
     }
 
-    std::uint64_t ticks = time_budget_us * s_lapic_ticks_per_us;
-    if (ticks > 0xFFFFFFFFULL) ticks = 0xFFFFFFFFULL;
-    if (ticks == 0) ticks = 1;
-
     // Unmask, One-Shot mode (bits 17-18 = 0)
     *lvt_timer = vector;
-    *initial_count = static_cast<std::uint32_t>(ticks);
+    *initial_count = ticks;
 }
 
 void oz::x86_64::setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector) {

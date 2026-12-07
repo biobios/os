@@ -41,7 +41,7 @@ void remove_from_frozen_cartesian(Baton* root, Baton* target) {
                            root->sub_min_baton == target);
     if (!in_frozen_tree) return;
 
-    cartesianPushDown(target);
+    cartesianPushDownPathTo(target);
     Baton* merged = cartesianZipMerge(target->cartesian_left, target->cartesian_right);
     if (target->cartesian_parent) {
         if (target->cartesian_parent->cartesian_left == target) {
@@ -156,11 +156,22 @@ Baton::~Baton() {
                                  cpu.current_thread->get_active_baton() == this);
 
     if (state == BatonState::WAIT_START) {
-        // Case A: Frozen root B is destroyed -> release all subordinate nodes in subchain
+        // Case A: Frozen root B is destroyed -> push down frozen Cartesian subtree top-down,
+        // then release all subordinate nodes in subchain.
+        if (sub_min_baton) {
+            Baton* stack[64];
+            int sp = 0;
+            stack[sp++] = sub_min_baton;
+            while (sp > 0) {
+                Baton* cur_sub = stack[--sp];
+                cartesianPushDown(cur_sub);
+                if (cur_sub->cartesian_right && sp < 64) stack[sp++] = cur_sub->cartesian_right;
+                if (cur_sub->cartesian_left && sp < 64) stack[sp++] = cur_sub->cartesian_left;
+            }
+        }
         Baton* node = callee_baton;
         while (node != nullptr) {
             Baton* next_node = node->callee_baton;
-            cartesianPushDown(node);
             node->resetCartesian();
             node->caller_baton = nullptr;
             node->callee_baton = nullptr;
@@ -189,10 +200,18 @@ Baton::~Baton() {
             }
         }
     } else {
+        std::uint64_t now = oz::x86_64::rdtsc();
+        std::uint64_t consumed_us = 0;
+        bool was_running_baton = (sched.running_baton == this);
+        if (was_running_baton) {
+            consumed_us = sched.chargeActiveChain(static_cast<Thread*>(thread), now);
+        }
+
         bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
                              cartesian_right != nullptr || sched.cartesian_root == this);
+        bool root_changed = (sched.cartesian_root == this);
         if (in_cartesian) {
-            cartesianPushDown(this);
+            cartesianPushDownPathTo(this);
             Baton* merged_child = cartesianZipMerge(cartesian_left, cartesian_right);
             if (cartesian_parent) {
                 if (cartesian_parent->cartesian_left == this) {
@@ -208,6 +227,9 @@ Baton::~Baton() {
                 sched.cartesian_root = merged_child;
             }
             resetCartesian();
+            if (root_changed && !was_running_baton && g_current_irq_baton == nullptr) {
+                sched.rearmLapicTimerFromCartesianRoot();
+            }
         }
 
         if (caller_baton) {
@@ -217,10 +239,7 @@ Baton::~Baton() {
             callee_baton->caller_baton = caller_baton;
         }
 
-        if (sched.running_baton == this) {
-            std::uint64_t now = oz::x86_64::rdtsc();
-            std::uint64_t consumed_us = sched.computeAndDeductBatonBudget(
-                static_cast<Thread*>(thread), nullptr, now);
+        if (was_running_baton) {
             Baton* caller_b = caller_baton;
             if (caller_b) {
                 caller_b->callee_baton = nullptr;

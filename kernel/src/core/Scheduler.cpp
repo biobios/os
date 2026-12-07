@@ -8,10 +8,30 @@ namespace oz {
 
 void Scheduler::rearmLapicTimerFromCartesianRoot() {
     if (cartesian_root && !cartesian_root->is_infinite) {
-        oz::x86_64::setLAPICOneShot(cartesian_root->get_effective_remaining(), oz::x86_64::APIC_TIMER_VECTOR);
+        std::uint64_t eff = cartesian_root->get_effective_remaining();
+        if (eff == 0) {
+            oz::x86_64::setLAPICRemainingTicks(1, oz::x86_64::APIC_TIMER_VECTOR);
+        } else {
+            oz::x86_64::setLAPICOneShot(eff, oz::x86_64::APIC_TIMER_VECTOR);
+        }
     } else {
         oz::x86_64::stopLAPICTimer();
     }
+}
+
+std::uint64_t Scheduler::chargeActiveChain(Thread* cur, std::uint64_t now) {
+    std::uint64_t elapsed_us = 0;
+    if (cur && cur->last_switched_in != 0 && now >= cur->last_switched_in) {
+        std::uint64_t slice = now - cur->last_switched_in;
+        std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
+        elapsed_us = slice / (tsc_per_us ? tsc_per_us : 1);
+        cur->total_cpu_cycles += slice;
+        cur->last_switched_in = now;
+    }
+    if (cartesian_root && elapsed_us > 0) {
+        cartesian_root->lazy_delta += elapsed_us;
+    }
+    return elapsed_us;
 }
 
 std::uint64_t Scheduler::computeAndDeductBatonBudget(Thread* cur, Baton* b, std::uint64_t now) {
@@ -40,10 +60,23 @@ Thread* Scheduler::unwindToValidCaller(
     while (caller_b != nullptr) {
         caller_b->callee_baton = nullptr;
         caller_b->state = BatonState::RUNNING;
-        cartesianPushDown(caller_b);
+        cartesianPushDownPathTo(caller_b);
         running_baton = caller_b;
 
         Thread* c = static_cast<Thread*>(caller_b->thread);
+        if (!caller_b->has_budget()) {
+            if (c && c->is_dispatchable()) {
+                set_baton_switch_result(c, reason, detail_rdx);
+            }
+            Baton* next_parent = caller_b->caller_baton;
+            cartesianPopLeaf(cartesian_root, caller_b);
+            caller_b->state = BatonState::IDLE;
+            caller_b->caller_baton = nullptr;
+            caller_b = next_parent;
+            reason = SchedReason::TIMEOUT;
+            detail_rdx = 0;
+            continue;
+        }
         if (c && c->is_dispatchable()) {
             set_baton_switch_result(c, reason, detail_rdx);
             if (g_current_irq_baton == nullptr) {
@@ -103,7 +136,7 @@ Thread* Scheduler::popBatonAndReturnToCaller(
     bool use_override_detail,
     bool orphan_baton)
 {
-    std::uint64_t consumed_us = computeAndDeductBatonBudget(current, b, now);
+    std::uint64_t consumed_us = chargeActiveChain(current, now);
     Baton* caller_b = nullptr;
     if (b) {
         cartesianPopLeaf(cartesian_root, b);
@@ -242,6 +275,9 @@ DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pend
     if (running_baton) {
         Thread* rb_t = static_cast<Thread*>(running_baton->thread);
         if (rb_t && rb_t->is_dispatchable()) {
+            if (g_current_irq_baton == nullptr) {
+                rearmLapicTimerFromCartesianRoot();
+            }
             return {rb_t, DispatchMode::Normal};
         }
         return {unwindToValidCaller(running_baton, SchedReason::ORPHANED, 0), DispatchMode::Normal};
@@ -399,12 +435,11 @@ DispatchDecision Scheduler::tick() {
     }
 
     if (cartesian_root) {
-        std::uint64_t slice = (prev->last_switched_in != 0 && now >= prev->last_switched_in)
-                              ? (now - prev->last_switched_in)
-                              : 0;
-        std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-        std::uint64_t elapsed_us = slice / (tsc_per_us ? tsc_per_us : 1);
+        if (cartesian_root->is_infinite || oz::x86_64::getLAPICCurrentCount() != 0) {
+            return {prev, DispatchMode::Normal};
+        }
 
+        std::uint64_t elapsed_us = chargeActiveChain(prev, now);
         Baton* expired = cartesian_root;
 
         if (expired == running_baton) {
@@ -422,7 +457,7 @@ DispatchDecision Scheduler::tick() {
             expired->sub_min_baton = expired->cartesian_right;
             expired->tail_baton = running_baton;
 
-            cartesianSplitAt(cartesian_root, expired, elapsed_us);
+            cartesianSplitAt(cartesian_root, expired, 0);
             expired->state = BatonState::WAIT_START;
             expired->remaining = 0;
 
