@@ -428,7 +428,6 @@ inline constexpr CapID CAP_ROOT_BATON   = static_cast<CapID>(WellKnownSlot::Root
 inline constexpr CapID CAP_IRQ_CNODE    = static_cast<CapID>(WellKnownSlot::IrqCNode);
 inline constexpr CapID CAP_NULL         = 0;
 inline constexpr std::uint64_t EXIT_NOTIF_EXITED_BIT = (1ULL << 32);
-inline constexpr std::uint64_t IRQ_BUDGET_EXHAUSTED_BADGE = (1ULL << 61);
 
 inline constexpr std::uint8_t CAP_TYPE_FRAME     = static_cast<std::uint8_t>(CapType::Frame);
 inline constexpr std::uint8_t CAP_TYPE_PAGETABLE = static_cast<std::uint8_t>(CapType::PageTable);

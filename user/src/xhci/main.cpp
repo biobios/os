@@ -231,7 +231,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     while (true) {
         std::uint64_t badge = 0;
         int wait_res = oz::sys_notification_wait(inotif, &badge);
-        if (wait_res == 0 && (badge & oz::IRQ_BUDGET_EXHAUSTED_BADGE)) {
+        if (wait_res == 0 && (badge & BADGE_IRQ_REPLENISH)) {
             oz::sys_debug_print("[xHCI Main] IRQ Thread budget replenishment / resume\n\r");
             std::uint32_t old_ep = g_irq_recv_ep.exchange(0);
             if (old_ep != 0 && old_ep != oz::INVALID_CAP_ID) {

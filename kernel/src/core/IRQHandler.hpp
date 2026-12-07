@@ -94,8 +94,8 @@ public:
     }
 
     void notifyBudgetExhausted() {
-        if (notif_) {
-            notif_->signal(badge_ | IRQ_BUDGET_EXHAUSTED_BADGE);
+        if (notif_ && badge_ != 0) {
+            notif_->signal(badge_);
         }
     }
 

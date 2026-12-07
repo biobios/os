@@ -5947,7 +5947,7 @@ void run_irq_virtual_baton_tests() {
                     fast_call_ok && demoted_immediately && h_notified && demoted_finished && reunmasked_ok);
     }
 
-    // 4. Live budget update, LAPIC timeout auto-Revoke + BUDGET_EXHAUSTED_BADGE, & restart
+    // 4. Live budget update, LAPIC timeout auto-Revoke + user badge, & restart
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4D);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
@@ -5980,8 +5980,7 @@ void run_irq_virtual_baton_tests() {
             }
             __asm__ volatile("pause");
         }
-        bool exhausted_notified = (g_vi_spin_entered &&
-                                   ex_badge == (USER_BADGE | oz::IRQ_BUDGET_EXHAUSTED_BADGE));
+        bool exhausted_notified = (g_vi_spin_entered && ex_badge == USER_BADGE);
 
         // Both original RecvEndpoint and derived copy must be auto-revoked!
         oz::IPCMessage dummy{};
@@ -6006,6 +6005,44 @@ void run_irq_virtual_baton_tests() {
                     copied && upd_res == 0 && dup_ep_err == oz::SYS_ERR_BUSY &&
                     exhausted_notified && ep_dead1 != 0 && ep_dead2 != 0 &&
                     new_ep != oz::INVALID_CAP_ID && stop_res == 0 && ep_dead3 != 0);
+    }
+
+    // 5. Minted Notification Cap with IRQOp::SetNotification emits exact mint badge without bit 61 pollution
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4E);
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
+        static constexpr std::uint64_t MINT_BADGE = (1ULL << 5);
+        std::uint32_t minted_notif = oz::sys_cap_mint(notif, oz::CapRights::ALL.raw(), MINT_BADGE);
+        oz::sys_irq_handler_set_notification(irq, minted_notif, 0xDEADBEEFULL);
+
+        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
+        g_vi_spin_entered = false;
+        g_vi_spin_stop = false;
+        std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700454000000ULL);
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        oz::sys_irq_trigger(irq);
+        std::uint64_t ex_badge = 0;
+        for (int i = 0; i < 500000; ++i) {
+            if (oz::sys_notification_poll(notif, &ex_badge) == 0) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+        bool mint_badge_exact = (g_vi_spin_entered && ex_badge == MINT_BADGE);
+
+        g_vi_spin_stop = true;
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(minted_notif);
+        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IRQ SetNotification with Minted Cap emits exact mint badge (no bit 61)",
+                    mint_badge_exact);
     }
 }
 
