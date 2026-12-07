@@ -89,34 +89,41 @@ void Capability::release_and_clear() {
         return;
     }
 
+    IRQHandler* irq_h = nullptr;
     if (type() == CapType::IRQHandler) {
         if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
-            IRQHandler* h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
-            h->on_cap_destroyed();
+            irq_h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
         }
     }
 
+    Endpoint* recv_ep = nullptr;
+    Endpoint* send_ep = nullptr;
     if (type() == CapType::RecvEndpoint) {
         if (auto recv = TypedCap<RecvEndpointData>::from(this)) {
-            if (recv->endpoint) {
-                recv->endpoint->on_recv_cap_destroyed();
-            }
+            recv_ep = recv->endpoint;
         }
     } else if (type() == CapType::SendEndpoint) {
         if (auto send = TypedCap<SendEndpointData>::from(this)) {
-            if (send->endpoint) {
-                send->endpoint->on_send_cap_destroyed();
-            }
+            send_ep = send->endpoint;
         }
     }
 
-    if (has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-        if (KernelObject* obj = object()) {
-            obj->release();
-        }
-    }
+    KernelObject* obj = has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT) ? object() : nullptr;
 
+    // 先行してスロットを Null 化し、コールバック／デストラクタ内の再入 UAF・WAF を防止
     clear_without_release();
+
+    if (irq_h) {
+        irq_h->on_cap_destroyed();
+    }
+    if (recv_ep) {
+        recv_ep->on_recv_cap_destroyed();
+    } else if (send_ep) {
+        send_ep->on_send_cap_destroyed();
+    }
+    if (obj) {
+        obj->release();
+    }
 }
 
 void cdt_insert_child(CdtNode* parent, CdtNode* child) {
@@ -175,14 +182,7 @@ void cdt_remove_and_reparent(CdtNode* target) {
 
 void cdt_revoke_subtree(CdtNode* root) {
     if (!root || root->is_null_node()) return;
-
-    bool was_in_revoke = root->has_node_flag(SLOT_FLAG_IN_REVOKE);
     cdt_revoke_children(root);
-
-    if (!was_in_revoke && root->has_node_flag(SLOT_FLAG_PENDING_DELETE)) {
-        root->clear_node_flag(SLOT_FLAG_PENDING_DELETE);
-        cdt_remove_and_reparent(root);
-    }
 }
 
 void cdt_revoke_children(CdtNode* root) {
@@ -209,6 +209,10 @@ void cdt_revoke_children(CdtNode* root) {
 
     if (!was_in_revoke) {
         root->clear_node_flag(SLOT_FLAG_IN_REVOKE);
+        if (root->has_node_flag(SLOT_FLAG_PENDING_DELETE)) {
+            root->clear_node_flag(SLOT_FLAG_PENDING_DELETE);
+            cdt_remove_and_reparent(root);
+        }
     }
 }
 

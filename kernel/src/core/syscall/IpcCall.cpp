@@ -185,8 +185,11 @@ DispatchDecision finalize_kernel_invocation(
     // 3. Check self VSpace eviction
     if (cur->pml4_phys.get() == 0) {
         consume_or_release_recv_placeholder(cur);
-        cleanup_ipc_send_slot(cur);
         cur->state = ThreadState::Unconfigured;
+        cleanup_ipc_send_slot(cur);
+        if (cpu.current_thread != cur || cur->is_dead()) {
+            return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
+        }
         std::uint64_t now = oz::x86_64::rdtsc();
         if (cur->call_prev != nullptr || cur->call_next != nullptr) {
             if (teardown_call_chain_on_death(cur, true)) {

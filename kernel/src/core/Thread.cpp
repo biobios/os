@@ -14,36 +14,55 @@ namespace oz {
 
 Baton* g_current_irq_baton = nullptr;
 
-static constexpr std::size_t MAX_GLOBAL_THREADS = 512;
-static Thread* s_thread_registry[MAX_GLOBAL_THREADS]{};
+static Thread* s_thread_list_head = nullptr;
+
+struct ThreadIterFrame {
+    Thread* next;
+    ThreadIterFrame* prev;
+};
+static ThreadIterFrame* s_active_thread_iters = nullptr;
 
 void register_thread(Thread* t) {
-    if (!t) return;
-    for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
-        if (!s_thread_registry[i] || s_thread_registry[i] == t) {
-            s_thread_registry[i] = t;
-            return;
-        }
+    if (!t || t->is_registered_) return;
+    t->reg_prev_ = nullptr;
+    t->reg_next_ = s_thread_list_head;
+    if (s_thread_list_head) {
+        s_thread_list_head->reg_prev_ = t;
     }
+    s_thread_list_head = t;
+    t->is_registered_ = true;
 }
 
 void for_each_registered_thread_impl(void (*callback)(Thread*, void*), void* data) {
     if (!callback) return;
-    for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
-        if (Thread* t = s_thread_registry[i]) {
-            callback(t, data);
-        }
+    ThreadIterFrame frame{s_thread_list_head, s_active_thread_iters};
+    s_active_thread_iters = &frame;
+    while (frame.next != nullptr) {
+        Thread* t = frame.next;
+        frame.next = t->reg_next_;
+        callback(t, data);
     }
+    s_active_thread_iters = frame.prev;
 }
 
 void unregister_thread(Thread* t) {
-    if (!t) return;
-    for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
-        if (s_thread_registry[i] == t) {
-            s_thread_registry[i] = nullptr;
-            return;
+    if (!t || !t->is_registered_) return;
+    for (ThreadIterFrame* f = s_active_thread_iters; f != nullptr; f = f->prev) {
+        if (f->next == t) {
+            f->next = t->reg_next_;
         }
     }
+    if (t->reg_prev_) {
+        t->reg_prev_->reg_next_ = t->reg_next_;
+    } else if (s_thread_list_head == t) {
+        s_thread_list_head = t->reg_next_;
+    }
+    if (t->reg_next_) {
+        t->reg_next_->reg_prev_ = t->reg_prev_;
+    }
+    t->reg_prev_ = nullptr;
+    t->reg_next_ = nullptr;
+    t->is_registered_ = false;
 }
 
 void unblock_thread_raw(Thread* t) {
@@ -63,9 +82,8 @@ ExecutionContext* get_current_context() {
 
 Thread* get_thread_by_id(std::uint64_t id) {
     if (id == 0) return nullptr;
-    for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
-        Thread* t = s_thread_registry[i];
-        if (t && t->id == id && !t->is_dead()) {
+    for (Thread* t = s_thread_list_head; t != nullptr; t = t->reg_next_) {
+        if (t->id == id && !t->is_dead()) {
             return t;
         }
     }
@@ -74,9 +92,8 @@ Thread* get_thread_by_id(std::uint64_t id) {
 
 void dump_threads() {
     dprint("[Sched Dump] Registered threads:\n\r");
-    for (std::size_t i = 0; i < MAX_GLOBAL_THREADS; ++i) {
-        Thread* t = s_thread_registry[i];
-        if (t && t->id != 0 && !t->is_dead()) {
+    for (Thread* t = s_thread_list_head; t != nullptr; t = t->reg_next_) {
+        if (t->id != 0 && !t->is_dead()) {
             dprint("  [TID ");
             char buf[16];
             int pos = 0;
@@ -192,8 +209,14 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
 
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (!t) return false;
+    std::uint64_t t_id = t->id;
+    bool needs_cleanup_t = !t->ipc_send_slot.is_null();
+    auto cleanup_t_if_alive = [&]() {
+        if (needs_cleanup_t && t_id != 0 && get_thread_by_id(t_id) == t) {
+            cleanup_ipc_send_slot(t);
+        }
+    };
     consume_or_release_recv_placeholder(t);
-    cleanup_ipc_send_slot(t);
     Scheduler* sched = g_scheduler_ptr;
     std::uint64_t now = oz::x86_64::rdtsc();
     bool handled_running_baton = false;
@@ -270,6 +293,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 call_b->prev_nested_irq_baton = nullptr;
                 call_b->saved_frame.clear();
             }
+            cleanup_t_if_alive();
             return handled_running_baton;
         }
 
@@ -281,6 +305,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         t->call_root = nullptr;
 
         Thread* caller = as_thread(caller_node);
+        std::uint64_t caller_id = caller ? caller->id : 0;
         BatonNotifyTx call_tx(call_b);
         if (call_b) {
             call_b->thread = caller;
@@ -293,36 +318,45 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 caller->pending_fault_vector = 14;
             }
             oz::unblock_thread_raw(caller);
-            cleanup_ipc_send_slot(caller);
         }
         call_tx.commit();
 
+        bool call_b_was_running = (call_b != nullptr) &&
+                                  ((sched && sched->running_baton == call_b) || g_current_irq_baton == call_b);
+        if (caller) {
+            cleanup_ipc_send_slot(caller);
+        }
+        bool caller_alive = (caller_id != 0 && get_thread_by_id(caller_id) == caller);
         bool call_b_is_running = (call_b != nullptr) &&
                                  ((sched && sched->running_baton == call_b) || g_current_irq_baton == call_b);
-        if (call_b_is_running) {
+        if (call_b_was_running && !call_b_is_running) {
+            handled_running_baton = true;
+        } else if (call_b_is_running) {
             handled_running_baton = true;
             if (set_pending_decision && sched) {
-                if (caller && caller->is_dispatchable()) {
-                    sched->pending_destruction_decision = {caller, DispatchMode::Normal};
+                Thread* safe_caller = caller_alive ? caller : nullptr;
+                if (safe_caller && safe_caller->is_dispatchable()) {
+                    sched->pending_destruction_decision = {safe_caller, DispatchMode::Normal};
                 } else if (call_b->is_irq_baton) {
-                    if (caller && caller->pending_fault_vector != 0) {
-                        caller->consume_pending_fault_and_die(nullptr);
+                    if (safe_caller && safe_caller->pending_fault_vector != 0) {
+                        safe_caller->consume_pending_fault_and_die(nullptr);
                     }
                     sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
-                } else if (caller && caller->pending_fault_vector != 0) {
-                    std::uint8_t vec = caller->consume_pending_fault_and_die(call_b);
+                } else if (safe_caller && safe_caller->pending_fault_vector != 0) {
+                    std::uint8_t vec = safe_caller->consume_pending_fault_and_die(call_b);
                     Thread* next = sched->popBatonAndReturnToCaller(
-                        caller, call_b, SchedReason::FAULT, now, vec, true, true);
+                        safe_caller, call_b, SchedReason::FAULT, now, vec, true, true);
                     sched->pending_destruction_decision = {next, DispatchMode::Normal};
                 } else {
                     Thread* next = sched->popBatonAndReturnToCaller(
-                        caller, call_b, SchedReason::FAULT, now);
+                        safe_caller, call_b, SchedReason::FAULT, now);
                     sched->pending_destruction_decision = {next, DispatchMode::Normal};
                 }
             }
         }
     }
 
+    cleanup_t_if_alive();
     return handled_running_baton;
 }
 

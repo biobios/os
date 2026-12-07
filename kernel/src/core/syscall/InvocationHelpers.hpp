@@ -12,6 +12,7 @@ namespace oz {
 
 struct InputCapResult {
     Capability* slot{nullptr};
+    CNode* parent_cnode{nullptr};
     int tier1_err{0};
 };
 
@@ -22,28 +23,28 @@ inline InputCapResult resolve_invocation_input_cap(
     ExecutionContext* ctx, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
-            return {nullptr, SYS_ERR_INVALID};
+            return {nullptr, nullptr, SYS_ERR_INVALID};
         }
-        return {nullptr, 0};
+        return {nullptr, nullptr, 0};
     }
     if (args.send_cap_mode != IpcSendCapMode::COPY &&
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
-        return {nullptr, SYS_ERR_INVALID};
+        return {nullptr, nullptr, SYS_ERR_INVALID};
     }
     if (args.send_cptr == CPTR_NULL) {
-        return {nullptr, SYS_ERR_INVALID_CPTR};
+        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
     }
     ResolvedSlot res = resolve_cslot(ctx, args.send_cptr);
     if (res.error != 0) {
-        return {nullptr, res.error};
+        return {nullptr, nullptr, res.error};
     }
     if (!res.slot || res.slot->is_null()) {
-        return {nullptr, SYS_ERR_INVALID};
+        return {nullptr, nullptr, SYS_ERR_INVALID};
     }
     if (res.slot->type() == CapType::Placeholder) {
-        return {nullptr, SYS_ERR_INVALID_TYPE};
+        return {nullptr, nullptr, SYS_ERR_INVALID_TYPE};
     }
-    return {res.slot, 0};
+    return {res.slot, res.parent_cnode, 0};
 }
 
 struct OutputSlotResult {

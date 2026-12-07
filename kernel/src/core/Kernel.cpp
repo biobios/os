@@ -7,6 +7,7 @@
 #include "core/CpuLocal.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/Channel.hpp"
+#include "core/CapOperations.hpp"
 #include "core/IRQDispatch.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Syscall.hpp"
@@ -271,7 +272,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     }
 
     // 7. Setup Self CNode capability (Slot 245)
-    init_cnode_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), init_root_cnode, CapRights::ALL);
+    cap_copy_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), &init_thread->root_cslot, CapRights::ALL);
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
     // 8. Setup FrameBuffer Multi-page Device Frame capability (Slot 246)

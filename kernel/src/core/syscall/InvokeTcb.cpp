@@ -169,11 +169,27 @@ InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedS
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
+            target_tcb->add_ref();
+            if (in.parent_cnode) {
+                in.parent_cnode->add_ref();
+            }
             if (!target_ctx->root_cslot.is_null()) {
                 cdt_remove_and_reparent(&target_ctx->root_cslot);
-                target_ctx->root_cslot.clear_without_release();
             }
-            if (!cap_copy_slot(&target_ctx->root_cslot, in.slot, in.slot->rights())) {
+            bool target_alive = !target_ctx->is_dead() && target_tcb->get_ref_count() > 1;
+            bool src_alive = (in.parent_cnode != nullptr)
+                ? (!in.slot->is_null())
+                : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+            bool copied = false;
+            if (target_alive && src_alive) {
+                target_ctx->root_cslot.clear_without_release();
+                copied = cap_copy_slot(&target_ctx->root_cslot, in.slot, in.slot->rights());
+            }
+            if (in.parent_cnode) {
+                in.parent_cnode->release();
+            }
+            target_tcb->release();
+            if (!target_alive || !src_alive || !copied) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));

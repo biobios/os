@@ -116,6 +116,10 @@ public:
     CdtNode recv_placeholder_root{};
     Capability ipc_send_slot{};
 
+    Thread* reg_prev_{nullptr};
+    Thread* reg_next_{nullptr};
+    bool    is_registered_{false};
+
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
     bool cancel_ipc();

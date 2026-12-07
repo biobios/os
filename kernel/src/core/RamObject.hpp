@@ -136,8 +136,10 @@ public:
     }
 
     void reset() {
+        add_ref();
         cdt_revoke_children(&children_root_);
         alloc_bitmap_ = 0;
+        release();
     }
 
     int create_object(ObjectType type, Capability* dest_slot);
@@ -324,10 +326,12 @@ public:
     }
 
     void reset() {
+        add_ref();
         cdt_revoke_children(&children_root_);
         watermark_pages_ = 0;
         meta_page_phys_  = 0;
         meta_offset_     = 4096;
+        release();
     }
 };
 
