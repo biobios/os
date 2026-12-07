@@ -1,5 +1,10 @@
-#include "core/syscall/SyscallHandlers.hpp"
-#include "core/CNode.hpp"
+#include "core/syscall/InvocationHelpers.hpp"
+#include "core/Baton.hpp"
+#include "core/Notification.hpp"
+#include "core/Scheduler.hpp"
+#include "core/CartesianTree.hpp"
+#include "core/Kernel.hpp"
+#include "hardware/x86_64.hpp"
 
 namespace oz {
 
@@ -212,6 +217,40 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
         baton->signal_bound_notif();
     }
     return IpcPayload(0);
+}
+
+InvocationOutcome dispatch_baton_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (!resolved.slot || resolved.slot->type() != CapType::Baton) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    auto baton_cap = TypedCap<BatonData>::from(resolved.slot);
+    if (!baton_cap || !baton_cap->baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+
+    auto op = static_cast<BatonOp>(args.op);
+    if (args.op == GENERIC_OP_DERIVE) op = BatonOp::Derive;
+    switch (op) {
+        case BatonOp::Derive:
+            return handle_object_derive(ctx, resolved.slot, args);
+
+        case BatonOp::Switch:
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            return InvocationOutcome::dispatch(sys_baton_switch_handler(static_cast<Thread*>(ctx), resolved.slot, args.payload[0]));
+
+        case BatonOp::Inject:
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            return InvocationOutcome::payloadOnly(sys_baton_inject_handler(resolved.slot, args.payload[0]));
+
+        case BatonOp::BindNotif: {
+            auto in = resolve_invocation_input_cap(ctx, args, false);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+            return InvocationOutcome::payloadOnly(
+                sys_baton_bind_notification_handler(resolved.slot, in.slot, args.payload[0]));
+        }
+
+        default:
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
 }
 
 } // namespace oz
