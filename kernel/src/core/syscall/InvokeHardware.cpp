@@ -5,7 +5,7 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::IRQHandler) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
@@ -129,7 +129,7 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
     }
 }
 
-InvocationOutcome dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::IOPort) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }

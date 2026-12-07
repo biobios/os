@@ -4,7 +4,7 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || (resolved.slot->type() != CapType::PageTable && resolved.slot->type() != CapType::VSpace)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
@@ -80,7 +80,7 @@ InvocationOutcome dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSl
     }
 }
 
-InvocationOutcome dispatch_ram_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::Ram) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
@@ -181,7 +181,7 @@ InvocationOutcome dispatch_ram_invocation(ExecutionContext* ctx, const ResolvedS
     }
 }
 
-InvocationOutcome dispatch_slab_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_slab_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::ObjectSlab) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
@@ -227,7 +227,7 @@ InvocationOutcome dispatch_slab_invocation(ExecutionContext* ctx, const Resolved
     }
 }
 
-InvocationOutcome dispatch_frame_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::Frame) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }

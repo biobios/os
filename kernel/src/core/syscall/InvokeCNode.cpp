@@ -3,7 +3,7 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::CNode) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }

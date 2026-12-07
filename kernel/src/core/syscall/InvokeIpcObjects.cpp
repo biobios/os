@@ -7,7 +7,7 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::Notification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
@@ -33,7 +33,7 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!resolved.slot->rights().has_object(ObjectRights::Notification::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            Thread* current = static_cast<Thread*>(ctx);
+            Thread* current = ctx;
             if (notif->has_signals()) {
                 std::uint64_t badge = notif->get_and_clear_value();
                 return InvocationOutcome::payloadOnly(IpcPayload(0, badge));
@@ -94,7 +94,7 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
     }
 }
 
-InvocationOutcome dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::RecvEndpoint) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }

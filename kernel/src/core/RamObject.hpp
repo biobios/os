@@ -39,7 +39,7 @@ static_assert(TCB_BLOCK_SIZE <= SLAB_SLOT_SIZE_TCB, "TcbBlockLayout must fit ins
 
 namespace detail {
 
-inline TCB* construct_tcb_in_block(void* block_mem, bool slab_backed, void (*queue_thread_fn)(Thread*) = nullptr) {
+inline TCB* construct_tcb_in_block(void* block_mem, bool slab_backed) {
     if (!block_mem) return nullptr;
     auto* base = reinterpret_cast<std::uint8_t*>(block_mem);
     void* tcb_mem = base;
@@ -49,7 +49,7 @@ inline TCB* construct_tcb_in_block(void* block_mem, bool slab_backed, void (*que
         Kernel::instance().getScheduler().allocateThreadId()
     );
 
-    auto* tcb = new (tcb_mem) TCB(thread, true, queue_thread_fn, true);
+    auto* tcb = new (tcb_mem) TCB(thread, true, true);
     tcb->setSlabBacked(slab_backed);
     return tcb;
 }
@@ -281,11 +281,11 @@ public:
         return new (mem) ObjectSlab(slot_size);
     }
 
-    TCB* retype_boot_tcb(void (*queue_thread_fn)(Thread*) = nullptr) {
+    TCB* retype_boot_tcb() {
         // ブート専用の初期スレッド向け (Init)。ユーザー生成 TCB は ObjectSlab を使う。
         std::uintptr_t phys = 0;
         void* mem = alloc_pages(1, 1, phys, true);
-        return detail::construct_tcb_in_block(mem, false, queue_thread_fn);
+        return detail::construct_tcb_in_block(mem, false);
     }
 
     Baton* retype_boot_baton() {

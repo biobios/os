@@ -7,7 +7,7 @@
 namespace oz {
 
 struct Capability;
-class ExecutionContext;
+class Thread;
 
 struct InvocationOutcome {
     bool decided{false};
@@ -64,16 +64,16 @@ struct InvocationArgs;
 struct ResolvedSlot;
 
 InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_cnode_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_tcb_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_pt_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_ram_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_slab_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_baton_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_ioport_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_frame_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_slab_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 
 } // namespace oz

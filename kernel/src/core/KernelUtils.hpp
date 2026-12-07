@@ -9,7 +9,7 @@ namespace oz {
 
 void unblock_thread_raw(Thread* t);
 void unblock_thread(Thread* t);
-ExecutionContext* get_current_context();
+Thread* get_current_context();
 
 inline Thread* get_current_thread() {
     return Kernel::instance().getScheduler().getCurrentThread();

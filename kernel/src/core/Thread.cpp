@@ -79,8 +79,8 @@ void unblock_thread(Thread* t) {
     unblock_thread_raw(t);
 }
 
-ExecutionContext* get_current_context() {
-    return static_cast<ExecutionContext*>(get_cpu_local().current_thread);
+Thread* get_current_context() {
+    return get_cpu_local().current_thread;
 }
 
 Thread* get_thread_by_id(std::uint64_t id) {
@@ -128,7 +128,7 @@ void dump_threads() {
 }
 
 Thread::Thread(std::uint64_t id, PhysicalAddress<PageTable> pml4_phys)
-    : ExecutionContext(id, pml4_phys) {
+    : id(id), state(ThreadState::Unconfigured), pml4_phys(pml4_phys) {
     fpu_state.reset();
     register_thread(this);
 }
@@ -473,7 +473,7 @@ Thread::~Thread() {
         }
 
         if (!was_irq) {
-            ExecutionContext* replacement = sched->running_baton ? sched->running_baton->thread : nullptr;
+            Thread* replacement = sched->running_baton ? sched->running_baton->thread : nullptr;
             for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
                 if (hb->saved_frame.interrupted_context == this) {
                     hb->saved_frame.interrupted_context = replacement;
@@ -507,6 +507,10 @@ Thread::~Thread() {
     }
 
     unbind_thread_from_all_batons(this);
+
+    if (!root_cslot.is_null()) {
+        cdt_remove_and_reparent(&root_cslot);
+    }
 
     unregister_thread(this);
 

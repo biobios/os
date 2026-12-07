@@ -41,8 +41,8 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
     }
 
-    ExecutionContext* target = baton->thread;
-    ExecutionContext* actual_target = target;
+    Thread* target = baton->thread;
+    Thread* actual_target = target;
 
     if (baton->state == BatonState::WAIT_START) {
         if (quantum_us == 0 && !baton->has_budget()) {
@@ -58,7 +58,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 
         auto unwind_frozen_invalid = [&](SchedReason reason, std::uint64_t detail,
                                          bool use_detail, bool orphan_target) -> DispatchDecision {
-            Thread* actual_t = static_cast<Thread*>(actual_target);
             if (true_target == baton) {
                 baton->state = BatonState::IDLE;
                 baton->tail_baton = nullptr;
@@ -79,7 +78,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             if (!cur_b) cur_b = sched.running_baton;
             sched.spliceFrozenSubchain(cur_b, baton);
             Thread* next = sched.popBatonAndReturnToCaller(
-                actual_t, true_target, reason, oz::x86_64::rdtsc(), detail, use_detail, orphan_target);
+                actual_target, true_target, reason, oz::x86_64::rdtsc(), detail, use_detail, orphan_target);
             return {next, DispatchMode::Normal};
         };
 
@@ -92,11 +91,10 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             }
             return unwind_frozen_invalid(SchedReason::FAULT, 0, true, false);
         }
-        Thread* actual_t = static_cast<Thread*>(actual_target);
-        if (actual_t->pending_fault_vector != 0) {
+        if (actual_target->pending_fault_vector != 0) {
             std::uint8_t vec = 0;
-            terminate_thread_on_pending_fault(actual_t, true_target, false, vec);
-            Thread* survivor = static_cast<Thread*>(true_target->thread);
+            terminate_thread_on_pending_fault(actual_target, true_target, false, vec);
+            Thread* survivor = true_target->thread;
             if (survivor && survivor != cur && survivor->is_dispatchable()) {
                 actual_target = survivor;
             } else {
@@ -120,11 +118,10 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         if (target->state == ThreadState::Unconfigured || target->pml4_phys.get() == 0) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
         }
-        Thread* target_t = static_cast<Thread*>(target);
-        if (target_t->pending_fault_vector != 0) {
+        if (target->pending_fault_vector != 0) {
             std::uint8_t vec = 0;
-            terminate_thread_on_pending_fault(target_t, baton, false, vec);
-            Thread* survivor = static_cast<Thread*>(baton->thread);
+            terminate_thread_on_pending_fault(target, baton, false, vec);
+            Thread* survivor = baton->thread;
             if (survivor && survivor != cur && survivor->is_dispatchable()) {
                 target = survivor;
                 actual_target = survivor;
@@ -174,7 +171,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     if (baton->state == BatonState::WAIT_START) {
         sched.spliceFrozenSubchain(current_baton, baton);
         sched.rearmLapicTimerFromCartesianRoot();
-        return {static_cast<Thread*>(actual_target), DispatchMode::Normal};
+        return {actual_target, DispatchMode::Normal};
     }
 
     baton->caller_baton = current_baton;
@@ -187,7 +184,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     cartesianPush(sched.cartesian_root, current_baton, baton);
     sched.running_baton = baton;
     sched.rearmLapicTimerFromCartesianRoot();
-    return {static_cast<Thread*>(target), DispatchMode::Normal};
+    return {target, DispatchMode::Normal};
 }
 
 IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
@@ -266,7 +263,7 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     return IpcPayload(0);
 }
 
-InvocationOutcome dispatch_baton_invocation(ExecutionContext* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::Baton) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
@@ -281,7 +278,7 @@ InvocationOutcome dispatch_baton_invocation(ExecutionContext* ctx, const Resolve
 
         case BatonOp::Switch:
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            return InvocationOutcome::dispatch(sys_baton_switch_handler(static_cast<Thread*>(ctx), resolved.slot, args.payload[0]));
+            return InvocationOutcome::dispatch(sys_baton_switch_handler(ctx, resolved.slot, args.payload[0]));
 
         case BatonOp::Inject:
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);

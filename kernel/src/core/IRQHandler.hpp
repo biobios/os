@@ -2,7 +2,6 @@
 #include "core/Capability.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/ExecutionContext.hpp"
 #include "core/Thread.hpp"
 #include "core/Baton.hpp"
 #include "core/IRQDispatch.hpp"

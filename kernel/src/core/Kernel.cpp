@@ -464,7 +464,7 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
 
-    TCB* user_tcb = boot_ram.retype_boot_tcb(oz::unblock_thread);
+    TCB* user_tcb = boot_ram.retype_boot_tcb();
     if (!user_tcb) return nullptr;
     Thread* user_thread = user_tcb->getThread();
 

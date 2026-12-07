@@ -7,7 +7,7 @@
 
 namespace oz {
 
-class ExecutionContext;
+class Thread;
 class Notification;
 class IRQHandler;
 
@@ -45,7 +45,7 @@ public:
     std::uint64_t subchain_consumed_offset{0};   // 分断中累積消費時間 (デバッグ・復帰検証用)
 
     // --- バインド情報 ---
-    ExecutionContext* thread{nullptr};           // 紐づく実行コンテキスト
+    Thread* thread{nullptr};                     // 紐づくスレッド
     BatonState state{BatonState::IDLE};          // バトン状態マシン
     bool is_infinite{false};                     // ルートバトン専用: 無限仮想時間フラグ
     bool is_irq_baton{false};                    // Embedded virtual IRQ baton flag
@@ -134,7 +134,7 @@ public:
 };
 
 void unbind_notification_from_all_batons(Notification* notif);
-void unbind_thread_from_all_batons(ExecutionContext* ctx);
+void unbind_thread_from_all_batons(Thread* ctx);
 
 Baton* find_frozen_root(Baton* b);
 void remove_from_frozen_cartesian(Baton* root, Baton* target);

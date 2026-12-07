@@ -3,11 +3,11 @@
 
 namespace oz {
 
-class ExecutionContext;
+class Thread;
 class Baton;
 
 struct SavedInterruptFrame {
-    ExecutionContext* interrupted_context{nullptr}; // Interrupted context T (or inner handler H1)
+    Thread* interrupted_context{nullptr};           // Interrupted thread T (or inner handler H1)
     std::uint32_t lapic_remaining_ticks{0};         // T's remaining LAPIC timer ticks
     std::uint32_t lapic_initial_ticks{0};           // Initial LAPIC ticks configured for handler
     std::uint64_t entry_tsc{0};                     // TSC when IRQ entered

@@ -12,15 +12,14 @@ void dprint_dec(std::uint64_t);
 
 namespace oz {
 
-inline std::int64_t validate_tcb_reconfig_guards(ExecutionContext* ctx) {
-    if (!ctx) return SYS_ERR_INVALID;
-    if (ctx->is_dead()) {
+inline std::int64_t validate_tcb_reconfig_guards(Thread* t) {
+    if (!t) return SYS_ERR_INVALID;
+    if (t->is_dead()) {
         return SYS_ERR_INVALID_STATE;
     }
-    if (ctx == oz::get_current_context()) {
+    if (t == oz::get_current_context()) {
         return SYS_ERR_BUSY;
     }
-    Thread* t = static_cast<Thread*>(ctx);
     if (t->call_prev != nullptr || t->call_next != nullptr || t->is_irq_handling()) {
         return SYS_ERR_BUSY;
     }
@@ -35,8 +34,8 @@ inline std::int64_t validate_tcb_reconfig_guards(ExecutionContext* ctx) {
 }
 
 inline std::int64_t validate_configure_execution_context(
-    ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
-    std::int64_t guard_err = validate_tcb_reconfig_guards(ctx);
+    Thread* t, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
+    std::int64_t guard_err = validate_tcb_reconfig_guards(t);
     if (guard_err != 0) return guard_err;
     constexpr std::uint64_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
     if (rip == 0 || rip >= USER_SPACE_LIMIT || user_rsp == 0 || user_rsp >= USER_SPACE_LIMIT) {
@@ -49,10 +48,9 @@ inline std::int64_t validate_configure_execution_context(
 }
 
 inline std::int64_t configure_execution_context(
-    ExecutionContext* ctx, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
-    std::int64_t err = validate_configure_execution_context(ctx, vspace, rip, user_rsp);
+    Thread* t, VSpace* vspace, std::uint64_t rip, std::uint64_t user_rsp) {
+    std::int64_t err = validate_configure_execution_context(t, vspace, rip, user_rsp);
     if (err != 0) return err;
-    Thread* t = static_cast<Thread*>(ctx);
     t->pml4_phys = vspace->getPhysicalPML4();
     t->init_user_context(rip, user_rsp);
     return 0;
@@ -64,21 +62,9 @@ private:
     bool owned_;  // If true, TCB owns the thread and will destroy it on destruction
 
 public:
-    TCB(Thread* thread, bool owned,
-        void (*queue_fn)(void*, Thread*) = nullptr, void* scheduler = nullptr,
-        bool placement_backed = false)
+    TCB(Thread* thread, bool owned, bool placement_backed = false)
         : KernelObject(ObjectType::TCB, placement_backed),
-          thread_(thread), owned_(owned) {
-        (void)queue_fn; (void)scheduler;
-    }
-
-    TCB(Thread* thread, bool owned,
-        void (*queue_thread_fn)(Thread*),
-        bool placement_backed = false)
-        : KernelObject(ObjectType::TCB, placement_backed),
-          thread_(thread), owned_(owned) {
-        (void)queue_thread_fn;
-    }
+          thread_(thread), owned_(owned) {}
 
     ~TCB() override {
         if (thread_) {

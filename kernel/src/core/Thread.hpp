@@ -2,10 +2,15 @@
 #include <cstdint>
 #include <oz/Cptr.hpp>
 #include <oz/ErrorCodes.hpp>
-#include "core/ExecutionContext.hpp"
+#include <oz/SchedTypes.hpp>
+#include "arch/x86_64/TrapFrame.hpp"
+#include "core/CNode.hpp"
 #include "core/Endpoint.hpp"
 #include "core/SavedInterruptFrame.hpp"
 #include "core/Baton.hpp"
+#include "memory/IFrameManager.hpp"
+#include "memory/PageTable.hpp"
+#include "memory/Address.hpp"
 
 namespace oz {
 
@@ -13,7 +18,21 @@ class Endpoint;
 class Notification;
 class IRQHandler;
 class PageTableObject;
+class Thread;
 struct DispatchDecision;
+
+void unblock_thread_raw(Thread* t);
+void unblock_thread(Thread* t);
+Thread* get_current_context();
+
+enum class ThreadState : std::uint8_t {
+    Unconfigured,
+    Runnable,
+    BlockedOnRecv,
+    BlockedOnCall,
+    Blocked,
+    Dead
+};
 
 inline constexpr std::uint8_t IPC_SEND_FLAG_AUTOREVOKE = (1u << 0);
 
@@ -41,10 +60,44 @@ struct CallNode {
     CallNode* call_next{nullptr};    // Downstream callee node (replaces pending_server)
 };
 
-class alignas(64) Thread : public ExecutionContext, public CallNode {
+class alignas(64) Thread : public PhysicalAddressProvider, public CallNode {
 public:
+    std::uint64_t id{0};
+    ThreadState state{ThreadState::Unconfigured};
+    PhysicalAddress<PageTable> pml4_phys;
+    void* user_data{nullptr};
+    void (*cleanup)(void*){nullptr};
+
+    TrapFrame trap_frame{};
+    std::uint64_t user_fs_base{0};
+    std::uint64_t user_gs_base{0};
+
+    Capability root_cslot{};
+
+    // Baton Scheduling Context (v2 Independent Capability Model)
+    std::uint64_t last_switched_in{0};
+    std::uint64_t last_consumed_cycles{0};
+    std::uint64_t total_cpu_cycles{0};
+
     Thread* next{nullptr};              // Optional linked list pointer
-    Thread* next_waiter{nullptr};       // For Notification wait queue / Channel wait queue
+    Thread* next_waiter{nullptr};       // For Notification wait queue / Endpoint wait queue
+
+    bool is_dead() const {
+        return state == ThreadState::Dead;
+    }
+
+    bool is_blocked() const {
+        return state == ThreadState::Blocked ||
+               state == ThreadState::BlockedOnRecv ||
+               state == ThreadState::BlockedOnCall;
+    }
+
+    bool is_ipc_blocked() const {
+        return state == ThreadState::BlockedOnRecv ||
+               state == ThreadState::BlockedOnCall;
+    }
+
+    bool has_baton() const { return get_active_baton() != nullptr; }
 
     // IPC reply authorization & Phase 2 continuation state
     bool reply_grant_allowed{false};
@@ -79,7 +132,7 @@ public:
     static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
     static void on_own_baton_cslot_released(Thread* t, Baton* old_baton);
 
-    Baton* get_active_baton() const override {
+    inline Baton* get_active_baton() const {
         if (call_next != nullptr) {
             // Lent execution authority to callee (BlockedOnCall)
             return nullptr;
@@ -173,10 +226,21 @@ public:
 
     explicit Thread(std::uint64_t id,
                     PhysicalAddress<PageTable> pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>());
-    ~Thread() override;
-
-    bool isInterruptThread() const override { return false; }
+    ~Thread();
 };
+
+inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
+    if (!ctx) {
+        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+    }
+    if (packed_cptr == CPTR_ROOT) {
+        return {nullptr, &ctx->root_cslot, CapRights::NONE, 0};
+    }
+    if (ctx->root_cslot.type() == CapType::CNode) {
+        return resolve_cslot(ctx->root_cslot, packed_cptr, CapRights::NONE);
+    }
+    return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+}
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"

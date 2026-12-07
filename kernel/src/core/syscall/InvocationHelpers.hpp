@@ -5,7 +5,6 @@
 #include "core/syscall/SyscallCommon.hpp"
 #include "core/CapOperations.hpp"
 #include "core/CNode.hpp"
-#include "core/ExecutionContext.hpp"
 #include "core/Thread.hpp"
 
 namespace oz {
@@ -20,7 +19,7 @@ struct InputCapResult {
 // Note: Kernel object invocations do NOT require CommRights::GRANT on r12;
 // only SendEndpoint virtual proxies enforce CommRights::GRANT at IPC boundary.
 inline InputCapResult resolve_invocation_input_cap(
-    ExecutionContext* ctx, const InvocationArgs& args, bool required) {
+    Thread* ctx, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
             return {nullptr, nullptr, SYS_ERR_INVALID};
@@ -55,7 +54,7 @@ struct OutputSlotResult {
 
 // Pre-validates r13 output CSlot before any object-side side effects.
 inline OutputSlotResult resolve_invocation_output_slot(
-    ExecutionContext* ctx, const InvocationArgs& args, bool required) {
+    Thread* ctx, const InvocationArgs& args, bool required) {
     if (args.recv_cptr == CPTR_NULL) {
         if (required) {
             return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
@@ -78,7 +77,7 @@ inline OutputSlotResult resolve_invocation_output_slot(
     return {res.slot, res.parent_cnode, 0};
 }
 
-inline InvocationOutcome handle_object_derive(ExecutionContext* ctx, Capability* receiver_slot, const InvocationArgs& args) {
+inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_slot, const InvocationArgs& args) {
     // CapMode=00: self-derive from receiver_slot; CapMode=10/01: explicit parent in r12
     // payload[0] = requested_rights, payload[1] = badge, recv_cptr (r13) = dest_cptr
     if (!receiver_slot || receiver_slot->is_null()) {

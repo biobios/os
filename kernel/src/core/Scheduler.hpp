@@ -62,8 +62,8 @@ public:
     Baton* spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root);
     DispatchDecision tick();
 
-    ExecutionContext* getCurrentContext() {
-        return static_cast<ExecutionContext*>(get_cpu_local().current_thread);
+    Thread* getCurrentContext() {
+        return get_cpu_local().current_thread;
     }
 
     Thread* getCurrentThread() {

@@ -147,7 +147,7 @@ inline ResolvedSlot resolve_cslot(Capability& root_slot, std::uint64_t packed_cp
     }
 }
 
-class ExecutionContext;
-ResolvedSlot resolve_cslot(ExecutionContext* ctx, std::uint64_t packed_cptr);
+class Thread;
+ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr);
 
 } // namespace oz

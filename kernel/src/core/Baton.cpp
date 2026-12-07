@@ -1,6 +1,5 @@
 #include "core/Baton.hpp"
 #include "core/CpuLocal.hpp"
-#include "core/ExecutionContext.hpp"
 #include "core/Thread.hpp"
 #include "core/Notification.hpp"
 #include "core/IRQHandler.hpp"
@@ -71,7 +70,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
 
     auto is_valid_parent_thread = [](const Baton* p) -> bool {
         if (!p || !p->thread) return false;
-        return static_cast<const Thread*>(p->thread)->is_dispatchable();
+        return p->thread->is_dispatchable();
     };
 
     bool returned_to_upstream = false;
@@ -79,7 +78,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         if (is_valid_parent_thread(prev)) {
             break;
         }
-        Thread* pt = static_cast<Thread*>(prev->thread);
+        Thread* pt = prev->thread;
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
         if (pt && pt->pending_fault_vector != 0) {
@@ -118,7 +117,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         root->sub_min_baton = nullptr;
         root->state = BatonState::IDLE;
         if (root->thread) {
-            Thread* rt = static_cast<Thread*>(root->thread);
+            Thread* rt = root->thread;
             if (!rt->is_dead() && rt->pending_fault_vector == 0 &&
                 rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_baton_switch_result(rt, reason, detail);
@@ -129,7 +128,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         prev->state = BatonState::RUNNING;
         root->tail_baton = prev;
         if (!returned_to_upstream && prev->thread) {
-            Thread* pt = static_cast<Thread*>(prev->thread);
+            Thread* pt = prev->thread;
             if (!pt->is_dead() && pt->pending_fault_vector == 0 &&
                 pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_baton_switch_result(pt, reason, detail);
@@ -193,7 +192,7 @@ void Baton::detach_from_execution() {
         std::uint64_t consumed_us = 0;
         bool was_running_baton = (sched.running_baton == this);
         if (was_running_baton) {
-            consumed_us = sched.chargeActiveChain(static_cast<Thread*>(thread), now);
+            consumed_us = sched.chargeActiveChain(thread, now);
         }
 
         bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
@@ -327,7 +326,7 @@ void unbind_notification_from_all_batons(Notification* notif) {
     }
 }
 
-void unbind_thread_from_all_batons(ExecutionContext* ctx) {
+void unbind_thread_from_all_batons(Thread* ctx) {
     if (!ctx) return;
     for (Baton* b = s_baton_list_head; b != nullptr; b = b->reg_next_) {
         if (b->thread == ctx) {

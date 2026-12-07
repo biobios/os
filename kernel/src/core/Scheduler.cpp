@@ -63,7 +63,7 @@ Thread* Scheduler::unwindToValidCaller(
         cartesianPushDownPathTo(caller_b);
         running_baton = caller_b;
 
-        Thread* c = static_cast<Thread*>(caller_b->thread);
+        Thread* c = caller_b->thread;
         if (!caller_b->has_budget()) {
             if (c && c->is_dispatchable()) {
                 set_baton_switch_result(c, reason, detail_rdx);
@@ -152,24 +152,22 @@ Thread* Scheduler::popBatonAndReturnToCaller(
 }
 
 DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, std::uint64_t now) {
-    ExecutionContext* interrupted = sf.interrupted_context;
+    Thread* int_t = sf.interrupted_context;
     std::uint32_t rem_ticks = sf.lapic_remaining_ticks;
     std::uint64_t entry_tsc = sf.entry_tsc;
     bool replaced = sf.target_replaced;
     sf.clear();
 
-    if (interrupted == nullptr) {
+    if (int_t == nullptr) {
         oz::x86_64::stopLAPICTimer();
         return {nullptr, DispatchMode::Normal};
     }
-
-    Thread* int_t = static_cast<Thread*>(interrupted);
 
     if (!int_t->is_irq_handling()) {
         Baton* active_b = int_t->get_active_baton();
         if (active_b == nullptr || running_baton != active_b) {
             if (running_baton) {
-                Thread* rb_t = static_cast<Thread*>(running_baton->thread);
+                Thread* rb_t = running_baton->thread;
                 if (rb_t && rb_t->is_dispatchable()) {
                     rearmLapicTimerFromCartesianRoot();
                     return {rb_t, DispatchMode::Normal};
@@ -273,7 +271,7 @@ DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pend
         }
     }
     if (running_baton) {
-        Thread* rb_t = static_cast<Thread*>(running_baton->thread);
+        Thread* rb_t = running_baton->thread;
         if (rb_t && rb_t->is_dispatchable()) {
             if (g_current_irq_baton == nullptr) {
                 rearmLapicTimerFromCartesianRoot();
@@ -364,11 +362,11 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
     Baton* true_target = (rb->state == BatonState::WAIT_START)
                              ? (rb->tail_baton ? rb->tail_baton : rb)
                              : rb;
-    Thread* actual_target = static_cast<Thread*>(true_target->thread);
+    Thread* actual_target = true_target->thread;
 
     if (rb->state == BatonState::WAIT_START) {
         true_target = spliceFrozenSubchain(nullptr, rb);
-        actual_target = static_cast<Thread*>(true_target->thread);
+        actual_target = true_target->thread;
 
         if (!actual_target || actual_target->is_dead()) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::ORPHANED, now, 0, true, true);

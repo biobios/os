@@ -6,7 +6,6 @@
 #include "core/IRQHandler.hpp"
 #include "core/Kernel.hpp"
 #include "hardware/x86_64.hpp"
-#include "core/ExecutionContext.hpp"
 
 namespace oz {
 
