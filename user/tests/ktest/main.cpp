@@ -9797,6 +9797,574 @@ static void run_sse_fpu_isolation_tests() {
     }
 }
 
+// =========================================================================
+// 30. CDT Internal Binding CSlot Regression Tests (All 8 Bindings)
+// =========================================================================
+static std::uint32_t g_cdt_srv_ep = 0;
+static std::uint32_t g_cdt_target_obj = 0;
+static std::uint64_t g_cdt_extra_arg = 0;
+static volatile std::uint64_t g_cdt_bind_mode = 0;
+static volatile int g_cdt_srv_bind_res = -1;
+static volatile int g_cdt_srv_mid_check = 0;
+static volatile int g_cdt_waiter_res = 0;
+
+static void cdt_loan_server_worker() {
+    std::uint32_t rslot = oz::g_slot_allocator.allocate_one();
+    oz::IPCMessage req{};
+    int rr = oz::sys_reply_and_recv(g_cdt_srv_ep, nullptr, &req, 0, rslot);
+    while (rr == 0) {
+        std::uint64_t mode = req.data[0];
+        if (mode == 99) {
+            // Shutdown server
+            oz::sys_cap_delete(rslot);
+            oz::g_slot_allocator.free(rslot);
+            oz::IPCMessage rep{};
+            oz::sys_reply(&rep);
+            break;
+        }
+        int bres = -1;
+        int mchk = -1;
+        switch (mode) {
+            case 1: // SetVSpace
+                bres = oz::sys_tcb_set_vspace(g_cdt_target_obj, rslot);
+                mchk = oz::sys_tcb_set_context(g_cdt_target_obj, 0x400000ULL, 0x700941001000ULL);
+                break;
+            case 2: // SetFaultEp
+                bres = oz::sys_tcb_set_fault_ep(g_cdt_target_obj, rslot);
+                break;
+            case 3: // BindSchedNotif
+                bres = oz::sys_tcb_bind_sched_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+                break;
+            case 4: // BindBaton
+                bres = oz::sys_tcb_bind_baton(g_cdt_target_obj, rslot);
+                break;
+            case 5: // NotifOp::BindParent
+                bres = oz::sys_notification_bind_parent(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+                if (bres == 0) {
+                    mchk = oz::sys_notification_signal(g_cdt_target_obj, 0x01);
+                }
+                break;
+            case 6: // RecvEndpointOp::BindNotification
+                bres = oz::sys_channel_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+                break;
+            case 7: // BatonOp::BindNotif
+                bres = oz::sys_baton_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+                break;
+            case 8: // IRQOp::SetNotification
+                bres = oz::sys_irq_set_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+                if (bres == 0) {
+                    mchk = oz::sys_irq_trigger(g_cdt_target_obj);
+                }
+                break;
+            default:
+                break;
+        }
+        g_cdt_srv_bind_res = bres;
+        g_cdt_srv_mid_check = mchk;
+
+        // Reply -> COPY_REVOKE in client's ipc_send_slot auto-revokes rslot before Phase 2 reuses rslot
+        oz::IPCMessage rep{};
+        rep.data[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(bres));
+        rr = oz::sys_reply_and_recv(g_cdt_srv_ep, &rep, &req, 0, rslot);
+    }
+    if (rr != 0) {
+        oz::g_slot_allocator.free(rslot);
+    }
+    worker_exit();
+}
+
+static void cdt_notif_waiter_worker() {
+    std::uint64_t badge = 0;
+    g_cdt_waiter_res = oz::sys_notification_wait(g_cdt_target_obj, &badge);
+    worker_exit();
+}
+
+static std::uint32_t g_cdt_fault_ep_srv = 0;
+static volatile std::int64_t g_cdt_fault_recv_res = -1;
+static volatile std::uint64_t g_cdt_fault_recv_badge = 0;
+
+static std::uint32_t g_cdt_irq_ep = 0;
+static volatile bool g_cdt_irq_entered = false;
+static volatile bool g_cdt_irq_stop = false;
+
+static void cdt_irq_spin_handler() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_cdt_irq_ep, &msg) == 0) {
+        g_cdt_irq_entered = true;
+        while (!g_cdt_irq_stop) {
+            __asm__ volatile("pause");
+        }
+    }
+    worker_exit();
+}
+
+static void cdt_fault_pager_worker() {
+    oz::SysInvokeResult r = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv),
+        oz::to_root_cptr(g_cdt_fault_ep_srv));
+    g_cdt_fault_recv_res = r.code;
+    g_cdt_fault_recv_badge = r.badge;
+    while (true) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+
+static void cdt_fault_worker() {
+    volatile std::uint64_t* bad = reinterpret_cast<volatile std::uint64_t*>(0x000012340000ULL);
+    *bad = 0xDEADULL;
+    worker_exit();
+}
+
+static void cdt_spin_worker() {
+    while (true) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+
+static void cdt_blocking_sender_worker() {
+    oz::IPCMessage msg{};
+    oz::IPCMessage rep{};
+    oz::sys_call(g_cdt_target_obj, &msg, &rep);
+    worker_exit();
+}
+
+static void run_cdt_binding_cslot_tests() {
+    oz::sys_debug_print("\n\r--- 30. CDT Internal Binding CSlot Regression Tests ---\n\r");
+
+    std::uint32_t srv_c = 0, srv_s = 0;
+    oz::sys_channel_create(oz::CAP_RAM, &srv_c, &srv_s);
+    g_cdt_srv_ep = srv_s;
+    std::uint32_t srv_tcb = ktest_make_worker(cdt_loan_server_worker, 0x700940000000ULL);
+    std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+    oz::sys_baton_switch(srv_bat, 50000); // parks server in ReplyAndRecv
+
+    auto loan_call = [&](std::uint64_t mode, std::uint32_t cap) -> int {
+        g_cdt_srv_bind_res = -1;
+        g_cdt_srv_mid_check = -1;
+        oz::SysInvokeResult res = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+            oz::to_root_cptr(srv_c),
+            mode, 0, 0, 0, 0,
+            oz::to_root_cptr(cap),
+            0);
+        return static_cast<int>(res.code);
+    };
+
+    // (1) TCBOp::SetVSpace: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        oz::sys_tcb_set_cspace(tcb, oz::CAP_SELF_CSPACE);
+        std::uint32_t vs = oz::sys_vspace_create(oz::CAP_RAM);
+        g_cdt_target_obj = tcb;
+        int cr = loan_call(1, vs);
+        int after_reply_ctx = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               g_cdt_srv_mid_check == 0 &&
+                               after_reply_ctx == oz::SYS_ERR_INVALID_STATE);
+
+        int b2 = oz::sys_tcb_set_vspace(tcb, vs);
+        int ctx2 = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        oz::sys_cap_revoke(vs);
+        int after_rev_ctx = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        bool revoke_ok = (b2 == 0 && ctx2 == 0 && after_rev_ctx == oz::SYS_ERR_INVALID_STATE);
+
+        std::uint32_t vs_child = oz::sys_cap_mint(vs, oz::CapRights::ALL.raw());
+        int b3 = oz::sys_tcb_set_vspace(tcb, vs_child);
+        oz::sys_cap_delete(vs_child); // reparented to vs, binding preserved
+        int ctx3 = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        oz::sys_cap_delete(vs); // reparented to Ram, binding still preserved
+        int ctx4 = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        oz::sys_cap_delete(tcb);
+        bool delete_reparent_ok = (b3 == 0 && ctx3 == 0 && ctx4 == 0);
+
+        TEST_REPORT("KTEST", "CDT Binding [1/8] TCBOp::SetVSpace (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // (2) TCBOp::SetFaultEp: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t fep_c = 0, fep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &fep_c, &fep_s);
+
+        // (a) CopyRevoke auto-unbinds before #PF runs
+        std::uint32_t ft1 = ktest_make_worker(cdt_fault_worker, 0x700942000000ULL);
+        std::uint32_t fb1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(ft1, fb1);
+        g_cdt_target_obj = ft1;
+        int cr = loan_call(2, fep_c);
+        oz::SchedResult r1 = oz::sys_baton_switch(fb1, 50000);
+        bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               r1.reason == oz::SchedReason::FAULT && r1.consumed_cycles == 14);
+        oz::sys_cap_delete(fb1);
+        oz::sys_cap_delete(ft1);
+
+        // (b) CNodeOp::Revoke on minted fault ep unbinds immediately
+        std::uint32_t ft2 = ktest_make_worker(cdt_fault_worker, 0x700943000000ULL);
+        std::uint32_t fb2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(ft2, fb2);
+        std::uint32_t fep_mint = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xFACE);
+        oz::sys_tcb_set_fault_ep(ft2, fep_mint);
+        oz::sys_cap_revoke(fep_c);
+        oz::SchedResult r2 = oz::sys_baton_switch(fb2, 50000);
+        bool revoke_ok = (r2.reason == oz::SchedReason::FAULT && r2.consumed_cycles == 14);
+        oz::sys_cap_delete(fep_mint);
+        oz::sys_cap_delete(fb2);
+        oz::sys_cap_delete(ft2);
+
+        // (c) Delete reparent preserves fault delivery to fep_s
+        g_cdt_fault_ep_srv = fep_s;
+        g_cdt_fault_recv_res = -1;
+        g_cdt_fault_recv_badge = 0;
+        std::uint32_t pg_tcb = ktest_make_worker(cdt_fault_pager_worker, 0x700944800000ULL);
+        std::uint32_t pg_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(pg_tcb, pg_bat);
+        oz::sys_baton_switch(pg_bat, 50000); // Pager blocks waiting on fep_s
+
+        std::uint32_t ft3 = ktest_make_worker(cdt_fault_worker, 0x700944000000ULL);
+        std::uint32_t fb3 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(ft3, fb3);
+        std::uint32_t fep_tmp = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xBADC);
+        oz::sys_tcb_set_fault_ep(ft3, fep_tmp);
+        oz::sys_cap_delete(fep_tmp); // fault_ep_cslot reparented to fep_c, kept alive
+        oz::SchedResult r3 = oz::sys_baton_switch(fb3, 2000);
+        bool delete_reparent_ok = (r3.reason == oz::SchedReason::TIMEOUT &&
+                                   g_cdt_fault_recv_res == 0 && g_cdt_fault_recv_badge == 0xBADCULL);
+        oz::sys_cap_delete(pg_bat);
+        oz::sys_cap_delete(pg_tcb);
+        oz::sys_cap_delete(fb3);
+        oz::sys_cap_delete(ft3);
+        oz::sys_cap_delete(fep_c);
+        oz::sys_cap_delete(fep_s);
+
+        TEST_REPORT("KTEST", "CDT Binding [2/8] TCBOp::SetFaultEp (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // (3) TCBOp::BindSchedNotif: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        // (a) CopyRevoke: once Reply finishes and root cap deleted, Notification destroys immediately
+        std::uint32_t n1 = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n1_wait = oz::sys_cap_mint(n1, oz::CapRights::ALL.raw());
+        std::uint32_t w_tcb = ktest_make_worker(cdt_notif_waiter_worker, 0x700945000000ULL);
+        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+        g_cdt_target_obj = n1_wait;
+        g_cdt_waiter_res = 0;
+        oz::SchedResult sw1 = oz::sys_baton_switch(w_bat, 50000);
+        oz::sys_cap_delete(n1_wait);
+
+        std::uint32_t target_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        g_cdt_target_obj = target_tcb;
+        g_cdt_extra_arg = 0x55;
+        int cr = loan_call(3, n1);
+        oz::sys_cap_delete(n1); // if COPY_REVOKE unbound sched_notif_cslot on Reply, n1 destroys right now!
+        oz::SchedResult sw1_end = oz::sys_baton_switch(w_bat, 50000);
+        bool copy_revoke_ok = (sw1.reason == oz::SchedReason::BLOCKED &&
+                               cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               sw1_end.reason == oz::SchedReason::ORPHANED &&
+                               g_cdt_waiter_res == oz::SYS_ERR_CANCELLED);
+        oz::sys_cap_delete(target_tcb);
+        oz::sys_cap_delete(w_bat);
+        oz::sys_cap_delete(w_tcb);
+
+        // (b) CNodeOp::Revoke + (c) Delete reparent -> pinned until TCB destroyed
+        std::uint32_t n2 = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n2_child = oz::sys_cap_mint(n2, oz::CapRights::ALL.raw(), 0x77);
+        std::uint32_t w2_tcb = ktest_make_worker(cdt_notif_waiter_worker, 0x700946000000ULL);
+        std::uint32_t w2_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w2_tcb, w2_bat);
+        g_cdt_target_obj = n2;
+        g_cdt_waiter_res = 0;
+        oz::sys_baton_switch(w2_bat, 50000);
+
+        std::uint32_t t2 = oz::sys_tcb_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_notification(t2, n2_child, 0);
+        oz::sys_cap_revoke(n2); // revokes n2_child and t2->sched_notif_cslot
+        oz::sys_tcb_bind_sched_notification(t2, n2, 0x88);
+        oz::sys_cap_delete(n2); // reparents sched_notif_cslot -> n2 MUST remain alive!
+        oz::SchedResult sw2_mid = oz::sys_baton_switch(w2_bat, 50000);
+        bool alive_after_delete = (sw2_mid.reason == oz::SchedReason::BLOCKED && g_cdt_waiter_res == 0);
+        oz::sys_cap_delete(t2); // drops sched_notif_cslot -> ~Notification wakes w2 with CANCELLED!
+        oz::SchedResult sw2_end = oz::sys_baton_switch(w2_bat, 50000);
+        bool woke_after_tcb_delete = (sw2_end.reason == oz::SchedReason::ORPHANED &&
+                                      g_cdt_waiter_res == oz::SYS_ERR_CANCELLED);
+        oz::sys_cap_delete(n2_child);
+        oz::sys_cap_delete(w2_bat);
+        oz::sys_cap_delete(w2_tcb);
+
+        TEST_REPORT("KTEST", "CDT Binding [3/8] TCBOp::BindSchedNotif (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && alive_after_delete && woke_after_tcb_delete);
+    }
+
+    // (4) TCBOp::BindBaton: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t tcb = ktest_make_worker(cdt_spin_worker, 0x700947000000ULL);
+        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_cdt_target_obj = tcb;
+        int cr = loan_call(4, bat);
+        oz::SchedResult sw_after_reply = oz::sys_baton_switch(bat, 10000);
+        bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               sw_after_reply.reason == oz::SchedReason::ORPHANED);
+
+        std::uint32_t bat_child = oz::sys_cap_mint(bat, oz::CapRights::ALL.raw());
+        oz::sys_tcb_bind_baton(tcb, bat_child);
+        oz::SchedResult sw_bound = oz::sys_baton_switch(bat, 2000);
+        oz::sys_cap_revoke(bat);
+        oz::SchedResult sw_revoked = oz::sys_baton_switch(bat, 2000);
+        bool revoke_ok = (sw_bound.reason == oz::SchedReason::TIMEOUT &&
+                          sw_revoked.reason == oz::SchedReason::ORPHANED);
+
+        std::uint32_t bat_child2 = oz::sys_cap_mint(bat, oz::CapRights::ALL.raw());
+        oz::sys_tcb_bind_baton(tcb, bat_child2);
+        oz::sys_cap_delete(bat_child2); // reparented to bat, binding stays!
+        oz::SchedResult sw_reparented = oz::sys_baton_switch(bat, 2000);
+        bool delete_reparent_ok = (sw_reparented.reason == oz::SchedReason::TIMEOUT);
+
+        oz::sys_cap_delete(bat_child);
+        oz::sys_cap_revoke(bat);
+        oz::sys_cap_delete(bat);
+        oz::sys_cap_delete(tcb);
+
+        TEST_REPORT("KTEST", "CDT Binding [4/8] TCBOp::BindBaton (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // (5) NotifOp::BindParent: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t parent_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t child_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_cdt_target_obj = child_n;
+        g_cdt_extra_arg = 0x10;
+        int cr = loan_call(5, parent_n);
+        std::uint64_t b_loan = 0;
+        int p1 = oz::sys_notification_poll(parent_n, &b_loan);
+        oz::sys_notification_signal(child_n, 0x01); // parent must already be unbound after Reply!
+        std::uint64_t b_after = 0;
+        int p2 = oz::sys_notification_poll(parent_n, &b_after);
+        std::uint64_t dummy = 0;
+        oz::sys_notification_poll(child_n, &dummy);
+        bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 && g_cdt_srv_mid_check == 0 &&
+                               p1 == 0 && b_loan == 0x10 && p2 == oz::SYS_ERR_WOULDBLOCK);
+
+        std::uint32_t p_child = oz::sys_cap_mint(parent_n, oz::CapRights::ALL.raw());
+        oz::sys_notification_bind_parent(child_n, p_child, 0x20);
+        oz::sys_cap_revoke(parent_n);
+        oz::sys_notification_signal(child_n, 0x01);
+        int p3 = oz::sys_notification_poll(parent_n, &b_after);
+        oz::sys_notification_poll(child_n, &dummy);
+        bool revoke_ok = (p3 == oz::SYS_ERR_WOULDBLOCK);
+
+        std::uint32_t p_child2 = oz::sys_cap_mint(parent_n, oz::CapRights::ALL.raw());
+        oz::sys_notification_bind_parent(child_n, p_child2, 0x40);
+        oz::sys_cap_delete(p_child2);
+        oz::sys_notification_signal(child_n, 0x01);
+        std::uint64_t b_del = 0;
+        int p4 = oz::sys_notification_poll(parent_n, &b_del);
+        bool delete_reparent_ok = (p4 == 0 && b_del == 0x40);
+
+        oz::sys_cap_delete(p_child);
+        oz::sys_cap_delete(child_n);
+        oz::sys_cap_delete(parent_n);
+
+        TEST_REPORT("KTEST", "CDT Binding [5/8] NotifOp::BindParent (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // (6) RecvEndpointOp::BindNotification: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_channel_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+
+        g_cdt_target_obj = ep_s;
+        g_cdt_extra_arg = 0x111;
+        int cr = loan_call(6, n);
+        // Trigger a blocking Call on ep_c -> since bound_notif_cslot was auto-revoked, n must NOT signal!
+        g_cdt_target_obj = ep_c;
+        std::uint32_t sc_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700948000000ULL);
+        std::uint32_t sc_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(sc_tcb, sc_bat);
+        oz::sys_baton_switch(sc_bat, 50000);
+        std::uint64_t badge = 0;
+        int poll_after_reply = oz::sys_notification_poll(n, &badge);
+        bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               poll_after_reply == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_cap_delete(sc_bat);
+        oz::sys_cap_delete(sc_tcb);
+
+        std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        oz::sys_channel_bind_notification(ep_s, n_child, 0x222);
+        oz::sys_cap_revoke(n);
+        std::uint32_t sc2_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700949000000ULL);
+        std::uint32_t sc2_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(sc2_tcb, sc2_bat);
+        oz::sys_baton_switch(sc2_bat, 50000);
+        int poll_after_rev = oz::sys_notification_poll(n, &badge);
+        bool revoke_ok = (poll_after_rev == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_cap_delete(sc2_bat);
+        oz::sys_cap_delete(sc2_tcb);
+
+        std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        oz::sys_channel_bind_notification(ep_s, n_child2, 0x444);
+        oz::sys_cap_delete(n_child2);
+        std::uint32_t sc3_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x70094A000000ULL);
+        std::uint32_t sc3_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(sc3_tcb, sc3_bat);
+        oz::sys_baton_switch(sc3_bat, 50000);
+        int poll_after_del = oz::sys_notification_poll(n, &badge);
+        bool delete_reparent_ok = (poll_after_del == 0 && badge == 0x444);
+        oz::sys_cap_delete(n_child);
+        oz::sys_cap_delete(sc3_bat);
+        oz::sys_cap_delete(sc3_tcb);
+        oz::sys_cap_delete(n);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        TEST_REPORT("KTEST", "CDT Binding [6/8] RecvEndpointOp::BindNotification (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // (7) BatonOp::BindNotif: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t tcb = ktest_make_worker(cdt_spin_worker, 0x70094B000000ULL);
+        std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+
+        g_cdt_target_obj = bat;
+        g_cdt_extra_arg = 0x11;
+        int cr = loan_call(7, n);
+        // Reply auto-revoked bat->bound_notif_cslot; BindBaton transitions Unready->Ready but does NOT signal unbound n
+        oz::sys_tcb_bind_baton(tcb, bat);
+        std::uint64_t badge = 0;
+        int poll_after_reply = oz::sys_notification_poll(n, &badge);
+        oz::sys_tcb_bind_baton(tcb, 0);
+        bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               poll_after_reply == oz::SYS_ERR_WOULDBLOCK);
+
+        std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        oz::sys_baton_bind_notification(bat, n_child, 0x22);
+        oz::sys_cap_revoke(n);
+        oz::sys_tcb_bind_baton(tcb, bat);
+        int poll_after_rev = oz::sys_notification_poll(n, &badge);
+        oz::sys_tcb_bind_baton(tcb, 0);
+        bool revoke_ok = (poll_after_rev == oz::SYS_ERR_WOULDBLOCK);
+
+        std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        oz::sys_baton_bind_notification(bat, n_child2, 0x44);
+        oz::sys_cap_delete(n_child2);
+        oz::sys_tcb_bind_baton(tcb, bat);
+        int poll_after_del = oz::sys_notification_poll(n, &badge);
+        bool delete_reparent_ok = (poll_after_del == 0 && badge == 0x44);
+
+        oz::sys_cap_delete(n_child);
+
+        oz::sys_cap_delete(bat);
+        oz::sys_cap_delete(tcb);
+        oz::sys_cap_delete(n);
+
+        TEST_REPORT("KTEST", "CDT Binding [7/8] BatonOp::BindNotif (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // (8) IRQOp::SetNotification: Call(COPY_REVOKE), Revoke, Delete reparent
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 240);
+        std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+
+        auto fire_irq_and_exhaust = [&](bool trigger_in_caller) -> bool {
+            g_cdt_irq_ep = oz::sys_irq_configure_budget_ep(irq, 1500);
+            g_cdt_irq_entered = false;
+            g_cdt_irq_stop = false;
+            std::uint32_t h_tcb = ktest_make_worker(cdt_irq_spin_handler, 0x70094C000000ULL);
+            std::uint32_t h_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(h_tcb, h_bat);
+            oz::sys_baton_switch(h_bat, 50000);
+            int trig_res = 0;
+            if (trigger_in_caller) {
+                trig_res = oz::sys_irq_trigger(irq);
+            } else {
+                trig_res = loan_call(8, n);
+            }
+            for (int i = 0; i < 500000 && !g_cdt_irq_entered; ++i) {
+                __asm__ volatile("pause");
+            }
+            g_cdt_irq_stop = true;
+            oz::sys_irq_configure_budget(irq, 0, 0);
+            oz::sys_baton_switch(h_bat, 50000);
+            oz::sys_cap_delete(h_bat);
+            oz::sys_cap_delete(h_tcb);
+            return trig_res == 0 && g_cdt_irq_entered;
+        };
+
+        // (a) CopyRevoke: configure IRQ budget + waiter BEFORE loan_call(8, n)
+        // Server binds rslot to irq and fires sys_irq_trigger(irq) BEFORE Reply, then Replies (auto-revoking irq->notif_cslot).
+        g_cdt_target_obj = irq;
+        g_cdt_extra_arg = 0x101;
+        g_cdt_irq_ep = oz::sys_irq_configure_budget_ep(irq, 1500);
+        g_cdt_irq_entered = false;
+        g_cdt_irq_stop = false;
+        std::uint32_t h1_tcb = ktest_make_worker(cdt_irq_spin_handler, 0x70094C000000ULL);
+        std::uint32_t h1_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h1_tcb, h1_bat);
+        oz::sys_baton_switch(h1_bat, 50000);
+        int cr = loan_call(8, n);
+        std::uint64_t b1 = 0;
+        for (int i = 0; i < 500000; ++i) {
+            if (oz::sys_notification_poll(n, &b1) == 0) break;
+            __asm__ volatile("pause");
+        }
+        g_cdt_irq_stop = true;
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_baton_switch(h1_bat, 50000);
+        oz::sys_cap_delete(h1_bat);
+        oz::sys_cap_delete(h1_tcb);
+
+        // Now after Reply (notif_cslot auto-revoked), triggering & exhausting MUST NOT signal n!
+        bool fired_after_reply = fire_irq_and_exhaust(true);
+        std::uint64_t b2 = 0;
+        int p2 = oz::sys_notification_poll(n, &b2);
+        bool copy_revoke_ok = (irq != oz::INVALID_CAP_ID && cr == 0 && g_cdt_srv_bind_res == 0 &&
+                               g_cdt_srv_mid_check == 0 && b1 == 0x101 &&
+                               fired_after_reply && p2 == oz::SYS_ERR_WOULDBLOCK);
+
+        // (b) CNodeOp::Revoke on n revokes n_child and irq->notif_cslot
+        std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        oz::sys_irq_set_notification(irq, n_child, 0x202);
+        oz::sys_cap_revoke(n);
+        bool fired_after_rev = fire_irq_and_exhaust(true);
+        int p3 = oz::sys_notification_poll(n, &b2);
+        bool revoke_ok = (fired_after_rev && p3 == oz::SYS_ERR_WOULDBLOCK);
+
+        // (c) Delete(n_child2) reparents irq->notif_cslot and preserves signal 0x404
+        std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        oz::sys_irq_set_notification(irq, n_child2, 0x404);
+        oz::sys_cap_delete(n_child2);
+        bool fired_after_del = fire_irq_and_exhaust(true);
+        std::uint64_t b4 = 0;
+        int p4 = oz::sys_notification_poll(n, &b4);
+        bool delete_reparent_ok = (fired_after_del && p4 == 0 && b4 == 0x404);
+
+        oz::sys_cap_delete(n_child);
+        oz::sys_cap_delete(irq);
+        oz::sys_cap_delete(n);
+
+        TEST_REPORT("KTEST", "CDT Binding [8/8] IRQOp::SetNotification (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && revoke_ok && delete_reparent_ok);
+    }
+
+    // Shutdown loan server cleanly
+    {
+        oz::IPCMessage msg{}, rep{};
+        msg.data[0] = 99;
+        oz::sys_call(srv_c, &msg, &rep);
+    }
+    oz::sys_cap_delete(srv_bat);
+    oz::sys_cap_delete(srv_tcb);
+    oz::sys_cap_delete(srv_c);
+    oz::sys_cap_delete(srv_s);
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -9835,6 +10403,7 @@ extern "C" void _start() {
     oz::ktest::run_code_review_regression_tests();
     oz::ktest::run_strict_permission_model_tests();
     oz::ktest::run_sse_fpu_isolation_tests();
+    oz::ktest::run_cdt_binding_cslot_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
