@@ -29,7 +29,7 @@ private:
     Capability parent_cslot{};
 
 public:
-    explicit Notification(bool untyped = false);
+    explicit Notification(bool placement_backed = false);
     ~Notification() override;
 
     void destroy() override;

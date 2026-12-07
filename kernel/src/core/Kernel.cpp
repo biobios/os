@@ -6,7 +6,7 @@
 #include <oz/BootInfo.hpp>
 #include "core/CpuLocal.hpp"
 #include "core/KernelUtils.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/CapOperations.hpp"
 #include "core/IRQDispatch.hpp"
 #include "core/IRQHandler.hpp"

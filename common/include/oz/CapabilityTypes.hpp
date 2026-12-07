@@ -418,11 +418,9 @@ enum class CapType : std::uint8_t {
     Notification    = 9,
     Baton           = 10,
     TCB             = 11,
-    CSpaceCap       [[deprecated("Use CNode instead")]] = 13,
     VSpace          = 12,
     CNode           = 13,
     Placeholder     = 14, // カーネル内部専用: IPC 受信スロット予約プレースホルダ
-    ChannelEndpoint [[deprecated("Use RecvEndpoint or SendEndpoint")]] = RecvEndpoint,
 };
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;

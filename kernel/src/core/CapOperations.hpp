@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/Capability.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 
 namespace oz {
 
@@ -235,13 +235,6 @@ inline bool cap_bind_slot(
 
     acquire_slot_references(dest_slot);
     cdt_insert_child(src_slot, dest_slot);
-    return true;
-}
-
-inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
-    if (static_cast<std::uint8_t>(m0) > 2 || static_cast<std::uint8_t>(m1) > 2) return false;
-    if (m0 == ChannelMode::RECV_NONBLOCK && m1 == ChannelMode::RECV_NONBLOCK) return false;
-    if (m0 == ChannelMode::CALL_NONBLOCK && m1 == ChannelMode::CALL_NONBLOCK) return false;
     return true;
 }
 

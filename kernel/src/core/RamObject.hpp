@@ -3,7 +3,7 @@
 #include "core/Capability.hpp"
 #include "core/CNode.hpp"
 #include "core/PageTableObject.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/Thread.hpp"

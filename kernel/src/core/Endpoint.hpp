@@ -35,10 +35,10 @@ private:
     alignas(64) Capability bound_notif_cslot{};
 
 public:
-    explicit Endpoint(bool untyped = true);
+    explicit Endpoint(bool placement_backed = true);
     ~Endpoint() override;
 
-    friend void unbind_notification_from_all_channels(Notification* notif);
+    friend void unbind_notification_from_all_endpoints(Notification* notif);
 
     // キャパビリティライフサイクル通知
     void on_recv_cap_created() { recv_cap_count_++; }
@@ -81,9 +81,7 @@ public:
     IRQHandler* owner_irq_handler() const { return owner_irq_handler_; }
 };
 
-using ChannelEndpoint = Endpoint;
-
-void unbind_notification_from_all_channels(Notification* notif);
+void unbind_notification_from_all_endpoints(Notification* notif);
 
 static_assert(sizeof(Endpoint) <= SLAB_SLOT_SIZE_SMALL, "Endpoint must fit in 256B ObjectSlab");
 

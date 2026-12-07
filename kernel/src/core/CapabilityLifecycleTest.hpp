@@ -4,7 +4,7 @@
 #include "core/PageTableObject.hpp"
 #include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/CapOperations.hpp"
 #include "utils/utils.hpp"
 #include <cstdint>

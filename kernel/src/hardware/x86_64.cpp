@@ -11,7 +11,7 @@
 #include "core/IRQHandler.hpp"
 #include "core/Thread.hpp"
 #include "core/Syscall.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/SavedInterruptFrame.hpp"
 #include "core/Scheduler.hpp"
 #include "core/Kernel.hpp"

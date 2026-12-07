@@ -3,14 +3,13 @@
 #include <oz/Cptr.hpp>
 #include <oz/ErrorCodes.hpp>
 #include "core/ExecutionContext.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/SavedInterruptFrame.hpp"
 #include "core/Baton.hpp"
 
 namespace oz {
 
 class Endpoint;
-using ChannelEndpoint = Endpoint;
 class Notification;
 class IRQHandler;
 class PageTableObject;

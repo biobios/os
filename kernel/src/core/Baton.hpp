@@ -62,7 +62,7 @@ public:
     // CDT-participating bound notification CSlot
     alignas(64) Capability bound_notif_cslot{};
 
-    explicit Baton(bool untyped = false);
+    explicit Baton(bool placement_backed = false);
     ~Baton() override;
 
     void detach_from_execution();

@@ -1,4 +1,4 @@
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/Thread.hpp"
 #include "core/Notification.hpp"
 #include "core/IRQHandler.hpp"
@@ -9,8 +9,8 @@ namespace oz {
 
 static Endpoint* s_endpoint_list_head = nullptr;
 
-Endpoint::Endpoint(bool untyped)
-    : KernelObject(ObjectType::RecvEndpoint, untyped) {
+Endpoint::Endpoint(bool placement_backed)
+    : KernelObject(ObjectType::RecvEndpoint, placement_backed) {
     reg_prev_ = nullptr;
     reg_next_ = s_endpoint_list_head;
     if (s_endpoint_list_head) {
@@ -204,7 +204,7 @@ bool Endpoint::remove_send_waiter(Thread* thread) {
     return remove_waiter_node(send_waiter_head, send_waiter_tail, thread);
 }
 
-void unbind_notification_from_all_channels(Notification* notif) {
+void unbind_notification_from_all_endpoints(Notification* notif) {
     if (!notif) return;
     for (Endpoint* ep = s_endpoint_list_head; ep != nullptr; ep = ep->reg_next_) {
         if (ep->get_bound_notification() == notif) {

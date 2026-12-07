@@ -1,6 +1,6 @@
 #pragma once
 #include "core/Capability.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/ExecutionContext.hpp"
 #include "core/Thread.hpp"

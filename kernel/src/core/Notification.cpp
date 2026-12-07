@@ -1,7 +1,7 @@
 #include "core/Notification.hpp"
 #include "core/Thread.hpp"
 #include "core/Baton.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/CapOperations.hpp"
@@ -10,8 +10,8 @@ namespace oz {
 
 static Notification* s_notification_list_head = nullptr;
 
-Notification::Notification(bool untyped)
-    : KernelObject(ObjectType::Notification, untyped) {
+Notification::Notification(bool placement_backed)
+    : KernelObject(ObjectType::Notification, placement_backed) {
     reg_prev_ = nullptr;
     reg_next_ = s_notification_list_head;
     if (s_notification_list_head) {

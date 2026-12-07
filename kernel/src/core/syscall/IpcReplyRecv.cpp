@@ -1,5 +1,5 @@
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/IRQHandler.hpp"

@@ -161,7 +161,7 @@ inline SubCSpace<Strategy>::~SubCSpace() {
 }
 
 // ============================================================================
-// EndpointHandle / ChannelEndpoint
+// EndpointHandle
 // ============================================================================
 
 class EndpointHandle : public CapHandle {
@@ -317,8 +317,6 @@ public:
     }
 };
 static_assert(sizeof(EndpointHandle) == sizeof(CapHandle), "Derived handle must not add members");
-
-using ChannelEndpoint = EndpointHandle;
 
 // ============================================================================
 // RamHandle / SlabHandle

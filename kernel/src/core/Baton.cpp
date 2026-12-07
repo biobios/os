@@ -12,8 +12,8 @@ namespace oz {
 
 static Baton* s_baton_list_head = nullptr;
 
-Baton::Baton(bool untyped)
-    : KernelObject(ObjectType::Baton, untyped) {
+Baton::Baton(bool placement_backed)
+    : KernelObject(ObjectType::Baton, placement_backed) {
     reg_prev_ = nullptr;
     reg_next_ = s_baton_list_head;
     if (s_baton_list_head) {

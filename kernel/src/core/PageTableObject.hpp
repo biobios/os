@@ -20,7 +20,7 @@ private:
     [[maybe_unused]] std::uint8_t pad_[7]{0};
 
 public:
-    explicit PageTableObject(std::uint8_t level = 1, bool untyped = true);
+    explicit PageTableObject(std::uint8_t level = 1, bool placement_backed = true);
     ~PageTableObject() override;
 
     std::uint8_t level() const { return level_; }

@@ -1,7 +1,7 @@
 #include "core/PageTableObject.hpp"
 #include <oz/SyscallNumbers.hpp>
 #include "core/Thread.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Kernel.hpp"
@@ -19,8 +19,8 @@ void flush_tlb_if_pending() {
     }
 }
 
-PageTableObject::PageTableObject(std::uint8_t level, bool untyped)
-    : KernelObject(level == 4 ? ObjectType::VSpace : ObjectType::PageTable, untyped),
+PageTableObject::PageTableObject(std::uint8_t level, bool placement_backed)
+    : KernelObject(level == 4 ? ObjectType::VSpace : ObjectType::PageTable, placement_backed),
       level_(level) {
     PageTable* hw = hw_table();
     hw->clear();

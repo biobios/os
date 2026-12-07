@@ -66,16 +66,16 @@ private:
 public:
     TCB(Thread* thread, bool owned,
         void (*queue_fn)(void*, Thread*) = nullptr, void* scheduler = nullptr,
-        bool untyped = false)
-        : KernelObject(ObjectType::TCB, untyped),
+        bool placement_backed = false)
+        : KernelObject(ObjectType::TCB, placement_backed),
           thread_(thread), owned_(owned) {
         (void)queue_fn; (void)scheduler;
     }
 
     TCB(Thread* thread, bool owned,
         void (*queue_thread_fn)(Thread*),
-        bool untyped = false)
-        : KernelObject(ObjectType::TCB, untyped),
+        bool placement_backed = false)
+        : KernelObject(ObjectType::TCB, placement_backed),
           thread_(thread), owned_(owned) {
         (void)queue_thread_fn;
     }
@@ -84,7 +84,7 @@ public:
         if (thread_) {
             Thread* t = thread_;
             if (owned_) {
-                if (!is_untyped_backed_) {
+                if (!is_placement_backed_) {
                     delete t;
                     thread_ = nullptr;
                     return;

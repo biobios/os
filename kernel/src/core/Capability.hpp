@@ -15,7 +15,6 @@ class IRQHandler;
 class Endpoint;
 class Thread;
 #ifndef OZ_TESTING_KERNEL_CNODE
-using ChannelEndpoint = Endpoint;
 class TCB;
 class Notification;
 class Baton;
@@ -53,19 +52,19 @@ class KernelObject {
 protected:
     std::uint32_t ref_count_{1};
     ObjectType    obj_type_{ObjectType::Unknown};
-    bool          is_untyped_backed_{true};
+    bool          is_placement_backed_{true};
     bool          is_revoked_{false};
     bool          is_slab_backed_{false};
 
 public:
-    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool untyped = true, bool slab_backed = false)
-        : ref_count_(1), obj_type_(t), is_untyped_backed_(untyped), is_revoked_(false), is_slab_backed_(slab_backed) {}
+    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool placement_backed = true, bool slab_backed = false)
+        : ref_count_(1), obj_type_(t), is_placement_backed_(placement_backed), is_revoked_(false), is_slab_backed_(slab_backed) {}
 
     virtual ~KernelObject() = default;
 
     ObjectType objectType() const { return obj_type_; }
-    bool isUntypedBacked() const { return is_untyped_backed_; }
-    void setUntypedBacked(bool untyped) { is_untyped_backed_ = untyped; }
+    bool isPlacementBacked() const { return is_placement_backed_; }
+    void setPlacementBacked(bool placement_backed) { is_placement_backed_ = placement_backed; }
     bool isSlabBacked() const { return is_slab_backed_; }
     void setSlabBacked(bool slab_backed) { is_slab_backed_ = slab_backed; }
 
@@ -85,7 +84,7 @@ public:
             release_slab_backed_object(this);
             return;
         }
-        if (!is_untyped_backed_) {
+        if (!is_placement_backed_) {
             delete this;
         } else {
             this->~KernelObject();

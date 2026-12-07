@@ -1,7 +1,7 @@
 #include "core/Thread.hpp"
 #include "core/CpuLocal.hpp"
 #include "core/Capability.hpp"
-#include "core/Channel.hpp"
+#include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/IRQHandler.hpp"
