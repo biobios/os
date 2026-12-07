@@ -2,6 +2,8 @@
 #include "core/PageTableObject.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Channel.hpp"
+#include "core/Notification.hpp"
+#include "core/Baton.hpp"
 #include "core/Thread.hpp"
 
 namespace oz {
@@ -110,9 +112,28 @@ void Capability::release_and_clear() {
 
     KernelObject* obj = has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT) ? object() : nullptr;
 
+    bool is_binding = has_slot_flag(SLOT_FLAG_KERNEL_BINDING);
+    BindingSlotKind bkind = is_binding ? binding_kind() : BindingSlotKind::None;
+    void* bowner = is_binding ? binding_owner() : nullptr;
+    void* btarget = nullptr;
+    if (is_binding) {
+        if (type() == CapType::PageTable || type() == CapType::VSpace) {
+            if (auto pt = TypedCap<PageTableData>::from(this)) btarget = pt->self_pt;
+        } else if (type() == CapType::SendEndpoint) {
+            if (auto se = TypedCap<SendEndpointData>::from(this)) btarget = se->endpoint;
+        } else if (type() == CapType::Notification) {
+            if (auto n = TypedCap<NotificationData>::from(this)) btarget = n->notification;
+        } else if (type() == CapType::Baton) {
+            if (auto b = TypedCap<BatonData>::from(this)) btarget = b->baton;
+        }
+    }
+
     // 先行してスロットを Null 化し、コールバック／デストラクタ内の再入 UAF・WAF を防止
     clear_without_release();
 
+    if (is_binding && bowner) {
+        dispatch_binding_cslot_release(bkind, bowner, btarget);
+    }
     if (irq_h) {
         irq_h->on_cap_destroyed();
     }
@@ -123,6 +144,25 @@ void Capability::release_and_clear() {
     }
     if (obj) {
         obj->release();
+    }
+}
+
+void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* target) {
+    switch (kind) {
+        case BindingSlotKind::NotifParent:
+            Notification::on_parent_cslot_released(
+                static_cast<Notification*>(owner),
+                static_cast<Notification*>(target));
+            break;
+        case BindingSlotKind::EndpointBoundNotif:
+        case BindingSlotKind::BatonBoundNotif:
+        case BindingSlotKind::IrqNotif:
+        case BindingSlotKind::ThreadVSpace:
+        case BindingSlotKind::ThreadFaultEp:
+        case BindingSlotKind::ThreadSchedNotif:
+        case BindingSlotKind::ThreadOwnBaton:
+        default:
+            break;
     }
 }
 

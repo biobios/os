@@ -2,6 +2,7 @@
 #include "core/IRQHandler.hpp"
 #include "core/Scheduler.hpp"
 #include "core/KernelUtils.hpp"
+#include "core/CapOperations.hpp"
 
 namespace oz {
 
@@ -10,12 +11,27 @@ IRQHandler g_irq_handlers[256];
 IRQHandler::~IRQHandler() {
     unregisterHandler();
     inflight_handler = nullptr;
+    if (!notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&notif_cslot);
+    }
+}
+
+void IRQHandler::setNotification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+    if (parent_cnode) parent_cnode->add_ref();
+    if (!notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&notif_cslot);
+    }
+    if (notif_slot && !notif_slot->is_null()) {
+        cap_bind_slot(&notif_cslot, notif_slot, BindingSlotKind::IrqNotif, this, badge, true);
+    }
+    if (parent_cnode) parent_cnode->release();
 }
 
 void IRQHandler::unregisterAndReset() {
     unregisterHandler();
-    notif_ = nullptr;
-    badge_ = 0;
+    if (!notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&notif_cslot);
+    }
     is_masked = true;
     pending = false;
     cap_ref_count_ = 0;

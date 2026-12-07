@@ -76,9 +76,8 @@ InvocationOutcome dispatch_notif_invocation(ExecutionContext* ctx, const Resolve
             if (!parent_notif_cap || !parent_notif_cap->notification) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            auto* parent_notif = parent_notif_cap->notification;
             std::uint64_t badge = (parent_notif_cap->badge != 0) ? parent_notif_cap->badge : args.payload[0];
-            int res = notif->bind_parent(parent_notif, badge);
+            int res = notif->bind_parent(in.slot, badge, in.parent_cnode);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -186,7 +185,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(ExecutionContext* ctx, const
             auto notif_data = TypedCap<NotificationData>::from(in.slot);
             if (!notif_data || !notif_data->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             std::uint64_t badge = (notif_data->badge != 0) ? notif_data->badge : args.payload[0];
-            ep->bind_notification(notif_data->notification, badge);
+            ep->bind_notification(in.slot, badge, in.parent_cnode);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

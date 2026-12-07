@@ -268,7 +268,9 @@ Baton::~Baton() {
     callee_baton = nullptr;
     tail_baton = nullptr;
     sub_min_baton = nullptr;
-    bound_notif = nullptr;
+    if (!bound_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&bound_notif_cslot);
+    }
     state = BatonState::IDLE;
 }
 
@@ -303,17 +305,18 @@ BatonDispatchState Baton::dispatch_state() const {
 }
 
 void Baton::signal_bound_notif() {
-    if (bound_notif && bound_badge != 0) {
-        bound_notif->signal(bound_badge);
+    Notification* n = get_bound_notification();
+    std::uint64_t b = get_bound_badge();
+    if (n && b != 0) {
+        n->signal(b);
     }
 }
 
 void unbind_notification_from_all_batons(Notification* notif) {
     if (!notif) return;
     for (Baton* b = s_baton_list_head; b != nullptr; b = b->reg_next_) {
-        if (b->bound_notif == notif) {
-            b->bound_notif = nullptr;
-            b->bound_badge = 0;
+        if (b->get_bound_notification() == notif && !b->bound_notif_cslot.is_null()) {
+            cdt_remove_and_reparent(&b->bound_notif_cslot);
         }
     }
 }

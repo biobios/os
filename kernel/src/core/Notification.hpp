@@ -5,6 +5,7 @@
 namespace oz {
 
 class Thread;
+class CNode;
 
 class Notification : public KernelObject {
 private:
@@ -13,8 +14,6 @@ private:
     Thread* waiter_tail_{nullptr};
 
     // Hierarchical Radix-64 Notification fields
-    Notification* parent_{nullptr};
-    std::uint64_t parent_badge_{0};
     std::uint32_t depth_{1};
 
     // Intrusive child list for safe teardown
@@ -25,6 +24,9 @@ private:
     // Global registry intrusive list
     Notification* reg_prev_{nullptr};
     Notification* reg_next_{nullptr};
+
+    // CDT-participating parent binding slot
+    Capability parent_cslot{};
 
 public:
     explicit Notification(bool untyped = false);
@@ -52,13 +54,20 @@ public:
     friend void remove_thread_from_all_notifications(Thread* t);
 
     // Multi-stage Notification methods
-    Notification* get_parent() const { return parent_; }
-    std::uint64_t get_parent_badge() const { return parent_badge_; }
+    Notification* get_parent() const {
+        auto cap = TypedCap<NotificationData>::from(&parent_cslot);
+        return cap ? cap->notification : nullptr;
+    }
+    std::uint64_t get_parent_badge() const {
+        auto cap = TypedCap<NotificationData>::from(&parent_cslot);
+        return cap ? cap->badge : 0;
+    }
     std::uint32_t get_depth() const { return depth_; }
 
-    int bind_parent(Notification* parent, std::uint64_t badge);
+    int bind_parent(Capability* parent_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
     int unbind_parent();
     void teardown();
+    static void on_parent_cslot_released(Notification* child, Notification* old_parent);
 
     std::uint32_t get_subtree_height() const;
     void update_depths(std::uint32_t new_depth);
@@ -67,6 +76,8 @@ private:
     void add_child_internal(Notification* child);
     void remove_child_internal(Notification* child);
 };
+
+static_assert(sizeof(Notification) <= SLAB_SLOT_SIZE_SMALL, "Notification must fit in 256B ObjectSlab");
 
 void remove_thread_from_all_notifications(Thread* t);
 

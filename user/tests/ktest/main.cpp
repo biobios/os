@@ -4455,6 +4455,7 @@ static void run_single_kernel_stack_tests() {
         oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
         bool both_blocked = (r1.reason == oz::SchedReason::BLOCKED && r2.reason == oz::SchedReason::BLOCKED);
 
+        oz::sys_cap_revoke(g_s2_notif);
         oz::sys_cap_delete(g_s2_notif);
         g_s2_notif = 0;
 

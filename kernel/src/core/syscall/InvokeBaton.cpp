@@ -218,7 +218,7 @@ IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
     return IpcPayload(0);
 }
 
-IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge) {
+IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge, CNode* notif_parent_cnode) {
     if (!slot || slot->type() != CapType::Baton) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
@@ -230,7 +230,6 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     if (!baton_cap || !baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
     Baton* baton = baton_cap->baton;
 
-    Notification* notif = nullptr;
     if (notif_slot != nullptr) {
         if (notif_slot->type() != CapType::Notification) {
             return IpcPayload(SYS_ERR_INVALID_TYPE);
@@ -242,17 +241,28 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
         if (!notif_cap || !notif_cap->notification) {
             return IpcPayload(SYS_ERR_INVALID);
         }
-        notif = notif_cap->notification;
         if (notif_cap->badge != 0) {
             badge = notif_cap->badge;
         }
     }
 
-    baton->bound_notif = notif;
-    baton->bound_badge = badge;
-    if (baton->dispatch_state() == BatonDispatchState::Ready) {
-        baton->signal_bound_notif();
+    baton->add_ref();
+    if (notif_parent_cnode) notif_parent_cnode->add_ref();
+
+    if (!baton->bound_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&baton->bound_notif_cslot);
     }
+
+    bool alive = (baton->get_ref_count() > 1);
+    if (alive && notif_slot != nullptr && !notif_slot->is_null()) {
+        cap_bind_slot(&baton->bound_notif_cslot, notif_slot, BindingSlotKind::BatonBoundNotif, baton, badge, true);
+        if (baton->dispatch_state() == BatonDispatchState::Ready) {
+            baton->signal_bound_notif();
+        }
+    }
+
+    if (notif_parent_cnode) notif_parent_cnode->release();
+    baton->release();
     return IpcPayload(0);
 }
 
@@ -281,7 +291,7 @@ InvocationOutcome dispatch_baton_invocation(ExecutionContext* ctx, const Resolve
             auto in = resolve_invocation_input_cap(ctx, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             return InvocationOutcome::payloadOnly(
-                sys_baton_bind_notification_handler(resolved.slot, in.slot, args.payload[0]));
+                sys_baton_bind_notification_handler(resolved.slot, in.slot, args.payload[0], in.parent_cnode));
         }
 
         default:

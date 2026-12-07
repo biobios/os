@@ -3,6 +3,7 @@
 #include "core/Notification.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/KernelUtils.hpp"
+#include "core/CapOperations.hpp"
 
 namespace oz {
 
@@ -75,8 +76,9 @@ void Endpoint::on_recv_cap_destroyed() {
             complete_ipc_cancel_status(rt, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(rt);
         }
-        if (bound_notification_) {
-            bound_notification_->signal(bound_badge_);
+        Notification* bn = get_bound_notification();
+        if (bn) {
+            bn->signal(get_bound_badge());
         }
     }
 }
@@ -84,28 +86,41 @@ void Endpoint::on_recv_cap_destroyed() {
 void Endpoint::on_send_cap_destroyed() {
     if (send_cap_count_ > 0) send_cap_count_--;
     if (send_cap_count_ == 0) {
-        if (bound_notification_) {
-            bound_notification_->signal(bound_badge_);
+        Notification* bn = get_bound_notification();
+        if (bn) {
+            bn->signal(get_bound_badge());
         }
     }
 }
 
-void Endpoint::bind_notification(Notification* notif, std::uint64_t badge) {
-    unbind_notification();
-    if (notif) {
-        bound_notification_ = notif;
-        bound_badge_ = badge;
+void Endpoint::bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+    if (!notif_slot || notif_slot->is_null()) {
+        unbind_notification();
+        return;
+    }
+    this->add_ref();
+    if (parent_cnode) parent_cnode->add_ref();
 
-        // If has send waiters waiting, signal immediately!
+    unbind_notification();
+
+    bool alive = (this->get_ref_count() > 1) && !notif_slot->is_null();
+    if (alive) {
+        cap_bind_slot(&bound_notif_cslot, notif_slot, BindingSlotKind::EndpointBoundNotif, this, badge, true);
         if (has_send_waiters()) {
-            bound_notification_->signal(bound_badge_);
+            if (Notification* bn = get_bound_notification()) {
+                bn->signal(get_bound_badge());
+            }
         }
     }
+
+    if (parent_cnode) parent_cnode->release();
+    this->release();
 }
 
 void Endpoint::unbind_notification() {
-    bound_notification_ = nullptr;
-    bound_badge_ = 0;
+    if (!bound_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&bound_notif_cslot);
+    }
 }
 
 void Endpoint::add_recv_waiter(Thread* thread) {
@@ -193,7 +208,7 @@ bool Endpoint::remove_send_waiter(Thread* thread) {
 void unbind_notification_from_all_channels(Notification* notif) {
     if (!notif) return;
     for (Endpoint* ep = s_endpoint_list_head; ep != nullptr; ep = ep->reg_next_) {
-        if (ep->bound_notification_ == notif) {
+        if (ep->get_bound_notification() == notif) {
             ep->unbind_notification();
         }
     }

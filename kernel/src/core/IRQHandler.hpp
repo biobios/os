@@ -25,8 +25,7 @@ public:
     Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
     bool         is_masked{true};              // Hardware line mask state
     bool         pending{false};               // Pending IRQ arrived while masked / zero budget
-    Notification* notif_{nullptr};             // Bound Notification object (budget exhaustion)
-    std::uint64_t badge_{0};                   // Badge to signal on budget exhaustion
+    Capability   notif_cslot{};                // CDT-participating Notification binding (budget exhaustion)
 
 private:
     bool is_registered_{false};
@@ -52,12 +51,11 @@ public:
         new (&virtual_baton) Baton(true);
         new (&irq_endpoint) Endpoint(true);
         new (&ep_cap_root) Capability{};
+        new (&notif_cslot) Capability{};
         vector = vec;
         inflight_handler = nullptr;
         is_masked = true;
         pending = false;
-        notif_ = nullptr;
-        badge_ = 0;
         is_registered_ = false;
         cap_ref_count_ = 0;
         virtual_root.is_virtual_irq = true;
@@ -87,15 +85,13 @@ public:
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
     // Bind Notification and badge (for budget-exhaustion signaling)
-    bool setNotification(Notification* notif, std::uint64_t badge) {
-        notif_ = notif;
-        badge_ = badge;
-        return true;
-    }
+    void setNotification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
 
     void notifyBudgetExhausted() {
-        if (notif_ && badge_ != 0) {
-            notif_->signal(badge_);
+        if (auto cap = TypedCap<NotificationData>::from(&notif_cslot)) {
+            if (cap->notification && cap->badge != 0) {
+                cap->notification->signal(cap->badge);
+            }
         }
     }
 

@@ -21,9 +21,7 @@ private:
     Thread* send_waiter_head{nullptr};
     Thread* send_waiter_tail{nullptr};
 
-    // イベント多重化用バインド通知
-    Notification* bound_notification_{nullptr};
-    std::uint64_t bound_badge_{0};
+    // イベント多重化用バインド通知 (CDT 参加内部 CSlot)
     IRQHandler*   owner_irq_handler_{nullptr};
 
     // キャパビリティ参照カウント (サーバ側 RecvEndpoint とクライアント側 SendEndpoint)
@@ -33,6 +31,8 @@ private:
     // グローバル管理 intrusive list
     Endpoint* reg_prev_{nullptr};
     Endpoint* reg_next_{nullptr};
+
+    alignas(64) Capability bound_notif_cslot{};
 
 public:
     explicit Endpoint(bool untyped = true);
@@ -65,10 +65,16 @@ public:
     bool has_send_waiters() const { return send_waiter_head != nullptr; }
 
     // Notification バインド管理
-    void bind_notification(Notification* notif, std::uint64_t badge);
+    void bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
     void unbind_notification();
-    Notification* get_bound_notification() const { return bound_notification_; }
-    std::uint64_t get_bound_badge() const { return bound_badge_; }
+    Notification* get_bound_notification() const {
+        auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);
+        return cap ? cap->notification : nullptr;
+    }
+    std::uint64_t get_bound_badge() const {
+        auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);
+        return cap ? cap->badge : 0;
+    }
 
     // IRQHandler association (embedded irq_endpoint)
     void set_owner_irq_handler(IRQHandler* handler) { owner_irq_handler_ = handler; }
@@ -78,5 +84,7 @@ public:
 using ChannelEndpoint = Endpoint;
 
 void unbind_notification_from_all_channels(Notification* notif);
+
+static_assert(sizeof(Endpoint) <= SLAB_SLOT_SIZE_SMALL, "Endpoint must fit in 256B ObjectSlab");
 
 } // namespace oz

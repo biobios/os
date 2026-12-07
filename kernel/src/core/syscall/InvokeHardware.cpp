@@ -25,7 +25,6 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::SET_NOTIFICATION)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            Notification* notif = nullptr;
             std::uint64_t badge = args.payload[0];
             if (in.slot != nullptr) {
                 if (in.slot->type() != CapType::Notification) {
@@ -35,13 +34,15 @@ InvocationOutcome dispatch_irq_invocation(ExecutionContext* ctx, const ResolvedS
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 }
                 if (auto notif_cap = TypedCap<NotificationData>::from(in.slot)) {
-                    notif = notif_cap->notification;
+                    if (!notif_cap->notification) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    }
                     if (notif_cap->badge != 0) {
                         badge = notif_cap->badge;
                     }
                 }
             }
-            handler.setNotification(notif, badge);
+            handler.setNotification(in.slot, badge, in.parent_cnode);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

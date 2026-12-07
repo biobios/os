@@ -189,6 +189,55 @@ inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     return true;
 }
 
+// 内部バインディング CSlot への CDT 参加バインドヘルパ
+// 親 Cap の SlotRights::DUPLICATE は不要。末尾 8B (data[24..31]) に所有者ポインタを保持する。
+inline bool cap_bind_slot(
+    Capability* dest_slot,
+    Capability* src_slot,
+    BindingSlotKind kind,
+    void* owner,
+    std::uint64_t badge_override = 0,
+    bool use_badge_override = false
+) {
+    static_assert(__builtin_offsetof(PageTableData, reserved) + sizeof(std::uint64_t) * 2 == 24);
+    static_assert(__builtin_offsetof(SendEndpointData, reserved) == 24);
+    static_assert(__builtin_offsetof(NotificationData, reserved) + sizeof(std::uint64_t) == 24);
+    static_assert(__builtin_offsetof(BatonData, reserved) + sizeof(std::uint64_t) == 24);
+
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) return false;
+    if (src_slot->type() == CapType::Placeholder) return false;
+
+    CapType target_type = src_slot->type();
+    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
+    std::uint8_t sflags = src_slot->slot_flags() & ~(SLOT_FLAG_IN_REVOKE | SLOT_FLAG_PENDING_DELETE);
+    sflags |= SLOT_FLAG_KERNEL_BINDING;
+
+    if (target_type == CapType::RecvEndpoint) {
+        auto recv = TypedCap<RecvEndpointData>::from(src_slot);
+        if (!recv || !recv->endpoint) return false;
+        target_type = CapType::SendEndpoint;
+        *reinterpret_cast<SendEndpointData*>(dest_slot->data) = SendEndpointData{
+            .endpoint = recv->endpoint,
+            .badge = 0,
+            .mode = 0,
+            .reserved = 0
+        };
+    } else if (target_type == CapType::Notification && use_badge_override) {
+        auto* n = reinterpret_cast<NotificationData*>(dest_slot->data);
+        if (n->badge == 0) {
+            n->badge = badge_override;
+        }
+    }
+
+    reinterpret_cast<void**>(dest_slot->data)[3] = owner;
+    dest_slot->init_header(target_type, sflags, CapRights::NONE);
+    dest_slot->set_binding_kind(kind);
+
+    acquire_slot_references(dest_slot);
+    cdt_insert_child(src_slot, dest_slot);
+    return true;
+}
+
 inline bool is_valid_channel_pair(ChannelMode m0, ChannelMode m1) {
     if (static_cast<std::uint8_t>(m0) > 2 || static_cast<std::uint8_t>(m1) > 2) return false;
     if (m0 == ChannelMode::RECV_NONBLOCK && m1 == ChannelMode::RECV_NONBLOCK) return false;

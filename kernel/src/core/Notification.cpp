@@ -4,6 +4,7 @@
 #include "core/Channel.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/KernelUtils.hpp"
+#include "core/CapOperations.hpp"
 
 namespace oz {
 
@@ -41,25 +42,7 @@ Notification::~Notification() {
             t->sched_notif = nullptr;
             t->sched_badge = 0;
         }
-        if (t->own_baton && t->own_baton->bound_notif == this) {
-            t->own_baton->bound_notif = nullptr;
-            t->own_baton->bound_badge = 0;
-        }
-        if (Baton* ab = t->get_active_baton(); ab && ab->bound_notif == this) {
-            ab->bound_notif = nullptr;
-            ab->bound_badge = 0;
-        }
     });
-
-    unbind_notification_from_all_channels(this);
-    unbind_notification_from_all_batons(this);
-
-    for (std::size_t i = 0; i < 256; ++i) {
-        if (g_irq_handlers[i].notif_ == this) {
-            g_irq_handlers[i].notif_ = nullptr;
-            g_irq_handlers[i].badge_ = 0;
-        }
-    }
 
     // Wake up all waiters with SYS_ERR_CANCELLED on destruction
     while (Thread* t = pop_waiter()) {
@@ -73,27 +56,29 @@ void Notification::destroy() {
     KernelObject::destroy();
 }
 
+void Notification::on_parent_cslot_released(Notification* child, Notification* old_parent) {
+    if (!child) return;
+    if (old_parent) {
+        old_parent->remove_child_internal(child);
+    }
+    child->update_depths(1);
+}
+
 void Notification::teardown() {
     // 1. Unbind from parent if bound
-    if (parent_) {
-        parent_->remove_child_internal(this);
-        parent_ = nullptr;
-        parent_badge_ = 0;
-        depth_ = 1;
+    if (!parent_cslot.is_null()) {
+        cdt_remove_and_reparent(&parent_cslot);
     }
 
     // 2. Unbind all children
-    Notification* child = first_child_;
-    while (child) {
-        Notification* next = child->next_sibling_;
-        child->parent_ = nullptr;
-        child->parent_badge_ = 0;
-        child->prev_sibling_ = nullptr;
-        child->next_sibling_ = nullptr;
-        child->update_depths(1);
-        child = next;
+    while (Notification* child = first_child_) {
+        if (!child->parent_cslot.is_null()) {
+            cdt_remove_and_reparent(&child->parent_cslot);
+        } else {
+            remove_child_internal(child);
+            child->update_depths(1);
+        }
     }
-    first_child_ = nullptr;
 }
 
 void Notification::add_child_internal(Notification* child) {
@@ -138,8 +123,11 @@ void Notification::update_depths(std::uint32_t new_depth) {
     }
 }
 
-int Notification::bind_parent(Notification* parent, std::uint64_t badge) {
-    if (!parent) return static_cast<int>(SYS_ERR_INVALID);
+int Notification::bind_parent(Capability* parent_slot, std::uint64_t badge, CNode* parent_cnode) {
+    if (!parent_slot || parent_slot->is_null()) return static_cast<int>(SYS_ERR_INVALID);
+    auto pcap = TypedCap<NotificationData>::from(parent_slot);
+    if (!pcap || !pcap->notification) return static_cast<int>(SYS_ERR_INVALID);
+    Notification* parent = pcap->notification;
 
     // 1. One-hot badge invariant: strictly 1 bit set ((badge != 0) && ((badge & (badge - 1)) == 0))
     if (badge == 0 || (badge & (badge - 1)) != 0) {
@@ -152,7 +140,7 @@ int Notification::bind_parent(Notification* parent, std::uint64_t badge) {
     }
 
     std::uint32_t parent_depth = 0;
-    for (Notification* p = parent; p != nullptr; p = p->parent_) {
+    for (Notification* p = parent; p != nullptr; p = p->get_parent()) {
         parent_depth++;
         if (p == this) {
             return static_cast<int>(SYS_ERR_DEADLK);
@@ -167,27 +155,37 @@ int Notification::bind_parent(Notification* parent, std::uint64_t badge) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
 
-    // If already bound to a parent, unbind first
-    if (parent_) {
-        unbind_parent();
+    // Pin owner, parent, and source CNode while releasing existing parent_cslot
+    this->add_ref();
+    parent->add_ref();
+    if (parent_cnode) parent_cnode->add_ref();
+
+    if (!parent_cslot.is_null()) {
+        cdt_remove_and_reparent(&parent_cslot);
     }
 
-    parent_ = parent;
-    parent_badge_ = badge;
-    parent_->add_child_internal(this);
-    update_depths(parent_->depth_ + 1);
+    int err = 0;
+    bool alive = (this->get_ref_count() > 1) && (parent->get_ref_count() > 1) && !parent_slot->is_null();
+    if (!alive) {
+        err = static_cast<int>(SYS_ERR_INVALID);
+    } else if (!cap_bind_slot(&parent_cslot, parent_slot, BindingSlotKind::NotifParent, this, badge, true)) {
+        err = static_cast<int>(SYS_ERR_INVALID);
+    } else {
+        parent->add_child_internal(this);
+        update_depths(parent->depth_ + 1);
+    }
 
-    return 0;
+    if (parent_cnode) parent_cnode->release();
+    parent->release();
+    this->release();
+
+    return err;
 }
 
 int Notification::unbind_parent() {
-    if (!parent_) {
-        return 0;
+    if (!parent_cslot.is_null()) {
+        cdt_remove_and_reparent(&parent_cslot);
     }
-    parent_->remove_child_internal(this);
-    parent_ = nullptr;
-    parent_badge_ = 0;
-    update_depths(1);
     return 0;
 }
 
@@ -201,8 +199,10 @@ void Notification::signal(std::uint64_t badge) {
         value_ = 0;
         set_invocation_result_words(waiter, 0, delivered);
         oz::unblock_thread(waiter);
-    } else if (was_zero && value_ != 0 && parent_ != nullptr) {
-        parent_->signal(parent_badge_);
+    } else if (was_zero && value_ != 0) {
+        if (Notification* p = get_parent()) {
+            p->signal(get_parent_badge());
+        }
     }
 }
 

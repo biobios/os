@@ -33,6 +33,21 @@ constexpr std::uint8_t SLOT_FLAG_PENDING_DELETE    = 1 << 2;
 constexpr std::uint8_t NODE_FLAG_PT_SHADOW         = 1 << 3;
 constexpr std::uint8_t NODE_FLAG_RAM_ROOT          = 1 << 4;
 constexpr std::uint8_t NODE_FLAG_SLAB_ROOT         = 1 << 5;
+constexpr std::uint8_t SLOT_FLAG_KERNEL_BINDING    = 1 << 6;
+
+enum class BindingSlotKind : std::uint8_t {
+    None = 0,
+    ThreadVSpace,
+    ThreadFaultEp,
+    ThreadSchedNotif,
+    ThreadOwnBaton,
+    NotifParent,
+    EndpointBoundNotif,
+    BatonBoundNotif,
+    IrqNotif,
+};
+
+void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* target);
 
 class KernelObject {
 protected:
@@ -86,8 +101,16 @@ struct alignas(8) CdtNode {
     std::uint64_t flags{0};                  //  8 bytes
     //   [7:0]   CapType
     //   [15:8]  node_flags (SLOT_FLAG_* / NODE_FLAG_*)
-    //   [31:16] reserved
+    //   [23:16] BindingSlotKind (when SLOT_FLAG_KERNEL_BINDING is set)
+    //   [31:24] reserved
     //   [63:32] CapRights (Capability slots only)
+
+    BindingSlotKind binding_kind() const {
+        return static_cast<BindingSlotKind>((flags >> 16) & 0xFF);
+    }
+    void set_binding_kind(BindingSlotKind kind) {
+        flags = (flags & ~0x0000000000FF0000ULL) | (static_cast<std::uint64_t>(kind) << 16);
+    }
 
     std::uint8_t node_flags() const {
         return static_cast<std::uint8_t>((flags >> 8) & 0xFF);
@@ -159,6 +182,13 @@ struct alignas(64) Capability : public CdtNode {
     KernelObject* object() const {
         if (has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
             return *reinterpret_cast<KernelObject* const*>(data);
+        }
+        return nullptr;
+    }
+
+    void* binding_owner() const {
+        if (has_slot_flag(SLOT_FLAG_KERNEL_BINDING)) {
+            return reinterpret_cast<void* const*>(data)[3];
         }
         return nullptr;
     }

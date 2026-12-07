@@ -28,7 +28,6 @@ public:
         std::uint64_t budget;                    // 既存コード互換用エイリアス
     };
     std::uint64_t last_sync_tsc{0};              // 最終同期TSC
-    bool is_infinite{false};                     // ルートバトン専用: 無限仮想時間フラグ
 
     // --- 委譲チェーン (Call Stack) ポインタ ---
     Baton* caller_baton{nullptr};                // 呼出元バトン (親方向)
@@ -48,11 +47,10 @@ public:
     // --- バインド情報 ---
     ExecutionContext* thread{nullptr};           // 紐づく実行コンテキスト
     BatonState state{BatonState::IDLE};          // バトン状態マシン
+    bool is_infinite{false};                     // ルートバトン専用: 無限仮想時間フラグ
+    bool is_irq_baton{false};                    // Embedded virtual IRQ baton flag
 
     // --- Metadata & Notification ---
-    Notification* bound_notif{nullptr};          // 再開通知用 Notification
-    std::uint64_t bound_badge{0};                // 再開通知用 Badge
-    bool is_irq_baton{false};                    // Embedded virtual IRQ baton flag
     IRQHandler* bound_irq_handler{nullptr};      // Owning IRQHandler for virtual IRQ baton
     SavedInterruptFrame saved_frame{};           // Preempted context frame while IRQ active
     Baton* prev_nested_irq_baton{nullptr};       // Nested IRQ virtual baton stack link
@@ -60,6 +58,9 @@ public:
     // Global registry intrusive list
     Baton* reg_prev_{nullptr};
     Baton* reg_next_{nullptr};
+
+    // CDT-participating bound notification CSlot
+    alignas(64) Capability bound_notif_cslot{};
 
     explicit Baton(bool untyped = false);
     ~Baton() override;
@@ -88,8 +89,19 @@ public:
         return is_infinite || get_effective_remaining() > 0;
     }
 
+    Notification* get_bound_notification() const {
+        auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);
+        return cap ? cap->notification : nullptr;
+    }
+    std::uint64_t get_bound_badge() const {
+        auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);
+        return cap ? cap->badge : 0;
+    }
+
     void signal_bound_notif();
 };
+
+static_assert(sizeof(Baton) <= SLAB_SLOT_SIZE_SMALL, "Baton must fit in 256B ObjectSlab");
 
 class BatonNotifyTx {
     Baton* baton_{nullptr};
