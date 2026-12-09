@@ -213,16 +213,9 @@ inline bool cap_bind_slot(
     sflags |= SLOT_FLAG_KERNEL_BINDING;
 
     if (target_type == CapType::RecvEndpoint) {
-        auto recv = TypedCap<RecvEndpointData>::from(src_slot);
-        if (!recv || !recv->endpoint) return false;
-        target_type = CapType::SendEndpoint;
-        *reinterpret_cast<SendEndpointData*>(dest_slot->data) = SendEndpointData{
-            .endpoint = recv->endpoint,
-            .badge = 0,
-            .mode = 0,
-            .reserved = 0
-        };
-    } else if (target_type == CapType::Notification && use_badge_override) {
+        return false;
+    }
+    if (target_type == CapType::Notification && use_badge_override) {
         auto* n = reinterpret_cast<NotificationData*>(dest_slot->data);
         if (n->badge == 0) {
             n->badge = badge_override;

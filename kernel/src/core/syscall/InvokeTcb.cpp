@@ -330,16 +330,11 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (in.slot) {
-                if (in.slot->type() != CapType::SendEndpoint && in.slot->type() != CapType::RecvEndpoint) {
+                if (in.slot->type() != CapType::SendEndpoint) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
                 }
-                if (in.slot->type() == CapType::SendEndpoint) {
-                    auto ep_cap = TypedCap<SendEndpointData>::from(in.slot);
-                    if (!ep_cap || !ep_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                } else {
-                    auto recv_cap = TypedCap<RecvEndpointData>::from(in.slot);
-                    if (!recv_cap || !recv_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
+                auto ep_cap = TypedCap<SendEndpointData>::from(in.slot);
+                if (!ep_cap || !ep_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
             target_tcb->add_ref();

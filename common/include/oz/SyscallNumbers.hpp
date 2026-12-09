@@ -54,7 +54,7 @@ enum class TCBOp : std::uint32_t {
     // 1: reserved (eliminated: TCBOp::Configure; split into SetCSpace/SetVSpace/SetContext)
     // 2: reserved (eliminated: TCBOp::Resume)
     // 3: reserved (eliminated: TCBOp::Suspend)
-    // SetFaultEp:     CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=ep_cptr (SendEndpoint/RecvEndpoint)
+    // SetFaultEp:     CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=ep_cptr (SendEndpoint)
     //                 -> out: (rsi=0) | req: TCB CONFIGURE
     SetFaultEp       = 4,
     // 5: reserved (eliminated: TCBOp::BindExitNotif)

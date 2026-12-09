@@ -9016,7 +9016,7 @@ static void run_code_review_regression_tests() {
                     ok_3a && ok_3b && ok_3c);
     }
 
-    // Group 4: Permission monotonicity & isolation (Critical-7 / High-3,4,6,13 / Medium-1,5 / Low-2,3,4)
+    // Group 4: Permission monotonicity & isolation (Critical-7 / High-3,4,5,6,13 / Medium-1,5 / Low-2,3,4)
     {
         // Critical-7: SLICE-only RAM cannot escalate via Slice; RETYPE-only w/o GRANT inherits CommRights::NONE
         std::uint32_t r_slice_only = oz::sys_cap_mint(
@@ -9143,10 +9143,38 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(n_tmp);
         oz::g_slot_allocator.free(esc_slot);
 
+        // High-5: TCBOp::SetFaultEp accepts SendEndpoint only (rejects RecvEndpoint & IRQ RecvEndpoint)
+        // and dead fault_ep (is_server_alive() == false) terminates on #PF instead of blocking
+        std::uint32_t h5_c = 0, h5_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &h5_c, &h5_s);
+        std::uint32_t t_h5 = ktest_make_worker(sm_pf_crash_worker, 0x70094D000000ULL);
+        int h5_recv_reject = oz::sys_tcb_set_fault_endpoint(t_h5, h5_s);
+        std::uint32_t irq_h5 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x54);
+        std::uint32_t irq_h5_ep = oz::sys_irq_configure_budget_ep(irq_h5, 50000);
+        int h5_irq_reject = oz::sys_tcb_set_fault_endpoint(t_h5, irq_h5_ep);
+        oz::sys_irq_configure_budget(irq_h5, 0, 0);
+        oz::sys_cap_delete(irq_h5_ep);
+        oz::sys_cap_delete(irq_h5);
+
+        int h5_send_ok = oz::sys_tcb_set_fault_endpoint(t_h5, h5_c);
+        int h5_clear_ok = oz::sys_tcb_set_fault_endpoint(t_h5, 0);
+        int h5_rebind_ok = oz::sys_tcb_set_fault_endpoint(t_h5, h5_c);
+        oz::sys_cap_delete(h5_s);
+        std::uint32_t b_h5 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_h5, b_h5);
+        oz::SchedResult h5_r = oz::sys_baton_switch(b_h5, 50000);
+        oz::sys_cap_delete(b_h5);
+        oz::sys_cap_delete(t_h5);
+        oz::sys_cap_delete(h5_c);
+        bool h5_ok = (h5_recv_reject == oz::SYS_ERR_INVALID_TYPE &&
+                      h5_irq_reject == oz::SYS_ERR_INVALID_TYPE &&
+                      h5_send_ok == 0 && h5_clear_ok == 0 && h5_rebind_ok == 0 &&
+                      h5_r.reason == oz::SchedReason::FAULT && h5_r.fault_vector == 14);
+
         bool misc_ok = (h13_cn == 0 && static_cast<std::int64_t>(h13_rep.rsi) == oz::SYS_ERR_INVALID &&
                         l4_type == oz::SYS_ERR_INVALID_TYPE && l4_perm == oz::SYS_ERR_PERM &&
                         m1_nocache == oz::SYS_ERR_PERM && m5_io == oz::SYS_ERR_PERM &&
-                        l2_dse == oz::SYS_ERR_PERM && l3_drv == 0);
+                        l2_dse == oz::SYS_ERR_PERM && l3_drv == 0 && h5_ok);
 
         TEST_REPORT("KTEST", "CR-G4: Permission monotonicity, CNode LOOKUP/Derive, Notif badge & PT/IOPort/IRQ",
                     c7_ok && h3_ok && h4_h6_ok && misc_ok);
