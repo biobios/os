@@ -137,6 +137,13 @@ void unbind_notification_from_all_batons(Notification* notif);
 void unbind_thread_from_all_batons(Thread* ctx);
 
 Baton* find_frozen_root(Baton* b);
+inline Baton* resolve_notify_baton(Baton* active_b) {
+    if (!active_b) return nullptr;
+    if (Baton* frozen_root = find_frozen_root(active_b)) {
+        return frozen_root;
+    }
+    return active_b;
+}
 void remove_from_frozen_cartesian(Baton* root, Baton* target);
 void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint64_t detail = 0);
 

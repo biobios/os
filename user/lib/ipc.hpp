@@ -223,9 +223,11 @@ struct ServerContext {
     }
 };
 
+// Fault IPC 受信ペイロード (ServerContext::data[0..3] に対応)
+// ※ ServerContext::cmd (rsi) には例外ベクタ vec (14:#PF, 13:#GP, 6:#UD 等) が格納される
 struct PageFaultMessage {
-    std::uint64_t fault_vaddr; // CR2: フォールトが発生した仮想アドレス
-    std::uint64_t error_code;  // #PF Error Code
+    std::uint64_t fault_vaddr; // CR2: #PF の仮想アドレス (非 #PF 例外時は 0)
+    std::uint64_t error_code;  // CPU 例外 Error Code
     std::uint64_t fault_rip;   // RIP: フォールトを引き起こした命令アドレス
     std::uint64_t fault_rsp;   // RSP: フォールト発生時のスタックポインタ
 };

@@ -52,7 +52,10 @@ void initCpuLocal() {
         if (next->trap_frame.rip >= USER_SPACE_LIMIT_ADDR ||
             next->trap_frame.cs != USER_CS_SELECTOR ||
             next->trap_frame.ss != USER_DS_SELECTOR) {
-            DispatchDecision fb = terminate_current_on_unhandled_fault(next, 13);
+            next->trap_frame.trap_num = 13;
+            next->trap_frame.error_code = 0;
+            next->fault_addr = 0;
+            DispatchDecision fb = suspend_current_on_unhandled_fault(next);
             if (!fb.next) {
                 enter_idle_loop();
             }

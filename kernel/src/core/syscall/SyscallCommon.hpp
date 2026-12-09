@@ -87,7 +87,7 @@ inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,
     if (!dst) return;
     dst->ipc_reply_completed = false;
     if (dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
-        return; // Protect user registers of #PF Fault IPC waiter
+        return; // Protect user registers of Fault IPC waiter
     }
     dst->trap_frame.rax = rax_status;
     dst->trap_frame.rdi = badge_rdi;

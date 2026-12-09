@@ -172,6 +172,7 @@ void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* tar
         case BindingSlotKind::EndpointBoundNotif:
         case BindingSlotKind::BatonBoundNotif:
         case BindingSlotKind::IrqNotif:
+        case BindingSlotKind::ThreadFaultNotif:
         case BindingSlotKind::ThreadSchedNotif:
         default:
             break;

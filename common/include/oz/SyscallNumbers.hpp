@@ -54,7 +54,7 @@ enum class TCBOp : std::uint32_t {
     // 1: reserved (eliminated: TCBOp::Configure; split into SetCSpace/SetVSpace/SetContext)
     // 2: reserved (eliminated: TCBOp::Resume)
     // 3: reserved (eliminated: TCBOp::Suspend)
-    // SetFaultEp:     CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=ep_cptr (SendEndpoint)
+    // SetFaultEp:     CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=exception_mask (0時は既定#PFのみ), r12=ep_cptr (SendEndpoint)
     //                 -> out: (rsi=0) | req: TCB CONFIGURE
     SetFaultEp       = 4,
     // 5: reserved (eliminated: TCBOp::BindExitNotif)
@@ -85,7 +85,17 @@ enum class TCBOp : std::uint32_t {
     // SetContext:     CapMode=NONE, rdx=rip, r10=user_rsp
     //                 -> out: (rsi=0) | req: TCB SET_CONTEXT
     SetContext       = 19,
+    // SetFaultNotif:  CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr (Notification)
+    //                 -> out: (rsi=0) | req: TCB CONFIGURE, notif WRITE
+    SetFaultNotif    = 20,
+    // ResumeFault:    CapMode=NONE
+    //                 -> out: (rsi=0) | req: TCB SET_CONTEXT
+    ResumeFault      = 21,
 };
+
+inline constexpr std::uint32_t USER_FAULT_EXCEPTION_MASK =
+    ~((1u << 2) | (1u << 8) | (1u << 18)); // NMI(2), #DF(8), #MC(18) を除外
+inline constexpr std::uint32_t DEFAULT_FAULT_EP_MASK = (1u << 14);
 
 enum class NotifOp : std::uint32_t {
     // Signal:       CapMode=NONE, rdx=badge -> out: (rsi=0) | req: Notification WRITE

@@ -195,7 +195,7 @@ DispatchDecision finalize_kernel_invocation(
                 return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
             }
         }
-        Thread* next = sched.popBatonAndReturnToCaller(cur, cur->get_active_baton(), SchedReason::FAULT, now);
+        Thread* next = sched.popBatonAndReturnToCaller(cur, cur->get_active_baton(), SchedReason::BLOCKED, now);
         return {next, DispatchMode::Normal};
     }
 

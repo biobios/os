@@ -1555,7 +1555,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_cap_delete(sub_tcb);
     oz::sys_cap_delete(sub_baton);
 
-    // 4. Unhandled exception / crash safe unwinding (SchedReason::FAULT)
+    // 4. Unhandled exception / crash safe unwinding (BlockedOnFault -> SchedReason::BLOCKED + FaultNotif)
     std::uint32_t cr_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t cr_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
     std::uint64_t cr_stack_top = 0x7000f0000000ULL + 16384;
@@ -1563,12 +1563,19 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     ktest_tcb_configure(cr_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_crash_worker), cr_stack_top);
     std::uint32_t cr_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t cr_fn = oz::sys_notification_create(oz::CAP_RAM);
+    oz::sys_tcb_set_fault_notification(cr_tcb, cr_fn, 0xF001ULL);
     oz::sys_tcb_bind_baton(cr_tcb, cr_baton);
 
     res = oz::sys_baton_switch(cr_baton, 50000);
-    bool fault_ok = (res.reason == oz::SchedReason::FAULT);
-    TEST_REPORT("KTEST", "Unhandled exception returns SchedReason::FAULT", fault_ok);
+    std::uint64_t cr_fn_badge = 0;
+    bool fault_ok = (res.reason == oz::SchedReason::BLOCKED &&
+                     oz::sys_notification_poll(cr_fn, &cr_fn_badge) == 0 &&
+                     cr_fn_badge == 0xF001ULL &&
+                     oz::sys_tcb_cancel_ipc(cr_tcb) == oz::SYS_ERR_INVALID_STATE);
+    TEST_REPORT("KTEST", "Unhandled exception enters BlockedOnFault and signals FaultNotif", fault_ok);
 
+    oz::sys_cap_delete(cr_fn);
     oz::sys_cap_delete(cr_tcb);
     oz::sys_cap_delete(cr_baton);
 
@@ -4133,28 +4140,40 @@ static void run_state_machine_and_replyrecv_tests() {
         TEST_REPORT("KTEST", "Frozen subchain direct Switch rejected with SYS_ERR_DEADLK", deadlk_rejected);
     }
 
-    // 8. #PF cancel falls through to SchedReason::FAULT (no infinite #PF loop)
+    // 8. #PF cancel falls through to BlockedOnFault + FaultNotif (no infinite #PF loop)
     {
         std::uint32_t pf_c = 0, pf_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &pf_c, &pf_s);
         std::uint32_t pf_tcb = make_worker(sm_pf_crash_worker, 0x700312000000ULL);
         std::uint32_t pf_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t pf_fn = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(pf_tcb, pf_c);
+        oz::sys_tcb_set_fault_notification(pf_tcb, pf_fn, 0xF002ULL);
         oz::sys_tcb_bind_baton(pf_tcb, pf_baton);
 
         oz::SchedResult r1 = oz::sys_baton_switch(pf_baton, 50000);
-        bool blocked_on_pf = (r1.reason == oz::SchedReason::BLOCKED);
+        std::uint64_t b_pre = 0;
+        bool blocked_on_pf = (r1.reason == oz::SchedReason::BLOCKED &&
+                              oz::sys_notification_poll(pf_fn, &b_pre) == oz::SYS_ERR_WOULDBLOCK);
 
         int cancel_res = oz::sys_tcb_cancel_ipc(pf_tcb);
+        std::uint64_t b_post = 0;
+        bool notif_on_cancel = (oz::sys_notification_poll(pf_fn, &b_post) == 0 && b_post == 0xF002ULL);
+        int cancel2_res = oz::sys_tcb_cancel_ipc(pf_tcb);
         oz::SchedResult r2 = oz::sys_baton_switch(pf_baton, 50000);
-        bool fault_exit = (cancel_res == 0 && r2.reason == oz::SchedReason::FAULT);
+        std::uint64_t b_resw = 0;
+        bool fault_exit = (cancel_res == 0 && notif_on_cancel &&
+                           cancel2_res == oz::SYS_ERR_INVALID_STATE &&
+                           r2.reason == oz::SchedReason::BLOCKED &&
+                           oz::sys_notification_poll(pf_fn, &b_resw) == oz::SYS_ERR_WOULDBLOCK);
 
+        oz::sys_cap_delete(pf_fn);
         oz::sys_cap_delete(pf_c);
         oz::sys_cap_delete(pf_s);
         oz::sys_cap_delete(pf_tcb);
         oz::sys_cap_delete(pf_baton);
 
-        TEST_REPORT("KTEST", "Cancelled #PF Fault IPC falls through to SchedReason::FAULT",
+        TEST_REPORT("KTEST", "Cancelled #PF Fault IPC falls through to BlockedOnFault",
                     blocked_on_pf && fault_exit);
     }
 
@@ -4558,26 +4577,35 @@ static void run_single_kernel_stack_tests() {
                     !g_s2_pf_pager_saw_cap && gprs_ok && mem_ok && cres.reason == oz::SchedReason::ORPHANED);
     }
 
-    // 4. Non-current #PF Endpoint destruction -> SchedReason::FAULT (detail == 14)
+    // 4. Non-current #PF Endpoint destruction -> BlockedOnFault + FaultNotif
     {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t t = make_worker(sm_pf_crash_worker, 0x700405000000ULL);
         std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(t, ep_c);
+        oz::sys_tcb_set_fault_notification(t, fn, 0xF003ULL);
         oz::sys_tcb_bind_baton(t, b);
 
         oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        std::uint64_t b_pre = 0;
+        bool pre_ok = (oz::sys_notification_poll(fn, &b_pre) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(ep_s);
         oz::sys_cap_delete(ep_c);
+        std::uint64_t b_post = 0;
+        bool post_ok = (oz::sys_notification_poll(fn, &b_post) == 0 && b_post == 0xF003ULL);
+        int cancel_after = oz::sys_tcb_cancel_ipc(t);
         oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
 
+        oz::sys_cap_delete(fn);
         oz::sys_cap_delete(t);
         oz::sys_cap_delete(b);
-        TEST_REPORT("KTEST", "Endpoint destruction on #PF waiter returns SchedReason::FAULT (14)",
+        TEST_REPORT("KTEST", "Endpoint destruction on #PF waiter transitions to BlockedOnFault",
                     r1.reason == oz::SchedReason::BLOCKED &&
-                    r2.reason == oz::SchedReason::FAULT &&
-                    r2.fault_vector == 14);
+                    pre_ok && post_ok &&
+                    cancel_after == oz::SYS_ERR_INVALID_STATE &&
+                    r2.reason == oz::SchedReason::BLOCKED);
     }
 
     // 5. User syscall with RFLAGS.NT=1 and DF=1 safely handled
@@ -5249,7 +5277,7 @@ void run_frozen_subchain_lifecycle_tests() {
             oz::sys_cap_revoke(code_fr);
             oz::sys_cap_delete(code_fr);
             vs_del_ok = (r_to.reason == oz::SchedReason::TIMEOUT &&
-                         g_fs_b_sw_reason == oz::SchedReason::FAULT &&
+                         g_fs_b_sw_reason == oz::SchedReason::BLOCKED &&
                          r_res.reason == oz::SchedReason::ORPHANED);
         }
 
@@ -8839,7 +8867,7 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(ce_c);
         oz::sys_cap_delete(ce_s);
 
-        // 2c. A -> B -> Pager (#PF) with CancelIPC(B) unwinds A cleanly
+        // 2c. A -> B -> Pager (#PF) with CancelIPC(B): B enters BlockedOnFault, then deleting B unwinds A cleanly
         std::uint32_t pf_bc = 0, pf_bs = 0, pf_fc = 0, pf_fs = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &pf_bc, &pf_bs);
         oz::sys_endpoint_create(oz::CAP_RAM, &pf_fc, &pf_fs);
@@ -8849,12 +8877,14 @@ static void run_code_review_regression_tests() {
         std::uint32_t pb_p = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t pb_b = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t pb_a = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t pf_bn = oz::sys_notification_create(oz::CAP_RAM);
 
         g_cr_reg_ep_p = pf_fs;
         g_cr_reg_ep_b = pf_bs;
         g_cr_reg_b_tcb = pt_b;
         g_cr_reg_2c_a_res = 0;
         oz::sys_tcb_set_fault_endpoint(pt_b, pf_fc);
+        oz::sys_tcb_set_fault_notification(pt_b, pf_bn, 0x2C02ULL);
 
         oz::sys_tcb_bind_baton(pt_p, pb_p);
         oz::sys_baton_switch(pb_p, 50000);
@@ -8864,10 +8894,19 @@ static void run_code_review_regression_tests() {
         g_cr_reg_ep_b = pf_bc;
         oz::sys_tcb_bind_baton(pt_a, pb_a);
         oz::SchedResult r2c = oz::sys_baton_switch(pb_a, 50000);
-        bool ok_2c = (r2c.reason == oz::SchedReason::ORPHANED && g_cr_reg_2c_a_res == oz::SYS_ERR_CANCELLED);
-
-        oz::sys_cap_delete(pt_p);
+        std::uint64_t pf_bn_badge = 0;
+        bool b_faulted = (r2c.reason == oz::SchedReason::BLOCKED &&
+                          oz::sys_notification_poll(pf_bn, &pf_bn_badge) == 0 &&
+                          pf_bn_badge == 0x2C02ULL &&
+                          g_cr_reg_2c_a_res == 0);
         oz::sys_cap_delete(pt_b);
+        oz::SchedResult r2c_after = oz::sys_baton_switch(pb_a, 50000);
+        bool ok_2c = (b_faulted &&
+                      r2c_after.reason == oz::SchedReason::ORPHANED &&
+                      g_cr_reg_2c_a_res == oz::SYS_ERR_CANCELLED);
+
+        oz::sys_cap_delete(pf_bn);
+        oz::sys_cap_delete(pt_p);
         oz::sys_cap_delete(pt_a);
         oz::sys_cap_delete(pb_p);
         oz::sys_cap_delete(pb_b);
@@ -8960,18 +8999,35 @@ static void run_code_review_regression_tests() {
                       (r_zero_arg.reason == oz::SchedReason::TIMEOUT ||
                        static_cast<std::int64_t>(r_zero_arg.reason) == oz::SYS_ERR_INVALID_STATE));
 
-        // 3c-1. Critical-11: Unhandled #UD inside IRQ handler unwinds cleanly & revokes IRQ EP
+        // 3c-1. Critical-11: Unhandled #UD inside IRQ handler demotes cleanly without revoking IRQ EP,
+        // keeps IRQ masked while BlockedOnFault, and allows ConfigureBudget(0) restart after TCB delete
         std::uint32_t irq_ud = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x50);
         g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_ud, 50000);
         std::uint32_t h_ud = ktest_make_worker(cr_3c_ud_handler, 0x70090F000000ULL);
         std::uint32_t b_ud = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t ud_fn = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(h_ud, ud_fn, 0x3C01ULL);
         oz::sys_tcb_bind_baton(h_ud, b_ud);
         oz::sys_baton_switch(b_ud, 50000);
         oz::sys_irq_trigger(irq_ud);
+        std::uint64_t ud_fn_badge = 0;
+        bool ud_notified = (oz::sys_notification_poll(ud_fn, &ud_fn_badge) == 0 && ud_fn_badge == 0x3C01ULL);
         oz::IPCMessage tmp_msg{};
-        int ep_ud_revoked = oz::sys_recv(g_cr_reg_irq_ep, &tmp_msg, oz::IPC_FLAG_NONBLOCK);
+        int ep_ud_recv = oz::sys_recv(g_cr_reg_irq_ep, &tmp_msg, oz::IPC_FLAG_NONBLOCK);
+        // Trigger again while inflight & masked: must stay masked (no second fault notif)
+        oz::sys_irq_trigger(irq_ud);
+        std::uint64_t ud_fn_badge2 = 0;
+        bool ud_stayed_masked = (oz::sys_notification_poll(ud_fn, &ud_fn_badge2) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(h_ud);
         oz::sys_cap_delete(b_ud);
+        int cfg_stop = oz::sys_irq_configure_budget(irq_ud, 0, 0);
+        std::uint32_t re_ep_ud = oz::sys_irq_configure_budget_ep(irq_ud, 50000);
+        bool ud_restart_ok = (cfg_stop == 0 && re_ep_ud != oz::INVALID_CAP_ID);
+        if (re_ep_ud != oz::INVALID_CAP_ID) {
+            oz::sys_irq_configure_budget(irq_ud, 0, 0);
+            oz::sys_cap_delete(re_ep_ud);
+        }
+        oz::sys_cap_delete(ud_fn);
         oz::sys_cap_delete(irq_ud);
 
         // 3c-2. Critical-10: IRQ #PF with non-waiting Pager demotes cleanly without Cartesian corruption
@@ -9009,7 +9065,9 @@ static void run_code_review_regression_tests() {
         oz::sys_baton_switch(b_sd, 50000); // finish demoted h_sd
         oz::sys_cap_delete(h_sd);
         oz::sys_cap_delete(b_sd);
-        bool ok_3c = (ep_ud_revoked != 0 && chk_sw.reason == oz::SchedReason::ORPHANED &&
+        bool ok_3c = (ud_notified && ep_ud_recv == oz::SYS_ERR_WOULDBLOCK &&
+                      ud_stayed_masked && ud_restart_ok &&
+                      chk_sw.reason == oz::SchedReason::ORPHANED &&
                       g_cr_reg_3c_selfdel_ok);
 
         TEST_REPORT("KTEST", "CR-G3: Hierarchical budget, 0-budget resume & IRQ #UD/#PF/inflight-del",
@@ -9144,7 +9202,7 @@ static void run_code_review_regression_tests() {
         oz::g_slot_allocator.free(esc_slot);
 
         // High-5: TCBOp::SetFaultEp accepts SendEndpoint only (rejects RecvEndpoint & IRQ RecvEndpoint)
-        // and dead fault_ep (is_server_alive() == false) terminates on #PF instead of blocking
+        // and dead fault_ep (is_server_alive() == false) falls back to BlockedOnFault + FaultNotif
         std::uint32_t h5_c = 0, h5_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &h5_c, &h5_s);
         std::uint32_t t_h5 = ktest_make_worker(sm_pf_crash_worker, 0x70094D000000ULL);
@@ -9159,17 +9217,23 @@ static void run_code_review_regression_tests() {
         int h5_send_ok = oz::sys_tcb_set_fault_endpoint(t_h5, h5_c);
         int h5_clear_ok = oz::sys_tcb_set_fault_endpoint(t_h5, 0);
         int h5_rebind_ok = oz::sys_tcb_set_fault_endpoint(t_h5, h5_c);
+        std::uint32_t h5_fn = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(t_h5, h5_fn, 0x4505ULL);
         oz::sys_cap_delete(h5_s);
         std::uint32_t b_h5 = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(t_h5, b_h5);
         oz::SchedResult h5_r = oz::sys_baton_switch(b_h5, 50000);
+        std::uint64_t h5_badge = 0;
+        bool h5_fn_ok = (oz::sys_notification_poll(h5_fn, &h5_badge) == 0 && h5_badge == 0x4505ULL &&
+                         oz::sys_tcb_cancel_ipc(t_h5) == oz::SYS_ERR_INVALID_STATE);
+        oz::sys_cap_delete(h5_fn);
         oz::sys_cap_delete(b_h5);
         oz::sys_cap_delete(t_h5);
         oz::sys_cap_delete(h5_c);
         bool h5_ok = (h5_recv_reject == oz::SYS_ERR_INVALID_TYPE &&
                       h5_irq_reject == oz::SYS_ERR_INVALID_TYPE &&
                       h5_send_ok == 0 && h5_clear_ok == 0 && h5_rebind_ok == 0 &&
-                      h5_r.reason == oz::SchedReason::FAULT && h5_r.fault_vector == 14);
+                      h5_r.reason == oz::SchedReason::BLOCKED && h5_fn_ok);
 
         bool misc_ok = (h13_cn == 0 && static_cast<std::int64_t>(h13_rep.rsi) == oz::SYS_ERR_INVALID &&
                         l4_type == oz::SYS_ERR_INVALID_TYPE && l4_perm == oz::SYS_ERR_PERM &&
@@ -9910,6 +9974,7 @@ static void cdt_notif_waiter_worker() {
 static std::uint32_t g_cdt_fault_ep_srv = 0;
 static volatile std::int64_t g_cdt_fault_recv_res = -1;
 static volatile std::uint64_t g_cdt_fault_recv_badge = 0;
+static volatile std::uint64_t g_cdt_fault_recv_vec = 0;
 
 static std::uint32_t g_cdt_irq_ep = 0;
 static volatile bool g_cdt_irq_entered = false;
@@ -9932,6 +9997,7 @@ static void cdt_fault_pager_worker() {
         oz::to_root_cptr(g_cdt_fault_ep_srv));
     g_cdt_fault_recv_res = r.code;
     g_cdt_fault_recv_badge = r.badge;
+    g_cdt_fault_recv_vec = r.rsi;
     while (true) {
         __asm__ volatile("pause" ::: "memory");
     }
@@ -10014,28 +10080,39 @@ static void run_cdt_binding_cslot_tests() {
     {
         std::uint32_t fep_c = 0, fep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
+        std::uint32_t ft_fn = oz::sys_notification_create(oz::CAP_RAM);
 
         // (a) CopyRevoke auto-unbinds before #PF runs
         std::uint32_t ft1 = ktest_make_worker(cdt_fault_worker, 0x700942000000ULL);
         std::uint32_t fb1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(ft1, ft_fn, 0xCD01ULL);
         oz::sys_tcb_bind_baton(ft1, fb1);
         g_cdt_target_obj = ft1;
         int cr = loan_call(2, fep_c);
         oz::SchedResult r1 = oz::sys_baton_switch(fb1, 50000);
+        std::uint64_t b_cd1 = 0;
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
-                               r1.reason == oz::SchedReason::FAULT && r1.fault_vector == 14);
+                               r1.reason == oz::SchedReason::BLOCKED &&
+                               oz::sys_notification_poll(ft_fn, &b_cd1) == 0 &&
+                               b_cd1 == 0xCD01ULL &&
+                               oz::sys_tcb_cancel_ipc(ft1) == oz::SYS_ERR_INVALID_STATE);
         oz::sys_cap_delete(fb1);
         oz::sys_cap_delete(ft1);
 
         // (b) CNodeOp::Revoke on minted fault ep unbinds immediately
         std::uint32_t ft2 = ktest_make_worker(cdt_fault_worker, 0x700943000000ULL);
         std::uint32_t fb2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(ft2, ft_fn, 0xCD02ULL);
         oz::sys_tcb_bind_baton(ft2, fb2);
         std::uint32_t fep_mint = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xFACE);
         oz::sys_tcb_set_fault_endpoint(ft2, fep_mint);
         oz::sys_cap_revoke(fep_c);
         oz::SchedResult r2 = oz::sys_baton_switch(fb2, 50000);
-        bool revoke_ok = (r2.reason == oz::SchedReason::FAULT && r2.fault_vector == 14);
+        std::uint64_t b_cd2 = 0;
+        bool revoke_ok = (r2.reason == oz::SchedReason::BLOCKED &&
+                          oz::sys_notification_poll(ft_fn, &b_cd2) == 0 &&
+                          b_cd2 == 0xCD02ULL &&
+                          oz::sys_tcb_cancel_ipc(ft2) == oz::SYS_ERR_INVALID_STATE);
         oz::sys_cap_delete(fep_mint);
         oz::sys_cap_delete(fb2);
         oz::sys_cap_delete(ft2);
@@ -10044,6 +10121,7 @@ static void run_cdt_binding_cslot_tests() {
         g_cdt_fault_ep_srv = fep_s;
         g_cdt_fault_recv_res = -1;
         g_cdt_fault_recv_badge = 0;
+        g_cdt_fault_recv_vec = 0;
         std::uint32_t pg_tcb = ktest_make_worker(cdt_fault_pager_worker, 0x700944800000ULL);
         std::uint32_t pg_bat = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(pg_tcb, pg_bat);
@@ -10057,11 +10135,14 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(fep_tmp); // fault_ep_cslot reparented to fep_c, kept alive
         oz::SchedResult r3 = oz::sys_baton_switch(fb3, 2000);
         bool delete_reparent_ok = (r3.reason == oz::SchedReason::TIMEOUT &&
-                                   g_cdt_fault_recv_res == 0 && g_cdt_fault_recv_badge == 0xBADCULL);
+                                   g_cdt_fault_recv_res == 0 &&
+                                   g_cdt_fault_recv_badge == 0xBADCULL &&
+                                   g_cdt_fault_recv_vec == 14);
         oz::sys_cap_delete(pg_bat);
         oz::sys_cap_delete(pg_tcb);
         oz::sys_cap_delete(fb3);
         oz::sys_cap_delete(ft3);
+        oz::sys_cap_delete(ft_fn);
         oz::sys_cap_delete(fep_c);
         oz::sys_cap_delete(fep_s);
 
@@ -10393,6 +10474,928 @@ static void run_cdt_binding_cslot_tests() {
     oz::sys_cap_delete(srv_s);
 }
 
+// =============================================================================
+// 31. Fault Handling Redesign Tests (BlockedOnFault, FaultNotif, ResumeFault)
+// =============================================================================
+
+static volatile std::uint64_t g_fhr_pf_va = 0x555600001000ULL;
+static volatile std::uint64_t g_fhr_seen_vec[4]{};
+static volatile std::uint64_t g_fhr_seen_vaddr[4]{};
+static volatile int g_fhr_pager_count = 0;
+static std::uint32_t g_fhr_pager_ep_s = 0;
+static std::uint32_t g_fhr_pager_frame = 0;
+static std::uint32_t g_fhr_park_notif = 0;
+static volatile std::uint64_t g_fhr_map_va = 0;
+static volatile bool g_fhr_step1_done = false;
+static volatile bool g_fhr_step2_done = false;
+static volatile bool g_fhr_recovered = false;
+
+static void fhr_pf_only_worker() {
+    volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(g_fhr_pf_va);
+    *p = 0x11223344ULL;
+    g_fhr_step1_done = true;
+    worker_exit();
+}
+
+static void fhr_ud_only_worker() {
+    __asm__ volatile("ud2");
+    worker_exit();
+}
+
+static void fhr_pf_then_ud_worker() {
+    volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(g_fhr_pf_va);
+    *p = 0x55667788ULL;
+    g_fhr_step1_done = true;
+    __asm__ volatile("ud2");
+    worker_exit();
+}
+
+static void fhr_recovery_target_entry() {
+    g_fhr_recovered = true;
+    worker_exit();
+}
+
+static void fhr_direct_pager_worker() {
+    oz::SysInvokeResult r = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Recv),
+        oz::to_root_cptr(g_fhr_pager_ep_s));
+    while (r.code == 0 && g_fhr_pager_count < 2) {
+        int idx = g_fhr_pager_count;
+        g_fhr_pager_count = idx + 1;
+        g_fhr_seen_vec[idx] = r.rsi;
+        g_fhr_seen_vaddr[idx] = r.rdx;
+        if (r.rsi == 14) {
+            oz::sys_vspace_map_with_pagetables(
+                oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_fhr_pager_frame,
+                g_fhr_map_va, 0x03, 4096);
+            r = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv),
+                oz::to_root_cptr(g_fhr_pager_ep_s));
+        } else {
+            break;
+        }
+    }
+    std::uint64_t dummy = 0;
+    oz::sys_notification_wait(g_fhr_park_notif, &dummy);
+    worker_exit();
+}
+
+static void fhr_delayed_pager_worker() {
+    // Wait once for delayed #PF
+    oz::SysInvokeResult r1 = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Recv),
+        oz::to_root_cptr(g_fhr_pager_ep_s));
+    if (r1.code == 0) {
+        g_fhr_seen_vec[0] = r1.rsi;
+        g_fhr_seen_vaddr[0] = r1.rdx;
+        if (r1.rsi == 14) {
+            oz::sys_vspace_map_with_pagetables(
+                oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_fhr_pager_frame,
+                g_fhr_map_va, 0x03, 4096);
+        }
+        // Reply only (not ReplyRecv) so worker proceeds to #UD while pager is NOT waiting
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0);
+    }
+    // Wait again for delayed #UD
+    oz::SysInvokeResult r2 = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Recv),
+        oz::to_root_cptr(g_fhr_pager_ep_s));
+    if (r2.code == 0) {
+        g_fhr_seen_vec[1] = r2.rsi;
+        g_fhr_seen_vaddr[1] = r2.rdx;
+    }
+    std::uint64_t dummy = 0;
+    oz::sys_notification_wait(g_fhr_park_notif, &dummy);
+    worker_exit();
+}
+
+static std::uint32_t g_fhr_chain_ep_c = 0;
+static std::uint32_t g_fhr_chain_ep_s = 0;
+static volatile std::int64_t g_fhr_chain_cli_res = -1;
+static volatile std::uint64_t g_fhr_chain_cli_val = 0;
+static volatile bool g_fhr_chain_srv_ud = false;
+
+static void fhr_chain_cli_worker() {
+    oz::IPCMessage req{}, rep{};
+    req.data[0] = 0xAA01ULL;
+    g_fhr_chain_cli_res = oz::sys_call_ext(g_fhr_chain_ep_c, &req, &rep, 0, 0);
+    g_fhr_chain_cli_val = rep.data[0];
+    worker_exit();
+}
+
+static void fhr_chain_srv_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_fhr_chain_ep_s, &req) == 0) {
+        if (g_fhr_chain_srv_ud) {
+            __asm__ volatile("ud2");
+        } else {
+            volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(g_fhr_pf_va);
+            *p = 0xCAFE1234ULL;
+            rep.data[0] = 0xCAFEBABEULL;
+            oz::sys_reply(&rep);
+        }
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_fhr_irq_ep = 0;
+static volatile int g_fhr_irq_count = 0;
+static volatile bool g_fhr_irq_ud_mode = false;
+static volatile bool g_fhr_irq_stop = false;
+
+static void fhr_irq_handler_worker() {
+    oz::IPCMessage msg{};
+    int rr = oz::sys_recv(g_fhr_irq_ep, &msg);
+    while (rr == 0 && !g_fhr_irq_stop) {
+        if (g_fhr_irq_ud_mode) {
+            __asm__ volatile("ud2");
+        } else {
+            volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(g_fhr_pf_va);
+            *p = 0x99887766ULL;
+            g_fhr_irq_count = g_fhr_irq_count + 1;
+            if (g_fhr_irq_count >= 3) {
+                break;
+            }
+            rr = oz::sys_reply_and_recv(g_fhr_irq_ep, nullptr, &msg);
+        }
+    }
+    worker_exit();
+}
+
+static void fhr_irq_healthy_worker() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_fhr_irq_ep, &msg) == 0) {
+        g_fhr_irq_count = g_fhr_irq_count + 1;
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_fhr_loan_ep_s = 0;
+static std::uint32_t g_fhr_loan_target_tcb = 0;
+static volatile int g_fhr_loan_bind_res = -1;
+
+static void fhr_loan_srv_worker() {
+    std::uint32_t rslot = oz::g_slot_allocator.allocate_one();
+    oz::IPCMessage req{}, rep{};
+    int rr = oz::sys_reply_and_recv(g_fhr_loan_ep_s, nullptr, &req, 0, rslot);
+    if (rr == 0) {
+        g_fhr_loan_bind_res = oz::sys_tcb_set_fault_notification(g_fhr_loan_target_tcb, rslot, req.data[0]);
+        rep.data[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(g_fhr_loan_bind_res));
+        oz::sys_reply(&rep);
+    }
+    oz::g_slot_allocator.free(rslot);
+    worker_exit();
+}
+
+static void run_fault_handling_redesign_tests() {
+    oz::sys_debug_print("\n\r--- 31. Fault Handling Redesign Tests ---\n\r");
+
+    // Test 1: Unhandled #PF & #UD -> BlockedOnFault + FaultNotif + ResumeFault re-faults
+    {
+        bool pf_ok = false, ud_ok = false;
+        {
+            g_fhr_pf_va = 0x555600001000ULL;
+            g_fhr_step1_done = false;
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A00000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA101ULL);
+            oz::sys_baton_bind_notification(b, bn, 0xB101ULL);
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            bool p1 = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA101ULL);
+            int cancel1 = oz::sys_tcb_cancel_ipc(t);
+            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            bool no_resig = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+
+            std::uint64_t bnb = 0;
+            oz::sys_notification_poll(bn, &bnb); // drain any initial
+            int res_ret = oz::sys_tcb_resume_fault(t);
+            bool bn_fired = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB101ULL);
+            oz::SchedResult r3 = oz::sys_baton_switch(b, 50000);
+            bool refaulted = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA101ULL);
+
+            pf_ok = (r1.reason == oz::SchedReason::BLOCKED && p1 &&
+                     cancel1 == oz::SYS_ERR_INVALID_STATE &&
+                     r2.reason == oz::SchedReason::BLOCKED && no_resig &&
+                     res_ret == 0 && bn_fired &&
+                     r3.reason == oz::SchedReason::BLOCKED && refaulted && !g_fhr_step1_done);
+
+            oz::sys_cap_delete(bn);
+            oz::sys_cap_delete(fn);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(t);
+        }
+        {
+            std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A01000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA102ULL);
+            oz::sys_baton_bind_notification(b, bn, 0xB102ULL);
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            bool p1 = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA102ULL);
+            std::uint64_t bnb = 0;
+            oz::sys_notification_poll(bn, &bnb);
+            int res_ret = oz::sys_tcb_resume_fault(t);
+            bool bn_fired = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB102ULL);
+            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            bool refaulted = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA102ULL);
+
+            ud_ok = (r1.reason == oz::SchedReason::BLOCKED && p1 &&
+                     res_ret == 0 && bn_fired &&
+                     r2.reason == oz::SchedReason::BLOCKED && refaulted);
+
+            oz::sys_cap_delete(bn);
+            oz::sys_cap_delete(fn);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(t);
+        }
+        TEST_REPORT("KTEST", "FHR [1/8] Unhandled #PF/#UD -> BlockedOnFault + FaultNotif + ResumeFault re-fault",
+                    pf_ok && ud_ok);
+    }
+
+    // Test 2: SetFaultEp exception_mask routing, data[0]==vec (direct & delayed), non-#PF data[1]==0, out-of-mask fallback
+    {
+        bool direct_ok = false, delayed_ok = false, fallback_ok = false;
+        g_fhr_park_notif = oz::sys_notification_create(oz::CAP_RAM);
+        // (a) Direct handoff with mask (1<<6) | (1<<14)
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            g_fhr_pager_ep_s = f_s;
+            g_fhr_pager_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            g_fhr_pf_va = 0x555600002000ULL;
+            g_fhr_map_va = 0x555600002000ULL;
+            g_fhr_pager_count = 0;
+            g_fhr_seen_vec[0] = 0;
+            g_fhr_seen_vec[1] = 0;
+            g_fhr_seen_vaddr[0] = 0xDEADULL;
+            g_fhr_seen_vaddr[1] = 0xDEADULL;
+            g_fhr_step1_done = false;
+
+            std::uint32_t pg_t = ktest_make_worker(fhr_direct_pager_worker, 0x700A02000000ULL);
+            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(pg_t, pg_b);
+            oz::sys_baton_switch(pg_b, 50000); // Pager waiting in Recv
+
+            std::uint32_t w_t = ktest_make_worker(fhr_pf_then_ud_worker, 0x700A03000000ULL);
+            std::uint32_t w_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t w_fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(w_t, f_c, (1u << 6) | (1u << 14));
+            oz::sys_tcb_set_fault_notification(w_t, w_fn, 0xA201ULL);
+            oz::sys_tcb_bind_baton(w_t, w_b);
+            oz::SchedResult wr = oz::sys_baton_switch(w_b, 50000);
+            std::uint64_t bdg = 0;
+            direct_ok = (wr.reason == oz::SchedReason::BLOCKED &&
+                         g_fhr_step1_done &&
+                         g_fhr_pager_count == 2 &&
+                         g_fhr_seen_vec[0] == 14 && g_fhr_seen_vaddr[0] == 0x555600002000ULL &&
+                         g_fhr_seen_vec[1] == 6  && g_fhr_seen_vaddr[1] == 0 &&
+                         oz::sys_notification_poll(w_fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+
+            oz::sys_cap_delete(w_fn);
+            oz::sys_cap_delete(w_b);
+            oz::sys_cap_delete(w_t);
+            oz::sys_cap_delete(pg_b);
+            oz::sys_cap_delete(pg_t);
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x555600002000ULL);
+            oz::sys_cap_delete(g_fhr_pager_frame);
+            oz::sys_cap_delete(f_c);
+            oz::sys_cap_delete(f_s);
+        }
+        // (b) Delayed recv with mask (1<<6) | (1<<14)
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            g_fhr_pager_ep_s = f_s;
+            g_fhr_pager_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            g_fhr_pf_va = 0x555600003000ULL;
+            g_fhr_map_va = 0x555600003000ULL;
+            g_fhr_seen_vec[0] = 0;
+            g_fhr_seen_vec[1] = 0;
+            g_fhr_seen_vaddr[0] = 0xDEADULL;
+            g_fhr_seen_vaddr[1] = 0xDEADULL;
+            g_fhr_step1_done = false;
+
+            std::uint32_t w_t = ktest_make_worker(fhr_pf_then_ud_worker, 0x700A04000000ULL);
+            std::uint32_t w_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t pg_t = ktest_make_worker(fhr_delayed_pager_worker, 0x700A05000000ULL);
+            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(w_t, f_c, (1u << 6) | (1u << 14));
+            oz::sys_tcb_bind_baton(w_t, w_b);
+            oz::sys_tcb_bind_baton(pg_t, pg_b);
+
+            oz::SchedResult r_w1 = oz::sys_baton_switch(w_b, 50000); // #PF blocks in send_waiter
+            oz::SchedResult r_p1 = oz::sys_baton_switch(pg_b, 50000); // Pager Recv (#PF) -> moves to w_b
+            oz::SchedResult r_w2 = oz::sys_baton_switch(w_b, 50000); // Pager Reply -> worker hits #UD & blocks in send_waiter
+            oz::SchedResult r_p2 = oz::sys_baton_switch(pg_b, 50000); // Pager delayed Recv (#UD) -> moves to w_b
+            oz::SchedResult r_w3 = oz::sys_baton_switch(w_b, 50000); // Pager records #UD payload & parks
+
+            delayed_ok = (r_w1.reason == oz::SchedReason::BLOCKED &&
+                          r_p1.reason == oz::SchedReason::BLOCKED &&
+                          r_w2.reason == oz::SchedReason::BLOCKED &&
+                          r_p2.reason == oz::SchedReason::BLOCKED &&
+                          r_w3.reason == oz::SchedReason::BLOCKED &&
+                          g_fhr_step1_done &&
+                          g_fhr_seen_vec[0] == 14 && g_fhr_seen_vaddr[0] == 0x555600003000ULL &&
+                          g_fhr_seen_vec[1] == 6  && g_fhr_seen_vaddr[1] == 0);
+
+            oz::sys_cap_delete(w_b);
+            oz::sys_cap_delete(w_t);
+            oz::sys_cap_delete(pg_b);
+            oz::sys_cap_delete(pg_t);
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x555600003000ULL);
+            oz::sys_cap_delete(g_fhr_pager_frame);
+            oz::sys_cap_delete(f_c);
+            oz::sys_cap_delete(f_s);
+        }
+        // (c) Out-of-mask fallback (#UD with default mask=0 or explicit 1<<14)
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A06000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(t, f_c, 0); // default #PF only
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA203ULL);
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            oz::IPCMessage rx{};
+            fallback_ok = (r.reason == oz::SchedReason::BLOCKED &&
+                           oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA203ULL &&
+                           oz::sys_recv(f_s, &rx, oz::IPC_FLAG_NONBLOCK) == oz::SYS_ERR_WOULDBLOCK);
+
+            oz::sys_cap_delete(fn);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(t);
+            oz::sys_cap_delete(f_c);
+            oz::sys_cap_delete(f_s);
+        }
+        oz::sys_cap_delete(g_fhr_park_notif);
+        g_fhr_park_notif = 0;
+        TEST_REPORT("KTEST", "FHR [2/8] SetFaultEp mask routing, data[0]==vec & out-of-mask fallback",
+                    direct_ok && delayed_ok && fallback_ok);
+    }
+
+    // Test 3: Argument & rights validation for SetFaultEp, SetFaultNotif, ResumeFault
+    {
+        std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+
+        // SetFaultEp upper 32-bit non-zero & excluded vectors (2, 8, 18)
+        auto res_hi = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(t), static_cast<std::uint64_t>(oz::TCBOp::SetFaultEp),
+            0x100000000ULL, 0, 0, 0, oz::to_root_cptr(ep_c), 0);
+        int res_nmi = oz::sys_tcb_set_fault_endpoint(t, ep_c, (1u << 2));
+        int res_df  = oz::sys_tcb_set_fault_endpoint(t, ep_c, (1u << 8));
+        int res_mc  = oz::sys_tcb_set_fault_endpoint(t, ep_c, (1u << 18));
+        // Unbind with dirty rdx succeeds
+        auto res_unbind_dirty = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::NONE),
+            oz::to_root_cptr(t), static_cast<std::uint64_t>(oz::TCBOp::SetFaultEp),
+            0x123456789ULL, 0, 0, 0, 0, 0);
+
+        std::uint32_t t_nocfg = oz::sys_cap_mint(
+            t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
+        std::uint32_t t_noset = oz::sys_cap_mint(
+            t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Tcb::CONFIGURE).raw());
+        std::uint32_t n_nowrite = oz::sys_cap_mint(
+            n, oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Notification::READ).raw());
+        std::uint32_t n_mint_badge = oz::sys_cap_mint(n, oz::CapRights::ALL.raw(), 0xBEEFULL);
+
+        int fep_perm = oz::sys_tcb_set_fault_endpoint(t_nocfg, ep_c, (1u << 14));
+        int fn_zero  = oz::sys_tcb_set_fault_notification(t, n, 0);
+        int fn_type  = oz::sys_tcb_set_fault_notification(t, ep_c, 0x11);
+        int fn_nperm = oz::sys_tcb_set_fault_notification(t, n_nowrite, 0x11);
+        int fn_tperm = oz::sys_tcb_set_fault_notification(t_nocfg, n, 0x11);
+        int fn_mint0 = oz::sys_tcb_set_fault_notification(t, n_mint_badge, 0); // uses minted badge 0xBEEF
+
+        // ResumeFault checks
+        int rf_unconf = oz::sys_tcb_resume_fault(t);
+        int rf_perm   = oz::sys_tcb_resume_fault(t_noset);
+        int rf_self   = oz::sys_tcb_resume_fault(oz::CAP_SELF_TCB);
+        auto rf_capm  = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(t), static_cast<std::uint64_t>(oz::TCBOp::ResumeFault),
+            0, 0, 0, 0, oz::to_root_cptr(n), 0);
+
+        // Runnable & BlockedOnCall rejection + minted badge override check
+        std::uint32_t tw = ktest_make_worker(fhr_ud_only_worker, 0x700A07000000ULL);
+        int rf_runnable = oz::sys_tcb_resume_fault(tw);
+        oz::sys_tcb_set_fault_notification(tw, n_mint_badge, 0x1111ULL);
+        std::uint32_t wb = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(tw, wb);
+        oz::sys_baton_switch(wb, 50000);
+        std::uint64_t got_badge = 0;
+        bool mint_override_ok = (oz::sys_notification_poll(n, &got_badge) == 0 && got_badge == 0xBEEFULL);
+
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(tw);
+        oz::sys_cap_delete(n_mint_badge);
+        oz::sys_cap_delete(n_nowrite);
+        oz::sys_cap_delete(t_noset);
+        oz::sys_cap_delete(t_nocfg);
+        oz::sys_cap_delete(n);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(t);
+
+        bool val_ok = (static_cast<std::int64_t>(res_hi.rsi) == oz::SYS_ERR_INVALID &&
+                       res_nmi == oz::SYS_ERR_INVALID &&
+                       res_df == oz::SYS_ERR_INVALID &&
+                       res_mc == oz::SYS_ERR_INVALID &&
+                       res_unbind_dirty.code == 0 && static_cast<std::int64_t>(res_unbind_dirty.rsi) == 0 &&
+                       fep_perm == oz::SYS_ERR_PERM &&
+                       fn_zero == oz::SYS_ERR_INVALID &&
+                       fn_type == oz::SYS_ERR_INVALID_TYPE &&
+                       fn_nperm == oz::SYS_ERR_PERM &&
+                       fn_tperm == oz::SYS_ERR_PERM &&
+                       fn_mint0 == 0 &&
+                       rf_unconf == oz::SYS_ERR_INVALID_STATE &&
+                       rf_perm == oz::SYS_ERR_PERM &&
+                       rf_self == oz::SYS_ERR_BUSY &&
+                       rf_capm.code == oz::SYS_ERR_INVALID &&
+                       rf_runnable == oz::SYS_ERR_INVALID_STATE &&
+                       mint_override_ok);
+        TEST_REPORT("KTEST", "FHR [3/8] SetFaultEp/SetFaultNotif/ResumeFault validation & rights", val_ok);
+    }
+
+    // Test 4: Late-attach SetFaultNotif level notification & SetFaultNotif CDT binding
+    {
+        bool late_ok = false, cdt_ok = false;
+        // (a) Late-attach level notification
+        {
+            std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A08000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(t, b);
+            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            int bind_res = oz::sys_tcb_set_fault_notification(t, fn, 0x4444ULL);
+            std::uint64_t bdg = 0;
+            late_ok = (r.reason == oz::SchedReason::BLOCKED && bind_res == 0 &&
+                       oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0x4444ULL);
+            oz::sys_cap_delete(fn);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(t);
+        }
+        // (b) SetFaultNotif CDT binding (CopyRevoke, Revoke, Delete reparent)
+        {
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t l_ep_c = 0, l_ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &l_ep_c, &l_ep_s);
+            g_fhr_loan_ep_s = l_ep_s;
+            g_fhr_loan_bind_res = -1;
+
+            std::uint32_t t1 = ktest_make_worker(fhr_ud_only_worker, 0x700A09000000ULL);
+            std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(t1, b1);
+            g_fhr_loan_target_tcb = t1;
+
+            std::uint32_t ls_t = ktest_make_worker(fhr_loan_srv_worker, 0x700A0A000000ULL);
+            std::uint32_t ls_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(ls_t, ls_b);
+            oz::sys_baton_switch(ls_b, 50000);
+
+            oz::SysInvokeResult lcall_res = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+                oz::to_root_cptr(l_ep_c),
+                0x4501ULL, 0x4501ULL, 0, 0, 0,
+                oz::to_root_cptr(fn), 0);
+            int lcall = static_cast<int>(lcall_res.code);
+            // After Reply, CopyRevoke revoked rslot -> fault_notif_cslot cleared
+            oz::sys_baton_switch(b1, 50000);
+            std::uint64_t bdg = 0;
+            bool cr_ok = (lcall == 0 && g_fhr_loan_bind_res == 0 &&
+                          oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+
+            // Revoke on minted fn child unbinds immediately
+            std::uint32_t fn_child = oz::sys_cap_mint(fn, oz::CapRights::ALL.raw(), 0x4502ULL);
+            oz::sys_tcb_set_fault_notification(t1, fn_child, 0x4502ULL);
+            oz::sys_notification_poll(fn, &bdg); // drain level signal from t1 already BlockedOnFault
+            oz::sys_cap_revoke(fn);
+            oz::sys_tcb_resume_fault(t1);
+            oz::sys_baton_switch(b1, 50000);
+            bool rev_ok = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+
+            // Delete reparent preserves delivery to fn
+            std::uint32_t fn_tmp = oz::sys_cap_mint(fn, oz::CapRights::ALL.raw(), 0x4503ULL);
+            oz::sys_tcb_set_fault_notification(t1, fn_tmp, 0x4503ULL);
+            oz::sys_notification_poll(fn, &bdg); // drain level signal
+            oz::sys_cap_delete(fn_tmp);
+            oz::sys_tcb_resume_fault(t1);
+            oz::sys_baton_switch(b1, 50000);
+            bool del_ok = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0x4503ULL);
+
+            cdt_ok = (cr_ok && rev_ok && del_ok);
+
+            oz::sys_cap_delete(fn_child);
+            oz::sys_cap_delete(ls_b);
+            oz::sys_cap_delete(ls_t);
+            oz::sys_cap_delete(l_ep_c);
+            oz::sys_cap_delete(l_ep_s);
+            oz::sys_cap_delete(b1);
+            oz::sys_cap_delete(t1);
+            oz::sys_cap_delete(fn);
+        }
+        TEST_REPORT("KTEST", "FHR [4/8] Late-attach SetFaultNotif level signal & CDT binding",
+                    late_ok && cdt_ok);
+    }
+
+    // Test 5: BlockedOnFault recovery via VSpace fix + ResumeFault, and SetVSpace + SetContext
+    {
+        bool resume_ok = false, setctx_ok = false;
+        // (a) VSpace map + ResumeFault
+        {
+            g_fhr_pf_va = 0x555600004000ULL;
+            g_fhr_step1_done = false;
+            std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A0B000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA501ULL);
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
+                            oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA501ULL);
+
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600004000ULL, 0x03, 4096);
+            oz::sys_baton_bind_notification(b, bn, 0xB501ULL);
+            int rf = oz::sys_tcb_resume_fault(t);
+            std::uint64_t bnb = 0;
+            bool bn_ok = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB501ULL);
+            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            resume_ok = (faulted && rf == 0 && bn_ok &&
+                         r2.reason == oz::SchedReason::ORPHANED && g_fhr_step1_done);
+
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x555600004000ULL);
+            oz::sys_cap_delete(fr);
+            oz::sys_cap_delete(bn);
+            oz::sys_cap_delete(fn);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(t);
+        }
+        // (b) SetVSpace keeps BlockedOnFault, then SetContext resumes & signals bound_notif
+        {
+            g_fhr_recovered = false;
+            std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A0C000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA502ULL);
+            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_baton_switch(b, 50000);
+
+            oz::sys_baton_bind_notification(b, bn, 0xB502ULL);
+            int svs = oz::sys_tcb_set_vspace(t, oz::CAP_SELF_VSPACE);
+            std::uint64_t bnb = 0;
+            bool still_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
+            oz::SchedResult r_still = oz::sys_baton_switch(b, 50000);
+            int sctx = oz::sys_tcb_set_context(
+                t, reinterpret_cast<std::uint64_t>(fhr_recovery_target_entry), 0x700A0C000000ULL + 16384);
+            bool ctx_notified = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB502ULL);
+            oz::SchedResult r_fin = oz::sys_baton_switch(b, 50000);
+            setctx_ok = (svs == 0 && still_unready &&
+                         r_still.reason == oz::SchedReason::BLOCKED &&
+                         sctx == 0 && ctx_notified &&
+                         r_fin.reason == oz::SchedReason::ORPHANED && g_fhr_recovered);
+
+            oz::sys_cap_delete(bn);
+            oz::sys_cap_delete(fn);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(t);
+        }
+        TEST_REPORT("KTEST", "FHR [5/8] BlockedOnFault recovery via ResumeFault & SetVSpace+SetContext",
+                    resume_ok && setctx_ok);
+    }
+
+    // Test 6: Call chain A -> S C1 recovery & TCB destruction CANCELLED unwind
+    {
+        bool c1_recover_ok = false, c1_kill_ok = false;
+        // (a) C1 recovery
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            g_fhr_chain_ep_c = ep_c;
+            g_fhr_chain_ep_s = ep_s;
+            g_fhr_chain_srv_ud = false;
+            g_fhr_chain_cli_res = -1;
+            g_fhr_chain_cli_val = 0;
+            g_fhr_pf_va = 0x555600005000ULL;
+            std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+
+            std::uint32_t s_t = ktest_make_worker(fhr_chain_srv_worker, 0x700A0D000000ULL);
+            std::uint32_t s_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t s_fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(s_t, s_fn, 0xA601ULL);
+            oz::sys_tcb_bind_baton(s_t, s_b);
+            oz::sys_baton_switch(s_b, 50000);
+
+            std::uint32_t a_t = ktest_make_worker(fhr_chain_cli_worker, 0x700A0E000000ULL);
+            std::uint32_t a_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t a_bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(a_t, a_b);
+
+            oz::SchedResult r1 = oz::sys_baton_switch(a_b, 50000);
+            std::uint64_t bdg = 0;
+            bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
+                            oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA601ULL);
+
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600005000ULL, 0x03, 4096);
+            oz::sys_baton_bind_notification(a_b, a_bn, 0xB601ULL);
+            int rf = oz::sys_tcb_resume_fault(s_t);
+            std::uint64_t abnb = 0;
+            bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB601ULL);
+            oz::SchedResult r2 = oz::sys_baton_switch(a_b, 50000);
+            c1_recover_ok = (faulted && rf == 0 && ab_ok &&
+                             r2.reason == oz::SchedReason::ORPHANED &&
+                             g_fhr_chain_cli_res == 0 && g_fhr_chain_cli_val == 0xCAFEBABEULL);
+
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x555600005000ULL);
+            oz::sys_cap_delete(fr);
+            oz::sys_cap_delete(a_bn);
+            oz::sys_cap_delete(a_b);
+            oz::sys_cap_delete(a_t);
+            oz::sys_cap_delete(s_fn);
+            oz::sys_cap_delete(s_b);
+            oz::sys_cap_delete(s_t);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+        // (b) Unrecoverable S TCB delete -> A receives SYS_ERR_CANCELLED
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            g_fhr_chain_ep_c = ep_c;
+            g_fhr_chain_ep_s = ep_s;
+            g_fhr_chain_srv_ud = true;
+            g_fhr_chain_cli_res = 0;
+
+            std::uint32_t s_t = ktest_make_worker(fhr_chain_srv_worker, 0x700A0F000000ULL);
+            std::uint32_t s_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t s_fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(s_t, s_fn, 0xA602ULL);
+            oz::sys_tcb_bind_baton(s_t, s_b);
+            oz::sys_baton_switch(s_b, 50000);
+
+            std::uint32_t a_t = ktest_make_worker(fhr_chain_cli_worker, 0x700A10000000ULL);
+            std::uint32_t a_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t a_bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(a_t, a_b);
+
+            oz::SchedResult r1 = oz::sys_baton_switch(a_b, 50000);
+            std::uint64_t bdg = 0;
+            bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
+                            oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA602ULL);
+
+            oz::sys_baton_bind_notification(a_b, a_bn, 0xB602ULL);
+            oz::sys_cap_delete(s_t); // destroy S while BlockedOnFault in A -> S
+            std::uint64_t abnb = 0;
+            bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB602ULL);
+            oz::SchedResult r2 = oz::sys_baton_switch(a_b, 50000);
+            c1_kill_ok = (faulted && ab_ok &&
+                          r2.reason == oz::SchedReason::ORPHANED &&
+                          g_fhr_chain_cli_res == oz::SYS_ERR_CANCELLED);
+
+            oz::sys_cap_delete(a_bn);
+            oz::sys_cap_delete(a_b);
+            oz::sys_cap_delete(a_t);
+            oz::sys_cap_delete(s_fn);
+            oz::sys_cap_delete(s_b);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+        TEST_REPORT("KTEST", "FHR [6/8] Call chain A -> S C1 ResumeFault recovery & TCB-delete CANCELLED",
+                    c1_recover_ok && c1_kill_ok);
+    }
+
+    // Test 7: Direct IRQ handler demotion + ResumeFault/ReplyRecv unmask recovery + TCB delete restart
+    {
+        bool irq_recover_ok = false, irq_restart_ok = false;
+        // (a) Direct IRQ handler #PF demotion, ResumeFault -> ReplyRecv unmask -> second IRQ delivery
+        {
+            std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x60);
+            g_fhr_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            g_fhr_pf_va = 0x555600006000ULL;
+            g_fhr_irq_count = 0;
+            g_fhr_irq_ud_mode = false;
+            g_fhr_irq_stop = false;
+            std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+
+            std::uint32_t h_t = ktest_make_worker(fhr_irq_handler_worker, 0x700A11000000ULL);
+            std::uint32_t h_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t h_bn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(h_t, h_fn, 0xA701ULL);
+            oz::sys_tcb_bind_baton(h_t, h_b);
+            oz::sys_baton_switch(h_b, 50000);
+
+            oz::sys_irq_trigger(irq);
+            std::uint64_t bdg = 0;
+            bool faulted = (oz::sys_notification_poll(h_fn, &bdg) == 0 && bdg == 0xA701ULL);
+            oz::IPCMessage tmp{};
+            bool ep_kept = (oz::sys_recv(g_fhr_irq_ep, &tmp, oz::IPC_FLAG_NONBLOCK) == oz::SYS_ERR_WOULDBLOCK);
+            oz::sys_irq_trigger(irq); // masked while inflight_handler != nullptr
+            bool stayed_masked = (oz::sys_notification_poll(h_fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600006000ULL, 0x03, 4096);
+            oz::sys_baton_bind_notification(h_b, h_bn, 0xB701ULL);
+            int rf = oz::sys_tcb_resume_fault(h_t);
+            std::uint64_t hbnb = 0;
+            bool bn_ok = (oz::sys_notification_poll(h_bn, &hbnb) == 0 && hbnb == 0xB701ULL);
+            oz::SchedResult r_res = oz::sys_baton_switch(h_b, 50000); // completes 1st IRQ, ReplyRecv delivers pending 2nd IRQ & unmasks/blocks
+            bool first_two_done = (r_res.reason == oz::SchedReason::BLOCKED && g_fhr_irq_count == 2);
+
+            oz::sys_irq_trigger(irq); // 3rd IRQ now unmasked and delivered!
+            irq_recover_ok = (faulted && ep_kept && stayed_masked && rf == 0 &&
+                              bn_ok && first_two_done && g_fhr_irq_count == 3);
+
+            oz::sys_irq_configure_budget(irq, 0, 0);
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x555600006000ULL);
+            oz::sys_cap_delete(fr);
+            oz::sys_cap_delete(h_bn);
+            oz::sys_cap_delete(h_fn);
+            oz::sys_cap_delete(h_b);
+            oz::sys_cap_delete(h_t);
+            oz::sys_cap_delete(irq);
+        }
+        // (b) Direct IRQ handler #UD TCB delete clears inflight_handler & ConfigureBudget(0) restarts
+        {
+            std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x61);
+            g_fhr_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            g_fhr_irq_count = 0;
+            g_fhr_irq_ud_mode = true;
+
+            std::uint32_t h_t = ktest_make_worker(fhr_irq_handler_worker, 0x700A12000000ULL);
+            std::uint32_t h_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(h_t, h_fn, 0xA702ULL);
+            oz::sys_tcb_bind_baton(h_t, h_b);
+            oz::sys_baton_switch(h_b, 50000);
+
+            oz::sys_irq_trigger(irq);
+            std::uint64_t bdg = 0;
+            bool faulted = (oz::sys_notification_poll(h_fn, &bdg) == 0 && bdg == 0xA702ULL);
+
+            oz::sys_cap_delete(h_t); // ~Thread clears inflight_handler; IRQ remains masked
+            oz::sys_cap_delete(h_b);
+            oz::sys_cap_delete(h_fn);
+
+            int stop_res = oz::sys_irq_configure_budget(irq, 0, 0);
+            std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            g_fhr_irq_ep = new_ep;
+            std::uint32_t h2_t = ktest_make_worker(fhr_irq_healthy_worker, 0x700A13000000ULL);
+            std::uint32_t h2_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(h2_t, h2_b);
+            oz::sys_baton_switch(h2_b, 50000);
+
+            oz::sys_irq_trigger(irq);
+            irq_restart_ok = (faulted && stop_res == 0 && new_ep != oz::INVALID_CAP_ID &&
+                              g_fhr_irq_count == 1);
+
+            oz::sys_irq_configure_budget(irq, 0, 0);
+            oz::sys_cap_delete(new_ep);
+            oz::sys_cap_delete(h2_b);
+            oz::sys_cap_delete(h2_t);
+            oz::sys_cap_delete(irq);
+        }
+        TEST_REPORT("KTEST", "FHR [7/8] IRQ handler fault demotion, ResumeFault+ReplyRecv unmask & restart",
+                    irq_recover_ok && irq_restart_ok);
+    }
+
+    // Test 8: Fault IPC interruption immediate fallback (CancelIPC, Revoke while waiting/Runnable, EP destroy, Pager death)
+    {
+        bool cancel_ok = false, revoke_wait_ok = false, revoke_run_ok = false, ep_del_ok = false, pager_del_ok = false;
+        // (a) CancelIPC while waiting in send_waiter
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            g_fhr_pf_va = 0x555600007000ULL;
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A14000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA801ULL);
+            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            bool pre = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+            int c_res = oz::sys_tcb_cancel_ipc(t);
+            cancel_ok = (pre && c_res == 0 && oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA801ULL);
+            oz::sys_cap_delete(fn); oz::sys_cap_delete(b); oz::sys_cap_delete(t);
+            oz::sys_cap_delete(f_c); oz::sys_cap_delete(f_s);
+        }
+        // (b1) Revoke fault_ep while waiting in send_waiter
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            std::uint32_t f_mint = oz::sys_cap_mint(f_c, oz::CapRights::ALL.raw(), 0x11);
+            g_fhr_pf_va = 0x555600007000ULL;
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A15000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(t, f_mint, (1u << 14));
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA802ULL);
+            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            bool pre = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+            oz::sys_cap_revoke(f_c);
+            revoke_wait_ok = (pre && oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA802ULL);
+            oz::sys_cap_delete(f_mint);
+            oz::sys_cap_delete(fn); oz::sys_cap_delete(b); oz::sys_cap_delete(t);
+            oz::sys_cap_delete(f_c); oz::sys_cap_delete(f_s);
+        }
+        // (b2) Revoke fault_ep while Runnable clears fault_ep_mask
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            std::uint32_t f_mint = oz::sys_cap_mint(f_c, oz::CapRights::ALL.raw(), 0x22);
+            g_fhr_pf_va = 0x555600007000ULL;
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A16000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(t, f_mint, (1u << 14));
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA803ULL);
+            oz::sys_cap_revoke(f_c); // while Runnable
+            oz::sys_tcb_bind_baton(t, b);
+            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            std::uint64_t bdg = 0;
+            revoke_run_ok = (r.reason == oz::SchedReason::BLOCKED &&
+                             oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA803ULL);
+            oz::sys_cap_delete(f_mint);
+            oz::sys_cap_delete(fn); oz::sys_cap_delete(b); oz::sys_cap_delete(t);
+            oz::sys_cap_delete(f_c); oz::sys_cap_delete(f_s);
+        }
+        // (c) Endpoint destruction while waiting in send_waiter
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            g_fhr_pf_va = 0x555600007000ULL;
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A17000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA804ULL);
+            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_baton_switch(b, 50000);
+            oz::sys_cap_delete(f_s);
+            oz::sys_cap_delete(f_c);
+            std::uint64_t bdg = 0;
+            ep_del_ok = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA804ULL);
+            oz::sys_cap_delete(fn); oz::sys_cap_delete(b); oz::sys_cap_delete(t);
+        }
+        // (d) Pager TCB destruction during Fault IPC handoff (pager blocks after receiving #PF, then deleted)
+        {
+            std::uint32_t f_c = 0, f_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
+            g_cdt_fault_ep_srv = f_s;
+            g_fhr_pf_va = 0x555600007000ULL;
+
+            std::uint32_t pg_t = ktest_make_worker(cdt_fault_pager_worker, 0x700A18000000ULL);
+            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(pg_t, pg_b);
+            oz::sys_baton_switch(pg_b, 50000); // Pager waiting in ReplyRecv on f_s
+
+            std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A19000000ULL);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
+            oz::sys_tcb_set_fault_notification(t, fn, 0xA805ULL);
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r1 = oz::sys_baton_switch(b, 2000); // Pager spins holding t's Fault IPC -> TIMEOUT
+            std::uint64_t bdg = 0;
+            bool pre = (r1.reason == oz::SchedReason::TIMEOUT &&
+                        oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+            oz::sys_cap_delete(pg_t); // destroy Pager while t's call chain is frozen under b!
+            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            pager_del_ok = (pre && r2.reason == oz::SchedReason::BLOCKED &&
+                            oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA805ULL);
+
+            oz::sys_cap_delete(fn); oz::sys_cap_delete(b); oz::sys_cap_delete(t);
+            oz::sys_cap_delete(pg_b);
+            oz::sys_cap_delete(f_c); oz::sys_cap_delete(f_s);
+        }
+        TEST_REPORT("KTEST", "FHR [8/8] Fault IPC interruption fallback (Cancel/Revoke/EP/PagerDelete)",
+                    cancel_ok && revoke_wait_ok && revoke_run_ok && ep_del_ok && pager_del_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -10432,6 +11435,7 @@ extern "C" void _start() {
     oz::ktest::run_strict_permission_model_tests();
     oz::ktest::run_sse_fpu_isolation_tests();
     oz::ktest::run_cdt_binding_cslot_tests();
+    oz::ktest::run_fault_handling_redesign_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

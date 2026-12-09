@@ -38,6 +38,7 @@ enum class BindingSlotKind : std::uint8_t {
     None = 0,
     ThreadVSpace,
     ThreadFaultEp,
+    ThreadFaultNotif,
     ThreadSchedNotif,
     ThreadOwnBaton,
     NotifParent,

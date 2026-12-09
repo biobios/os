@@ -761,21 +761,38 @@ public:
         return set_context(rip, user_rsp);
     }
 
-    std::int64_t set_fault_ep(std::uint64_t ep_cptr) const {
+    std::int64_t set_fault_ep(std::uint64_t ep_cptr, std::uint32_t exception_mask = 0) const {
         bool bind = (ep_cptr != 0 && ep_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
                                   static_cast<std::uint64_t>(TCBOp::SetFaultEp),
-                                  0, 0, 0, 0,
+                                  static_cast<std::uint64_t>(exception_mask),
+                                  0, 0, 0,
                                   bind ? to_root_cptr(ep_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    Result<void> set_fault_handler(const EndpointHandle& fault_ep) {
+    Result<void> set_fault_handler(const EndpointHandle& fault_ep, std::uint32_t exception_mask = 0) {
         if (!is_valid() || !fault_ep.is_valid()) return OzError::InvalidCptr;
-        std::int64_t res = set_fault_ep(fault_ep.cptr());
+        std::int64_t res = set_fault_ep(fault_ep.cptr(), exception_mask);
         return res == 0 ? Result<void>() : to_oz_error(res);
+    }
+
+    std::int64_t set_fault_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
+        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::SetFaultNotif),
+                                  badge,
+                                  0, 0, 0,
+                                  bind ? to_root_cptr(notif_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t resume_fault() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::ResumeFault));
     }
 
     std::int64_t bind_sched_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {

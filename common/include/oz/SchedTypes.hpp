@@ -19,7 +19,7 @@ enum class SchedReason : std::uint64_t {
     BLOCKED   = 3,
     // 4: reserved (eliminated: SchedReason::EXIT)
     PREEMPTED = 5,
-    FAULT     = 6,
+    // 6: reserved (eliminated: SchedReason::FAULT)
     ORPHANED  = 7
 };
 
@@ -29,9 +29,8 @@ constexpr SchedReason SYS_BATON_SWITCH_INVALID = static_cast<SchedReason>(SYS_ER
 struct SchedResult {
     SchedReason reason{SchedReason::NONE};
     union {
-        std::uint64_t consumed_us{0}; // PREEMPTED 時は irq_vector、FAULT 時は fault_vector
+        std::uint64_t consumed_us{0}; // PREEMPTED 時は irq_vector
         std::uint64_t detail;
-        std::uint64_t fault_vector;
         std::uint64_t irq_vector;
     };
 };

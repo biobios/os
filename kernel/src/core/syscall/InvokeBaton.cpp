@@ -89,17 +89,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             if (!actual_target->is_dead() && actual_target->pml4_phys.get() == 0) {
                 actual_target->state = ThreadState::Unconfigured;
             }
-            return unwind_frozen_invalid(SchedReason::FAULT, 0, true, false);
-        }
-        if (actual_target->pending_fault_vector != 0) {
-            std::uint8_t vec = 0;
-            terminate_thread_on_pending_fault(actual_target, true_target, false, vec);
-            Thread* survivor = true_target->thread;
-            if (survivor && survivor != cur && survivor->is_dispatchable()) {
-                actual_target = survivor;
-            } else {
-                return unwind_frozen_invalid(SchedReason::FAULT, vec, true, true);
-            }
+            return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
             return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
@@ -117,18 +107,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         // 6. IDLE: Unconfigured / no VSpace
         if (target->state == ThreadState::Unconfigured || target->pml4_phys.get() == 0) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
-        }
-        if (target->pending_fault_vector != 0) {
-            std::uint8_t vec = 0;
-            terminate_thread_on_pending_fault(target, baton, false, vec);
-            Thread* survivor = baton->thread;
-            if (survivor && survivor != cur && survivor->is_dispatchable()) {
-                target = survivor;
-                actual_target = survivor;
-            } else {
-                set_baton_switch_result(cur, SchedReason::FAULT, vec);
-                return {cur, DispatchMode::Normal};
-            }
         }
         // 7. IDLE: Blocked* or active baton mismatch
         if (target->is_blocked() || target->get_active_baton() != baton) {

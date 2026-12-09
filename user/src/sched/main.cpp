@@ -484,16 +484,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 g_ready_bitmaps[g] &= ~(1ULL << slot);
                 break;
             }
-            case oz::SchedReason::FAULT: {
-                // Thread died with unhandled CPU exception
-                oz::sys_debug_print("[Sched] Handled FAULT: CPU exception on baton slot=");
-                print_dec(next_idx);
-                oz::sys_debug_print(", vector=");
-                print_dec(res.fault_vector);
-                oz::sys_debug_print("\n\r");
-                remove_baton_by_slot(next_idx);
-                break;
-            }
             default: {
                 if (static_cast<std::int64_t>(res.reason) < 0) {
                     target.is_ready = false;

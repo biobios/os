@@ -53,6 +53,6 @@ struct DispatchDecision {
 [[noreturn]] void enter_idle_loop();
 [[noreturn]] void idle_loop_body();
 [[noreturn]] void kernel_panic(const char* msg);
-DispatchDecision terminate_current_on_unhandled_fault(Thread* cur, std::uint64_t vec);
+DispatchDecision suspend_current_on_unhandled_fault(Thread* cur);
 
 } // namespace oz

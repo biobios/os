@@ -73,7 +73,6 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         return p->thread->is_dispatchable();
     };
 
-    bool returned_to_upstream = false;
     while (prev != nullptr && prev != root) {
         if (is_valid_parent_thread(prev)) {
             break;
@@ -81,18 +80,11 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         Thread* pt = prev->thread;
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
-        if (pt && pt->pending_fault_vector != 0) {
-            std::uint8_t vec = 0;
-            terminate_thread_on_pending_fault(pt, prev, false, vec);
-            if (is_valid_parent_thread(prev)) {
-                returned_to_upstream = true;
-                break;
+        if (pt && !pt->is_dead() && (pt->state == ThreadState::Unconfigured || pt->pml4_phys.get() == 0)) {
+            next_reason = SchedReason::BLOCKED;
+            if (pt->pml4_phys.get() == 0) {
+                pt->state = ThreadState::Unconfigured;
             }
-            next_reason = SchedReason::FAULT;
-            next_detail = vec;
-        } else if (pt && !pt->is_dead() && pt->pml4_phys.get() == 0) {
-            next_reason = SchedReason::FAULT;
-            pt->state = ThreadState::Unconfigured;
         } else if (pt && !pt->is_dead() && pt->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
@@ -118,8 +110,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         root->state = BatonState::IDLE;
         if (root->thread) {
             Thread* rt = root->thread;
-            if (!rt->is_dead() && rt->pending_fault_vector == 0 &&
-                rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (!rt->is_dead() && rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_baton_switch_result(rt, reason, detail);
             }
         }
@@ -127,10 +118,9 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         prev->callee_baton = nullptr;
         prev->state = BatonState::RUNNING;
         root->tail_baton = prev;
-        if (!returned_to_upstream && prev->thread) {
+        if (prev->thread) {
             Thread* pt = prev->thread;
-            if (!pt->is_dead() && pt->pending_fault_vector == 0 &&
-                pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (!pt->is_dead() && pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_baton_switch_result(pt, reason, detail);
             }
         }

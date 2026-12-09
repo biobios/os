@@ -70,12 +70,13 @@ void unregister_thread(Thread* t) {
 
 void unblock_thread_raw(Thread* t) {
     if (!t || t->is_dead()) return;
+    if (!t->is_ipc_blocked() && t->state != ThreadState::Blocked) return;
     t->state = (t->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
 }
 
 void unblock_thread(Thread* t) {
     if (!t || t->is_dead()) return;
-    BatonNotifyTx tx(t->get_active_baton());
+    BatonNotifyTx tx(resolve_notify_baton(t->get_active_baton()));
     unblock_thread_raw(t);
 }
 
@@ -117,6 +118,7 @@ void dump_threads() {
                 case ThreadState::BlockedOnRecv: dprint("BlockedOnRecv"); break;
                 case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
                 case ThreadState::Blocked: dprint("Blocked"); break;
+                case ThreadState::BlockedOnFault: dprint("BlockedOnFault"); break;
                 case ThreadState::Dead: dprint("Dead"); break;
                 default: dprint("Unknown"); break;
             }
@@ -321,7 +323,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 
         Thread* caller = as_thread(caller_node);
         std::uint64_t caller_id = caller ? caller->id : 0;
-        BatonNotifyTx call_tx(call_b);
+        BatonNotifyTx call_tx(resolve_notify_baton(call_b));
         if (call_b) {
             call_b->thread = caller;
             if (call_b->is_irq_baton && g_current_irq_baton != call_b && caller) {
@@ -338,10 +340,10 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             consume_or_release_recv_placeholder(caller);
             if (caller->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_ipc_status_only(caller, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
+                oz::unblock_thread_raw(caller);
             } else {
-                caller->pending_fault_vector = 14;
+                enter_blocked_on_fault_from_ipc_cancel(caller);
             }
-            oz::unblock_thread_raw(caller);
         }
         call_tx.commit();
 
@@ -362,20 +364,14 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 if (safe_caller && safe_caller->is_dispatchable()) {
                     sched->pending_destruction_decision = {safe_caller, DispatchMode::Normal};
                 } else if (call_b->is_irq_baton) {
-                    if (safe_caller && safe_caller->pending_fault_vector != 0) {
-                        safe_caller->consume_pending_fault_and_die(nullptr);
-                    }
                     sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
-                } else if (safe_caller && safe_caller->pending_fault_vector != 0) {
-                    std::uint8_t vec = 0;
-                    if (!terminate_thread_on_pending_fault(safe_caller, call_b, set_pending_decision, vec)) {
-                        Thread* next = sched->popBatonAndReturnToCaller(
-                            safe_caller, call_b, SchedReason::FAULT, now, vec, true, true);
-                        sched->pending_destruction_decision = {next, DispatchMode::Normal};
-                    }
                 } else {
+                    if (safe_caller && !safe_caller->is_dead() && safe_caller->pml4_phys.get() == 0) {
+                        safe_caller->state = ThreadState::Unconfigured;
+                    }
                     Thread* next = sched->popBatonAndReturnToCaller(
-                        safe_caller, call_b, SchedReason::FAULT, now);
+                        t, call_b, safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
+                        now, 0, false, safe_caller == nullptr);
                     sched->pending_destruction_decision = {next, DispatchMode::Normal};
                 }
             }
@@ -384,34 +380,6 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 
     cleanup_t_if_alive();
     return handled_running_baton;
-}
-
-bool terminate_thread_on_pending_fault(
-    Thread* t, Baton* baton_to_detach, bool set_pending_decision, std::uint8_t& out_vec)
-{
-    if (!t) {
-        out_vec = 0;
-        return false;
-    }
-    out_vec = t->pending_fault_vector;
-    t->pending_fault_vector = 0;
-    t->state = ThreadState::Dead;
-    while (consume_or_release_recv_placeholder(t)) {}
-
-    if (t->call_prev != nullptr || t->call_next != nullptr) {
-        return teardown_call_chain_on_death(t, set_pending_decision);
-    }
-
-    if (baton_to_detach) {
-        if (t->own_baton == baton_to_detach) {
-            t->own_baton = nullptr;
-        }
-        if (baton_to_detach->thread == t) {
-            baton_to_detach->thread = nullptr;
-        }
-    }
-    cleanup_ipc_send_slot(t);
-    return false;
 }
 
 Thread::~Thread() {
@@ -493,11 +461,15 @@ Thread::~Thread() {
 
     // キャッシュを先行クリアして内部 CSlot 解放フックの再入退避を防ぐ
     this->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
+    this->fault_ep_mask = 0;
     if (!own_baton_cslot.is_null()) {
         cdt_remove_and_reparent(&own_baton_cslot);
     }
     if (!sched_notif_cslot.is_null()) {
         cdt_remove_and_reparent(&sched_notif_cslot);
+    }
+    if (!fault_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&fault_notif_cslot);
     }
     if (!fault_ep_cslot.is_null()) {
         cdt_remove_and_reparent(&fault_ep_cslot);
@@ -556,14 +528,50 @@ void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     }
 }
 
+void Thread::signal_fault_notif() {
+    Notification* n = get_fault_notif();
+    std::uint64_t b = get_fault_notif_badge();
+    if (n && b != 0) {
+        n->signal(b);
+    }
+}
+
+void Thread::notify_or_log_fault() {
+    if (get_fault_notif() != nullptr) {
+        signal_fault_notif();
+        return;
+    }
+    char hexBuf[17];
+    dprint("[Kernel] Unhandled user fault -> BlockedOnFault: TID=");
+    dprint_dec(id);
+    dprint(" vec=");
+    dprint_dec(trap_frame.trap_num);
+    dprint(" RIP=0x");
+    oz::utils::to_hex(trap_frame.rip, hexBuf);
+    dprint(hexBuf);
+    dprint(" RSP=0x");
+    oz::utils::to_hex(trap_frame.rsp, hexBuf);
+    dprint(hexBuf);
+    dprint(" err=0x");
+    oz::utils::to_hex(trap_frame.error_code, hexBuf);
+    dprint(hexBuf);
+    if (trap_frame.trap_num == 14) {
+        dprint(" CR2=0x");
+        oz::utils::to_hex(fault_addr, hexBuf);
+        dprint(hexBuf);
+    }
+    dprint("\n\r");
+}
+
 void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
-    if (!t || !old_ep || t->is_dead()) return;
+    if (!t) return;
+    t->fault_ep_mask = 0;
+    if (!old_ep || t->is_dead()) return;
     if (t->state == ThreadState::BlockedOnCall && t->blocking_ep == old_ep &&
         t->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
         old_ep->remove_send_waiter(t);
         t->blocking_ep = nullptr;
-        t->pending_fault_vector = static_cast<std::uint8_t>(t->trap_frame.trap_num);
-        oz::unblock_thread(t);
+        enter_blocked_on_fault_from_ipc_cancel(t);
     }
 }
 

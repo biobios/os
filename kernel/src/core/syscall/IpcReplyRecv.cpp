@@ -117,26 +117,11 @@ ReplyPhaseResult handle_normal_reply_phase(
     ReplyPhaseResult res{};
     Scheduler& sched = Kernel::instance().getScheduler();
 
-    if (client->pending_fault_vector != 0) {
-        prev_node->call_next = nullptr;
-        if (prev_node->call_prev == nullptr) {
-            prev_node->call_root = nullptr;
-        }
-        cur->call_prev = nullptr;
-        cur->call_root = nullptr;
-        std::uint8_t vec = 0;
-        if (terminate_thread_on_pending_fault(client, b_baton, true, vec)) {
-            res.next_dec = sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
-        } else {
-            res.next_dec = {sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now, vec, true, true), DispatchMode::Normal};
-        }
-        res.relinquished = true;
-        return res;
-    }
-
     if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
+        if (!client->is_dead() && client->pml4_phys.get() == 0) {
+            client->state = ThreadState::Unconfigured;
+        }
         consume_or_release_recv_placeholder(client);
-        cleanup_ipc_send_slot(client);
         prev_node->call_next = nullptr;
         if (prev_node->call_prev == nullptr) {
             prev_node->call_root = nullptr;
@@ -147,7 +132,36 @@ ReplyPhaseResult handle_normal_reply_phase(
             b_baton->thread = client;
         }
         res.relinquished = true;
-        res.next_dec = {sched.popBatonAndReturnToCaller(cur, b_baton, SchedReason::FAULT, now), DispatchMode::Normal};
+
+        std::uint64_t client_id = client->id;
+        cleanup_ipc_send_slot(client);
+        bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
+        DispatchDecision pending_dec = sched.takePendingDestructionDecision();
+        bool client_on_active_baton = client_alive &&
+            b_baton != nullptr &&
+            (sched.running_baton == b_baton || g_current_irq_baton == b_baton) &&
+            b_baton->thread == client;
+        if (!client_on_active_baton) {
+            res.next_dec = sched.resolvePostDestructionDecision(pending_dec);
+        } else if (b_baton->is_irq_baton) {
+            res.next_dec = sched.demoteIrqOnBlockOrExit(b_baton, false);
+        } else {
+            Thread* charge_t = (get_cpu_local().current_thread == cur && !cur->is_dead()) ? cur : nullptr;
+            res.next_dec = {sched.popBatonAndReturnToCaller(charge_t, b_baton, SchedReason::BLOCKED, now), DispatchMode::Normal};
+        }
+
+        Thread* now_cur = get_cpu_local().current_thread;
+        if (now_cur != cur || cur->is_dead()) {
+            res.early_return = true;
+            res.decision = res.next_dec;
+            return res;
+        }
+        if (cur->pml4_phys.get() == 0) {
+            cur->state = ThreadState::Unconfigured;
+            res.early_return = true;
+            res.decision = res.next_dec;
+            return res;
+        }
         return res;
     }
 
@@ -288,7 +302,8 @@ ReplyPhaseResult handle_normal_reply_phase(
             if (b_baton && b_baton->is_irq_baton) {
                 res.next_dec = sched.demoteIrqOnBlockOrExit(b_baton, false);
             } else {
-                res.next_dec = {sched.popBatonAndReturnToCaller(client, b_baton, SchedReason::FAULT, now), DispatchMode::Normal};
+                Thread* charge_t = (get_cpu_local().current_thread == cur && !cur->is_dead()) ? cur : nullptr;
+                res.next_dec = {sched.popBatonAndReturnToCaller(charge_t, b_baton, SchedReason::BLOCKED, now), DispatchMode::Normal};
             }
         }
 
@@ -341,7 +356,7 @@ bool try_rendezvous_send_waiter(
 
         std::uint64_t sender_badge = is_fault_sender ? sender->get_fault_badge() : sender->ipc_badge;
         IpcPayload s_out_payload = is_fault_sender
-            ? IpcPayload(0, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp, 0)
+            ? IpcPayload(sender->trap_frame.trap_num, sender->fault_addr, sender->trap_frame.error_code, sender->trap_frame.rip, sender->trap_frame.rsp, 0)
             : IpcPayload(sender->trap_frame.rsi, sender->trap_frame.rdx, sender->trap_frame.r10,
                          sender->trap_frame.r8, sender->trap_frame.r9,
                          sender->ipc_has_send_cap ? 0ULL : sender->trap_frame.r12);
@@ -350,7 +365,7 @@ bool try_rendezvous_send_waiter(
 
         CallNode* root = (sender->call_root != nullptr) ? sender->call_root : static_cast<CallNode*>(sender);
         Baton* sender_baton = root->own_baton;
-        BatonNotifyTx sender_tx(sender_baton);
+        BatonNotifyTx sender_tx(resolve_notify_baton(sender_baton));
         sender->call_root = root;
         sender->call_next = cur;
         cur->call_prev = sender;

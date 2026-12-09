@@ -27,7 +27,9 @@ inline std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     if (active_b && (active_b->is_in_chain() || active_b->state == BatonState::WAIT_START)) {
         return SYS_ERR_BUSY;
     }
-    if (t->state != ThreadState::Unconfigured && t->state != ThreadState::Runnable) {
+    if (t->state != ThreadState::Unconfigured &&
+        t->state != ThreadState::Runnable &&
+        t->state != ThreadState::BlockedOnFault) {
         return SYS_ERR_INVALID_STATE;
     }
     return 0;

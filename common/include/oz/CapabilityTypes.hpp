@@ -68,8 +68,8 @@ namespace ObjectRights {
     // TCB
     enum class Tcb : std::uint16_t {
         NONE        = 0,
-        CONFIGURE   = 1 << 0, // SetCSpace, SetVSpace, SetFaultEp, BindSchedNotif
-        SET_CONTEXT = 1 << 1, // SetContext
+        CONFIGURE   = 1 << 0, // SetCSpace, SetVSpace, SetFaultEp, SetFaultNotif, BindSchedNotif
+        SET_CONTEXT = 1 << 1, // SetContext, ResumeFault
         BIND_BATON  = 1 << 2, // BindBaton
         CANCEL_IPC  = 1 << 3, // CancelIPC
         READ_STATE  = 1 << 4, // GetCPUTime, GetId

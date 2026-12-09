@@ -3,6 +3,7 @@
 #include <oz/Cptr.hpp>
 #include <oz/ErrorCodes.hpp>
 #include <oz/SchedTypes.hpp>
+#include <oz/SyscallNumbers.hpp>
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/CNode.hpp"
 #include "core/Endpoint.hpp"
@@ -31,6 +32,7 @@ enum class ThreadState : std::uint8_t {
     BlockedOnRecv,
     BlockedOnCall,
     Blocked,
+    BlockedOnFault,
     Dead
 };
 
@@ -89,7 +91,8 @@ public:
     bool is_blocked() const {
         return state == ThreadState::Blocked ||
                state == ThreadState::BlockedOnRecv ||
-               state == ThreadState::BlockedOnCall;
+               state == ThreadState::BlockedOnCall ||
+               state == ThreadState::BlockedOnFault;
     }
 
     bool is_ipc_blocked() const {
@@ -107,7 +110,6 @@ public:
     std::uint64_t fault_addr{0};
     std::uint64_t ipc_badge{0};
     bool          ipc_has_grant{false};
-    std::uint8_t  pending_fault_vector{0};
     bool          ipc_has_send_cap{false};
     std::uint8_t  ipc_send_flags{0};
 
@@ -119,6 +121,24 @@ public:
         auto cap = TypedCap<SendEndpointData>::from(&fault_ep_cslot);
         return cap ? cap->badge : 0;
     }
+    inline Endpoint* resolve_fault_ep(std::uint8_t vec) const {
+        if (vec >= 32) return nullptr;
+        std::uint32_t bit = (1u << vec);
+        if ((bit & USER_FAULT_EXCEPTION_MASK) == 0 || (fault_ep_mask & bit) == 0) {
+            return nullptr;
+        }
+        return get_fault_ep();
+    }
+    inline Notification* get_fault_notif() const {
+        auto cap = TypedCap<NotificationData>::from(&fault_notif_cslot);
+        return cap ? cap->notification : nullptr;
+    }
+    inline std::uint64_t get_fault_notif_badge() const {
+        auto cap = TypedCap<NotificationData>::from(&fault_notif_cslot);
+        return cap ? cap->badge : 0;
+    }
+    void signal_fault_notif();
+    void notify_or_log_fault();
     inline Notification* get_sched_notif() const {
         auto cap = TypedCap<NotificationData>::from(&sched_notif_cslot);
         return cap ? cap->notification : nullptr;
@@ -162,23 +182,7 @@ public:
     inline bool is_dispatchable() const {
         return !is_dead() &&
                state == ThreadState::Runnable &&
-               pml4_phys.get() != 0 &&
-               pending_fault_vector == 0;
-    }
-
-    inline std::uint8_t consume_pending_fault_and_die(Baton* baton_to_detach = nullptr, bool detach_own_baton = true) {
-        std::uint8_t vec = pending_fault_vector;
-        pending_fault_vector = 0;
-        state = ThreadState::Dead;
-        if (baton_to_detach) {
-            if (detach_own_baton && own_baton == baton_to_detach) {
-                own_baton = nullptr;
-            }
-            if (baton_to_detach->thread == this) {
-                baton_to_detach->thread = nullptr;
-            }
-        }
-        return vec;
+               pml4_phys.get() != 0;
     }
 
     inline void init_user_context(std::uint64_t rip, std::uint64_t user_rsp) {
@@ -191,8 +195,8 @@ public:
         trap_frame.trap_num = TRAP_NUM_SYSCALL;
         user_fs_base = 0;
         user_gs_base = 0;
+        fault_addr = 0;
         fpu_state.reset();
-        pending_fault_vector = 0;
         state = ThreadState::Runnable;
     }
 
@@ -202,6 +206,7 @@ public:
     Capability ipc_send_slot{};
     Capability vspace_cslot{};
     Capability fault_ep_cslot{};
+    Capability fault_notif_cslot{};
     Capability sched_notif_cslot{};
     Capability own_baton_cslot{};
 
@@ -219,6 +224,7 @@ public:
     Thread* reg_prev_{nullptr};
     Thread* reg_next_{nullptr};
     bool    is_registered_{false};
+    std::uint32_t fault_ep_mask{0};
 
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
@@ -308,8 +314,6 @@ inline Baton* get_call_chain_baton(const CallNode* t) {
 void promote_call_subchain(CallNode* new_root);
 std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr, DispatchDecision* out_dispatch = nullptr);
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
-bool terminate_thread_on_pending_fault(
-    Thread* t, Baton* baton_to_detach, bool set_pending_decision, std::uint8_t& out_vec);
 
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,
                                         std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
@@ -331,9 +335,17 @@ inline void set_baton_switch_result(Thread* caller, SchedReason reason, std::uin
 
 inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
     if (!dst || dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
-        return; // Protect user registers of #PF Fault IPC waiter
+        return; // Protect user registers of Fault IPC waiter
     }
     dst->trap_frame.rax = rax_status;
+}
+
+inline void enter_blocked_on_fault_from_ipc_cancel(Thread* t) {
+    if (!t || t->is_dead()) return;
+    t->state = (t->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::BlockedOnFault;
+    if (t->state == ThreadState::BlockedOnFault) {
+        t->notify_or_log_fault();
+    }
 }
 
 inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<int>(SYS_ERR_CANCELLED)) {
@@ -344,7 +356,7 @@ inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<i
         int code = apply_offset ? make_recv_phase_error(base_err) : base_err;
         dst->trap_frame.rax = static_cast<std::uint64_t>(static_cast<std::int64_t>(code));
     } else {
-        dst->pending_fault_vector = 14;
+        enter_blocked_on_fault_from_ipc_cancel(dst);
     }
 }
 

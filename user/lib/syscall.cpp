@@ -686,15 +686,32 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
     return sys_tcb_set_context(tcb_cap, rip, user_rsp);
 }
 
-int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap) {
+int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t exception_mask) {
     bool bind = (ep_cap != 0 && ep_cap != INVALID_CAP_ID);
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                               root_slot_cptr(tcb_cap),
                               static_cast<std::uint64_t>(TCBOp::SetFaultEp),
-                              0, 0, 0, 0,
+                              static_cast<std::uint64_t>(exception_mask),
+                              0, 0, 0,
                               bind ? root_slot_cptr(ep_cap) : 0,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_tcb_set_fault_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
+    bool bind = (notif_cap != 0 && notif_cap != INVALID_CAP_ID);
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                              root_slot_cptr(tcb_cap),
+                              static_cast<std::uint64_t>(TCBOp::SetFaultNotif),
+                              badge,
+                              0, 0, 0,
+                              bind ? root_slot_cptr(notif_cap) : 0,
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_tcb_resume_fault(std::uint32_t tcb_cap) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(tcb_cap), static_cast<std::uint64_t>(TCBOp::ResumeFault)));
 }
 
 int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge) {
