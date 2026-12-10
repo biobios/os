@@ -38,18 +38,11 @@ extern CpuLocal g_bsp_cpu_local;
 void initCpuLocal();
 std::uint64_t getDfIstStackTop();
 
-enum class DispatchMode : std::uint8_t {
-    Normal,     // Account prev and set next->last_switched_in = now
-    IrqPreempt, // Preserve prev->last_switched_in (save FS/GS only); next->last_switched_in = now
-    IrqResume   // Account prev (handler) only; preserve next's No-Time-Theft shifted last_switched_in
-};
-
 struct DispatchDecision {
-    Thread*      next{nullptr};                    // nullptr -> enter_idle_loop()
-    DispatchMode mode{DispatchMode::Normal};
+    Thread* next{nullptr}; // nullptr -> enter_idle_loop()
 };
 
-[[noreturn]] void dispatch_to_user(Thread* next, DispatchMode mode = DispatchMode::Normal);
+[[noreturn]] void dispatch_to_user(Thread* next);
 [[noreturn]] void enter_idle_loop();
 [[noreturn]] void idle_loop_body();
 [[noreturn]] void kernel_panic(const char* msg);

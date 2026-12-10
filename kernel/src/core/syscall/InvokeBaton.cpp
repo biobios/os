@@ -11,18 +11,15 @@ namespace oz {
 DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::uint64_t quantum_us) {
     auto fail_self = [&](std::uint64_t status) -> DispatchDecision {
         set_invocation_result(cur, IpcPayload(status));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     };
 
-    if (!cur) return {nullptr, DispatchMode::Normal};
+    if (!cur) return {nullptr};
     if (!slot || slot->type() != CapType::Baton) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
     }
     if (!slot->rights().has_object(ObjectRights::Baton::USE)) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_PERM));
-    }
-    if (cur->is_irq_handling()) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
     }
 
     auto baton_cap = TypedCap<BatonData>::from(slot);
@@ -31,12 +28,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     }
     Baton* baton = baton_cap->baton;
 
-    // 1. Common: reject IRQ baton
-    if (baton->is_irq_baton) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID));
-    }
-
-    // 2. Common: reject active / waiting-return baton in chain (deadlock guard)
+    // 1. Common: reject active / waiting-return baton in chain (deadlock guard)
     if (baton->is_in_chain()) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
     }
@@ -66,20 +58,23 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
                     baton->thread = nullptr;
                 }
                 set_baton_switch_result(cur, reason, detail);
-                return {cur, DispatchMode::Normal};
+                return {cur};
             }
             if (quantum_us > 0) {
                 baton->quantum = quantum_us;
                 baton->remaining = quantum_us;
                 baton->lazy_delta = 0;
             }
+            std::uint64_t now = oz::x86_64::rdtsc();
             Scheduler& sched = Kernel::instance().getScheduler();
+            sched.chargeActiveChain(cur, now);
+            cur->last_switched_in = 0;
             Baton* cur_b = cur->get_active_baton();
-            if (!cur_b) cur_b = sched.running_baton;
+            if (!cur_b) cur_b = sched.current_domain->running_baton;
             sched.spliceFrozenSubchain(cur_b, baton);
             Thread* next = sched.popBatonAndReturnToCaller(
-                actual_target, true_target, reason, oz::x86_64::rdtsc(), detail, use_detail, orphan_target);
-            return {next, DispatchMode::Normal};
+                actual_target, true_target, reason, now, detail, use_detail, orphan_target);
+            return {next};
         };
 
         if (!actual_target || actual_target->is_dead()) {
@@ -117,7 +112,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 
     auto& sched = Kernel::instance().getScheduler();
     Baton* current_baton = cur->get_active_baton();
-    if (!current_baton) current_baton = sched.running_baton;
+    if (!current_baton) current_baton = sched.current_domain->running_baton;
 
     std::size_t caller_depth = 0;
     for (Baton* p = current_baton; p != nullptr && caller_depth <= 32; p = p->caller_baton) {
@@ -134,25 +129,30 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
     }
 
-    sched.chargeActiveChain(cur, oz::x86_64::rdtsc());
+    std::uint64_t now = oz::x86_64::rdtsc();
+    sched.chargeActiveChain(cur, now);
+    cur->last_switched_in = 0;
 
     if (baton->state == BatonState::WAIT_START) {
         sched.spliceFrozenSubchain(current_baton, baton);
         sched.rearmLapicTimerFromCartesianRoot();
-        return {actual_target, DispatchMode::Normal};
+        return {actual_target};
     }
 
     baton->caller_baton = current_baton;
     if (current_baton) {
         current_baton->callee_baton = baton;
         current_baton->state = BatonState::WAIT_RETURN;
+        baton->owner_domain = nullptr;
+    } else {
+        baton->owner_domain = sched.current_domain;
     }
 
     baton->state = BatonState::RUNNING;
-    cartesianPush(sched.cartesian_root, current_baton, baton);
-    sched.running_baton = baton;
+    cartesianPush(sched.current_domain->cartesian_root, current_baton, baton);
+    sched.current_domain->running_baton = baton;
     sched.rearmLapicTimerFromCartesianRoot();
-    return {target, DispatchMode::Normal};
+    return {target};
 }
 
 IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {

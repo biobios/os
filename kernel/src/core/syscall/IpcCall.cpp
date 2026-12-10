@@ -15,12 +15,12 @@ DispatchDecision handle_send_endpoint_call(
     auto ep_cap = TypedCap<SendEndpointData>::from(sender_ep_slot);
     if (!ep_cap || !ep_cap->endpoint) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
     Endpoint* ep = ep_cap->endpoint;
     if (!ep->is_server_alive()) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
 
     std::uint64_t rsi = tf->rsi;
@@ -40,24 +40,24 @@ DispatchDecision handle_send_endpoint_call(
     if (cap_mode != IpcSendCapMode::NONE) {
         if (!sender_ep_slot->has_rights(CapRights::GRANT)) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            return {cur, DispatchMode::Normal};
+            return {cur};
         }
         if (send_cptr == CPTR_NULL) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
-            return {cur, DispatchMode::Normal};
+            return {cur};
         }
         ResolvedSlot src_res = resolve_cslot(cur, send_cptr);
         if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
-            return {cur, DispatchMode::Normal};
+            return {cur};
         }
         if (src_res.slot->type() == CapType::Placeholder) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
-            return {cur, DispatchMode::Normal};
+            return {cur};
         }
         if (!src_res.slot->can_duplicate() || !src_res.slot->has_rights(CapRights::GRANT)) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            return {cur, DispatchMode::Normal};
+            return {cur};
         }
         send_src_slot = src_res.slot;
     }
@@ -72,7 +72,7 @@ DispatchDecision handle_send_endpoint_call(
     bool nonblock = is_nonblock(raw_rax) || (ep_cap->mode == static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK));
     if (nonblock && !receiver) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
 
     RecvSlotValidation recv_val = validate_recv_slot(cur, recv_cptr);
@@ -82,7 +82,7 @@ DispatchDecision handle_send_endpoint_call(
             ep->push_front_recv_waiter(receiver);
         }
         set_ipc_status_only(cur, static_cast<std::uint64_t>(recv_val.error));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
 
     cur->ipc_has_send_cap = false;
@@ -94,7 +94,7 @@ DispatchDecision handle_send_endpoint_call(
                 ep->push_front_recv_waiter(receiver);
             }
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            return {cur, DispatchMode::Normal};
+            return {cur};
         }
         cur->ipc_has_send_cap = true;
         cur->ipc_send_flags = (cap_mode == IpcSendCapMode::COPY_REVOKE) ? IPC_SEND_FLAG_AUTOREVOKE : 0;
@@ -134,7 +134,7 @@ DispatchDecision handle_send_endpoint_call(
         cur->blocking_ep = nullptr;
 
         unblock_thread_raw(receiver);
-        return {receiver, DispatchMode::Normal};
+        return {receiver};
     }
 
     // Server not waiting
@@ -146,14 +146,10 @@ DispatchDecision handle_send_endpoint_call(
         ep->get_bound_notification()->signal(ep->get_bound_badge());
     }
 
-    if (cur->is_irq_handling()) {
-        return Kernel::instance().getScheduler().demoteIrqOnBlockOrExit(baton_to_lend, false);
-    }
-
     std::uint64_t now = oz::x86_64::rdtsc();
     Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
         cur, baton_to_lend, SchedReason::BLOCKED, now);
-    return {next, DispatchMode::Normal};
+    return {next};
 }
 
 DispatchDecision finalize_kernel_invocation(
@@ -179,20 +175,18 @@ DispatchDecision finalize_kernel_invocation(
     }
 
     // 3. Check self Baton destruction or chain preemption
-    if (!cur->get_active_baton() || (!cur->is_irq_handling() && sched.running_baton != cur->get_active_baton())) {
-        if (!cur->is_irq_handling()) {
-            cur->state = ThreadState::Runnable;
-        }
+    if (!cur->get_active_baton() || sched.current_domain->running_baton != cur->get_active_baton()) {
+        cur->state = ThreadState::Runnable;
         return sched.resolvePostDestructionDecision(pending);
     }
 
-    return {cur, DispatchMode::Normal};
+    return {cur};
 }
 
 } // namespace
 
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
-    if (!cur || !tf) return {nullptr, DispatchMode::Normal};
+    if (!cur || !tf) return {nullptr};
 
     Baton* cur_baton = cur->get_active_baton();
     if (!cur_baton) {
@@ -213,15 +207,15 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     ResolvedSlot resolved = resolve_cslot(cur, rdi);
     if (resolved.error != 0) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(resolved.error));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
     if (!resolved.slot || resolved.slot->is_null()) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
     if (resolved.slot->type() == CapType::Placeholder) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
-        return {cur, DispatchMode::Normal};
+        return {cur};
     }
 
     if (resolved.slot->type() == CapType::SendEndpoint) {

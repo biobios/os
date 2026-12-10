@@ -20,7 +20,7 @@ inline std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     if (t == oz::get_current_context()) {
         return SYS_ERR_BUSY;
     }
-    if (t->call_prev != nullptr || t->call_next != nullptr || t->is_irq_handling()) {
+    if (t->call_prev != nullptr || t->call_next != nullptr) {
         return SYS_ERR_BUSY;
     }
     Baton* active_b = t->get_active_baton();

@@ -2,10 +2,10 @@
 #include "core/CpuLocal.hpp"
 #include "core/Thread.hpp"
 #include "core/Baton.hpp"
+#include "core/BatonDomain.hpp"
 #include "core/IScheduler.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Notification.hpp"
-#include "core/SavedInterruptFrame.hpp"
 #include "core/CartesianTree.hpp"
 #include "hardware/x86_64.hpp"
 #include <cstdint>
@@ -27,9 +27,8 @@ public:
 
     std::uint64_t allocateThreadId() { return next_thread_id++; }
 
-    Baton* cartesian_root{nullptr};
-    Baton* running_baton{nullptr};
-    Baton* root_baton{nullptr};
+    BatonDomain  base_domain{};
+    BatonDomain* current_domain{&base_domain};
     DispatchDecision pending_destruction_decision{};
 
     DispatchDecision takePendingDestructionDecision() {
@@ -39,10 +38,9 @@ public:
     }
 
     void rearmLapicTimerFromCartesianRoot();
-    std::uint64_t computeAndDeductBatonBudget(Thread* cur, Baton* b, std::uint64_t now);
     std::uint64_t chargeActiveChain(Thread* cur, std::uint64_t now);
 
-    Thread* unwindToValidCaller(Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0);
+    Thread* unwindToValidCaller(Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0, std::uint64_t now = 0);
     Thread* popBatonAndReturnToCaller(
         Thread* current,
         Baton* b,
@@ -52,13 +50,16 @@ public:
         bool use_override_detail = false,
         bool orphan_baton = false);
 
-    DispatchDecision resumeInterruptedContext(SavedInterruptFrame& sf, std::uint64_t now);
-    DispatchDecision demoteIrqOnBlockOrExit(Baton* irq_b, bool is_timeout);
-    DispatchDecision perform_irq_timeout_unwind(Baton* irq_b);
+    DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, Thread* handler_thread, std::uint64_t now);
+    void popIrqDomainOnReply(Baton* v_irq);
+    void detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std::uint64_t detail_rdx);
+    Thread* finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std::uint64_t now);
+    Thread* resumeCurrentDomain(std::uint64_t now);
+    void unwindPausedDomain(BatonDomain* d, Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0);
+    void unlinkPausedDomain(BatonDomain* d);
+
     Thread* prepareRootBatonResume(Baton* rb, std::uint64_t now);
     DispatchDecision resolvePostDestructionDecision(DispatchDecision pending);
-    void deductIrqBatonBudget(Baton* irq_b);
-    bool unlinkIrqBatonFromStack(Baton* irq_b);
     Baton* spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root);
     DispatchDecision tick();
 

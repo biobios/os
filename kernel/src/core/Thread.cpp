@@ -15,8 +15,6 @@
 
 namespace oz {
 
-Baton* g_current_irq_baton = nullptr;
-
 static Thread* s_thread_list_head = nullptr;
 
 struct ThreadIterFrame {
@@ -182,7 +180,8 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
     }
 
     bool self_leaf_handback = (cur != nullptr && cur == leaf &&
-                               b != nullptr && sched != nullptr && sched->running_baton == b);
+                               b != nullptr && sched != nullptr &&
+                               sched->current_domain->running_baton == b);
     if (b != nullptr) {
         if (b->state == BatonState::WAIT_RETURN || b->state == BatonState::WAIT_START) {
             return SYS_ERR_BUSY;
@@ -207,7 +206,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
     promote_call_subchain(child);
 
     if (out_dispatch && self_leaf_handback) {
-        *out_dispatch = {s_thread, DispatchMode::Normal};
+        *out_dispatch = {s_thread};
     }
     return 0;
 }
@@ -238,22 +237,43 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             // t was root of the call chain
             t->call_root = nullptr;
             if (call_b) {
-                if (sched && sched->running_baton == call_b) {
-                    std::uint64_t consumed_us = sched->chargeActiveChain(leaf ? leaf : t, now);
-                    cartesianPopLeaf(sched->cartesian_root, call_b);
+                BatonChainLocation loc = locate_baton_chain(call_b);
+                if (sched && loc.domain == sched->current_domain && loc.domain->running_baton == call_b) {
+                    CpuLocal& cpu = get_cpu_local();
+                    Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                                           ? cpu.current_thread
+                                           : (leaf ? leaf : t);
+                    std::uint64_t consumed_us = sched->chargeActiveChain(charge_t, now);
+                    if (charge_t) {
+                        charge_t->last_switched_in = 0;
+                    }
+                    cartesianPopLeaf(loc.domain->cartesian_root, call_b);
+                    Baton* caller_b = call_b->caller_baton;
+                    if (caller_b == nullptr) {
+                        call_b->owner_domain = nullptr;
+                    }
                     call_b->state = BatonState::IDLE;
                     call_b->thread = nullptr;
-                    Baton* caller_b = call_b->caller_baton;
                     call_b->caller_baton = nullptr;
-                    Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us);
+                    Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
                     if (set_pending_decision) {
-                        sched->pending_destruction_decision = {next, DispatchMode::Normal};
+                        sched->pending_destruction_decision = {next};
                     }
                     handled_running_baton = true;
-                } else if (call_b->state == BatonState::RUNNING && sched && sched->running_baton != call_b) {
-                    if (Baton* frozen_root = find_frozen_root(call_b)) {
-                        unwind_frozen_tail(frozen_root, call_b, SchedReason::ORPHANED, 0);
+                } else if (sched && loc.domain != nullptr && loc.domain != sched->current_domain &&
+                           loc.domain->running_baton == call_b) {
+                    cartesianPopLeaf(loc.domain->cartesian_root, call_b);
+                    Baton* caller_b = call_b->caller_baton;
+                    if (caller_b == nullptr) {
+                        call_b->owner_domain = nullptr;
                     }
+                    call_b->state = BatonState::IDLE;
+                    call_b->thread = nullptr;
+                    call_b->caller_baton = nullptr;
+                    sched->unwindPausedDomain(loc.domain, caller_b, SchedReason::ORPHANED, 0);
+                } else if (loc.frozen_root != nullptr && loc.frozen_root != call_b &&
+                           loc.frozen_root->tail_baton == call_b) {
+                    unwind_frozen_tail(loc.frozen_root, call_b, SchedReason::ORPHANED, 0);
                     call_b->state = BatonState::IDLE;
                     call_b->thread = nullptr;
                 } else {
@@ -272,42 +292,54 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         CallNode* caller_node = t->call_prev;
         Baton* call_b = get_call_chain_baton(t);
         if (caller_node->is_virtual_irq) {
-            caller_node->call_next = nullptr;
-            caller_node->call_root = nullptr;
-            t->call_prev = nullptr;
-            t->call_root = nullptr;
-            if (call_b) {
-                call_b->thread = nullptr;
-                call_b->state = BatonState::IDLE;
-            }
-            IRQHandler* irq = call_b ? call_b->bound_irq_handler : nullptr;
+            IRQHandler* irq = IRQHandler::from_virtual_root(caller_node);
             if (irq && irq->inflight_handler == t) {
                 irq->inflight_handler = nullptr;
             }
-            if (call_b && sched) {
-                if (g_current_irq_baton != call_b) {
-                    for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
-                        if (hb != call_b &&
-                            (hb->prev_nested_irq_baton == call_b || hb->saved_frame.interrupted_context == t)) {
-                            hb->saved_frame.interrupted_context = call_b->saved_frame.interrupted_context;
-                            hb->saved_frame.lapic_remaining_ticks = call_b->saved_frame.lapic_remaining_ticks;
-                            hb->saved_frame.entry_tsc = call_b->saved_frame.entry_tsc;
-                            hb->saved_frame.target_replaced = call_b->saved_frame.target_replaced;
+            if (call_b && call_b->state == BatonState::WAIT_RETURN) {
+                if (call_b->thread != nullptr && call_b->thread != t &&
+                    !call_b->thread->is_dead() && call_b->thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                    set_baton_switch_result(call_b->thread, SchedReason::ORPHANED, 0);
+                }
+                caller_node->call_next = nullptr;
+                caller_node->call_root = nullptr;
+                t->call_prev = nullptr;
+                t->call_root = nullptr;
+                call_b->thread = nullptr;
+            } else {
+                caller_node->call_next = nullptr;
+                caller_node->call_root = nullptr;
+                t->call_prev = nullptr;
+                t->call_root = nullptr;
+                if (call_b) {
+                    BatonChainLocation loc = locate_baton_chain(call_b);
+                    if (sched && loc.domain == sched->current_domain && loc.domain->running_baton == call_b) {
+                        CpuLocal& cpu = get_cpu_local();
+                        Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                                               ? cpu.current_thread
+                                               : (call_b->thread ? call_b->thread : t);
+                        Thread* next = sched->popBatonAndReturnToCaller(
+                            charge_t, call_b, SchedReason::ORPHANED, now, 0, false, true);
+                        handled_running_baton = true;
+                        if (set_pending_decision) {
+                            sched->pending_destruction_decision = {next};
                         }
+                    } else if (sched && loc.domain != nullptr && loc.domain != sched->current_domain &&
+                               loc.domain->running_baton == call_b) {
+                        cartesianPopLeaf(loc.domain->cartesian_root, call_b);
+                        if (call_b->caller_baton == nullptr) {
+                            call_b->owner_domain = nullptr;
+                        }
+                        Baton* caller_b = call_b->caller_baton;
+                        call_b->caller_baton = nullptr;
+                        call_b->state = BatonState::IDLE;
+                        call_b->thread = nullptr;
+                        sched->unwindPausedDomain(loc.domain, caller_b, SchedReason::ORPHANED, 0);
+                    } else {
+                        call_b->thread = nullptr;
+                        call_b->state = BatonState::IDLE;
                     }
                 }
-                bool was_top = sched->unlinkIrqBatonFromStack(call_b);
-                SavedInterruptFrame sf = call_b->saved_frame;
-                call_b->saved_frame.clear();
-                if (was_top) {
-                    handled_running_baton = true;
-                    if (set_pending_decision) {
-                        sched->pending_destruction_decision = sched->resumeInterruptedContext(sf, now);
-                    }
-                }
-            } else if (call_b) {
-                call_b->prev_nested_irq_baton = nullptr;
-                call_b->saved_frame.clear();
             }
             cleanup_t_if_alive();
             return handled_running_baton;
@@ -325,15 +357,6 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         BatonNotifyTx call_tx(resolve_notify_baton(call_b));
         if (call_b) {
             call_b->thread = caller;
-            if (call_b->is_irq_baton && g_current_irq_baton != call_b && caller) {
-                for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
-                    if (hb != call_b && hb->saved_frame.interrupted_context == t) {
-                        hb->saved_frame.interrupted_context = caller;
-                        hb->saved_frame.lapic_remaining_ticks = 0;
-                        hb->saved_frame.target_replaced = true;
-                    }
-                }
-            }
         }
         if (caller) {
             consume_or_release_recv_placeholder(caller);
@@ -346,30 +369,82 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         }
         call_tx.commit();
 
-        bool call_b_was_running = (call_b != nullptr) &&
-                                  ((sched && sched->running_baton == call_b) || g_current_irq_baton == call_b);
+        BatonChainLocation loc = locate_baton_chain(call_b);
+        bool call_b_is_current_running = (call_b != nullptr && sched &&
+                                          loc.domain == sched->current_domain &&
+                                          loc.domain->running_baton == call_b);
+        bool call_b_is_paused_running  = (call_b != nullptr && sched &&
+                                          loc.domain != nullptr && loc.domain != sched->current_domain &&
+                                          loc.domain->running_baton == call_b);
+        bool call_b_is_frozen_tail     = (call_b != nullptr &&
+                                          loc.frozen_root != nullptr && loc.frozen_root != call_b &&
+                                          loc.frozen_root->tail_baton == call_b);
+
         if (caller) {
             cleanup_ipc_send_slot(caller);
         }
         bool caller_alive = (caller_id != 0 && get_thread_by_id(caller_id) == caller);
-        bool call_b_is_running = (call_b != nullptr) &&
-                                 ((sched && sched->running_baton == call_b) || g_current_irq_baton == call_b);
-        if (call_b_was_running && !call_b_is_running) {
-            handled_running_baton = true;
-        } else if (call_b_is_running) {
+        loc = locate_baton_chain(call_b);
+        bool still_current_running = (call_b != nullptr && sched &&
+                                      loc.domain == sched->current_domain &&
+                                      loc.domain->running_baton == call_b);
+        bool still_paused_running  = (call_b != nullptr && sched &&
+                                      loc.domain != nullptr && loc.domain != sched->current_domain &&
+                                      loc.domain->running_baton == call_b);
+        bool still_frozen_tail     = (call_b != nullptr &&
+                                      loc.frozen_root != nullptr && loc.frozen_root != call_b &&
+                                      loc.frozen_root->tail_baton == call_b);
+
+        bool was_running_anywhere = call_b_is_current_running || call_b_is_paused_running || call_b_is_frozen_tail;
+        bool is_running_anywhere  = still_current_running || still_paused_running || still_frozen_tail;
+
+        if (was_running_anywhere && !is_running_anywhere) {
+            if (call_b_is_current_running) {
+                handled_running_baton = true;
+            }
+        } else if (still_current_running) {
             handled_running_baton = true;
             if (set_pending_decision && sched) {
                 Thread* safe_caller = caller_alive ? caller : nullptr;
                 if (safe_caller && safe_caller->is_dispatchable()) {
-                    sched->pending_destruction_decision = {safe_caller, DispatchMode::Normal};
-                } else if (call_b->is_irq_baton) {
-                    sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
+                    CpuLocal& cpu = get_cpu_local();
+                    if (t == cpu.current_thread && t->last_switched_in != 0) {
+                        sched->chargeActiveChain(t, now);
+                        t->last_switched_in = 0;
+                    }
+                    sched->pending_destruction_decision = {safe_caller};
                 } else {
+                    CpuLocal& cpu = get_cpu_local();
+                    Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                                           ? cpu.current_thread
+                                           : t;
                     Thread* next = sched->popBatonAndReturnToCaller(
-                        t, call_b, safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
+                        charge_t, call_b, safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
                         now, 0, false, safe_caller == nullptr);
-                    sched->pending_destruction_decision = {next, DispatchMode::Normal};
+                    sched->pending_destruction_decision = {next};
                 }
+            }
+        } else if (still_paused_running) {
+            Thread* safe_caller = caller_alive ? caller : nullptr;
+            if (!safe_caller || !safe_caller->is_dispatchable()) {
+                cartesianPopLeaf(loc.domain->cartesian_root, call_b);
+                if (call_b->caller_baton == nullptr) {
+                    call_b->owner_domain = nullptr;
+                }
+                Baton* caller_b = call_b->caller_baton;
+                call_b->caller_baton = nullptr;
+                call_b->state = BatonState::IDLE;
+                if (!safe_caller) {
+                    call_b->thread = nullptr;
+                }
+                sched->unwindPausedDomain(loc.domain, caller_b,
+                                          safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED, 0);
+            }
+        } else if (still_frozen_tail) {
+            Thread* safe_caller = caller_alive ? caller : nullptr;
+            if (!safe_caller || !safe_caller->is_dispatchable()) {
+                unwind_frozen_tail(loc.frozen_root, call_b,
+                                   safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED, 0);
             }
         }
     }
@@ -386,7 +461,6 @@ Thread::~Thread() {
 
     CpuLocal& cpu = get_cpu_local();
     bool is_self = (cpu.current_thread == this);
-    bool was_irq = this->is_irq_handling();
 
     detach_ipc_wait_state();
     while (consume_or_release_recv_placeholder(this)) {}
@@ -406,44 +480,46 @@ Thread::~Thread() {
         bool chain_handled = teardown_call_chain_on_death(this, true);
         if (!chain_handled) {
             Baton* b = this->get_active_baton();
-            if (b && b->is_irq_baton && g_current_irq_baton == b) {
-                DispatchDecision dec = sched->demoteIrqOnBlockOrExit(b, false);
-                if (is_self) {
-                    sched->pending_destruction_decision = dec;
-                }
-            } else if (b && sched->running_baton == b) {
+            BatonChainLocation loc = locate_baton_chain(b);
+            if (b && loc.domain == sched->current_domain && loc.domain->running_baton == b) {
                 std::uint64_t now = oz::x86_64::rdtsc();
-                std::uint64_t consumed_us = sched->chargeActiveChain(this, now);
-                cartesianPopLeaf(sched->cartesian_root, b);
+                Thread* charge_t = (is_self && this->last_switched_in != 0) ? this : nullptr;
+                std::uint64_t consumed_us = sched->chargeActiveChain(charge_t, now);
+                if (charge_t) {
+                    charge_t->last_switched_in = 0;
+                }
+                cartesianPopLeaf(loc.domain->cartesian_root, b);
                 b->state = BatonState::IDLE;
                 Baton* caller_b = b->caller_baton;
+                if (caller_b == nullptr) {
+                    b->owner_domain = nullptr;
+                }
                 b->caller_baton = nullptr;
-                Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us);
+                Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
                 if (is_self) {
-                    sched->pending_destruction_decision = {next, DispatchMode::Normal};
+                    sched->pending_destruction_decision = {next};
                 }
-            } else if (b && b->state == BatonState::RUNNING && sched->running_baton != b) {
-                if (Baton* frozen_root = find_frozen_root(b)) {
-                    unwind_frozen_tail(frozen_root, b, SchedReason::ORPHANED, 0);
+            } else if (b && loc.domain != nullptr && loc.domain != sched->current_domain &&
+                       loc.domain->running_baton == b) {
+                cartesianPopLeaf(loc.domain->cartesian_root, b);
+                b->state = BatonState::IDLE;
+                Baton* caller_b = b->caller_baton;
+                if (caller_b == nullptr) {
+                    b->owner_domain = nullptr;
                 }
+                b->caller_baton = nullptr;
+                b->thread = nullptr;
+                sched->unwindPausedDomain(loc.domain, caller_b, SchedReason::ORPHANED, 0);
+            } else if (b && loc.frozen_root != nullptr && loc.frozen_root != b &&
+                       loc.frozen_root->tail_baton == b) {
+                unwind_frozen_tail(loc.frozen_root, b, SchedReason::ORPHANED, 0);
                 b->state = BatonState::IDLE;
                 b->thread = nullptr;
                 if (is_self) {
-                    sched->pending_destruction_decision = {nullptr, DispatchMode::Normal};
+                    sched->pending_destruction_decision = {nullptr};
                 }
             } else if (is_self) {
-                sched->pending_destruction_decision = {nullptr, DispatchMode::Normal};
-            }
-        }
-
-        if (!was_irq) {
-            Thread* replacement = sched->running_baton ? sched->running_baton->thread : nullptr;
-            for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
-                if (hb->saved_frame.interrupted_context == this) {
-                    hb->saved_frame.interrupted_context = replacement;
-                    hb->saved_frame.lapic_remaining_ticks = 0;
-                    hb->saved_frame.target_replaced = true;
-                }
+                sched->pending_destruction_decision = {nullptr};
             }
         }
     }

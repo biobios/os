@@ -21,7 +21,6 @@
 #include <oz/ELF.hpp>
 #include "utils/new_delete.hpp"
 #include "utils/utils.hpp"
-#include "core/SavedInterruptFrame.hpp"
 #include "core/Baton.hpp"
 #include "core/CartesianTreeTest.hpp"
 #include "core/CapabilityLifecycleTest.hpp"
@@ -297,9 +296,13 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         root_baton->thread = init_thread;
         root_baton->state = BatonState::RUNNING;
         init_thread->own_baton = root_baton;
-        Kernel::instance().getScheduler().cartesian_root = root_baton;
-        Kernel::instance().getScheduler().running_baton = root_baton;
-        Kernel::instance().getScheduler().root_baton = root_baton;
+        Scheduler& sched = Kernel::instance().getScheduler();
+        sched.base_domain = BatonDomain{};
+        sched.base_domain.root_baton = root_baton;
+        sched.base_domain.cartesian_root = root_baton;
+        sched.base_domain.running_baton = root_baton;
+        sched.current_domain = &sched.base_domain;
+        root_baton->owner_domain = &sched.base_domain;
         init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
         cap_bind_slot(&init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON),
                       BindingSlotKind::ThreadOwnBaton, init_thread);
@@ -370,7 +373,7 @@ void Kernel::run() {
     oz::x86_64::initAPICTimer(oz::x86_64::APIC_TIMER_VECTOR);
 
     // Initial dispatch to Root Scheduler (Init) via single-exit iretq path
-    dispatch_to_user(init_thread, DispatchMode::Normal);
+    dispatch_to_user(init_thread);
 }
 
 Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size) {

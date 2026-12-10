@@ -42,7 +42,7 @@ void initCpuLocal() {
     oz::x86_64::writeMSR(oz::x86_64::MSR_FS_BASE, 0);
 }
 
-[[noreturn]] void dispatch_to_user(Thread* next, DispatchMode mode) {
+[[noreturn]] void dispatch_to_user(Thread* next) {
     while (true) {
         if (!next || next->is_dead() || next->state != ThreadState::Runnable) {
             kernel_panic("dispatch_to_user: thread/vspace invariant violation");
@@ -59,7 +59,6 @@ void initCpuLocal() {
                 enter_idle_loop();
             }
             next = fb.next;
-            mode = fb.mode;
             continue;
         }
         break;
@@ -72,9 +71,9 @@ void initCpuLocal() {
     std::uint64_t now = oz::x86_64::rdtsc();
 
     if (prev && prev != next && !prev->is_dead()) {
-        if (mode != DispatchMode::IrqPreempt && prev->last_switched_in != 0) {
-            std::uint64_t slice = now - prev->last_switched_in;
-            prev->total_cpu_tsc += slice;
+        if (prev->last_switched_in != 0) {
+            std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
+            Kernel::instance().getScheduler().chargeActiveChain(prev, now);
             prev->last_consumed_tsc = slice;
             prev->last_switched_in = 0;
         }
@@ -84,9 +83,7 @@ void initCpuLocal() {
     }
 
     if (prev != next) {
-        if (mode != DispatchMode::IrqResume || next->last_switched_in == 0) {
-            next->last_switched_in = now;
-        }
+        next->last_switched_in = now;
         oz::x86_64::writeMSR(oz::x86_64::MSR_FS_BASE, next->user_fs_base);
         oz::x86_64::writeMSR(oz::x86_64::MSR_KERNEL_GS_BASE, next->user_gs_base);
         oz::x86_64::fxrstor64(&next->fpu_state);
@@ -120,7 +117,7 @@ void initCpuLocal() {
     if (prev && !prev->is_dead()) {
         if (prev->last_switched_in != 0) {
             std::uint64_t now = oz::x86_64::rdtsc();
-            std::uint64_t slice = now - prev->last_switched_in;
+            std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
             prev->total_cpu_tsc += slice;
             prev->last_consumed_tsc = slice;
             prev->last_switched_in = 0;
@@ -150,11 +147,11 @@ void initCpuLocal() {
     Scheduler& sched = Kernel::instance().getScheduler();
     while (true) {
         __asm__ volatile("cli" ::: "memory");
-        Baton* rb = sched.root_baton;
+        Baton* rb = sched.base_domain.root_baton;
         if (rb && rb->is_dispatch_ready() && rb->has_budget()) {
             Thread* next = sched.prepareRootBatonResume(rb, oz::x86_64::rdtsc());
             if (next) {
-                dispatch_to_user(next, DispatchMode::Normal);
+                dispatch_to_user(next);
             }
         }
         __asm__ volatile("sti; hlt" ::: "memory");

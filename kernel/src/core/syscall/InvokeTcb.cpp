@@ -38,7 +38,7 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, TCB* target_tcb, Thread* target_
         }
         bool was_self_active = (target_thread == ctx &&
                                 target_thread->get_active_baton() == old_own &&
-                                sched.running_baton == old_own);
+                                sched.current_domain->running_baton == old_own);
         if (old_own->state == BatonState::RUNNING && !was_self_active) {
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
         }
@@ -54,7 +54,7 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, TCB* target_tcb, Thread* target_
                 cur_t, old_own, SchedReason::ORPHANED, now, 0, false, true);
             old_own->release();
             target_tcb->release();
-            return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+            return InvocationOutcome::dispatch(next);
         }
         old_own->release();
         target_tcb->release();
@@ -89,16 +89,13 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, TCB* target_tcb, Thread* target_th
     auto baton_cap = TypedCap<BatonData>::from(baton_slot);
     if (!baton_cap || !baton_cap->baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     Baton* new_baton = baton_cap->baton;
-    if (new_baton->is_irq_baton) {
-        return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID)));
-    }
 
     Scheduler& sched = Kernel::instance().getScheduler();
     bool is_rebind_switch = (
         cur_t != nullptr &&
         cur_t->call_prev == nullptr &&
         cur_t->own_baton == new_baton &&
-        sched.running_baton == new_baton
+        sched.current_domain->running_baton == new_baton
     );
 
     if (is_baton_lent_to_other_chain(new_baton, target_thread) ||
@@ -166,7 +163,7 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, TCB* target_tcb, Thread* target_th
         }
         target_tcb->release();
         set_invocation_result(cur_t, IpcPayload(0), false, true);
-        return InvocationOutcome::dispatch(attach_target, DispatchMode::Normal);
+        return InvocationOutcome::dispatch(attach_target);
     }
 
     tx.commit();
@@ -492,7 +489,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
                 if (cut_disp.next != nullptr) {
                     Scheduler& sched = Kernel::instance().getScheduler();
-                    Baton* chain_b = sched.running_baton;
+                    Baton* chain_b = sched.current_domain->running_baton;
                     if (is_fault_ipc) {
                         enter_blocked_on_fault_from_ipc_cancel(target_thread);
                     } else {
@@ -502,17 +499,17 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                     cleanup_ipc_send_slot(target_thread);
                     bool target_alive = (target_id != 0 && get_thread_by_id(target_id) == target_thread);
                     DispatchDecision pending_dec = sched.takePendingDestructionDecision();
-                    if (!target_alive || sched.running_baton != chain_b || chain_b->thread != target_thread) {
+                    if (!target_alive || sched.current_domain->running_baton != chain_b || chain_b->thread != target_thread) {
                         return InvocationOutcome::dispatch(sched.resolvePostDestructionDecision(pending_dec));
                     }
                     if (target_thread->is_dispatchable()) {
-                        return InvocationOutcome::dispatch(target_thread, DispatchMode::Normal);
+                        return InvocationOutcome::dispatch(target_thread);
                     }
                     std::uint64_t now = oz::x86_64::rdtsc();
                     Thread* charge_t = (get_cpu_local().current_thread == cur_t && !cur_t->is_dead()) ? cur_t : nullptr;
                     Thread* next = sched.popBatonAndReturnToCaller(
                         charge_t, chain_b, SchedReason::BLOCKED, now);
-                    return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+                    return InvocationOutcome::dispatch(next);
                 }
                 if (is_fault_ipc) {
                     enter_blocked_on_fault_from_ipc_cancel(target_thread);
@@ -539,9 +536,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::BIND_BATON)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (target_thread->is_dead()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             Thread* cur_t = ctx;
-            if (cur_t && cur_t->is_irq_handling()) {
-                return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE)));
-            }
             if (!in.slot) {
                 return tcb_unbind_baton(ctx, target_tcb, target_thread, cur_t);
             }

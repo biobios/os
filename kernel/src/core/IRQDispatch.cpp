@@ -36,48 +36,69 @@ void IRQHandler::unregisterAndReset() {
     pending = false;
     cap_ref_count_ = 0;
 
-    bool in_irq_stack = (g_current_irq_baton == &virtual_baton);
-    if (!in_irq_stack) {
-        for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
-            if (hb == &virtual_baton) {
-                in_irq_stack = true;
-                break;
+    Scheduler* sched = g_scheduler_ptr;
+    if (is_domain_active() && sched) {
+        if (sched->current_domain == &domain) {
+            std::uint64_t now = oz::x86_64::rdtsc();
+            CpuLocal& cpu = get_cpu_local();
+            Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                                   ? cpu.current_thread
+                                   : virtual_baton.thread;
+            sched->chargeActiveChain(charge_t, now);
+            if (charge_t) {
+                charge_t->last_switched_in = 0;
             }
-        }
-    }
-
-    if (virtual_baton.state == BatonState::RUNNING || virtual_root.call_next != nullptr || in_irq_stack) {
-        Scheduler* sched = g_scheduler_ptr;
-        if (g_current_irq_baton == &virtual_baton && sched) {
-            sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(&virtual_baton, true);
-        } else {
-            for (Baton* hb = g_current_irq_baton; hb != nullptr; hb = hb->prev_nested_irq_baton) {
-                if (hb != &virtual_baton && hb->prev_nested_irq_baton == &virtual_baton) {
-                    hb->saved_frame.interrupted_context = virtual_baton.saved_frame.interrupted_context;
-                    hb->saved_frame.lapic_remaining_ticks = virtual_baton.saved_frame.lapic_remaining_ticks;
-                    hb->saved_frame.entry_tsc = virtual_baton.saved_frame.entry_tsc;
-                    hb->saved_frame.target_replaced = virtual_baton.saved_frame.target_replaced;
-                    break;
-                }
-            }
-            if (sched) {
-                sched->unlinkIrqBatonFromStack(&virtual_baton);
+            if (virtual_baton.callee_baton != nullptr) {
+                sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
             } else {
-                virtual_baton.prev_nested_irq_baton = nullptr;
+                cartesianPopLeaf(domain.cartesian_root, &virtual_baton);
+                virtual_baton.owner_domain = nullptr;
+                virtual_baton.caller_baton = nullptr;
+                virtual_baton.callee_baton = nullptr;
+                virtual_baton.thread = nullptr;
+                virtual_baton.state = BatonState::IDLE;
+                domain.running_baton = nullptr;
             }
-            virtual_baton.saved_frame.clear();
+            Thread* next = sched->finishAndPopIrqDomain(&domain, false, now);
+            sched->pending_destruction_decision = {next};
+        } else {
+            if (virtual_baton.callee_baton != nullptr) {
+                sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
+            } else {
+                cartesianPopLeaf(domain.cartesian_root, &virtual_baton);
+                virtual_baton.owner_domain = nullptr;
+                virtual_baton.caller_baton = nullptr;
+                virtual_baton.callee_baton = nullptr;
+                virtual_baton.thread = nullptr;
+                virtual_baton.state = BatonState::IDLE;
+                domain.running_baton = nullptr;
+            }
             if (virtual_root.call_next != nullptr) {
                 cut_call_chain_after(&virtual_root, nullptr, nullptr);
             }
+            sched->unlinkPausedDomain(&domain);
         }
+    } else if (virtual_root.call_next != nullptr) {
+        cut_call_chain_after(&virtual_root, nullptr, nullptr);
     }
 
     inflight_handler = nullptr;
     virtual_baton.remaining = 0;
     virtual_baton.quantum = 0;
-    virtual_baton.lazy_delta = 0;
+    virtual_baton.resetCartesian();
+    virtual_baton.owner_domain = nullptr;
+    virtual_baton.caller_baton = nullptr;
+    virtual_baton.callee_baton = nullptr;
+    virtual_baton.tail_baton = nullptr;
+    virtual_baton.sub_min_baton = nullptr;
     virtual_baton.thread = nullptr;
     virtual_baton.state = BatonState::IDLE;
+    domain.prev_domain = nullptr;
+    domain.cartesian_root = nullptr;
+    domain.running_baton = nullptr;
+    domain.fractional_tsc = 0;
+    domain.root_baton = &virtual_baton;
+    domain.owner_irq = this;
     virtual_root.call_next = nullptr;
     virtual_root.call_root = nullptr;
     cdt_revoke_children(&ep_cap_root);

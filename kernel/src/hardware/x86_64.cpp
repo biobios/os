@@ -12,7 +12,6 @@
 #include "core/Thread.hpp"
 #include "core/Syscall.hpp"
 #include "core/Endpoint.hpp"
-#include "core/SavedInterruptFrame.hpp"
 #include "core/Scheduler.hpp"
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
@@ -223,7 +222,7 @@ namespace {
                 current->state = ThreadState::BlockedOnCall;
                 current->blocking_ep = nullptr;
                 oz::unblock_thread_raw(pager);
-                return {pager, DispatchMode::Normal};
+                return {pager};
             }
 
             current->state = ThreadState::BlockedOnCall;
@@ -234,14 +233,10 @@ namespace {
                 ep->get_bound_notification()->signal(ep->get_bound_badge());
             }
 
-            if (current->is_irq_handling()) {
-                return Kernel::instance().getScheduler().demoteIrqOnBlockOrExit(current->get_active_baton(), false);
-            }
-
             std::uint64_t now = oz::x86_64::rdtsc();
             Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
                 current, current->get_active_baton(), SchedReason::BLOCKED, now);
-            return {next, DispatchMode::Normal};
+            return {next};
         }
 
         return suspend_current_on_unhandled_fault(current);
@@ -253,13 +248,13 @@ namespace {
         auto* handler = oz::irq::getHandler(vector);
         if (!handler) {
             oz::x86_64::notifyEndOfInterrupt();
-            return {current, oz::DispatchMode::Normal};
+            return {current};
         }
 
         if (handler->isMasked()) {
             handler->setPending(true);
             oz::x86_64::notifyEndOfInterrupt();
-            return {current, oz::DispatchMode::Normal};
+            return {current};
         }
 
         handler->mask();
@@ -269,12 +264,12 @@ namespace {
             handler->setPending(true);
             oz::cdt_revoke_children(&handler->ep_cap_root);
             handler->notifyBudgetExhausted();
-            return {current, oz::DispatchMode::Normal};
+            return {current};
         }
 
-        if (handler->inflight_handler != nullptr) {
+        if (handler->inflight_handler != nullptr || handler->is_domain_active()) {
             handler->setPending(true);
-            return {current, oz::DispatchMode::Normal};
+            return {current};
         }
 
         oz::Thread* handler_thread = handler->irq_endpoint.pop_recv_waiter();
@@ -285,51 +280,21 @@ namespace {
         }
         if (!handler_thread) {
             handler->setPending(true);
-            return {current, oz::DispatchMode::Normal};
+            return {current};
         }
 
         handler_thread->blocking_ep = nullptr;
         consume_or_release_recv_placeholder(handler_thread);
         handler->inflight_handler = handler_thread;
 
-        std::uint32_t rem_ticks = oz::x86_64::getLAPICCurrentCount();
-        std::uint64_t entry_tsc = oz::x86_64::rdtsc();
-
-        oz::Baton* irq_baton = &handler->virtual_baton;
-        irq_baton->saved_frame.interrupted_context = current;
-        irq_baton->saved_frame.lapic_remaining_ticks = rem_ticks;
-        irq_baton->saved_frame.lapic_initial_ticks = oz::x86_64::usToLAPICTicksClamped(irq_baton->remaining);
-        irq_baton->saved_frame.entry_tsc = entry_tsc;
-        irq_baton->saved_frame.irq_vector = vector;
-        irq_baton->saved_frame.target_replaced = false;
-
-        irq_baton->prev_nested_irq_baton = oz::g_current_irq_baton;
-        oz::g_current_irq_baton = irq_baton;
-
-        handler->virtual_root.is_virtual_irq = true;
-        handler->virtual_root.own_baton = irq_baton;
-        handler->virtual_root.call_root = &handler->virtual_root;
-        handler->virtual_root.call_next = handler_thread;
-
-        handler_thread->call_prev = &handler->virtual_root;
-        handler_thread->call_next = nullptr;
-        handler_thread->call_root = &handler->virtual_root;
-
-        irq_baton->thread = handler_thread;
-        irq_baton->state = oz::BatonState::RUNNING;
-
-        oz::x86_64::setLAPICOneShot(irq_baton->remaining, oz::x86_64::APIC_TIMER_VECTOR);
-
-        handler_thread->state = oz::ThreadState::Runnable;
-        oz::set_ipc_message_result(handler_thread, 0, vector, oz::IpcPayload(vector));
-
-        return {handler_thread, oz::DispatchMode::IrqPreempt};
+        return oz::Kernel::instance().getScheduler().pushIrqDomain(
+            handler, current, handler_thread, oz::x86_64::rdtsc());
     }
 }
 
 oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
     if (!cur) {
-        return {nullptr, DispatchMode::Normal};
+        return {nullptr};
     }
 
     Scheduler& sched = Kernel::instance().getScheduler();
@@ -339,16 +304,12 @@ oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
     cur->state = ThreadState::BlockedOnFault;
     cur->notify_or_log_fault();
 
-    if (cur->is_irq_handling()) {
-        return sched.demoteIrqOnBlockOrExit(cur->get_active_baton(), false);
-    }
-
     if (Baton* b = cur->get_active_baton()) {
         Thread* next = sched.popBatonAndReturnToCaller(cur, b, SchedReason::BLOCKED, now);
-        return {next, DispatchMode::Normal};
+        return {next};
     }
 
-    return {nullptr, DispatchMode::Normal};
+    return {nullptr};
 }
 
 extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
@@ -358,7 +319,7 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
 
     if (vec == 0xFF) {
         // LAPIC Spurious Interrupt: do NOT send EOI
-        dec = {get_cpu_local().current_thread, DispatchMode::Normal};
+        dec = {get_cpu_local().current_thread};
     } else if (vec == oz::x86_64::APIC_TIMER_VECTOR) {
         oz::x86_64::notifyEndOfInterrupt();
         dec = Kernel::instance().getScheduler().tick();
@@ -366,13 +327,13 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
         dec = handleIRQTrap(static_cast<std::uint8_t>(vec));
     } else if (vec >= 32) {
         oz::x86_64::notifyEndOfInterrupt();
-        dec = {get_cpu_local().current_thread, DispatchMode::Normal};
+        dec = {get_cpu_local().current_thread};
     } else {
         dec = handleCpuExceptionTrap(tf);
     }
 
     if (dec.next) {
-        dispatch_to_user(dec.next, dec.mode);
+        dispatch_to_user(dec.next);
     }
     enter_idle_loop();
 }

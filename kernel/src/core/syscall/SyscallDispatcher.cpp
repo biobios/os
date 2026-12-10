@@ -15,15 +15,15 @@ extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf) {
     DispatchDecision dec{};
     if (oz::has_reserved_ctrl_bits(raw_rax) || cap_mode == IpcSendCapMode::RESERVED) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        dec = {cur, DispatchMode::Normal};
+        dec = {cur};
     } else if ((num == Syscall::Recv && cap_mode != IpcSendCapMode::NONE) ||
                (num == Syscall::Reply && tf->r13 != 0)) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        dec = {cur, DispatchMode::Normal};
+        dec = {cur};
     } else if (cap_mode != IpcSendCapMode::NONE && tf->r12 == oz::CPTR_NULL &&
                (num == Syscall::Call || num == Syscall::ReplyRecv || num == Syscall::Reply)) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
-        dec = {cur, DispatchMode::Normal};
+        dec = {cur};
     } else {
         switch (num) {
             case Syscall::Call:
@@ -44,13 +44,13 @@ extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf) {
 
             default:
                 set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-                dec = {cur, DispatchMode::Normal};
+                dec = {cur};
                 break;
         }
     }
 
     if (dec.next) {
-        dispatch_to_user(dec.next, dec.mode);
+        dispatch_to_user(dec.next);
     }
     enter_idle_loop();
 }

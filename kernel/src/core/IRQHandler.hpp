@@ -4,6 +4,7 @@
 #include "core/Notification.hpp"
 #include "core/Thread.hpp"
 #include "core/Baton.hpp"
+#include "core/BatonDomain.hpp"
 #include "core/IRQDispatch.hpp"
 #include <cstdint>
 #include <new>
@@ -18,7 +19,8 @@ class IRQHandler {
 public:
     std::uint8_t vector{0};
     CallNode     virtual_root{};               // Virtual root R_IRQ (is_virtual_irq = true, own_baton = &virtual_baton)
-    Baton        virtual_baton{true};          // Embedded virtual IRQ baton (budget + saved_frame)
+    Baton        virtual_baton{true};          // Embedded virtual IRQ baton
+    BatonDomain  domain{};                     // Embedded execution domain for this IRQ
     Endpoint     irq_endpoint{true};           // Embedded RecvEndpoint (ref_count_ >= 1 always)
     Capability   ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
     Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
@@ -38,8 +40,9 @@ public:
     IRQHandler() {
         virtual_root.is_virtual_irq = true;
         virtual_root.own_baton = &virtual_baton;
-        virtual_baton.is_irq_baton = true;
-        virtual_baton.bound_irq_handler = this;
+        domain = BatonDomain{};
+        domain.root_baton = &virtual_baton;
+        domain.owner_irq = this;
         irq_endpoint.set_owner_irq_handler(this);
     }
 
@@ -59,9 +62,24 @@ public:
         cap_ref_count_ = 0;
         virtual_root.is_virtual_irq = true;
         virtual_root.own_baton = &virtual_baton;
-        virtual_baton.is_irq_baton = true;
-        virtual_baton.bound_irq_handler = this;
+        domain = BatonDomain{};
+        domain.root_baton = &virtual_baton;
+        domain.owner_irq = this;
         irq_endpoint.set_owner_irq_handler(this);
+    }
+
+    bool is_domain_active() const {
+        return domain.prev_domain != nullptr || virtual_baton.is_in_chain();
+    }
+
+    static IRQHandler* from_virtual_root(CallNode* n) {
+        if (!n || !n->is_virtual_irq) return nullptr;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+        constexpr std::size_t kOffset = __builtin_offsetof(IRQHandler, virtual_root);
+#pragma GCC diagnostic pop
+        return reinterpret_cast<IRQHandler*>(
+            reinterpret_cast<std::uintptr_t>(n) - kOffset);
     }
 
     std::uint8_t get_vector() const { return vector; }

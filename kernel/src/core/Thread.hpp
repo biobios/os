@@ -7,7 +7,6 @@
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/CNode.hpp"
 #include "core/Endpoint.hpp"
-#include "core/SavedInterruptFrame.hpp"
 #include "core/Baton.hpp"
 #include "memory/IFrameManager.hpp"
 #include "memory/PageTable.hpp"
@@ -161,11 +160,6 @@ public:
             return call_root ? call_root->own_baton : nullptr;
         }
         return own_baton;
-    }
-
-    inline bool is_irq_handling() const {
-        Baton* b = get_active_baton();
-        return b != nullptr && b->is_irq_baton;
     }
 
     inline bool is_call_root() const {

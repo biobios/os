@@ -41,14 +41,10 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
 
             current->state = ThreadState::Blocked;
             notif->add_waiter(current);
-            if (current->is_irq_handling()) {
-                return InvocationOutcome::dispatch(
-                    Kernel::instance().getScheduler().demoteIrqOnBlockOrExit(current->get_active_baton(), false));
-            }
             std::uint64_t now = oz::x86_64::rdtsc();
             Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
                 current, current->get_active_baton(), SchedReason::BLOCKED, now);
-            return InvocationOutcome::dispatch(next, DispatchMode::Normal);
+            return InvocationOutcome::dispatch(next);
         }
 
         case NotifOp::Poll: {

@@ -498,7 +498,7 @@ struct KtestWorkerSlot {
     std::uint64_t stack_low;
     std::uint64_t stack_high;
 };
-static constexpr std::size_t MAX_KTEST_WORKERS = 128;
+static constexpr std::size_t MAX_KTEST_WORKERS = 256;
 static KtestWorkerSlot g_ktest_workers[MAX_KTEST_WORKERS]{};
 static std::size_t g_ktest_worker_count = 0;
 
@@ -11774,6 +11774,770 @@ static void run_empty_vspace_execution_tests() {
     }
 }
 
+// =============================================================================
+// 33. IRQ Baton Domain Unification Tests
+// =============================================================================
+static std::uint32_t g_idu_irq_cap = 0;
+static std::uint32_t g_idu_irq_ep = 0;
+static std::uint32_t g_idu_irq2_cap = 0;
+static std::uint32_t g_idu_irq2_ep = 0;
+static std::uint32_t g_idu_s1_send = 0;
+static std::uint32_t g_idu_s1_recv = 0;
+static std::uint32_t g_idu_child_baton = 0;
+static std::uint32_t g_idu_grandchild_baton = 0;
+static std::uint32_t g_idu_block_notif = 0;
+static std::uint32_t g_idu_target_tcb = 0;
+static std::uint32_t g_idu_target_baton = 0;
+static std::uint32_t g_idu_cancel_target_tcb = 0;
+
+static volatile bool g_idu_stop = false;
+static volatile int g_idu_s1_calls = 0;
+static volatile int g_idu_child_runs = 0;
+static volatile bool g_idu_child_finished = false;
+static volatile bool g_idu_grandchild_finished = false;
+static volatile bool g_idu_h_switch_done = false;
+static volatile int g_idu_h_bind_ret = -1;
+static volatile int g_idu_h_call_ret = 0;
+static volatile int g_idu_s1_cancel_ret = -1;
+static volatile int g_idu_del_ret = -1;
+static volatile int g_idu_h1_count = 0;
+static volatile int g_idu_h2_count = 0;
+static volatile std::uint64_t g_idu_work_iters = 0;
+static volatile bool g_idu_work_trigger_irq = false;
+static oz::SchedResult g_idu_h_sw_res{};
+
+static void idu_spin_s1_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_idu_s1_recv, &req) == 0) {
+        while (!g_idu_stop) {
+            g_idu_s1_calls = g_idu_s1_calls + 1;
+            for (int i = 0; i < 150000; ++i) {
+                __asm__ volatile("" ::: "memory");
+            }
+            rep.data[0] = req.data[0] + 1;
+            if (oz::sys_reply_and_recv(g_idu_s1_recv, &rep, &req) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void idu_fast_call_loop_handler() {
+    oz::IPCMessage msg{}, rep{}, creq{}, crep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        while (!g_idu_stop) {
+            creq.data[0] = 42;
+            if (!oz::sys_call(g_idu_s1_send, &creq, &crep)) {
+                break;
+            }
+        }
+        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_child_block_worker() {
+    while (!g_idu_stop) {
+        g_idu_child_runs = g_idu_child_runs + 1;
+        std::uint64_t b = 0;
+        oz::sys_notification_wait(g_idu_block_notif, &b);
+    }
+    worker_exit();
+}
+
+static void idu_switch_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        while (!g_idu_stop) {
+            oz::SchedResult sw = oz::sys_baton_switch(g_idu_child_baton, 20000);
+            if (sw.reason == oz::SchedReason::BLOCKED) {
+                g_idu_h_switch_done = true;
+            }
+            if (oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void idu_child_spin_worker() {
+    while (!g_idu_stop) {
+        __asm__ volatile("pause");
+    }
+    g_idu_child_finished = true;
+    worker_exit();
+}
+
+static void idu_grandchild_spin_worker() {
+    while (!g_idu_stop) {
+        __asm__ volatile("pause");
+    }
+    g_idu_grandchild_finished = true;
+    worker_exit();
+}
+
+static void idu_child_to_grandchild_worker() {
+    oz::sys_baton_switch(g_idu_grandchild_baton, 50000);
+    g_idu_child_finished = true;
+    worker_exit();
+}
+
+static void idu_switch_and_record_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        g_idu_h_sw_res = oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_child_delete_irq_worker() {
+    g_idu_del_ret = oz::sys_cap_delete(g_idu_irq_cap);
+    g_idu_child_finished = true;
+    worker_exit();
+}
+
+static void idu_switch_short_child_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        g_idu_h_sw_res = oz::sys_baton_switch(g_idu_child_baton, 10000);
+        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_child_kill_h_and_retrigger_worker() {
+    g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
+    oz::sys_irq_trigger(g_idu_irq_cap);
+    g_idu_child_finished = true;
+    std::uint64_t b = 0;
+    oz::sys_notification_wait(g_idu_block_notif, &b);
+    worker_exit();
+}
+
+static void idu_healthy_recv_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        g_idu_h1_count = g_idu_h1_count + 1;
+        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_s1_cancel_h_worker() {
+    oz::IPCMessage req{};
+    if (oz::sys_recv(g_idu_s1_recv, &req) == 0) {
+        g_idu_s1_cancel_ret = oz::sys_tcb_cancel_ipc(g_idu_cancel_target_tcb);
+    }
+    worker_exit();
+}
+
+static void idu_bind_and_cancel_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        g_idu_h_bind_ret = oz::sys_tcb_bind_baton(g_idu_target_tcb, g_idu_target_baton);
+        g_idu_h_call_ret = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call), g_idu_s1_send).code;
+        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_nested_outer_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        oz::sys_irq_trigger(g_idu_irq2_cap);
+        g_idu_h1_count = g_idu_h1_count + 1;
+        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_nested_inner_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq2_ep, &msg) == 0) {
+        g_idu_h2_count = g_idu_h2_count + 1;
+        oz::sys_reply_and_recv(g_idu_irq2_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_paused_trigger_worker() {
+    oz::sys_irq_trigger(g_idu_irq_cap);
+    while (!g_idu_stop) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static volatile bool g_idu_revoke_target = false;
+
+static void idu_kill_paused_target_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        while (!g_idu_stop) {
+            if (g_idu_revoke_target) {
+                int r1 = oz::sys_cap_revoke(g_idu_target_tcb);
+                int r2 = oz::sys_cap_delete(g_idu_target_tcb);
+                g_idu_del_ret = (r1 == 0 && r2 == 0) ? 0 : -1;
+            } else {
+                g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
+            }
+            if (oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void idu_kill_outer_h1_inner_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq2_ep, &msg) == 0) {
+        g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
+        oz::sys_reply_and_recv(g_idu_irq2_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static void idu_heavy_irq_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+        while (!g_idu_stop) {
+            g_idu_h1_count = g_idu_h1_count + 1;
+            for (int i = 0; i < 400000; ++i) {
+                __asm__ volatile("" ::: "memory");
+            }
+            if (oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg) != 0) {
+                break;
+            }
+        }
+    }
+    worker_exit();
+}
+
+static void idu_timed_work_worker() {
+    int trig_count = 0;
+    while (true) {
+        std::uint64_t iters = g_idu_work_iters + 1;
+        g_idu_work_iters = iters;
+        if (g_idu_work_trigger_irq && trig_count < 15 && (iters % 20) == 10) {
+            ++trig_count;
+            oz::sys_irq_trigger(g_idu_irq_cap);
+        }
+    }
+}
+
+static void run_irq_baton_domain_unification_tests() {
+    oz::sys_debug_print("\n\r--- 33. IRQ Baton Domain Unification Tests ---\n\r");
+
+    // 1. IRQ Fast Path Call/Reply budget accounting (no budget evasion across Fast Path)
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x70);
+        std::uint32_t exhaust_n = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_irq_set_notification(irq, exhaust_n, 0xBD01ULL);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_idu_s1_send, &g_idu_s1_recv);
+
+        g_idu_stop = false;
+        g_idu_s1_calls = 0;
+
+        std::uint32_t s1_tcb = ktest_make_worker(idu_spin_s1_worker, 0x700C00000000ULL);
+        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_baton_switch(b_s1, 50000);
+
+        std::uint32_t h_tcb = ktest_make_worker(idu_fast_call_loop_handler, 0x700C01000000ULL);
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        oz::sys_irq_trigger(irq);
+        std::uint64_t badge = 0;
+        for (int i = 0; i < 500000; ++i) {
+            if (oz::sys_notification_poll(exhaust_n, &badge) == 0) {
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+        oz::IPCMessage dummy{};
+        int ep_revoked = oz::sys_recv(g_idu_irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
+
+        g_idu_stop = true;
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(g_idu_s1_recv);
+        oz::sys_cap_delete(g_idu_s1_send);
+        oz::sys_baton_switch(b_s1, 50000);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(exhaust_n);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IDU [1/7] IRQ Fast Path Call/Reply charges V_IRQ budget accurately",
+                    g_idu_s1_calls > 0 && badge == 0xBD01ULL && ep_revoked != 0);
+    }
+
+    // 2. IRQ BatonOp::Switch completion & ReplyRecv auto-unmask
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x71);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        g_idu_block_notif = oz::sys_notification_create(oz::CAP_RAM);
+        g_idu_stop = false;
+        g_idu_child_runs = 0;
+        g_idu_h_switch_done = false;
+
+        std::uint32_t c_tcb = ktest_make_worker(idu_child_block_worker, 0x700C02000000ULL);
+        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
+
+        std::uint32_t h_tcb = ktest_make_worker(idu_switch_handler, 0x700C03000000ULL);
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        oz::sys_irq_trigger(irq);
+        bool first_ok = (g_idu_h_switch_done && g_idu_child_runs == 1);
+
+        // Unblock child, re-trigger IRQ -> verifies ReplyRecv unmasked cleanly
+        oz::sys_notification_signal(g_idu_block_notif, 1);
+        g_idu_h_switch_done = false;
+        oz::sys_irq_trigger(irq);
+        bool second_ok = (g_idu_h_switch_done && g_idu_child_runs == 2);
+
+        g_idu_stop = true;
+        oz::sys_notification_signal(g_idu_block_notif, 1);
+        oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(g_idu_block_notif);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IDU [2/7] IRQ BatonOp::Switch completes & ReplyRecv auto-unmasks",
+                    first_ok && second_ok);
+    }
+
+    // 3. V_IRQ -> B_child (1-level) & V_IRQ -> B_child -> B_grandchild (2-level) upper timeout
+    {
+        // 3a. 1-level: V_IRQ (3000us) -> B_child (50000us)
+        std::uint32_t irq1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x72);
+        std::uint32_t ex1 = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_irq_set_notification(irq1, ex1, 0xBD02ULL);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq1, 3000);
+
+        g_idu_stop = false;
+        g_idu_child_finished = false;
+        g_idu_h_sw_res = {};
+
+        std::uint32_t c_tcb = ktest_make_worker(idu_child_spin_worker, 0x700C04000000ULL);
+        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t c_notif = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(g_idu_child_baton, c_notif, 0xC001ULL);
+        oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
+
+        std::uint32_t h_tcb = ktest_make_worker(idu_switch_and_record_handler, 0x700C05000000ULL);
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t h_notif = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(b_h, h_notif, 0xA001ULL);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        oz::sys_irq_trigger(irq1);
+        std::uint64_t ex1_b = 0, c1_b = 0, h1_b = 0;
+        for (int i = 0; i < 500000; ++i) {
+            if (oz::sys_notification_poll(ex1, &ex1_b) == 0) break;
+            __asm__ volatile("pause");
+        }
+        oz::sys_notification_poll(c_notif, &c1_b);
+        oz::sys_notification_poll(h_notif, &h1_b);
+
+        g_idu_stop = true;
+        oz::SchedResult r_c1 = oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_baton_switch(b_h, 50000);
+        bool ok_3a = (ex1_b == 0xBD02ULL && c1_b == 0xC001ULL && h1_b == 0xA001ULL &&
+                      g_idu_child_finished && r_c1.reason == oz::SchedReason::ORPHANED &&
+                      g_idu_h_sw_res.reason == oz::SchedReason::TIMEOUT);
+
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(c_notif);
+        oz::sys_cap_delete(h_notif);
+        oz::sys_cap_delete(ex1);
+        oz::sys_cap_delete(irq1);
+
+        // 3b. 2-level: V_IRQ (3000us) -> B_child (50000us) -> B_grandchild (50000us)
+        std::uint32_t irq2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x73);
+        std::uint32_t ex2 = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_irq_set_notification(irq2, ex2, 0xBD03ULL);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq2, 3000);
+
+        g_idu_stop = false;
+        g_idu_child_finished = false;
+        g_idu_grandchild_finished = false;
+        g_idu_h_sw_res = {};
+
+        std::uint32_t gc_tcb = ktest_make_worker(idu_grandchild_spin_worker, 0x700C06000000ULL);
+        g_idu_grandchild_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(gc_tcb, g_idu_grandchild_baton);
+
+        std::uint32_t c2_tcb = ktest_make_worker(idu_child_to_grandchild_worker, 0x700C07000000ULL);
+        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t c2_notif = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(g_idu_child_baton, c2_notif, 0xC002ULL);
+        oz::sys_tcb_bind_baton(c2_tcb, g_idu_child_baton);
+
+        std::uint32_t h2_tcb = ktest_make_worker(idu_switch_and_record_handler, 0x700C08000000ULL);
+        std::uint32_t b_h2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h2_tcb, b_h2);
+        oz::sys_baton_switch(b_h2, 50000);
+
+        oz::sys_irq_trigger(irq2);
+        std::uint64_t ex2_b = 0, c2_b = 0;
+        for (int i = 0; i < 500000; ++i) {
+            if (oz::sys_notification_poll(ex2, &ex2_b) == 0) break;
+            __asm__ volatile("pause");
+        }
+        oz::sys_notification_poll(c2_notif, &c2_b);
+
+        g_idu_stop = true;
+        oz::SchedResult r_c2 = oz::sys_baton_switch(g_idu_child_baton, 0);
+        oz::sys_baton_switch(b_h2, 50000);
+        bool ok_3b = (ex2_b == 0xBD03ULL && c2_b == 0xC002ULL &&
+                      g_idu_grandchild_finished && g_idu_child_finished &&
+                      r_c2.reason == oz::SchedReason::ORPHANED &&
+                      g_idu_h_sw_res.reason == oz::SchedReason::TIMEOUT);
+
+        oz::sys_cap_delete(gc_tcb);
+        oz::sys_cap_delete(c2_tcb);
+        oz::sys_cap_delete(h2_tcb);
+        oz::sys_cap_delete(g_idu_grandchild_baton);
+        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(b_h2);
+        oz::sys_cap_delete(c2_notif);
+        oz::sys_cap_delete(ex2);
+        oz::sys_cap_delete(irq2);
+
+        TEST_REPORT("KTEST", "IDU [3/7] V_IRQ -> B_child (1L & 2L) timeout detaches & notifies",
+                    ok_3a && ok_3b);
+    }
+
+    // 4. V_IRQ -> B_child destruction: (a) unregisterAndReset with B_child < V_IRQ, (b) H death + pending retrigger
+    {
+        // 4a. Delete last IRQHandler cap while V_IRQ (50000us) -> B_child (10000us) is running
+        std::uint32_t irq_sole = oz::g_slot_allocator.allocate_one();
+        oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            oz::to_root_cptr(irq_sole), oz::compose_cptr(oz::CAP_IRQ_CNODE, 0x74, 8),
+            static_cast<std::uint64_t>(oz::CapRights::ALL.raw()));
+        oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+            oz::compose_cptr(oz::CAP_IRQ_CNODE, 0x74, 8));
+
+        g_idu_irq_cap = irq_sole;
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_sole, 50000);
+        g_idu_del_ret = -1;
+        g_idu_child_finished = false;
+        g_idu_h_sw_res = {};
+
+        std::uint32_t c_tcb = ktest_make_worker(idu_child_delete_irq_worker, 0x700C09000000ULL);
+        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t c_notif = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(g_idu_child_baton, c_notif, 0xC004ULL);
+        oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
+
+        std::uint32_t h_tcb = ktest_make_worker(idu_switch_short_child_handler, 0x700C0A000000ULL);
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        oz::sys_irq_trigger(irq_sole);
+        std::uint64_t c4_b = 0;
+        oz::sys_notification_poll(c_notif, &c4_b);
+        oz::SchedResult r_c4 = oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_baton_switch(b_h, 50000);
+        bool ok_4a = (c4_b == 0xC004ULL && g_idu_child_finished && g_idu_del_ret == 0 &&
+                      r_c4.reason == oz::SchedReason::ORPHANED &&
+                      g_idu_h_sw_res.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(c_notif);
+        oz::g_slot_allocator.free(irq_sole);
+
+        // 4b. Delete H's TCB while V_IRQ -> B_child active + trigger IRQ while inflight_handler == nullptr && is_domain_active()
+        std::uint32_t irq_b = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x75);
+        g_idu_irq_cap = irq_b;
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_b, 50000);
+        g_idu_block_notif = oz::sys_notification_create(oz::CAP_RAM);
+        g_idu_del_ret = -1;
+        g_idu_child_finished = false;
+        g_idu_h1_count = 0;
+
+        std::uint32_t c2_tcb = ktest_make_worker(idu_child_kill_h_and_retrigger_worker, 0x700C0B000000ULL);
+        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(c2_tcb, g_idu_child_baton);
+
+        std::uint32_t h2_tcb = ktest_make_worker(idu_switch_short_child_handler, 0x700C0C000000ULL);
+        g_idu_target_tcb = h2_tcb;
+        std::uint32_t b_h2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h2_tcb, b_h2);
+        oz::sys_baton_switch(b_h2, 50000);
+
+        oz::sys_irq_trigger(irq_b);
+        // After T_child kills H2, retriggers irq_b (must NOT double-push domain), and blocks on notif,
+        // V_IRQ unwinds cleanly back to ktest!
+        int cfg_stop = oz::sys_irq_configure_budget(irq_b, 0, 0);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_b, 50000);
+        std::uint32_t h3_tcb = ktest_make_worker(idu_healthy_recv_handler, 0x700C0D000000ULL);
+        std::uint32_t b_h3 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h3_tcb, b_h3);
+        oz::sys_baton_switch(b_h3, 50000);
+        oz::sys_irq_trigger(irq_b);
+
+        bool ok_4b = (g_idu_del_ret == 0 && g_idu_child_finished &&
+                      cfg_stop == 0 && g_idu_h1_count == 1);
+
+        oz::sys_notification_signal(g_idu_block_notif, 1);
+        oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_irq_configure_budget(irq_b, 0, 0);
+        oz::sys_baton_switch(b_h3, 50000);
+        oz::sys_cap_delete(c2_tcb);
+        oz::sys_cap_delete(h3_tcb);
+        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(b_h2);
+        oz::sys_cap_delete(b_h3);
+        oz::sys_cap_delete(g_idu_block_notif);
+        oz::sys_cap_delete(irq_b);
+
+        TEST_REPORT("KTEST", "IDU [4/7] V_IRQ->B_child unregisterAndReset & H death w/ pending safety",
+                    ok_4a && ok_4b);
+    }
+
+    // 5. IRQ TCBOp::BindBaton & R_IRQ -> H -> S1 TCBOp::CancelIPC(H)
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x76);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_idu_s1_send, &g_idu_s1_recv);
+
+        g_idu_h_bind_ret = -1;
+        g_idu_h_call_ret = 0;
+        g_idu_s1_cancel_ret = -1;
+
+        std::uint32_t dummy_tcb = ktest_make_worker(idu_child_spin_worker, 0x700C0E000000ULL);
+        std::uint32_t dummy_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_idu_target_tcb = dummy_tcb;
+        g_idu_target_baton = dummy_bat;
+
+        std::uint32_t s1_tcb = ktest_make_worker(idu_s1_cancel_h_worker, 0x700C0F000000ULL);
+        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
+        oz::sys_baton_switch(b_s1, 50000);
+
+        std::uint32_t h_tcb = ktest_make_worker(idu_bind_and_cancel_handler, 0x700C10000000ULL);
+        g_idu_cancel_target_tcb = h_tcb;
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        oz::sys_irq_trigger(irq);
+        oz::SchedResult r_s1 = oz::sys_baton_switch(b_s1, 50000);
+        bool ok_5 = (g_idu_h_bind_ret == 0 &&
+                     g_idu_s1_cancel_ret == 0 &&
+                     g_idu_h_call_ret == oz::SYS_ERR_CANCELLED &&
+                     r_s1.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(dummy_tcb);
+        oz::sys_cap_delete(dummy_bat);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(b_s1);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(g_idu_s1_recv);
+        oz::sys_cap_delete(g_idu_s1_send);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IDU [5/7] IRQ TCBOp::BindBaton & R_IRQ->H->S1 CancelIPC(H)", ok_5);
+    }
+
+    // 6. Nested IRQ & paused-domain Thread / Baton / outer-IRQ-H1 destruction
+    {
+        // 6a. Nested IRQ: H1 triggers irq2 -> H2 completes -> returns to H1 -> returns to ktest
+        std::uint32_t irq1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
+        std::uint32_t irq2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x78);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq1, 50000);
+        g_idu_irq2_cap = irq2;
+        g_idu_irq2_ep = oz::sys_irq_configure_budget_ep(irq2, 50000);
+        g_idu_h1_count = 0;
+        g_idu_h2_count = 0;
+
+        std::uint32_t h2_tcb = ktest_make_worker(idu_nested_inner_handler, 0x700C11000000ULL);
+        std::uint32_t b_h2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h2_tcb, b_h2);
+        oz::sys_baton_switch(b_h2, 50000);
+
+        std::uint32_t h1_tcb = ktest_make_worker(idu_nested_outer_handler, 0x700C12000000ULL);
+        std::uint32_t b_h1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h1_tcb, b_h1);
+        oz::sys_baton_switch(b_h1, 50000);
+
+        oz::sys_irq_trigger(irq1);
+        bool ok_6a = (g_idu_h1_count == 1 && g_idu_h2_count == 1);
+
+        oz::sys_irq_configure_budget(irq2, 0, 0);
+        oz::sys_irq_configure_budget(irq1, 0, 0);
+        oz::sys_baton_switch(b_h2, 50000);
+        oz::sys_baton_switch(b_h1, 50000);
+        oz::sys_cap_delete(h2_tcb);
+        oz::sys_cap_delete(h1_tcb);
+        oz::sys_cap_delete(b_h2);
+        oz::sys_cap_delete(b_h1);
+        oz::sys_cap_delete(irq2);
+        oz::sys_cap_delete(irq1);
+
+        // 6b. Paused-domain Thread & Baton destruction by IRQ handler
+        std::uint32_t irq_d = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x79);
+        g_idu_irq_cap = irq_d;
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_d, 50000);
+        g_idu_stop = false;
+
+        std::uint32_t hd_tcb = ktest_make_worker(idu_kill_paused_target_handler, 0x700C13000000ULL);
+        std::uint32_t b_hd = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(hd_tcb, b_hd);
+        oz::sys_baton_switch(b_hd, 50000);
+
+        // Destroy paused worker's TCB
+        std::uint32_t w1_tcb = ktest_make_worker(idu_paused_trigger_worker, 0x700C14000000ULL);
+        std::uint32_t b_w1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w1_tcb, b_w1);
+        g_idu_revoke_target = false;
+        g_idu_target_tcb = w1_tcb;
+        g_idu_del_ret = -1;
+        oz::SchedResult r_w1 = oz::sys_baton_switch(b_w1, 50000);
+        bool ok_6b_tcb = (g_idu_del_ret == 0 && r_w1.reason == oz::SchedReason::ORPHANED);
+        oz::sys_cap_delete(b_w1);
+
+        // Destroy paused worker's Baton
+        std::uint32_t w2_tcb = ktest_make_worker(idu_paused_trigger_worker, 0x700C15000000ULL);
+        std::uint32_t b_w2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w2_tcb, b_w2);
+        g_idu_revoke_target = true;
+        g_idu_target_tcb = b_w2;
+        g_idu_del_ret = -1;
+        oz::SchedResult r_w2 = oz::sys_baton_switch(b_w2, 50000);
+        g_idu_revoke_target = false;
+        bool ok_6b_bat = (g_idu_del_ret == 0 && r_w2.reason == oz::SchedReason::ORPHANED);
+        oz::sys_cap_delete(w2_tcb);
+
+        g_idu_stop = true;
+        oz::sys_irq_configure_budget(irq_d, 0, 0);
+        oz::sys_baton_switch(b_hd, 50000);
+        oz::sys_cap_delete(hd_tcb);
+        oz::sys_cap_delete(b_hd);
+        oz::sys_cap_delete(irq_d);
+
+        // 6c. Nested IRQ2 deletes paused outer IRQ1 handler H1's TCB
+        std::uint32_t irq_o = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
+        std::uint32_t irq_i = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7A);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_o, 50000);
+        g_idu_irq2_cap = irq_i;
+        g_idu_irq2_ep = oz::sys_irq_configure_budget_ep(irq_i, 50000);
+        g_idu_h1_count = 0;
+        g_idu_del_ret = -1;
+
+        std::uint32_t ho_tcb = ktest_make_worker(idu_nested_outer_handler, 0x700C16000000ULL);
+        std::uint32_t b_ho = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(ho_tcb, b_ho);
+        oz::sys_baton_switch(b_ho, 50000);
+        g_idu_target_tcb = ho_tcb;
+
+        std::uint32_t hi_tcb = ktest_make_worker(idu_kill_outer_h1_inner_handler, 0x700C17000000ULL);
+        std::uint32_t b_hi = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(hi_tcb, b_hi);
+        oz::sys_baton_switch(b_hi, 50000);
+
+        oz::sys_irq_trigger(irq_o);
+        bool ok_6c = (g_idu_del_ret == 0 && g_idu_h1_count == 0);
+
+        oz::sys_irq_configure_budget(irq_i, 0, 0);
+        oz::sys_irq_configure_budget(irq_o, 0, 0);
+        oz::sys_baton_switch(b_hi, 50000);
+        oz::sys_cap_delete(hi_tcb);
+        oz::sys_cap_delete(b_hi);
+        oz::sys_cap_delete(b_ho);
+        oz::sys_cap_delete(irq_i);
+        oz::sys_cap_delete(irq_o);
+
+        TEST_REPORT("KTEST", "IDU [6/7] Nested IRQ & paused-domain Thread/Baton/outer-H1 destruction",
+                    ok_6a && ok_6b_tcb && ok_6b_bat && ok_6c);
+    }
+
+    // 7. High-frequency IRQ No Time Theft
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7B);
+        g_idu_irq_cap = irq;
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        g_idu_stop = false;
+        g_idu_h1_count = 0;
+
+        std::uint32_t h_tcb = ktest_make_worker(idu_heavy_irq_handler, 0x700C18000000ULL);
+        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h_tcb, b_h);
+        oz::sys_baton_switch(b_h, 50000);
+
+        std::uint32_t w_tcb = ktest_make_worker(idu_timed_work_worker, 0x700C19000000ULL);
+        std::uint32_t b_w = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w_tcb, b_w);
+
+        // Baseline: 8000us without IRQs
+        g_idu_work_iters = 0;
+        g_idu_work_trigger_irq = false;
+        oz::SchedResult r_base = oz::sys_baton_switch(b_w, 8000);
+        std::uint64_t tsc_base = 0;
+        oz::sys_tcb_get_cpu_time(w_tcb, &tsc_base);
+
+        // With 15 heavy IRQs inside an 8000us slice
+        g_idu_work_iters = 0;
+        g_idu_work_trigger_irq = true;
+        oz::SchedResult r_irq = oz::sys_baton_switch(b_w, 8000);
+        std::uint64_t tsc_after = 0, h_tsc = 0;
+        oz::sys_tcb_get_cpu_time(w_tcb, &tsc_after);
+        oz::sys_tcb_get_cpu_time(h_tcb, &h_tsc);
+        std::uint64_t w_tsc_with_irq = (tsc_after >= tsc_base) ? (tsc_after - tsc_base) : 0;
+
+        bool no_time_theft = (r_base.reason == oz::SchedReason::TIMEOUT &&
+                              r_irq.reason == oz::SchedReason::TIMEOUT &&
+                              g_idu_h1_count == 15 &&
+                              tsc_base > 0 && h_tsc > 0 &&
+                              w_tsc_with_irq * 10 >= tsc_base * 6 &&
+                              w_tsc_with_irq * 10 <= tsc_base * 15);
+
+        g_idu_stop = true;
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_w);
+        oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "IDU [7/7] High-frequency IRQ No Time Theft & accurate CPU accounting",
+                    no_time_theft);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -11815,6 +12579,7 @@ extern "C" void _start() {
     oz::ktest::run_cdt_binding_cslot_tests();
     oz::ktest::run_fault_handling_redesign_tests();
     oz::ktest::run_empty_vspace_execution_tests();
+    oz::ktest::run_irq_baton_domain_unification_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

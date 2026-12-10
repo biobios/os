@@ -33,10 +33,10 @@ struct InvocationOutcome {
         out.payload = IpcPayload(static_cast<std::uint64_t>(err));
         return out;
     }
-    static InvocationOutcome dispatch(Thread* next, DispatchMode mode = DispatchMode::Normal) {
+    static InvocationOutcome dispatch(Thread* next) {
         InvocationOutcome out{};
         out.decided = true;
-        out.decision = {next, mode};
+        out.decision = {next};
         return out;
     }
     static InvocationOutcome dispatch(DispatchDecision dec) {

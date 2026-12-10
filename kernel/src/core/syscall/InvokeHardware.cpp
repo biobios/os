@@ -56,9 +56,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             }
             std::uint64_t budget_us = args.payload[0];
 
-            bool irq_active = (g_current_irq_baton == &handler.virtual_baton ||
-                               handler.virtual_baton.state == BatonState::RUNNING);
-            if (irq_active) {
+            if (handler.is_domain_active()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
 
@@ -105,7 +103,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             }
 
             if (handler.hasPending() && handler.inflight_handler == nullptr &&
-                handler.irq_endpoint.has_recv_waiters()) {
+                !handler.is_domain_active() && handler.irq_endpoint.has_recv_waiters()) {
                 handler.clearPending();
                 handler.unmask();
                 oz::x86_64::sendLAPICIPI(handler.vector);

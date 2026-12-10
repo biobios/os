@@ -26,7 +26,6 @@
 #include "core/IRQHandler.hpp"
 #include "core/IRQDispatch.hpp"
 #include "core/CNode.hpp"
-#include "core/SavedInterruptFrame.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 

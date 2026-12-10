@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/Capability.hpp"
-#include "core/SavedInterruptFrame.hpp"
 #include <oz/SchedTypes.hpp>
 #include <cstdint>
 
@@ -9,7 +8,7 @@ namespace oz {
 
 class Thread;
 class Notification;
-class IRQHandler;
+struct BatonDomain;
 
 enum class ThreadState : std::uint8_t;
 
@@ -48,12 +47,9 @@ public:
     Thread* thread{nullptr};                     // 紐づくスレッド
     BatonState state{BatonState::IDLE};          // バトン状態マシン
     bool is_infinite{false};                     // ルートバトン専用: 無限仮想時間フラグ
-    bool is_irq_baton{false};                    // Embedded virtual IRQ baton flag
 
     // --- Metadata & Notification ---
-    IRQHandler* bound_irq_handler{nullptr};      // Owning IRQHandler for virtual IRQ baton
-    SavedInterruptFrame saved_frame{};           // Preempted context frame while IRQ active
-    Baton* prev_nested_irq_baton{nullptr};       // Nested IRQ virtual baton stack link
+    BatonDomain* owner_domain{nullptr};          // Top-most baton (caller_baton == nullptr) owning domain
 
     // Global registry intrusive list
     Baton* reg_prev_{nullptr};
@@ -135,6 +131,13 @@ public:
 
 void unbind_notification_from_all_batons(Notification* notif);
 void unbind_thread_from_all_batons(Thread* ctx);
+
+struct BatonChainLocation {
+    Baton*       head{nullptr};        // Top-most baton (caller_baton == nullptr)
+    Baton*       frozen_root{nullptr}; // Non-null iff head->state == BatonState::WAIT_START
+    BatonDomain* domain{nullptr};      // Non-null iff head->owner_domain != nullptr
+};
+BatonChainLocation locate_baton_chain(Baton* b);
 
 Baton* find_frozen_root(Baton* b);
 inline Baton* resolve_notify_baton(Baton* active_b) {
