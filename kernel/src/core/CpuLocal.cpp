@@ -44,8 +44,7 @@ void initCpuLocal() {
 
 [[noreturn]] void dispatch_to_user(Thread* next, DispatchMode mode) {
     while (true) {
-        if (!next || next->is_dead() || next->state != ThreadState::Runnable ||
-            next->pml4_phys.get() == 0) {
+        if (!next || next->is_dead() || next->state != ThreadState::Runnable) {
             kernel_panic("dispatch_to_user: thread/vspace invariant violation");
         }
 
@@ -101,7 +100,9 @@ void initCpuLocal() {
     cpu.in_idle = false;
     oz::x86_64::setKernelStack(tf_end);
 
-    std::uint64_t target_cr3 = next->pml4_phys.get() & ~0xFFFULL;
+    std::uint64_t target_cr3 = (next->pml4_phys.get() != 0)
+                                   ? (next->pml4_phys.get() & ~0xFFFULL)
+                                   : cpu.kernel_cr3;
     std::uint64_t current_cr3 = oz::x86_64::readCR3() & ~0xFFFULL;
     if (current_cr3 != target_cr3) {
         oz::x86_64::writeCR3(target_cr3);

@@ -80,12 +80,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         Thread* pt = prev->thread;
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
-        if (pt && !pt->is_dead() && (pt->state == ThreadState::Unconfigured || pt->pml4_phys.get() == 0)) {
-            next_reason = SchedReason::BLOCKED;
-            if (pt->pml4_phys.get() == 0) {
-                pt->state = ThreadState::Unconfigured;
-            }
-        } else if (pt && !pt->is_dead() && pt->is_blocked()) {
+        if (pt && !pt->is_dead() && pt->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
             prev->thread = nullptr;
@@ -273,15 +268,13 @@ bool Baton::is_dispatch_ready() const {
     if (state == BatonState::IDLE) {
         return thread != nullptr &&
                thread->get_active_baton() == this &&
-               thread->state == ThreadState::Runnable &&
-               thread->pml4_phys.get() != 0;
+               thread->state == ThreadState::Runnable;
     }
     if (state == BatonState::WAIT_START) {
         return tail_baton != nullptr &&
                tail_baton->thread != nullptr &&
                tail_baton->thread->get_active_baton() == tail_baton &&
-               tail_baton->thread->state == ThreadState::Runnable &&
-               tail_baton->thread->pml4_phys.get() != 0;
+               tail_baton->thread->state == ThreadState::Runnable;
     }
     return false;
 }

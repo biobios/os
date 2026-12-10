@@ -3990,36 +3990,52 @@ static void run_state_machine_and_replyrecv_tests() {
                     ok);
     }
 
-    // 4. Unconfigured Switch rejected & Configure fires Unready -> Ready notification
+    // 4. Empty VSpace Switch faults -> BlockedOnFault, Configure preserves BlockedOnFault, ResumeFault fires Unready->Ready
     {
         std::uint32_t u_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t u_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t u_notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t u_fnotif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t U_BADGE = 0xAAA1;
+        static constexpr std::uint64_t U_FBADGE = 0xFA01;
         oz::sys_baton_bind_notification(u_baton, u_notif, U_BADGE);
+        oz::sys_tcb_set_fault_notification(u_tcb, u_fnotif, U_FBADGE);
         oz::sys_tcb_bind_baton(u_tcb, u_baton);
 
+        // Fresh TCB starts Runnable -> BindBaton immediately fires 1st Ready notification
         std::uint64_t pre_badge = 0;
-        bool pre_silent = (oz::sys_notification_poll(u_notif, &pre_badge) == oz::SYS_ERR_WOULDBLOCK);
-        oz::SchedResult pre_sw = oz::sys_baton_switch(u_baton, 50000);
-        bool pre_rejected = (static_cast<std::int64_t>(pre_sw.reason) == oz::SYS_ERR_INVALID_STATE);
+        bool pre_notified = (oz::sys_notification_poll(u_notif, &pre_badge) == 0 && pre_badge == U_BADGE);
 
+        // Switch onto empty VSpace -> instruction-fetch #PF -> BlockedOnFault + fault_notif
+        oz::SchedResult pre_sw = oz::sys_baton_switch(u_baton, 50000);
+        std::uint64_t f_badge = 0;
+        bool faulted_blocked = (pre_sw.reason == oz::SchedReason::BLOCKED &&
+                                oz::sys_notification_poll(u_fnotif, &f_badge) == 0 && f_badge == U_FBADGE);
+
+        // Configure (SetCSpace/SetVSpace/SetContext) keeps BlockedOnFault without firing Ready
         std::uint32_t u_stk = oz::sys_frame_alloc(oz::CAP_RAM, 4);
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, u_stk, 0x70030C000000ULL, 0x03, 16384);
         g_sm_spin_stop = true;
-        ktest_tcb_configure(u_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
-                              reinterpret_cast<std::uint64_t>(sm_spin_timeout_worker), 0x70030C000000ULL + 16384);
+        int cfg_res = ktest_tcb_configure(u_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                                          reinterpret_cast<std::uint64_t>(sm_spin_timeout_worker), 0x70030C000000ULL + 16384);
+        std::uint64_t mid_badge = 0;
+        bool cfg_silent = (cfg_res == 0 &&
+                           oz::sys_notification_poll(u_notif, &mid_badge) == oz::SYS_ERR_WOULDBLOCK);
 
+        // Explicit ResumeFault transitions BlockedOnFault -> Runnable and fires 2nd Ready notification
+        int rf_res = oz::sys_tcb_resume_fault(u_tcb);
         std::uint64_t post_badge = 0;
-        bool post_notified = (oz::sys_notification_poll(u_notif, &post_badge) == 0 && post_badge == U_BADGE);
+        bool post_notified = (rf_res == 0 &&
+                              oz::sys_notification_poll(u_notif, &post_badge) == 0 && post_badge == U_BADGE);
         oz::SchedResult post_sw = oz::sys_baton_switch(u_baton, 50000);
         bool post_ran = (post_sw.reason == oz::SchedReason::ORPHANED);
 
+        oz::sys_cap_delete(u_fnotif);
         oz::sys_cap_delete(u_notif);
         oz::sys_cap_delete(u_tcb);
         oz::sys_cap_delete(u_baton);
-        TEST_REPORT("KTEST", "Unconfigured Switch rejected & Configure fires Unready->Ready",
-                    pre_silent && pre_rejected && post_notified && post_ran);
+        TEST_REPORT("KTEST", "Empty VSpace Switch faults -> Configure preserves BlockedOnFault -> ResumeFault fires Ready",
+                    pre_notified && faulted_blocked && cfg_silent && post_notified && post_ran);
     }
 
     // 5. Blocked thread BindBaton preserves Blocked state (no state overwrite)
@@ -4211,23 +4227,52 @@ static void run_state_machine_and_replyrecv_tests() {
                     blocked_irq && woke_on_del && exited_clean);
     }
 
-    // 10. Other thread VSpace eviction transitions BlockedOnRecv/Blocked to Unconfigured
+    // 10. VSpace destruction causes target TCB to #PF -> BlockedOnFault
     {
         std::uint32_t child_vs = oz::sys_vspace_create(oz::CAP_RAM);
         std::uint32_t v_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t v_baton = oz::sys_baton_create(oz::CAP_RAM);
-        ktest_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x100000ULL, 0x200000ULL);
+        std::uint32_t v_fnotif = oz::sys_notification_create(oz::CAP_RAM);
+
+        std::uint32_t code_fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        constexpr std::uint64_t TMP_VA = 0x700318000000ULL;
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, code_fr, TMP_VA, 0x03, 4096);
+        volatile std::uint8_t* code_p = reinterpret_cast<volatile std::uint8_t*>(TMP_VA);
+        code_p[0] = 0xEB; // jmp short -2
+        code_p[1] = 0xFE;
+        oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, TMP_VA);
+        std::uint32_t code_ro = oz::sys_cap_mint(code_fr, oz::CapRights::ALL.raw());
+        oz::sys_vspace_map_with_pagetables(child_vs, oz::CAP_RAM, code_ro, 0x00400000ULL, 0x02, 4096);
+        std::uint32_t v_stk = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        oz::sys_vspace_map_with_pagetables(child_vs, oz::CAP_RAM, v_stk, 0x700319000000ULL, 0x03, 4096);
+
+        ktest_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x00400000ULL, 0x700319001000ULL);
+        oz::sys_tcb_set_fault_notification(v_tcb, v_fnotif, 0xFA02ULL);
         oz::sys_tcb_bind_baton(v_tcb, v_baton);
 
-        // Evict child_vs -> v_tcb must become Unconfigured (Switch returns SYS_ERR_INVALID_STATE)
+        // Before destroying child_vs -> runs cleanly until TIMEOUT (no fault)
+        oz::SchedResult pre_sw = oz::sys_baton_switch(v_baton, 2000);
+        std::uint64_t pre_fb = 0;
+        bool ran_ok = (pre_sw.reason == oz::SchedReason::TIMEOUT &&
+                       oz::sys_notification_poll(v_fnotif, &pre_fb) == oz::SYS_ERR_WOULDBLOCK);
+
+        // Evict child_vs -> next Switch executes on empty VSpace -> #PF -> BlockedOnFault
         oz::sys_cap_revoke(child_vs);
         oz::sys_cap_delete(child_vs);
         oz::SchedResult sw = oz::sys_baton_switch(v_baton, 50000);
-        bool unconfigured_ok = (static_cast<std::int64_t>(sw.reason) == oz::SYS_ERR_INVALID_STATE);
+        std::uint64_t post_fb = 0;
+        bool faulted_ok = (sw.reason == oz::SchedReason::BLOCKED &&
+                           oz::sys_notification_poll(v_fnotif, &post_fb) == 0 && post_fb == 0xFA02ULL);
 
+        oz::sys_cap_delete(v_fnotif);
         oz::sys_cap_delete(v_tcb);
         oz::sys_cap_delete(v_baton);
-        TEST_REPORT("KTEST", "VSpace destruction transitions target TCB to Unconfigured", unconfigured_ok);
+        oz::sys_cap_delete(code_ro);
+        oz::sys_cap_revoke(code_fr);
+        oz::sys_cap_delete(code_fr);
+        oz::sys_cap_delete(v_stk);
+        TEST_REPORT("KTEST", "VSpace destruction transitions target TCB to BlockedOnFault on Switch",
+                    ran_ok && faulted_ok);
     }
 
     // 11. Eliminated TCBOp::Exit (15) & TCBOp::BindExitNotif (5) return SYS_ERR_INVALID
@@ -4948,6 +4993,14 @@ static void ts_reconfig_v1_worker() {
     worker_exit();
 }
 
+static std::uint32_t g_ts_rebind_target_tcb = 0;
+static std::uint32_t g_ts_rebind_sub_baton = 0;
+
+static void ts_rebind_empty_worker() {
+    oz::sys_tcb_bind_baton(g_ts_rebind_target_tcb, g_ts_rebind_sub_baton);
+    worker_exit();
+}
+
 static void ts_reconfig_v2_worker() {
     g_ts_restarted_ok = true;
     worker_exit();
@@ -5002,12 +5055,23 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
                     g_ts_srv_self_cfg_res == oz::SYS_ERR_BUSY);
     }
 
-    // 2. Rebind-and-Switch rejected on Unconfigured / Blocked / borrowed_baton-holding target
+    // 2. Rebind-and-Switch succeeds on empty-VSpace target (#PF -> BLOCKED) & rejects Blocked target
     {
-        std::uint32_t self_bat = oz::CAP_ROOT_BATON;
         std::uint32_t uncfg_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-        std::int64_t r_uncfg = oz::sys_tcb_bind_baton(uncfg_tcb, self_bat);
+        std::uint32_t uncfg_fn = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(uncfg_tcb, uncfg_fn, 0xFA03ULL);
 
+        std::uint32_t sub_tcb = ktest_make_worker(ts_rebind_empty_worker, 0x700416000000ULL);
+        std::uint32_t sub_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_ts_rebind_target_tcb = uncfg_tcb;
+        g_ts_rebind_sub_baton = sub_bat;
+        oz::sys_tcb_bind_baton(sub_tcb, sub_bat);
+        oz::SchedResult r_sw = oz::sys_baton_switch(sub_bat, 50000);
+        std::uint64_t uncfg_fb = 0;
+        bool empty_rebind_ok = (r_sw.reason == oz::SchedReason::BLOCKED &&
+                                oz::sys_notification_poll(uncfg_fn, &uncfg_fb) == 0 && uncfg_fb == 0xFA03ULL);
+
+        std::uint32_t self_bat = oz::CAP_ROOT_BATON;
         g_ts_block_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t blk_tcb = ktest_make_worker(ts_reconfig_v1_worker, 0x700413000000ULL);
         std::uint32_t blk_bat = oz::sys_baton_create(oz::CAP_RAM);
@@ -5020,12 +5084,15 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::sys_baton_switch(blk_bat, 50000);
         oz::sys_cap_delete(blk_tcb);
         oz::sys_cap_delete(blk_bat);
+        oz::sys_cap_delete(sub_tcb);
+        oz::sys_cap_delete(sub_bat);
+        oz::sys_cap_delete(uncfg_fn);
         oz::sys_cap_delete(uncfg_tcb);
         oz::sys_cap_delete(g_ts_block_notif);
         g_ts_block_notif = 0;
 
-        TEST_REPORT("KTEST", "Rebind-and-Switch rejected on Unconfigured and Blocked targets",
-                    r_uncfg == oz::SYS_ERR_INVALID_STATE && r_blk == oz::SYS_ERR_INVALID_STATE);
+        TEST_REPORT("KTEST", "Rebind-and-Switch on empty VSpace faults cleanly & rejects Blocked target",
+                    empty_rebind_ok && r_blk == oz::SYS_ERR_INVALID_STATE);
     }
 
     // 3. TCBOp::Configure atomicity (preserves original root_cslot on failure) & Blocked/Active-chain guards
@@ -5082,33 +5149,39 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
                     cslot_preserved);
     }
 
-    // 4. Re-Configure after VSpace destruction fault restarts cleanly with new rip/rsp
+    // 4. Re-Configure + ResumeFault after VSpace destruction fault restarts cleanly with new rip/rsp
     {
         std::uint32_t vs1 = oz::sys_vspace_create(oz::CAP_RAM);
         std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t d_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t d_fn = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(dummy_tcb, d_fn, 0xFA04ULL);
         oz::sys_tcb_bind_baton(dummy_tcb, d_bat);
         ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, vs1,
                             reinterpret_cast<std::uint64_t>(ts_reconfig_v1_worker), 0x700415004000ULL);
-        // Destroy vs1 -> dummy_tcb transitions to Unconfigured
+        // Destroy vs1 -> Switch faults on empty VSpace -> BlockedOnFault
         oz::sys_cap_revoke(vs1);
         oz::sys_cap_delete(vs1);
         oz::SchedResult pre_sw = oz::sys_baton_switch(d_bat, 50000);
-        bool uncfg_after_vs_del = (static_cast<std::int64_t>(pre_sw.reason) == oz::SYS_ERR_INVALID_STATE);
+        std::uint64_t d_fb = 0;
+        bool fault_after_vs_del = (pre_sw.reason == oz::SchedReason::BLOCKED &&
+                                   oz::sys_notification_poll(d_fn, &d_fb) == 0 && d_fb == 0xFA04ULL);
 
-        // Re-configure with CAP_SELF_VSPACE and ts_reconfig_v2_worker
+        // Re-configure with CAP_SELF_VSPACE and ts_reconfig_v2_worker, then ResumeFault
         g_ts_restarted_ok = false;
         std::uint32_t d_stk = oz::sys_frame_alloc(oz::CAP_RAM, 4);
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, d_stk, 0x700415000000ULL, 0x03, 16384);
         int recfg_res = ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                             reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700415004000ULL);
+        int rf_res = oz::sys_tcb_resume_fault(dummy_tcb);
         oz::SchedResult post_sw = oz::sys_baton_switch(d_bat, 50000);
 
+        oz::sys_cap_delete(d_fn);
         oz::sys_cap_delete(d_bat);
         oz::sys_cap_delete(dummy_tcb);
 
-        TEST_REPORT("KTEST", "TCBOp::Configure after VSpace destruction restarts cleanly with new rip/rsp",
-                    uncfg_after_vs_del && recfg_res == 0 &&
+        TEST_REPORT("KTEST", "TCBOp::Configure + ResumeFault after VSpace destruction restarts cleanly",
+                    fault_after_vs_del && recfg_res == 0 && rf_res == 0 &&
                     post_sw.reason == oz::SchedReason::ORPHANED && g_ts_restarted_ok);
     }
 }
@@ -6487,6 +6560,12 @@ static void ph_recv_with_slot_worker() {
     oz::sys_park();
 }
 
+static void ph_call_exit_worker() {
+    auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), g_ph_ep_cli);
+    g_ph_worker_res = r.code;
+    worker_exit();
+}
+
 static void ph_replyrecv_phase2_occupied_worker() {
     auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv);
     if (r1.code != 0) {
@@ -6975,7 +7054,7 @@ static void run_ipc_recv_placeholder_tests() {
                              r_clean && s_clean);
         }
 
-        // (g) VSpace destruction clears blocked worker's Placeholder
+        // (g) VSpace destruction preserves BlockedOnRecv & Placeholder until Call rendezvous (#PF -> BlockedOnFault)
         bool vs_destroy_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
@@ -6983,6 +7062,8 @@ static void run_ipc_recv_placeholder_tests() {
             std::uint32_t c_vs = oz::sys_vspace_create(oz::CAP_RAM);
             std::uint32_t c_tcb = oz::sys_tcb_create(oz::CAP_RAM);
             std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t c_fn = oz::sys_notification_create(oz::CAP_RAM);
+            oz::sys_tcb_set_fault_notification(c_tcb, c_fn, 0xFA05ULL);
             oz::sys_tcb_bind_baton(c_tcb, c_bat);
 
             // Tiny x86_64 code in c_vs:
@@ -7017,12 +7098,32 @@ static void run_ipc_recv_placeholder_tests() {
                            ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
 
             oz::sys_cap_revoke(c_vs);
-            oz::sys_cap_delete(c_vs); // Evicts VSpace & cleans Placeholder
-            vs_destroy_ok = (sw.reason == oz::SchedReason::BLOCKED && had_ph &&
-                             verify_slot_clean(r_slot, sample));
+            oz::sys_cap_delete(c_vs); // VSpace eviction does not tear down BlockedOnRecv or Placeholder
+            oz::CapInfo ph_chk2{};
+            bool ph_kept = (oz::sys_cap_identify(r_slot, &ph_chk2) == 0 &&
+                            ph_chk2.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
 
+            // Rendezvous via child caller -> consumes Placeholder, then c_tcb #PFs on empty VSpace -> BlockedOnFault
+            g_ph_ep_cli = ep_c;
+            g_ph_worker_res = 0;
+            std::uint32_t cli_tcb = ktest_make_worker(ph_call_exit_worker, 0x700612000000ULL);
+            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            auto call_sw = oz::sys_baton_switch(cli_bat, 50000);
+            std::uint64_t c_fb = 0;
+            bool faulted_on_wake = (call_sw.reason == oz::SchedReason::BLOCKED &&
+                                    oz::sys_notification_poll(c_fn, &c_fb) == 0 && c_fb == 0xFA05ULL &&
+                                    verify_slot_clean(r_slot, sample));
+
+            oz::sys_cap_delete(c_tcb); // Unwinds Call chain -> cli_tcb wakes with SYS_ERR_CANCELLED
+            oz::sys_baton_switch(cli_bat, 50000);
+            vs_destroy_ok = (sw.reason == oz::SchedReason::BLOCKED && had_ph && ph_kept &&
+                             faulted_on_wake && g_ph_worker_res == oz::SYS_ERR_CANCELLED);
+
+            oz::sys_cap_delete(cli_bat);
+            oz::sys_cap_delete(cli_tcb);
+            oz::sys_cap_delete(c_fn);
             oz::sys_cap_delete(c_bat);
-            oz::sys_cap_delete(c_tcb);
             oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, TMP_VA);
             oz::sys_cap_delete(code_ro);
             oz::sys_cap_revoke(code_fr);
@@ -8709,12 +8810,39 @@ static void run_code_review_regression_tests() {
         if (created_520) {
             std::uint64_t tcb520 = oz::compose_cptr(sub_cn, 519, 10);
             std::uint32_t vs520 = oz::sys_vspace_create(sub_ram);
+            std::uint32_t fn520 = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t bat520 = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t code_fr520 = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+            constexpr std::uint64_t TMP520_VA = 0x700900400000ULL;
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, code_fr520, TMP520_VA, 0x03, 4096);
+            volatile std::uint8_t* p520 = reinterpret_cast<volatile std::uint8_t*>(TMP520_VA);
+            p520[0] = 0xEB; p520[1] = 0xFE; // jmp $
+            oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, TMP520_VA);
+            oz::sys_vspace_map_with_pagetables(vs520, oz::CAP_RAM, code_fr520, 0x00400000ULL, 0x02, 4096);
+
             std::int64_t r_vs = oz::TCBHandle::borrow(tcb520).set_vspace(oz::to_root_cptr(vs520));
             std::int64_t r_cs = oz::TCBHandle::borrow(tcb520).set_cspace(oz::CAP_SELF_CSPACE);
+            std::int64_t r_ctx = oz::TCBHandle::borrow(tcb520).set_context(0x00400000ULL, 0x700900001000ULL);
+            std::int64_t r_fn = oz::TCBHandle::borrow(tcb520).set_fault_notification(fn520, 0x5201ULL);
+            std::int64_t r_bat = oz::TCBHandle::borrow(tcb520).bind_baton(bat520);
+
+            oz::SchedResult pre_sw = oz::sys_baton_switch(bat520, 2000);
+            std::uint64_t fb520 = 0;
+            bool pre_ran = (pre_sw.reason == oz::SchedReason::TIMEOUT &&
+                            oz::sys_notification_poll(fn520, &fb520) == oz::SYS_ERR_WOULDBLOCK);
+
             oz::sys_cap_revoke(vs520);
             oz::sys_cap_delete(vs520);
-            std::int64_t r_ctx = oz::TCBHandle::borrow(tcb520).set_context(0x400000ULL, 0x700900001000ULL);
-            evict_520_ok = (r_vs == 0 && r_cs == 0 && r_ctx == oz::SYS_ERR_INVALID_STATE);
+            oz::SchedResult post_sw = oz::sys_baton_switch(bat520, 50000);
+            bool post_fault = (post_sw.reason == oz::SchedReason::BLOCKED &&
+                               oz::sys_notification_poll(fn520, &fb520) == 0 && fb520 == 0x5201ULL);
+            evict_520_ok = (r_vs == 0 && r_cs == 0 && r_ctx == 0 && r_fn == 0 && r_bat == 0 &&
+                            pre_ran && post_fault);
+
+            oz::sys_cap_delete(bat520);
+            oz::sys_cap_delete(fn520);
+            oz::sys_cap_revoke(code_fr520);
+            oz::sys_cap_delete(code_fr520);
         }
         if (sub_cn != oz::INVALID_CAP_ID) oz::sys_cap_delete(sub_cn);
         if (sub_ram != oz::INVALID_CAP_ID) {
@@ -9917,9 +10045,12 @@ static void cdt_loan_server_worker() {
         int bres = -1;
         int mchk = -1;
         switch (mode) {
-            case 1: // SetVSpace
+            case 1: // SetVSpace: bind rslot then switch to target baton to verify live execution
                 bres = oz::sys_tcb_set_vspace(g_cdt_target_obj, rslot);
-                mchk = oz::sys_tcb_set_context(g_cdt_target_obj, 0x400000ULL, 0x700941001000ULL);
+                if (bres == 0) {
+                    oz::SchedResult sw = oz::sys_baton_switch(static_cast<std::uint32_t>(g_cdt_extra_arg), 2000);
+                    mchk = static_cast<int>(sw.reason);
+                }
                 break;
             case 2: // SetFaultEp
                 bres = oz::sys_tcb_set_fault_endpoint(g_cdt_target_obj, rslot);
@@ -10049,28 +10180,61 @@ static void run_cdt_binding_cslot_tests() {
     {
         std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
         oz::sys_tcb_set_cspace(tcb, oz::CAP_SELF_CSPACE);
+        oz::sys_tcb_set_context(tcb, 0x00400000ULL, 0x700941001000ULL);
+        std::uint32_t tfn = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t tbat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(tcb, tfn, 0xCD11ULL);
+        oz::sys_tcb_bind_baton(tcb, tbat);
+
         std::uint32_t vs = oz::sys_vspace_create(oz::CAP_RAM);
+        std::uint32_t code_fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        constexpr std::uint64_t TMP_CDT_VA = 0x700941400000ULL;
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, code_fr, TMP_CDT_VA, 0x03, 4096);
+        volatile std::uint8_t* p_cdt = reinterpret_cast<volatile std::uint8_t*>(TMP_CDT_VA);
+        p_cdt[0] = 0xEB; p_cdt[1] = 0xFE; // jmp $
+        oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, TMP_CDT_VA);
+        oz::sys_vspace_map_with_pagetables(vs, oz::CAP_RAM, code_fr, 0x00400000ULL, 0x02, 4096);
+
         g_cdt_target_obj = tcb;
+        g_cdt_extra_arg = tbat;
         int cr = loan_call(1, vs);
-        int after_reply_ctx = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        std::uint64_t fb = 0;
+        bool mid_silent = (oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
+        oz::SchedResult after_reply_sw = oz::sys_baton_switch(tbat, 50000);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
-                               g_cdt_srv_mid_check == 0 &&
-                               after_reply_ctx == oz::SYS_ERR_INVALID_STATE);
+                               g_cdt_srv_mid_check == static_cast<int>(oz::SchedReason::TIMEOUT) &&
+                               mid_silent &&
+                               after_reply_sw.reason == oz::SchedReason::BLOCKED &&
+                               oz::sys_notification_poll(tfn, &fb) == 0 && fb == 0xCD11ULL);
 
         int b2 = oz::sys_tcb_set_vspace(tcb, vs);
-        int ctx2 = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        int rf2 = oz::sys_tcb_resume_fault(tcb);
+        oz::SchedResult sw2 = oz::sys_baton_switch(tbat, 2000);
+        bool pre_rev_ok = (sw2.reason == oz::SchedReason::TIMEOUT &&
+                           oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_revoke(vs);
-        int after_rev_ctx = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
-        bool revoke_ok = (b2 == 0 && ctx2 == 0 && after_rev_ctx == oz::SYS_ERR_INVALID_STATE);
+        oz::SchedResult after_rev_sw = oz::sys_baton_switch(tbat, 50000);
+        bool revoke_ok = (b2 == 0 && rf2 == 0 && pre_rev_ok &&
+                          after_rev_sw.reason == oz::SchedReason::BLOCKED &&
+                          oz::sys_notification_poll(tfn, &fb) == 0 && fb == 0xCD11ULL);
 
         std::uint32_t vs_child = oz::sys_cap_mint(vs, oz::CapRights::ALL.raw());
         int b3 = oz::sys_tcb_set_vspace(tcb, vs_child);
+        int rf3 = oz::sys_tcb_resume_fault(tcb);
         oz::sys_cap_delete(vs_child); // reparented to vs, binding preserved
-        int ctx3 = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        oz::SchedResult sw3 = oz::sys_baton_switch(tbat, 2000);
+        bool del_child_ok = (sw3.reason == oz::SchedReason::TIMEOUT &&
+                             oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(vs); // reparented to Ram, binding still preserved
-        int ctx4 = oz::sys_tcb_set_context(tcb, 0x400000ULL, 0x700941001000ULL);
+        oz::SchedResult sw4 = oz::sys_baton_switch(tbat, 2000);
+        bool del_parent_ok = (sw4.reason == oz::SchedReason::TIMEOUT &&
+                              oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_cap_delete(tbat);
         oz::sys_cap_delete(tcb);
-        bool delete_reparent_ok = (b3 == 0 && ctx3 == 0 && ctx4 == 0);
+        oz::sys_cap_delete(tfn);
+        oz::sys_cap_revoke(code_fr);
+        oz::sys_cap_delete(code_fr);
+        bool delete_reparent_ok = (b3 == 0 && rf3 == 0 && del_child_ok && del_parent_ok);
 
         TEST_REPORT("KTEST", "CDT Binding [1/8] TCBOp::SetVSpace (CopyRevoke/Revoke/Delete reparent)",
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
@@ -10883,7 +11047,6 @@ static void run_fault_handling_redesign_tests() {
         int fn_mint0 = oz::sys_tcb_set_fault_notification(t, n_mint_badge, 0); // uses minted badge 0xBEEF
 
         // ResumeFault checks
-        int rf_unconf = oz::sys_tcb_resume_fault(t);
         int rf_perm   = oz::sys_tcb_resume_fault(t_noset);
         int rf_self   = oz::sys_tcb_resume_fault(oz::CAP_SELF_TCB);
         auto rf_capm  = oz::sys_invoke_ipc(
@@ -10923,7 +11086,6 @@ static void run_fault_handling_redesign_tests() {
                        fn_nperm == oz::SYS_ERR_PERM &&
                        fn_tperm == oz::SYS_ERR_PERM &&
                        fn_mint0 == 0 &&
-                       rf_unconf == oz::SYS_ERR_INVALID_STATE &&
                        rf_perm == oz::SYS_ERR_PERM &&
                        rf_self == oz::SYS_ERR_BUSY &&
                        rf_capm.code == oz::SYS_ERR_INVALID &&
@@ -11049,7 +11211,7 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_cap_delete(b);
             oz::sys_cap_delete(t);
         }
-        // (b) SetVSpace keeps BlockedOnFault, then SetContext resumes & signals bound_notif
+        // (b) SetVSpace & SetContext keep BlockedOnFault, then ResumeFault resumes & signals bound_notif
         {
             g_fhr_recovered = false;
             std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A0C000000ULL);
@@ -11063,15 +11225,20 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_baton_bind_notification(b, bn, 0xB502ULL);
             int svs = oz::sys_tcb_set_vspace(t, oz::CAP_SELF_VSPACE);
             std::uint64_t bnb = 0;
-            bool still_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
-            oz::SchedResult r_still = oz::sys_baton_switch(b, 50000);
+            bool vs_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
+            oz::SchedResult r_vs_still = oz::sys_baton_switch(b, 50000);
             int sctx = oz::sys_tcb_set_context(
                 t, reinterpret_cast<std::uint64_t>(fhr_recovery_target_entry), 0x700A0C000000ULL + 16384);
-            bool ctx_notified = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB502ULL);
+            bool ctx_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
+            oz::SchedResult r_ctx_still = oz::sys_baton_switch(b, 50000);
+            int rf_b = oz::sys_tcb_resume_fault(t);
+            bool rf_notified = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB502ULL);
             oz::SchedResult r_fin = oz::sys_baton_switch(b, 50000);
-            setctx_ok = (svs == 0 && still_unready &&
-                         r_still.reason == oz::SchedReason::BLOCKED &&
-                         sctx == 0 && ctx_notified &&
+            setctx_ok = (svs == 0 && vs_unready &&
+                         r_vs_still.reason == oz::SchedReason::BLOCKED &&
+                         sctx == 0 && ctx_unready &&
+                         r_ctx_still.reason == oz::SchedReason::BLOCKED &&
+                         rf_b == 0 && rf_notified &&
                          r_fin.reason == oz::SchedReason::ORPHANED && g_fhr_recovered);
 
             oz::sys_cap_delete(bn);
@@ -11396,6 +11563,217 @@ static void run_fault_handling_redesign_tests() {
     }
 }
 
+// =============================================================================
+// 32. Empty VSpace Execution & Baton Purification Tests
+// =============================================================================
+static std::uint32_t g_ev_pager_ep_s = 0;
+static std::uint32_t g_ev_park_notif = 0;
+static volatile std::int64_t g_ev_fault_recv_res = -1;
+static volatile std::uint64_t g_ev_fault_badge = 0;
+static volatile std::uint64_t g_ev_fault_vec = 0;
+static volatile std::uint64_t g_ev_fault_cr2 = 0;
+static volatile std::uint64_t g_ev_fault_err = 0;
+static volatile std::uint64_t g_ev_fault_rip = 0;
+
+static void ev_fault_ep_pager_worker() {
+    oz::SysInvokeResult r = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Recv),
+        oz::to_root_cptr(g_ev_pager_ep_s));
+    g_ev_fault_recv_res = r.code;
+    g_ev_fault_badge = r.badge;
+    g_ev_fault_vec = r.rsi;
+    g_ev_fault_cr2 = r.rdx;
+    g_ev_fault_err = r.r10;
+    g_ev_fault_rip = r.r8;
+    std::uint64_t dummy = 0;
+    oz::sys_notification_wait(g_ev_park_notif, &dummy);
+    worker_exit();
+}
+
+static std::uint32_t g_ev_self_vs_cap = 0;
+static volatile bool g_ev_self_before = false;
+static volatile bool g_ev_self_after = false;
+
+static void ev_self_revoke_worker() {
+    g_ev_self_before = true;
+    oz::sys_cap_revoke(g_ev_self_vs_cap);
+    g_ev_self_after = true;
+    worker_exit();
+}
+
+static void run_empty_vspace_execution_tests() {
+    oz::sys_debug_print("\n\r--- 32. Empty VSpace Execution & Baton Purification Tests ---\n\r");
+
+    // 1. Empty VSpace execution delivers hardware #PF (vec=14, CR2=rip) to Fault EP
+    {
+        bool zero_rip_ok = false, custom_rip_ok = false;
+
+        // (1a) Fresh TCB without SetVSpace or SetContext (rip=0, pml4_phys=0)
+        {
+            std::uint32_t fep_c = 0, fep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
+            std::uint32_t park_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_ev_pager_ep_s = fep_s;
+            g_ev_park_notif = park_n;
+            g_ev_fault_recv_res = -1;
+            g_ev_fault_badge = 0;
+            g_ev_fault_vec = 0;
+            g_ev_fault_cr2 = 0xDEADULL;
+            g_ev_fault_err = 0;
+            g_ev_fault_rip = 0xDEADULL;
+
+            std::uint32_t pg_t = ktest_make_worker(ev_fault_ep_pager_worker, 0x700B01000000ULL);
+            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(pg_t, pg_b);
+            oz::sys_baton_switch(pg_b, 50000); // parks pager in Recv on fep_s
+
+            std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t fep_badged = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xE001ULL);
+            oz::sys_tcb_set_fault_endpoint(t, fep_badged, (1u << 14));
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            zero_rip_ok = (r.reason == oz::SchedReason::BLOCKED &&
+                           g_ev_fault_recv_res == 0 &&
+                           g_ev_fault_badge == 0xE001ULL &&
+                           g_ev_fault_vec == 14 &&
+                           g_ev_fault_cr2 == 0 &&
+                           g_ev_fault_rip == 0 &&
+                           (g_ev_fault_err & 0x14ULL) == 0x14ULL);
+
+            oz::sys_cap_delete(t);
+            oz::sys_notification_signal(park_n, 1);
+            oz::sys_baton_switch(pg_b, 50000);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(fep_badged);
+            oz::sys_cap_delete(pg_b);
+            oz::sys_cap_delete(pg_t);
+            oz::sys_cap_delete(park_n);
+            oz::sys_cap_delete(fep_c);
+            oz::sys_cap_delete(fep_s);
+        }
+
+        // (1b) SetContext without SetVSpace -> SetContext succeeds & Fault EP gets vec=14, CR2=0x00401230
+        {
+            std::uint32_t fep_c = 0, fep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
+            std::uint32_t park_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_ev_pager_ep_s = fep_s;
+            g_ev_park_notif = park_n;
+            g_ev_fault_recv_res = -1;
+            g_ev_fault_badge = 0;
+            g_ev_fault_vec = 0;
+            g_ev_fault_cr2 = 0;
+            g_ev_fault_err = 0;
+            g_ev_fault_rip = 0;
+
+            std::uint32_t pg_t = ktest_make_worker(ev_fault_ep_pager_worker, 0x700B02000000ULL);
+            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(pg_t, pg_b);
+            oz::sys_baton_switch(pg_b, 50000);
+
+            std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            int sctx = oz::sys_tcb_set_context(t, 0x00401230ULL, 0x700B00001000ULL);
+            std::uint32_t fep_badged = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xE002ULL);
+            oz::sys_tcb_set_fault_endpoint(t, fep_badged, (1u << 14));
+            oz::sys_tcb_bind_baton(t, b);
+
+            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            custom_rip_ok = (sctx == 0 &&
+                             r.reason == oz::SchedReason::BLOCKED &&
+                             g_ev_fault_recv_res == 0 &&
+                             g_ev_fault_badge == 0xE002ULL &&
+                             g_ev_fault_vec == 14 &&
+                             g_ev_fault_cr2 == 0x00401230ULL &&
+                             g_ev_fault_rip == 0x00401230ULL &&
+                             (g_ev_fault_err & 0x14ULL) == 0x14ULL);
+
+            oz::sys_cap_delete(t);
+            oz::sys_notification_signal(park_n, 1);
+            oz::sys_baton_switch(pg_b, 50000);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(fep_badged);
+            oz::sys_cap_delete(pg_b);
+            oz::sys_cap_delete(pg_t);
+            oz::sys_cap_delete(park_n);
+            oz::sys_cap_delete(fep_c);
+            oz::sys_cap_delete(fep_s);
+        }
+
+        TEST_REPORT("KTEST", "Empty VSpace Fault EP delivery (vec=14, CR2=rip, user/exec #PF)",
+                    zero_rip_ok && custom_rip_ok);
+    }
+
+    // 2. Self VSpace eviction (Revoke on bound vspace cap) -> immediate #PF -> BlockedOnFault & recovery
+    {
+        g_ev_self_before = false;
+        g_ev_self_after = false;
+        std::uint32_t self_vs_child = oz::sys_cap_mint(oz::CAP_SELF_VSPACE, oz::CapRights::ALL.raw());
+        g_ev_self_vs_cap = self_vs_child;
+
+        std::uint32_t w_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t w_stk = oz::sys_frame_alloc(oz::CAP_RAM, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, w_stk, 0x700B03000000ULL, 0x03, 16384);
+        ktest_tcb_configure(w_tcb, oz::CAP_SELF_CSPACE, self_vs_child,
+                            reinterpret_cast<std::uint64_t>(ev_self_revoke_worker), 0x700B03000000ULL + 16384);
+        std::uint32_t w_fn = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(w_tcb, w_fn, 0xE003ULL);
+        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(w_bat, 50000);
+        std::uint64_t bdg = 0;
+        bool self_evicted = (r1.reason == oz::SchedReason::BLOCKED &&
+                             g_ev_self_before && !g_ev_self_after &&
+                             oz::sys_notification_poll(w_fn, &bdg) == 0 && bdg == 0xE003ULL);
+
+        // Re-bind CAP_SELF_VSPACE + ResumeFault -> resumes right after syscall and finishes cleanly
+        int svs = oz::sys_tcb_set_vspace(w_tcb, oz::CAP_SELF_VSPACE);
+        int rf = oz::sys_tcb_resume_fault(w_tcb);
+        oz::SchedResult r2 = oz::sys_baton_switch(w_bat, 50000);
+        bool recovered = (svs == 0 && rf == 0 &&
+                          r2.reason == oz::SchedReason::ORPHANED && g_ev_self_after);
+
+        oz::sys_cap_delete(w_bat);
+        oz::sys_cap_delete(w_fn);
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(self_vs_child);
+
+        TEST_REPORT("KTEST", "Self VSpace eviction -> immediate #PF BlockedOnFault & ResumeFault recovery",
+                    self_evicted && recovered);
+    }
+
+    // 3. BlockedOnFault with pml4_phys == 0 allows ResumeFault(0) and re-faults on re-Switch
+    {
+        std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(t, fn, 0xE004ULL);
+        oz::sys_tcb_bind_baton(t, b);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        std::uint64_t b1 = 0;
+        bool first_fault = (r1.reason == oz::SchedReason::BLOCKED &&
+                            oz::sys_notification_poll(fn, &b1) == 0 && b1 == 0xE004ULL);
+
+        int rf = oz::sys_tcb_resume_fault(t);
+        oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+        std::uint64_t b2 = 0;
+        bool second_fault = (rf == 0 &&
+                             r2.reason == oz::SchedReason::BLOCKED &&
+                             oz::sys_notification_poll(fn, &b2) == 0 && b2 == 0xE004ULL);
+
+        oz::sys_cap_delete(fn);
+        oz::sys_cap_delete(b);
+        oz::sys_cap_delete(t);
+
+        TEST_REPORT("KTEST", "ResumeFault on empty-VSpace BlockedOnFault succeeds(0) & re-faults on Switch",
+                    first_fault && second_fault);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -11436,6 +11814,7 @@ extern "C" void _start() {
     oz::ktest::run_sse_fpu_isolation_tests();
     oz::ktest::run_cdt_binding_cslot_tests();
     oz::ktest::run_fault_handling_redesign_tests();
+    oz::ktest::run_empty_vspace_execution_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

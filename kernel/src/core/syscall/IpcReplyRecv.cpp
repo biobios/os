@@ -117,54 +117,6 @@ ReplyPhaseResult handle_normal_reply_phase(
     ReplyPhaseResult res{};
     Scheduler& sched = Kernel::instance().getScheduler();
 
-    if (client->state == ThreadState::Unconfigured || client->pml4_phys.get() == 0) {
-        if (!client->is_dead() && client->pml4_phys.get() == 0) {
-            client->state = ThreadState::Unconfigured;
-        }
-        consume_or_release_recv_placeholder(client);
-        prev_node->call_next = nullptr;
-        if (prev_node->call_prev == nullptr) {
-            prev_node->call_root = nullptr;
-        }
-        cur->call_prev = nullptr;
-        cur->call_root = nullptr;
-        if (b_baton) {
-            b_baton->thread = client;
-        }
-        res.relinquished = true;
-
-        std::uint64_t client_id = client->id;
-        cleanup_ipc_send_slot(client);
-        bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
-        DispatchDecision pending_dec = sched.takePendingDestructionDecision();
-        bool client_on_active_baton = client_alive &&
-            b_baton != nullptr &&
-            (sched.running_baton == b_baton || g_current_irq_baton == b_baton) &&
-            b_baton->thread == client;
-        if (!client_on_active_baton) {
-            res.next_dec = sched.resolvePostDestructionDecision(pending_dec);
-        } else if (b_baton->is_irq_baton) {
-            res.next_dec = sched.demoteIrqOnBlockOrExit(b_baton, false);
-        } else {
-            Thread* charge_t = (get_cpu_local().current_thread == cur && !cur->is_dead()) ? cur : nullptr;
-            res.next_dec = {sched.popBatonAndReturnToCaller(charge_t, b_baton, SchedReason::BLOCKED, now), DispatchMode::Normal};
-        }
-
-        Thread* now_cur = get_cpu_local().current_thread;
-        if (now_cur != cur || cur->is_dead()) {
-            res.early_return = true;
-            res.decision = res.next_dec;
-            return res;
-        }
-        if (cur->pml4_phys.get() == 0) {
-            cur->state = ThreadState::Unconfigured;
-            res.early_return = true;
-            res.decision = res.next_dec;
-            return res;
-        }
-        return res;
-    }
-
     // Step 1: Pre-validation (no side effects)
     Capability* src_slot = nullptr;
     bool is_copy_delete = (cap_mode == IpcSendCapMode::COPY_DELETE);
@@ -296,9 +248,6 @@ ReplyPhaseResult handle_normal_reply_phase(
         if (!client_on_active_baton) {
             res.next_dec = sched.resolvePostDestructionDecision(pending_dec);
         } else if (!client->is_dispatchable()) {
-            if (!client->is_dead() && client->pml4_phys.get() == 0) {
-                client->state = ThreadState::Unconfigured;
-            }
             if (b_baton && b_baton->is_irq_baton) {
                 res.next_dec = sched.demoteIrqOnBlockOrExit(b_baton, false);
             } else {
@@ -309,12 +258,6 @@ ReplyPhaseResult handle_normal_reply_phase(
 
         Thread* now_cur = get_cpu_local().current_thread;
         if (now_cur != cur || cur->is_dead()) {
-            res.early_return = true;
-            res.decision = res.next_dec;
-            return res;
-        }
-        if (cur->pml4_phys.get() == 0) {
-            cur->state = ThreadState::Unconfigured;
             res.early_return = true;
             res.decision = res.next_dec;
             return res;

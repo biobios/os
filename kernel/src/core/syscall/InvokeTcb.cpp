@@ -73,9 +73,6 @@ std::int64_t validate_rebind_switch_target(Thread* attach_target, Thread* cur_t,
     if (attach_target->call_prev != nullptr && attach_target->call_root != target_thread) {
         return SYS_ERR_BUSY;
     }
-    if (attach_target->pml4_phys.get() == 0) {
-        return SYS_ERR_INVALID_STATE;
-    }
     if (attach_target->is_ipc_blocked() && attach_target->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
         return SYS_ERR_INVALID_STATE;
     }
@@ -261,7 +258,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
             auto* target_vspace = static_cast<VSpace*>(pt_cap->self_pt);
-            ThreadState saved_state = target_thread->state;
 
             target_tcb->add_ref();
             if (in.parent_cnode) {
@@ -282,14 +278,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                                       BindingSlotKind::ThreadVSpace, target_thread);
                 if (bound) {
                     target_thread->pml4_phys = target_vspace->getPhysicalPML4();
-                    if (saved_state == ThreadState::Runnable ||
-                        saved_state == ThreadState::BlockedOnFault) {
-                        target_thread->state = saved_state;
-                    }
                 }
-            }
-            if (!bound && !target_thread->is_dead() && target_tcb->get_ref_count() > 1) {
-                target_thread->state = ThreadState::Unconfigured;
             }
             if (in.parent_cnode) {
                 in.parent_cnode->release();
@@ -310,16 +299,12 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
-            if (target_thread->pml4_phys.get() == 0) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
-            }
             std::uint64_t rip = args.payload[0];
             std::uint64_t user_rsp = args.payload[1];
             if (rip == 0 || rip >= USER_SPACE_LIMIT || user_rsp == 0 || user_rsp >= USER_SPACE_LIMIT) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            BatonNotifyTx tx(resolve_notify_baton(target_thread->get_active_baton()));
             target_thread->init_user_context(rip, user_rsp);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
@@ -439,9 +424,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (target_thread->state != ThreadState::BlockedOnFault || target_thread->call_next != nullptr) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             }
-            if (target_thread->pml4_phys.get() == 0) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
-            }
 
             BatonNotifyTx tx(resolve_notify_baton(target_thread->get_active_baton()));
             target_thread->state = ThreadState::Runnable;
@@ -527,9 +509,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                         return InvocationOutcome::dispatch(target_thread, DispatchMode::Normal);
                     }
                     std::uint64_t now = oz::x86_64::rdtsc();
-                    if (!target_thread->is_dead() && target_thread->pml4_phys.get() == 0) {
-                        target_thread->state = ThreadState::Unconfigured;
-                    }
                     Thread* charge_t = (get_cpu_local().current_thread == cur_t && !cur_t->is_dead()) ? cur_t : nullptr;
                     Thread* next = sched.popBatonAndReturnToCaller(
                         charge_t, chain_b, SchedReason::BLOCKED, now);

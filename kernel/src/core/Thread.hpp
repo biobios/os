@@ -27,7 +27,6 @@ void unblock_thread(Thread* t);
 Thread* get_current_context();
 
 enum class ThreadState : std::uint8_t {
-    Unconfigured,
     Runnable,
     BlockedOnRecv,
     BlockedOnCall,
@@ -65,7 +64,7 @@ struct CallNode {
 class alignas(64) Thread : public PhysicalAddressProvider, public CallNode {
 public:
     std::uint64_t id{0};
-    ThreadState state{ThreadState::Unconfigured};
+    ThreadState state{ThreadState::Runnable};
     PhysicalAddress<PageTable> pml4_phys;
     void* user_data{nullptr};
     void (*cleanup)(void*){nullptr};
@@ -180,9 +179,7 @@ public:
     }
 
     inline bool is_dispatchable() const {
-        return !is_dead() &&
-               state == ThreadState::Runnable &&
-               pml4_phys.get() != 0;
+        return !is_dead() && state == ThreadState::Runnable;
     }
 
     inline void init_user_context(std::uint64_t rip, std::uint64_t user_rsp) {
@@ -197,7 +194,6 @@ public:
         user_gs_base = 0;
         fault_addr = 0;
         fpu_state.reset();
-        state = ThreadState::Runnable;
     }
 
     FpuState fpu_state{};
@@ -342,10 +338,8 @@ inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
 
 inline void enter_blocked_on_fault_from_ipc_cancel(Thread* t) {
     if (!t || t->is_dead()) return;
-    t->state = (t->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::BlockedOnFault;
-    if (t->state == ThreadState::BlockedOnFault) {
-        t->notify_or_log_fault();
-    }
+    t->state = ThreadState::BlockedOnFault;
+    t->notify_or_log_fault();
 }
 
 inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<int>(SYS_ERR_CANCELLED)) {

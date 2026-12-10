@@ -85,12 +85,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         if (!actual_target || actual_target->is_dead()) {
             return unwind_frozen_invalid(SchedReason::ORPHANED, 0, true, true);
         }
-        if (actual_target->state == ThreadState::Unconfigured || actual_target->pml4_phys.get() == 0) {
-            if (!actual_target->is_dead() && actual_target->pml4_phys.get() == 0) {
-                actual_target->state = ThreadState::Unconfigured;
-            }
-            return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
-        }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
             return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
         }
@@ -104,11 +98,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         if (target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
         }
-        // 6. IDLE: Unconfigured / no VSpace
-        if (target->state == ThreadState::Unconfigured || target->pml4_phys.get() == 0) {
-            return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_STATE));
-        }
-        // 7. IDLE: Blocked* or active baton mismatch
+        // 6. IDLE: Blocked* or active baton mismatch
         if (target->is_blocked() || target->get_active_baton() != baton) {
             return fail_self(static_cast<std::uint64_t>(SchedReason::BLOCKED));
         }

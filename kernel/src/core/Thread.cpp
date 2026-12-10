@@ -71,7 +71,7 @@ void unregister_thread(Thread* t) {
 void unblock_thread_raw(Thread* t) {
     if (!t || t->is_dead()) return;
     if (!t->is_ipc_blocked() && t->state != ThreadState::Blocked) return;
-    t->state = (t->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
+    t->state = ThreadState::Runnable;
 }
 
 void unblock_thread(Thread* t) {
@@ -113,7 +113,6 @@ void dump_threads() {
             dprint(buf);
             dprint("] state=");
             switch (t->state) {
-                case ThreadState::Unconfigured: dprint("Unconfigured"); break;
                 case ThreadState::Runnable: dprint("Runnable"); break;
                 case ThreadState::BlockedOnRecv: dprint("BlockedOnRecv"); break;
                 case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
@@ -130,8 +129,8 @@ void dump_threads() {
 }
 
 Thread::Thread(std::uint64_t id, PhysicalAddress<PageTable> pml4_phys)
-    : id(id), state(ThreadState::Unconfigured), pml4_phys(pml4_phys) {
-    fpu_state.reset();
+    : id(id), state(ThreadState::Runnable), pml4_phys(pml4_phys) {
+    init_user_context(0, 0);
     register_thread(this);
 }
 
@@ -366,9 +365,6 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 } else if (call_b->is_irq_baton) {
                     sched->pending_destruction_decision = sched->demoteIrqOnBlockOrExit(call_b, false);
                 } else {
-                    if (safe_caller && !safe_caller->is_dead() && safe_caller->pml4_phys.get() == 0) {
-                        safe_caller->state = ThreadState::Unconfigured;
-                    }
                     Thread* next = sched->popBatonAndReturnToCaller(
                         t, call_b, safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
                         now, 0, false, safe_caller == nullptr);
@@ -499,30 +495,6 @@ void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     if (t->pml4_phys.get() != my_phys) return;
 
     t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
-    if (!t->is_dead()) {
-        Thread* cur = g_scheduler_ptr ? g_scheduler_ptr->getCurrentThread() : nullptr;
-        if (t->blocking_ep) {
-            if (t->state == ThreadState::BlockedOnRecv) {
-                t->blocking_ep->remove_recv_waiter(t);
-            } else if (t->state == ThreadState::BlockedOnCall) {
-                t->blocking_ep->remove_send_waiter(t);
-            }
-            t->blocking_ep = nullptr;
-        }
-        consume_or_release_recv_placeholder(t);
-        remove_thread_from_all_notifications(t);
-        for (std::size_t i = 0; i < 256; ++i) {
-            if (g_irq_handlers[i].inflight_handler == t) {
-                g_irq_handlers[i].inflight_handler = nullptr;
-            }
-        }
-        if (t != cur) {
-            t->state = ThreadState::Unconfigured;
-            teardown_call_chain_on_death(t, false);
-        } else {
-            cleanup_ipc_send_slot(t);
-        }
-    }
     if ((x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {
         Kernel::instance().getKernelSpace().activate();
     }

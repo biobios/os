@@ -63,7 +63,7 @@ DispatchDecision handle_send_endpoint_call(
     }
 
     Thread* receiver = ep->pop_recv_waiter();
-    while (receiver && (receiver->is_dead() || receiver->pml4_phys.get() == 0)) {
+    while (receiver && receiver->is_dead()) {
         receiver->blocking_ep = nullptr;
         consume_or_release_recv_placeholder(receiver);
         receiver = ep->pop_recv_waiter();
@@ -178,31 +178,10 @@ DispatchDecision finalize_kernel_invocation(
         set_invocation_result(cur, outcome.payload, outcome.cap_attached, cap_mode != IpcSendCapMode::NONE);
     }
 
-    // 3. Check self VSpace eviction
-    if (cur->pml4_phys.get() == 0) {
-        consume_or_release_recv_placeholder(cur);
-        cur->state = ThreadState::Unconfigured;
-        cleanup_ipc_send_slot(cur);
-        if (cpu.current_thread != cur || cur->is_dead()) {
-            return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
-        }
-        std::uint64_t now = oz::x86_64::rdtsc();
-        if (cur->call_prev != nullptr && cur->call_prev->is_virtual_irq) {
-            return sched.perform_irq_timeout_unwind(cur->get_active_baton());
-        }
-        if (cur->call_prev != nullptr || cur->call_next != nullptr) {
-            if (teardown_call_chain_on_death(cur, true)) {
-                return sched.resolvePostDestructionDecision(sched.takePendingDestructionDecision());
-            }
-        }
-        Thread* next = sched.popBatonAndReturnToCaller(cur, cur->get_active_baton(), SchedReason::BLOCKED, now);
-        return {next, DispatchMode::Normal};
-    }
-
-    // 4. Check self Baton destruction or chain preemption
+    // 3. Check self Baton destruction or chain preemption
     if (!cur->get_active_baton() || (!cur->is_irq_handling() && sched.running_baton != cur->get_active_baton())) {
         if (!cur->is_irq_handling()) {
-            cur->state = (cur->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
+            cur->state = ThreadState::Runnable;
         }
         return sched.resolvePostDestructionDecision(pending);
     }

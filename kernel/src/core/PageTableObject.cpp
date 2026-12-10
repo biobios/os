@@ -50,33 +50,9 @@ PageTableObject::~PageTableObject() {
 
 void PageTableObject::evict_pml4_from_threads_and_cr3() {
     std::uintptr_t my_phys = phys_addr();
-    Thread* cur = Kernel::instance().getScheduler().getCurrentThread();
-    for_each_registered_thread([my_phys, cur](Thread* t) {
+    for_each_registered_thread([my_phys](Thread* t) {
         if (t && t->pml4_phys.get() == my_phys) {
             t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
-            if (!t->is_dead()) {
-                if (t->blocking_ep) {
-                    if (t->state == ThreadState::BlockedOnRecv) {
-                        t->blocking_ep->remove_recv_waiter(t);
-                    } else if (t->state == ThreadState::BlockedOnCall) {
-                        t->blocking_ep->remove_send_waiter(t);
-                    }
-                    t->blocking_ep = nullptr;
-                }
-                consume_or_release_recv_placeholder(t);
-                remove_thread_from_all_notifications(t);
-                for (std::size_t i = 0; i < 256; ++i) {
-                    if (g_irq_handlers[i].inflight_handler == t) {
-                        g_irq_handlers[i].inflight_handler = nullptr;
-                    }
-                }
-                if (t != cur) {
-                    t->state = ThreadState::Unconfigured;
-                    teardown_call_chain_on_death(t, false);
-                } else {
-                    cleanup_ipc_send_slot(t);
-                }
-            }
         }
     });
     if ((x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {

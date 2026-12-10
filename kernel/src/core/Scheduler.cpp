@@ -88,15 +88,7 @@ Thread* Scheduler::unwindToValidCaller(
         // Unwind past invalid parent baton
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
-        if (c && !c->is_dead() && (c->state == ThreadState::Unconfigured || c->pml4_phys.get() == 0)) {
-            next_reason = SchedReason::BLOCKED;
-            if (c->pml4_phys.get() == 0) {
-                c->state = ThreadState::Unconfigured;
-                consume_or_release_recv_placeholder(c);
-                cleanup_ipc_send_slot(c);
-                teardown_call_chain_on_death(c, false);
-            }
-        } else if (c && !c->is_dead() && c->is_blocked()) {
+        if (c && !c->is_dead() && c->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
             caller_b->thread = nullptr;
@@ -169,9 +161,6 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
                     rearmLapicTimerFromCartesianRoot();
                     return {rb_t, DispatchMode::Normal};
                 }
-                if (rb_t->pml4_phys.get() == 0) {
-                    rb_t->state = ThreadState::Unconfigured;
-                }
                 Thread* next = popBatonAndReturnToCaller(rb_t, running_baton, SchedReason::BLOCKED, now);
                 return {next, DispatchMode::Normal};
             }
@@ -183,9 +172,6 @@ DispatchDecision Scheduler::resumeInterruptedContext(SavedInterruptFrame& sf, st
     if (!int_t->is_dispatchable()) {
         if (int_t->is_irq_handling()) {
             return demoteIrqOnBlockOrExit(int_t->get_active_baton(), false);
-        }
-        if (int_t->pml4_phys.get() == 0) {
-            int_t->state = ThreadState::Unconfigured;
         }
         Thread* next = popBatonAndReturnToCaller(int_t, int_t->get_active_baton(), SchedReason::BLOCKED, now);
         return {next, DispatchMode::Normal};
@@ -357,12 +343,6 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
         if (!actual_target || actual_target->is_dead()) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::ORPHANED, now, 0, true, true);
         }
-        if (actual_target->state == ThreadState::Unconfigured || actual_target->pml4_phys.get() == 0) {
-            if (!actual_target->is_dead() && actual_target->pml4_phys.get() == 0) {
-                actual_target->state = ThreadState::Unconfigured;
-            }
-            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::BLOCKED, now, 0, true, false);
-        }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::BLOCKED, now, 0, true, false);
         }
@@ -408,7 +388,7 @@ DispatchDecision Scheduler::tick() {
             expired->state = BatonState::IDLE;
             expired->remaining = 0;
 
-            prev->state = (prev->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
+            prev->state = ThreadState::Runnable;
 
             Baton* caller_b = expired->caller_baton;
             expired->caller_baton = nullptr;
@@ -422,7 +402,7 @@ DispatchDecision Scheduler::tick() {
             expired->state = BatonState::WAIT_START;
             expired->remaining = 0;
 
-            prev->state = (prev->pml4_phys.get() == 0) ? ThreadState::Unconfigured : ThreadState::Runnable;
+            prev->state = ThreadState::Runnable;
 
             Baton* caller_b = expired->caller_baton;
             expired->caller_baton = nullptr;
