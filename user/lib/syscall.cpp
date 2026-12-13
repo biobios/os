@@ -88,15 +88,6 @@ void sys_park(std::uint32_t tcb_cap) {
 }
 
 namespace {
-struct SlabCacheEntry {
-    std::uint32_t ram_cap{INVALID_CAP_ID};
-    std::uint32_t slab_cap{INVALID_CAP_ID};
-    std::uint16_t slot_size{0};
-};
-constexpr std::size_t SLAB_CACHE_SIZE = 16;
-SlabCacheEntry g_slab_cache[SLAB_CACHE_SIZE];
-std::size_t g_slab_cache_evict_idx = 0;
-
     static inline std::uint64_t root_slot_cptr(std::uint32_t slot) {
         if (slot == INVALID_CAP_ID) return CPTR_NULL;
         if (slot < (1U << 12)) return encode_cptr(slot, 12);
@@ -142,96 +133,19 @@ int sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_count, std::uint32_t
 }
 
 int sys_ram_reset(std::uint32_t ram_cap) {
-    int res = static_cast<int>(sys_invoke(root_slot_cptr(ram_cap), static_cast<std::uint64_t>(RamOp::Reset)));
-    if (res == 0) {
-        for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
-            if (g_slab_cache[i].ram_cap == ram_cap) {
-                if (g_slab_cache[i].slab_cap != INVALID_CAP_ID && g_slab_cache[i].slab_cap < CSpaceSlotAllocator::MAX_SLOTS) {
-                    g_slot_allocator.free(g_slab_cache[i].slab_cap);
-                }
-                g_slab_cache[i] = SlabCacheEntry{};
-            }
-        }
-    }
-    return res;
+    return static_cast<int>(sys_invoke(root_slot_cptr(ram_cap), static_cast<std::uint64_t>(RamOp::Reset)));
 }
 
-int sys_ram_get_info(std::uint32_t ram_cap, std::uint64_t* out_total_pages, std::uint64_t* out_remaining_pages) {
+int sys_ram_get_info(std::uint32_t ram_cap, std::uint64_t* out_total_bytes, std::uint64_t* out_remaining_bytes, std::uint64_t* out_remaining_pages) {
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               root_slot_cptr(ram_cap),
                               static_cast<std::uint64_t>(RamOp::GetInfo));
     if (res.code != 0) return static_cast<int>(res.code);
     if (res.rsi != 0) return static_cast<int>(res.rsi);
-    if (out_total_pages) *out_total_pages = res.rdx;
-    if (out_remaining_pages) *out_remaining_pages = res.r10;
+    if (out_total_bytes) *out_total_bytes = res.rdx;
+    if (out_remaining_bytes) *out_remaining_bytes = res.r10;
+    if (out_remaining_pages) *out_remaining_pages = res.r8;
     return 0;
-}
-
-int sys_slab_create(std::uint32_t slab_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
-    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, child_size_bits);
-    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                              root_slot_cptr(slab_cap),
-                              static_cast<std::uint64_t>(SlabOp::Create),
-                              static_cast<std::uint64_t>(target_type),
-                              0, 0, 0, 0,
-                              dest_cptr);
-    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
-
-int sys_slab_reset(std::uint32_t slab_cap) {
-    return static_cast<int>(sys_invoke(root_slot_cptr(slab_cap), static_cast<std::uint64_t>(SlabOp::Reset)));
-}
-
-int sys_slab_alloc_from_ram(std::uint32_t ram_cap, ObjectType target_type, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
-    std::uint16_t slot_size = (target_type == ObjectType::TCB) ? SLAB_SLOT_SIZE_TCB : SLAB_SLOT_SIZE_SMALL;
-    SlabCacheEntry* entry = nullptr;
-    for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
-        if (g_slab_cache[i].ram_cap == ram_cap && g_slab_cache[i].slot_size == slot_size) {
-            entry = &g_slab_cache[i];
-            break;
-        }
-    }
-
-    if (entry && entry->slab_cap != INVALID_CAP_ID) {
-        int res = sys_slab_create(entry->slab_cap, target_type, target_cspace, target_slot, child_size_bits);
-        if (res == 0) return 0;
-        if (res == SYS_ERR_NO_MEMORY) {
-            sys_cap_delete(entry->slab_cap);
-            entry->slab_cap = INVALID_CAP_ID;
-        } else if (res == SYS_ERR_INVALID || res == SYS_ERR_INVALID_TYPE || res == SYS_ERR_INVALID_CPTR) {
-            g_slot_allocator.free(entry->slab_cap);
-            entry->slab_cap = INVALID_CAP_ID;
-        } else {
-            return res;
-        }
-    }
-
-    if (!entry) {
-        for (std::size_t i = 0; i < SLAB_CACHE_SIZE; ++i) {
-            if (g_slab_cache[i].ram_cap == INVALID_CAP_ID) {
-                entry = &g_slab_cache[i];
-                break;
-            }
-        }
-        if (!entry) {
-            entry = &g_slab_cache[g_slab_cache_evict_idx];
-            g_slab_cache_evict_idx = (g_slab_cache_evict_idx + 1) % SLAB_CACHE_SIZE;
-            if (entry->slab_cap != INVALID_CAP_ID) {
-                sys_cap_delete(entry->slab_cap);
-            }
-        }
-        entry->ram_cap = ram_cap;
-        entry->slot_size = slot_size;
-        entry->slab_cap = INVALID_CAP_ID;
-    }
-
-    std::uint32_t new_slab = sys_ram_retype(ram_cap, ObjectType::ObjectSlab, slot_size);
-    if (new_slab == INVALID_CAP_ID) {
-        return SYS_ERR_NO_MEMORY;
-    }
-    entry->slab_cap = new_slab;
-    return sys_slab_create(new_slab, target_type, target_cspace, target_slot, child_size_bits);
 }
 
 int sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_pages, std::uint64_t count_pages, std::uint32_t req_rights, std::uint32_t target_cspace, std::uint32_t target_slot) {
@@ -262,7 +176,7 @@ int sys_endpoint_create(std::uint32_t ram_cap,
     if (!is_valid_endpoint_pair(mode0, mode1)) return -1;
     (void)mode1;
     // slot0: sender, slot1: receiver
-    int res = sys_slab_alloc_from_ram(ram_cap, ObjectType::RecvEndpoint, target_cs1, slot1);
+    int res = sys_ram_retype(ram_cap, ObjectType::RecvEndpoint, 0, target_cs1, slot1);
     if (res != 0) return res;
 
     std::uint64_t recv_cptr = make_target_cptr(target_cs1, slot1, 12);

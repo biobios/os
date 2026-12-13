@@ -209,7 +209,7 @@ inline SpawnedProcess spawn_process(
         return SpawnedProcess{};
     };
 
-    // 2. Allocate a TCB via ObjectSlab
+    // 2. Allocate a TCB directly from RAM
     result.tcb_cap = sys_tcb_create(ram_cap);
     if (result.tcb_cap == static_cast<std::uint32_t>(-1)) return fail_cleanup();
 

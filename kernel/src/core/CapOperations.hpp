@@ -50,7 +50,7 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             return ia && ib && (ia->vector == ib->vector) && (ia->handler == ib->handler);
         }
         default:
-            // KernelObject 参照型（Ram, ObjectSlab, TCB, PageTable, Channel, Notification, CNode 等）
+            // KernelObject 参照型（Ram, TCB, PageTable, Endpoint, Notification, CNode 等）
             if (a->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
                 return a->object() != nullptr && (a->object() == b->object());
             }

@@ -66,7 +66,7 @@ static void release_cdt_node(CdtNode* node) {
         pt_shadow_release(node);
         return;
     }
-    if (node->is_ram_root() || node->is_slab_root()) {
+    if (node->is_ram_root()) {
         clear_internal_node(node);
         return;
     }

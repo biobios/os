@@ -188,7 +188,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     // 2. Setup 64MB RAM for Init (Slot 240 CAP_RAM)
     auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
     std::uintptr_t ut_phys = fm.getPhysicalAddress(ut_block).get();
-    void* ram_meta = boot_ram.alloc_meta(sizeof(RamObject), alignof(RamObject));
+    void* ram_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
     if (ram_meta) {
         auto* init_ram = new (ram_meta) RamObject(ut_phys, 16384);
         init_ram_slot(init_root_cnode->getSlot(CAP_RAM), init_ram);
@@ -227,7 +227,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         if (aligned_end <= aligned_base) return;
         std::size_t pages = (aligned_end - aligned_base) / 4096ULL;
         if (pages < 16) return;
-        void* region_meta = boot_ram.alloc_meta(sizeof(RamObject), alignof(RamObject));
+        void* region_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
         if (!region_meta) return;
         auto* region_ram = new (region_meta) RamObject(aligned_base, pages);
         init_ram_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), region_ram);
@@ -288,7 +288,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     dprint("[Kernel] Root IOPort capability created (Slot 247).\n\r");
 
     // 10. Setup Root Baton capability (Slot 248)
-    auto* root_baton = boot_ram.retype_boot_baton();
+    auto* root_baton = boot_ram.retype_baton();
     if (root_baton) {
         root_baton->is_infinite = true;
         root_baton->remaining = ~0ULL;
@@ -421,7 +421,7 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
             
             for (std::uint64_t p = 0; p < map_size; p += 4096) {
                 std::uintptr_t paddr = 0;
-                void* virt_ptr = boot_ram.alloc_pages(1, 1, paddr, true);
+                void* virt_ptr = boot_ram.alloc_back_pages(1, paddr, true);
                 if (virt_ptr) {
                     MemoryFlags flags = MemoryFlags::Present | MemoryFlags::User;
                     if (phdr_table[i].p_flags & elf::PF_W) flags = flags | MemoryFlags::Writable;
@@ -450,9 +450,9 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     }
 
     std::uintptr_t stack_phys0 = 0;
-    void* stack_mem0 = boot_ram.alloc_pages(1, 1, stack_phys0, true);
+    void* stack_mem0 = boot_ram.alloc_back_pages(1, stack_phys0, true);
     std::uintptr_t stack_phys1 = 0;
-    void* stack_mem1 = boot_ram.alloc_pages(1, 1, stack_phys1, true);
+    void* stack_mem1 = boot_ram.alloc_back_pages(1, stack_phys1, true);
     if (!stack_mem0 || !stack_mem1) return nullptr;
 
     std::uintptr_t stack_virt = 0x700000000000 - 8192;
@@ -460,14 +460,14 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     user_as.mapUser(stack_virt, stack_phys0, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
     user_as.mapUser(stack_virt + 4096, stack_phys1, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
     
-    void* as_mem = boot_ram.alloc_meta(sizeof(ProcessAddressSpace), alignof(ProcessAddressSpace));
+    void* as_mem = boot_ram.alloc_front(sizeof(ProcessAddressSpace), alignof(ProcessAddressSpace));
     auto* as_obj = as_mem ? new (as_mem) ProcessAddressSpace(std::move(user_as)) : nullptr;
     if (!as_obj) return nullptr;
 
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
 
-    TCB* user_tcb = boot_ram.retype_boot_tcb();
+    TCB* user_tcb = boot_ram.retype_tcb();
     if (!user_tcb) return nullptr;
     Thread* user_thread = user_tcb->getThread();
 

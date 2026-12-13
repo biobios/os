@@ -66,7 +66,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!cap_copy_slot(&sub_cap2, &sub_cap1, CapRights::ALL)) return 31;
 
         std::uintptr_t fphys = 0;
-        if (!sub_ram->alloc_pages(1, 1, fphys)) return 32;
+        if (!sub_ram->alloc_back_pages(1, fphys)) return 32;
         init_frame_slot(&frame_in_sub, fphys, 1, CapRights::ALL);
         cdt_insert_child(sub_ram->children_root_ptr(), &frame_in_sub);
 
@@ -84,7 +84,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // test_ram->reset() collects frame_in_sub cleanly
         test_ram->reset();
         if (!frame_in_sub.is_null()) return 38;
-        if (test_ram->watermark_pages() != 0) return 39;
+        if (test_ram->front_offset() != 0 || test_ram->remaining_pages() != 32) return 39;
     }
 
     // -------------------------------------------------------------------------
@@ -113,7 +113,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // Map a multi-page frame at offset 1
         Capability f_orig, f_copy;
         std::uintptr_t fp = 0;
-        if (!test_ram->alloc_pages(2, 1, fp)) return 58;
+        if (!test_ram->alloc_back_pages(2, fp)) return 58;
         init_frame_slot(&f_orig, fp, 2, CapRights::ALL);
         cdt_insert_child(test_ram->children_root_ptr(), &f_orig);
 
@@ -144,36 +144,37 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     }
 
     // -------------------------------------------------------------------------
-    // Test 5: ObjectSlab (256B & 1920B) allocation, reuse, deferred destroy & reset
+    // Test 5: Double-ended RamObject front/back allocation & reset
     // -------------------------------------------------------------------------
     {
-        ObjectSlab* slab = test_ram->retype_slab(256);
-        if (!slab) return 70;
-        Capability slab_cap;
-        init_slab_slot(&slab_cap, slab);
-        cdt_insert_child(test_ram->children_root_ptr(), slab->children_root_ptr());
-        cdt_insert_child(test_ram->children_root_ptr(), &slab_cap);
+        Notification* n1 = test_ram->retype_notification();
+        Endpoint* ep1 = test_ram->retype_endpoint();
+        Baton* b1 = test_ram->retype_baton();
+        CNode* cn1 = test_ram->retype_cnode(2);
+        if (!n1 || !ep1 || !b1 || !cn1) return 70;
+        if (test_ram->front_offset() == 0) return 71;
 
-        Capability notif1, notif2;
-        if (slab->create_object(ObjectType::Notification, &notif1) != 0) return 71;
-        if (slab->create_object(ObjectType::Notification, &notif2) != 0) return 72;
-        if ((slab->alloc_bitmap() & 0x3ULL) != 0x3ULL) return 73;
+        Capability n_cap, ep_cap, b_cap, cn_cap;
+        init_notification_slot(&n_cap, n1, CapRights::ALL);
+        init_recv_endpoint_slot(&ep_cap, ep1, CapRights::ALL);
+        init_baton_slot(&b_cap, b1, CapRights::ALL);
+        init_cnode_slot(&cn_cap, cn1, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &n_cap);
+        cdt_insert_child(test_ram->children_root_ptr(), &ep_cap);
+        cdt_insert_child(test_ram->children_root_ptr(), &b_cap);
+        cdt_insert_child(test_ram->children_root_ptr(), &cn_cap);
 
-        // Delete notif1 -> slot 0 returns immediately & is reused on next create
-        cdt_remove_and_reparent(&notif1);
-        if (!notif1.is_null()) return 74;
-        if ((slab->alloc_bitmap() & 0x3ULL) != 0x2ULL) return 75;
-
-        Capability ep_reused;
-        if (slab->create_object(ObjectType::RecvEndpoint, &ep_reused) != 0) return 76;
-        if ((slab->alloc_bitmap() & 0x3ULL) != 0x3ULL) return 77;
-
-        // Delete slab_cap while objects still live inside: objects stay safe until deleted!
-        cdt_remove_and_reparent(&slab_cap);
-        if (!slab_cap.is_null() || ep_reused.is_null() || notif2.is_null()) return 78;
+        std::uintptr_t fp = 0;
+        if (!test_ram->alloc_back_pages(1, fp)) return 72;
+        Capability fr_cap;
+        init_frame_slot(&fr_cap, fp, 1, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &fr_cap);
+        if (test_ram->remaining_pages() != 30) return 73;
 
         test_ram->reset();
-        if (!ep_reused.is_null() || !notif2.is_null()) return 79;
+        if (!n_cap.is_null() || !ep_cap.is_null() || !b_cap.is_null() ||
+            !cn_cap.is_null() || !fr_cap.is_null()) return 74;
+        if (test_ram->front_offset() != 0 || test_ram->remaining_pages() != 32) return 75;
     }
 
     // -------------------------------------------------------------------------

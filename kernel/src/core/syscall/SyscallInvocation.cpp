@@ -20,8 +20,6 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
             return dispatch_pt_invocation(cur, resolved, args);
         case CapType::Ram:
             return dispatch_ram_invocation(cur, resolved, args);
-        case CapType::ObjectSlab:
-            return dispatch_slab_invocation(cur, resolved, args);
         case CapType::Baton:
             return dispatch_baton_invocation(cur, resolved, args);
         case CapType::IRQHandler:

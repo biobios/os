@@ -83,6 +83,4 @@ public:
 
 void unbind_notification_from_all_endpoints(Notification* notif);
 
-static_assert(sizeof(Endpoint) <= SLAB_SLOT_SIZE_SMALL, "Endpoint must fit in 256B ObjectSlab");
-
 } // namespace oz

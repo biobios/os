@@ -9,7 +9,6 @@ namespace oz {
 
 class PageTableObject;
 class RamObject;
-class ObjectSlab;
 class CNode;
 class IRQHandler;
 class Endpoint;
@@ -23,7 +22,6 @@ struct CdtNode;
 struct Capability;
 class KernelObject;
 [[noreturn]] void kernel_panic(const char* msg);
-void release_slab_backed_object(KernelObject* obj);
 void pt_shadow_release(CdtNode* node);
 
 // Node / Slot flags stored in CdtNode::flags bits [15:8]
@@ -32,7 +30,7 @@ constexpr std::uint8_t SLOT_FLAG_IN_REVOKE         = 1 << 1;
 constexpr std::uint8_t SLOT_FLAG_PENDING_DELETE    = 1 << 2;
 constexpr std::uint8_t NODE_FLAG_PT_SHADOW         = 1 << 3;
 constexpr std::uint8_t NODE_FLAG_RAM_ROOT          = 1 << 4;
-constexpr std::uint8_t NODE_FLAG_SLAB_ROOT         = 1 << 5;
+// 1 << 5: reserved (eliminated: NODE_FLAG_SLAB_ROOT)
 constexpr std::uint8_t SLOT_FLAG_KERNEL_BINDING    = 1 << 6;
 
 enum class BindingSlotKind : std::uint8_t {
@@ -56,19 +54,17 @@ protected:
     ObjectType    obj_type_{ObjectType::Unknown};
     bool          is_placement_backed_{true};
     bool          is_revoked_{false};
-    bool          is_slab_backed_{false};
+    [[maybe_unused]] bool reserved_pad_{false};
 
 public:
-    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool placement_backed = true, bool slab_backed = false)
-        : ref_count_(1), obj_type_(t), is_placement_backed_(placement_backed), is_revoked_(false), is_slab_backed_(slab_backed) {}
+    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool placement_backed = true)
+        : ref_count_(1), obj_type_(t), is_placement_backed_(placement_backed), is_revoked_(false) {}
 
     virtual ~KernelObject() = default;
 
     ObjectType objectType() const { return obj_type_; }
     bool isPlacementBacked() const { return is_placement_backed_; }
     void setPlacementBacked(bool placement_backed) { is_placement_backed_ = placement_backed; }
-    bool isSlabBacked() const { return is_slab_backed_; }
-    void setSlabBacked(bool slab_backed) { is_slab_backed_ = slab_backed; }
 
     bool isRevoked() const { return is_revoked_; }
     void markRevoked() { is_revoked_ = true; }
@@ -82,10 +78,6 @@ public:
     std::uint32_t get_ref_count() const { return ref_count_; }
 
     virtual void destroy() {
-        if (is_slab_backed_) {
-            release_slab_backed_object(this);
-            return;
-        }
         if (!is_placement_backed_) {
             delete this;
         } else {
@@ -163,9 +155,8 @@ public:
 
     bool is_pt_shadow() const { return has_node_flag(NODE_FLAG_PT_SHADOW); }
     bool is_ram_root()  const { return has_node_flag(NODE_FLAG_RAM_ROOT); }
-    bool is_slab_root() const { return has_node_flag(NODE_FLAG_SLAB_ROOT); }
     bool is_internal_cdt_node() const {
-        return has_node_flag(NODE_FLAG_PT_SHADOW | NODE_FLAG_RAM_ROOT | NODE_FLAG_SLAB_ROOT);
+        return has_node_flag(NODE_FLAG_PT_SHADOW | NODE_FLAG_RAM_ROOT);
     }
     bool is_null_node() const {
         return !is_internal_cdt_node() && static_cast<CapType>(flags & 0xFF) == CapType::Null;
@@ -266,11 +257,6 @@ struct RamData {
     std::uint64_t reserved[3];  // 24 bytes
 };
 
-struct SlabData {
-    ObjectSlab*   slab;         // 8 bytes: ObjectSlab*
-    std::uint64_t reserved[3];  // 24 bytes
-};
-
 struct IOPortData {
     std::uint16_t base_port;
     std::uint16_t reserved16;
@@ -337,7 +323,6 @@ struct PlaceholderData {
 static_assert(sizeof(FrameData) == 32);
 static_assert(sizeof(PageTableData) == 32);
 static_assert(sizeof(RamData) == 32);
-static_assert(sizeof(SlabData) == 32);
 static_assert(sizeof(IOPortData) == 32);
 static_assert(sizeof(IRQHandlerData) == 32);
 static_assert(sizeof(CNodeData) == 32);
@@ -364,7 +349,6 @@ struct CapTraits;
 
 template <> struct CapTraits<FrameData>           : CapTraitsBase<CapType::Frame> {};
 template <> struct CapTraits<RamData>             : CapTraitsBase<CapType::Ram> {};
-template <> struct CapTraits<SlabData>            : CapTraitsBase<CapType::ObjectSlab> {};
 template <> struct CapTraits<IOPortData>          : CapTraitsBase<CapType::IOPort> {};
 template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHandler> {};
 template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode> {};
@@ -504,17 +488,6 @@ inline void init_ram_slot(Capability* slot, RamObject* ram,
         .reserved = {0, 0, 0}
     };
     slot->init_header(CapType::Ram, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
-}
-
-inline void init_slab_slot(Capability* slot, ObjectSlab* slab,
-                           CapRights rights = CapRights::for_slab(SlotRights::ALL, CommRights::ALL, ObjectRights::Slab::ALL)) {
-    slot->clear_without_release();
-    auto cap = TypedCap<SlabData>(slot);
-    *cap = SlabData{
-        .slab = slab,
-        .reserved = {0, 0, 0}
-    };
-    slot->init_header(CapType::ObjectSlab, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
 }
 
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,

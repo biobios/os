@@ -89,11 +89,11 @@ extern "C" void _start() {
             resp.has_cap = false;
 
         } else if (cmd == oz::ipc::MemCmd::GET_INFO) {
-            std::uint64_t total_pages = 0, rem_pages = 0;
-            oz::sys_ram_get_info(oz::CAP_RAM, &total_pages, &rem_pages);
+            std::uint64_t total_bytes = 0, rem_bytes = 0;
+            oz::sys_ram_get_info(oz::CAP_RAM, &total_bytes, &rem_bytes);
             resp.data[0] = 0;
-            resp.data[1] = total_pages * 4096;
-            resp.data[2] = rem_pages * 4096;
+            resp.data[1] = total_bytes;
+            resp.data[2] = rem_bytes;
             resp.has_cap = false;
 
         } else {

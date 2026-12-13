@@ -319,7 +319,7 @@ public:
 static_assert(sizeof(EndpointHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 // ============================================================================
-// RamHandle / SlabHandle
+// RamHandle
 // ============================================================================
 
 class RamHandle : public CapHandle {
@@ -401,30 +401,6 @@ public:
     }
 };
 static_assert(sizeof(RamHandle) == sizeof(CapHandle), "Derived handle must not add members");
-
-class SlabHandle : public CapHandle {
-public:
-    using CapHandle::CapHandle;
-    explicit SlabHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static SlabHandle borrow(std::uint64_t cptr) noexcept { return SlabHandle(cptr, false); }
-    static SlabHandle own(std::uint64_t cptr) noexcept { return SlabHandle(cptr, true); }
-
-    std::int64_t create(ObjectType type, std::uint64_t target_slot_cptr) const {
-        std::uint64_t dest = (target_slot_cptr != CPTR_NULL) ? to_root_cptr(target_slot_cptr) : CPTR_NULL;
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                                  cptr_,
-                                  static_cast<std::uint64_t>(SlabOp::Create),
-                                  static_cast<std::uint64_t>(type),
-                                  0, 0, 0, 0,
-                                  dest);
-        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
-    }
-
-    std::int64_t reset_slab() const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(SlabOp::Reset));
-    }
-};
-static_assert(sizeof(SlabHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 // ============================================================================
 // NotificationHandle / Notification

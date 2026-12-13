@@ -105,7 +105,10 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!resolved.slot->rights().has_object(ObjectRights::Ram::RETYPE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto type = static_cast<ObjectType>(args.payload[0]);
+            if (args.payload[0] > 0xFFFFFFFFULL) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            }
+            CapType type = to_cap_type(static_cast<std::uint32_t>(args.payload[0]));
             std::uint64_t arg = args.payload[1];
 
             CapRights parent_r = resolved.slot->rights();
@@ -114,9 +117,10 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             if (type == ObjectType::Frame) {
                 std::uint64_t pages = (arg == 0) ? 1 : arg;
                 if (pages > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                if (!ram->can_alloc_pages(pages, 1)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 std::uintptr_t phys = 0;
-                ram->alloc_pages(pages, 1, phys, true);
+                if (!ram->alloc_back_pages(pages, phys, true)) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                }
                 init_frame_slot(out.slot, phys, static_cast<std::uint32_t>(pages), child_rights, 0);
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
@@ -135,14 +139,32 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 init_cnode_slot(out.slot, cnode, child_rights);
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::ObjectSlab) {
-                std::uint64_t slot_size = (arg == 0) ? 256 : arg;
-                if (!ObjectSlab::is_valid_slot_size(slot_size)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                if (!ram->can_alloc_pages(1, 1)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                ObjectSlab* slab = ram->retype_slab(static_cast<std::uint16_t>(slot_size));
-                if (!slab) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_slab_slot(out.slot, slab, CapRights::for_slab(parent_r.slot, parent_r.comm, ObjectRights::Slab::ALL));
-                cdt_insert_child(ram->children_root_ptr(), slab->children_root_ptr());
+            } else if (type == ObjectType::RecvEndpoint) {
+                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                Endpoint* ep = ram->retype_endpoint();
+                if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                init_recv_endpoint_slot(out.slot, ep, child_rights);
+                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                return InvocationOutcome::capAttached();
+            } else if (type == ObjectType::Notification) {
+                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                Notification* notif = ram->retype_notification();
+                if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                init_notification_slot(out.slot, notif, child_rights);
+                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                return InvocationOutcome::capAttached();
+            } else if (type == ObjectType::Baton) {
+                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                Baton* baton = ram->retype_baton();
+                if (!baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                init_baton_slot(out.slot, baton, child_rights);
+                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                return InvocationOutcome::capAttached();
+            } else if (type == ObjectType::TCB) {
+                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                TCB* tcb = ram->retype_tcb();
+                if (!tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                init_tcb_slot(out.slot, tcb, child_rights);
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
             }
@@ -172,53 +194,8 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case RamOp::GetInfo: {
-            return InvocationOutcome::payloadOnly(IpcPayload(0, ram->page_count(), ram->remaining_pages()));
-        }
-
-        default:
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
-}
-
-InvocationOutcome dispatch_slab_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::ObjectSlab) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto slab_cap = TypedCap<SlabData>::from(resolved.slot);
-    if (!slab_cap || !slab_cap->slab) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    ObjectSlab* slab = slab_cap->slab;
-
-    auto op = static_cast<SlabOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == SlabOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
-    }
-
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-    }
-
-    switch (op) {
-        case SlabOp::Create: {
-            auto out = resolve_invocation_output_slot(ctx, args, true);
-            if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
-
-            if (!resolved.slot->rights().has_object(ObjectRights::Slab::CREATE)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            CapType obj_type = to_cap_type(static_cast<std::uint32_t>(args.payload[0]));
-            std::int64_t err = slab->create_object(obj_type, out.slot, resolved.slot->rights());
-            if (err != 0) {
-                return InvocationOutcome::payloadOnly(IpcPayload(err));
-            }
-            return InvocationOutcome::capAttached();
-        }
-
-        case SlabOp::Reset: {
-            if (!resolved.slot->rights().has_object(ObjectRights::Slab::RESET)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            slab->reset();
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
+            return InvocationOutcome::payloadOnly(IpcPayload(
+                0, ram->total_bytes(), ram->remaining_bytes(), ram->remaining_pages()));
         }
 
         default:

@@ -99,8 +99,6 @@ public:
     void signal_bound_notif();
 };
 
-static_assert(sizeof(Baton) <= SLAB_SLOT_SIZE_SMALL, "Baton must fit in 256B ObjectSlab");
-
 class BatonNotifyTx {
     Baton* baton_{nullptr};
     BatonDispatchState before_{BatonDispatchState::Unready};

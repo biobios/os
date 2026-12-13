@@ -16,7 +16,6 @@ void cdt_remove_and_reparent(CdtNode* target) {
         static_cast<Capability*>(target)->clear_without_release();
     }
 }
-void release_slab_backed_object(KernelObject*) {}
 }
 
 static void print_hex(std::uint64_t val) {
@@ -1690,8 +1689,8 @@ static void run_capability_lifecycle_new_spec_tests() {
     {
         std::uint32_t u_test = oz::sys_ram_slice(oz::CAP_RAM, 16);
         if (u_test != oz::INVALID_CAP_ID) {
-            std::uint64_t tot_p = 0, rem_p = 0;
-            int info1_ok = oz::sys_ram_get_info(u_test, &tot_p, &rem_p);
+            std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
+            int info1_ok = oz::sys_ram_get_info(u_test, &tot_b, &rem_b, &rem_p);
 
             // RAM handles are copyable/derivable now
             std::uint32_t dup = oz::sys_cap_mint(u_test, static_cast<std::uint32_t>(oz::CapRights::ALL));
@@ -1707,8 +1706,8 @@ static void run_capability_lifecycle_new_spec_tests() {
                     alloc_ok = false;
                 }
             }
-            std::uint64_t rem_full = 999;
-            oz::sys_ram_get_info(u_test, nullptr, &rem_full);
+            std::uint64_t rem_full_b = 999, rem_full_p = 999;
+            oz::sys_ram_get_info(u_test, nullptr, &rem_full_b, &rem_full_p);
 
             // 17th allocation must fail
             std::uint32_t overflow_frame = oz::sys_frame_alloc(u_test, 1);
@@ -1724,8 +1723,8 @@ static void run_capability_lifecycle_new_spec_tests() {
 
             // Explicit RAM::Reset restores full capacity
             int reset_res = oz::sys_ram_reset(u_test);
-            std::uint64_t rem_after = 0;
-            oz::sys_ram_get_info(u_test, nullptr, &rem_after);
+            std::uint64_t rem_after_b = 0, rem_after_p = 0;
+            oz::sys_ram_get_info(u_test, nullptr, &rem_after_b, &rem_after_p);
 
             std::uint32_t re_frame = oz::sys_frame_alloc(u_test, 1);
             bool recovered_ok = (re_frame != oz::INVALID_CAP_ID);
@@ -1734,9 +1733,11 @@ static void run_capability_lifecycle_new_spec_tests() {
             }
 
             TEST_REPORT("KTEST", "RAM linear allocation, GetInfo & explicit Reset",
-                        info1_ok == 0 && tot_p == 16 && rem_p == 16 && copy_ok && alloc_ok &&
-                        rem_full == 0 && overflow_ok && no_auto_reset && reset_res == 0 &&
-                        rem_after == 16 && recovered_ok);
+                        info1_ok == 0 && tot_b == 16 * 4096 && rem_b == 16 * 4096 && rem_p == 16 &&
+                        copy_ok && alloc_ok &&
+                        rem_full_b == 0 && rem_full_p == 0 && overflow_ok && no_auto_reset &&
+                        reset_res == 0 && rem_after_b == 16 * 4096 && rem_after_p == 16 &&
+                        recovered_ok);
             oz::sys_cap_delete(u_test);
         } else {
             TEST_REPORT("KTEST", "RAM linear allocation, GetInfo & explicit Reset", false);
@@ -1944,9 +1945,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         // Now test TCB self-destruction via abandonCurrentContextTo
         g_tcb_destruct_ran = false;
         std::uint32_t ut_tcb = oz::sys_ram_slice(oz::CAP_RAM, 16);
-        std::uint32_t tcb_slab = oz::sys_ram_retype(ut_tcb, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
-        std::uint32_t tcb2 = oz::sys_slab_create(tcb_slab, oz::ObjectType::TCB);
-        oz::sys_cap_delete(tcb_slab);
+        std::uint32_t tcb2 = oz::sys_tcb_create(ut_tcb);
         std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_baton_inject(b2, 50000);
         std::uint32_t stack2 = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -2120,7 +2119,7 @@ static void run_hierarchical_pagetable_tests() {
                 all_frames_ok = false;
                 break;
             }
-            // In between, create a 32KB shadow-slot PageTableObject from ut_B
+            // In between, create a 20 KiB + Front header shadow-slot PageTableObject from ut_B
             if (i == 4) {
                 std::uint32_t pt = oz::sys_pagetable_alloc(ut_B, 1);
                 if (pt == oz::INVALID_CAP_ID) all_frames_ok = false;
@@ -2141,60 +2140,35 @@ static void run_hierarchical_pagetable_tests() {
         TEST_REPORT("KTEST", "Zero padding waste with separated frame/kernel RAMs", setup_ok && all_frames_ok && full_ok);
     }
 
-    // 2. ObjectSlab (256B and 1920B) allocation, deletion, reuse & reset
+    // 2. Direct RamOp::Retype (Notification, RecvEndpoint, Baton, TCB, CNode) & RamOp::Reset
     {
-        // 256B slab: capacity 15 Notifications/Endpoints/Batons
-        std::uint32_t slab256 = oz::sys_ram_retype(oz::CAP_RAM, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_SMALL);
-        bool s256_ok = (slab256 != oz::INVALID_CAP_ID);
-        std::uint32_t notifs[15] = {};
-        for (int i = 0; i < 15 && s256_ok; ++i) {
-            notifs[i] = oz::sys_slab_create(slab256, oz::ObjectType::Notification);
-            if (notifs[i] == oz::INVALID_CAP_ID) s256_ok = false;
+        std::uint32_t arena = oz::sys_ram_slice(oz::CAP_RAM, 2);
+        bool arena_ok = (arena != oz::INVALID_CAP_ID);
+        std::uint32_t notifs[8] = {};
+        for (int i = 0; i < 8 && arena_ok; ++i) {
+            notifs[i] = oz::sys_notification_create(arena);
+            if (notifs[i] == oz::INVALID_CAP_ID) arena_ok = false;
         }
-        bool full256 = s256_ok && (oz::sys_slab_create(slab256, oz::ObjectType::Notification) == oz::INVALID_CAP_ID);
-        if (s256_ok) {
-            oz::sys_cap_delete(notifs[2]);
-            oz::sys_cap_delete(notifs[7]);
-            oz::sys_cap_delete(notifs[14]);
-            notifs[2] = oz::sys_slab_create(slab256, oz::ObjectType::Notification);
-            notifs[7] = oz::sys_slab_create(slab256, oz::ObjectType::Notification);
-            notifs[14] = oz::sys_slab_create(slab256, oz::ObjectType::Notification);
-            if (notifs[2] == oz::INVALID_CAP_ID || notifs[7] == oz::INVALID_CAP_ID || notifs[14] == oz::INVALID_CAP_ID) {
-                s256_ok = false;
-            }
-        }
-        int reset256 = (slab256 != oz::INVALID_CAP_ID) ? oz::sys_slab_reset(slab256) : -1;
-        bool rev256_ok = (reset256 == 0 && oz::sys_notification_signal(notifs[0], 1) != 0);
-        std::uint32_t after_reset_n = (slab256 != oz::INVALID_CAP_ID) ? oz::sys_slab_create(slab256, oz::ObjectType::Notification) : oz::INVALID_CAP_ID;
-        bool reuse256_ok = (after_reset_n != oz::INVALID_CAP_ID);
-        if (after_reset_n != oz::INVALID_CAP_ID) oz::sys_cap_delete(after_reset_n);
-        if (slab256 != oz::INVALID_CAP_ID) oz::sys_cap_delete(slab256);
+        std::uint32_t ep_recv = arena_ok ? oz::sys_retype_recv_endpoint(arena) : oz::INVALID_CAP_ID;
+        std::uint32_t bat = arena_ok ? oz::sys_baton_create(arena) : oz::INVALID_CAP_ID;
+        std::uint32_t tcb = arena_ok ? oz::sys_tcb_create(arena) : oz::INVALID_CAP_ID;
+        std::uint32_t cn  = arena_ok ? oz::sys_cnode_create(arena, 2) : oz::INVALID_CAP_ID;
+        std::uint32_t fr  = arena_ok ? oz::sys_frame_alloc(arena, 1) : oz::INVALID_CAP_ID;
+        bool allocs_ok = (arena_ok && ep_recv != oz::INVALID_CAP_ID && bat != oz::INVALID_CAP_ID &&
+                          tcb != oz::INVALID_CAP_ID && cn != oz::INVALID_CAP_ID && fr != oz::INVALID_CAP_ID);
 
-        // 1920B TCB slab: capacity 2 TCBs
-        std::uint32_t slab_tcb = oz::sys_ram_retype(oz::CAP_RAM, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
-        bool stcb_ok = (slab_tcb != oz::INVALID_CAP_ID);
-        std::uint32_t tcbs[2] = {};
-        for (int i = 0; i < 2 && stcb_ok; ++i) {
-            tcbs[i] = oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB);
-            if (tcbs[i] == oz::INVALID_CAP_ID) stcb_ok = false;
-        }
-        bool full_tcb = stcb_ok && (oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB) == oz::INVALID_CAP_ID);
-        if (stcb_ok) {
-            oz::sys_cap_delete(tcbs[0]);
-            oz::sys_cap_delete(tcbs[1]);
-            tcbs[0] = oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB);
-            tcbs[1] = oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB);
-            if (tcbs[0] == oz::INVALID_CAP_ID || tcbs[1] == oz::INVALID_CAP_ID) stcb_ok = false;
-        }
-        int reset_tcb = (slab_tcb != oz::INVALID_CAP_ID) ? oz::sys_slab_reset(slab_tcb) : -1;
-        std::uint32_t after_reset_tcb = (slab_tcb != oz::INVALID_CAP_ID) ? oz::sys_slab_create(slab_tcb, oz::ObjectType::TCB) : oz::INVALID_CAP_ID;
-        bool reuse_tcb_ok = (after_reset_tcb != oz::INVALID_CAP_ID);
+        int reset_res = arena_ok ? oz::sys_ram_reset(arena) : -1;
+        bool rev_ok = (reset_res == 0 && oz::sys_notification_signal(notifs[0], 1) != 0);
+        std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
+        bool info_ok = (arena_ok && oz::sys_ram_get_info(arena, &tot_b, &rem_b, &rem_p) == 0 &&
+                        tot_b == 2 * 4096 && rem_b == 2 * 4096 && rem_p == 2);
+        std::uint32_t after_reset_tcb = arena_ok ? oz::sys_tcb_create(arena) : oz::INVALID_CAP_ID;
+        bool reuse_ok = (after_reset_tcb != oz::INVALID_CAP_ID);
         if (after_reset_tcb != oz::INVALID_CAP_ID) oz::sys_cap_delete(after_reset_tcb);
-        if (slab_tcb != oz::INVALID_CAP_ID) oz::sys_cap_delete(slab_tcb);
+        if (arena != oz::INVALID_CAP_ID) oz::sys_cap_delete(arena);
 
-        TEST_REPORT("KTEST", "ObjectSlab (256B & 1920B) alloc, delete, reuse & reset",
-                    s256_ok && full256 && rev256_ok && reuse256_ok &&
-                    stcb_ok && full_tcb && reset_tcb == 0 && reuse_tcb_ok);
+        TEST_REPORT("KTEST", "Double-ended RamObject direct Retype (2-page arena) & Reset",
+                    allocs_ok && rev_ok && info_ok && reuse_ok);
     }
 
     // 3. test_shared_pagetable_mapping
@@ -2731,29 +2705,18 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke TCB operations", setup_ok && resume_rejected && susp_rejected && id_ok && time_ok);
     }
 
-    // 4. RAM Invocation (Retype -> ObjectSlab) & SlabOp::Create via sys_invoke_ipc (r13 output)
+    // 4. RAM Invocation (Retype -> Notification) via sys_invoke_ipc (r13 output)
     {
-        std::uint32_t slab_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t target_slot = oz::g_slot_allocator.allocate_one();
         auto ret_retype = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM,
             static_cast<std::uint64_t>(oz::RamOp::Retype),
-            static_cast<std::uint64_t>(oz::ObjectType::ObjectSlab),
-            256,
-            0, 0, 0,
-            oz::to_root_cptr(slab_slot)
-        );
-        auto ret_create = (ret_retype.code == 0 && ret_retype.has_cap && ret_retype.rsi == 0) ? oz::sys_invoke_ipc(
-            oz::pack_ipc_ctrl(oz::Syscall::Call),
-            slab_slot,
-            static_cast<std::uint64_t>(oz::SlabOp::Create),
             static_cast<std::uint64_t>(oz::ObjectType::Notification),
             0, 0, 0, 0,
             oz::to_root_cptr(target_slot)
-        ) : oz::SysInvokeResult{-1};
-        bool retype_ok = (ret_retype.code == 0 && ret_retype.has_cap && ret_retype.rsi == 0 &&
-                          ret_create.code == 0 && ret_create.has_cap && ret_create.rsi == 0);
+        );
+        bool retype_ok = (ret_retype.code == 0 && ret_retype.has_cap && ret_retype.rsi == 0);
 
         // Verify the created object can be signalled
         std::int64_t ret_sig = oz::sys_invoke(
@@ -2764,8 +2727,7 @@ void run_invocation_pipeline_tests() {
         bool sig_ok = (ret_sig == 0);
 
         oz::sys_cap_delete(target_slot);
-        oz::sys_cap_delete(slab_slot);
-        TEST_REPORT("KTEST", "sys_invoke RAM Retype (Slab) + SlabOp Create", retype_ok && sig_ok);
+        TEST_REPORT("KTEST", "sys_invoke RAM Retype (Notification)", retype_ok && sig_ok);
     }
 
     // 5. PageTable / VSpace Invocation (MapFrame via r12 & Unmap)
@@ -6160,10 +6122,10 @@ void run_irq_virtual_baton_tests() {
 }
 
 // =============================================================================
-// 22. RAM, ObjectSlab, Multi-Page Frame & Shadow PageTable Tests (Milestone 7)
+// 22. RAM, Multi-Page Frame & Shadow PageTable Tests (Milestone 7)
 // =============================================================================
 static void run_ram_slab_shadow_pt_tests() {
-    oz::sys_debug_print("\n\r--- 22. RAM / ObjectSlab / SubFrame / Shadow PT Tests ---\n\r");
+    oz::sys_debug_print("\n\r--- 22. RAM / SubFrame / Shadow PT Tests ---\n\r");
 
     // 1. Frame::DeriveSubFrame & multi-page page_offset mapping
     {
@@ -6231,10 +6193,10 @@ static void run_ram_slab_shadow_pt_tests() {
         std::uint32_t sibling_fr = (parent_ram != oz::INVALID_CAP_ID) ? oz::sys_frame_alloc(parent_ram, 4) : oz::INVALID_CAP_ID;
         std::uint32_t child_ram = (parent_ram != oz::INVALID_CAP_ID) ? oz::sys_ram_slice(parent_ram, 0) : oz::INVALID_CAP_ID;
 
-        std::uint64_t p_rem_after_slice = 999;
-        std::uint64_t c_tot = 0, c_rem = 0;
-        if (parent_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(parent_ram, nullptr, &p_rem_after_slice);
-        if (child_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(child_ram, &c_tot, &c_rem);
+        std::uint64_t p_rem_b_after_slice = 999, p_rem_p_after_slice = 999;
+        std::uint64_t c_tot = 0, c_rem = 0, c_rem_p = 0;
+        if (parent_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(parent_ram, nullptr, &p_rem_b_after_slice, &p_rem_p_after_slice);
+        if (child_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(child_ram, &c_tot, &c_rem, &c_rem_p);
 
         std::uint32_t child_fr = (child_ram != oz::INVALID_CAP_ID) ? oz::sys_frame_alloc(child_ram, 4) : oz::INVALID_CAP_ID;
         int c_reset = (child_ram != oz::INVALID_CAP_ID) ? oz::sys_ram_reset(child_ram) : -1;
@@ -6242,16 +6204,16 @@ static void run_ram_slab_shadow_pt_tests() {
         // Child reset revokes child_fr, preserves sibling_fr, and restores child_ram remaining == total
         bool child_fr_revoked = (child_fr != oz::INVALID_CAP_ID && oz::sys_frame_phys_addr(child_fr) == 0);
         bool sibling_intact = (sibling_fr != oz::INVALID_CAP_ID && oz::sys_frame_phys_addr(sibling_fr) != 0);
-        std::uint64_t c_rem_after_reset = 0;
-        if (child_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(child_ram, nullptr, &c_rem_after_reset);
+        std::uint64_t c_rem_after_reset = 0, c_rem_p_after_reset = 0;
+        if (child_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(child_ram, nullptr, &c_rem_after_reset, &c_rem_p_after_reset);
 
-        // Parent reset revokes both sibling_fr and child_ram, restoring 32 total & remaining pages
+        // Parent reset revokes both sibling_fr and child_ram, restoring 32 pages (128 KiB)
         int p_reset = (parent_ram != oz::INVALID_CAP_ID) ? oz::sys_ram_reset(parent_ram) : -1;
         std::uint64_t c_dead = 0;
         bool child_ram_revoked = (child_ram != oz::INVALID_CAP_ID && oz::sys_ram_get_info(child_ram, &c_dead, nullptr) != 0);
         bool sibling_revoked = (sibling_fr != oz::INVALID_CAP_ID && oz::sys_frame_phys_addr(sibling_fr) == 0);
-        std::uint64_t p_tot = 0, p_rem_final = 0;
-        if (parent_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(parent_ram, &p_tot, &p_rem_final);
+        std::uint64_t p_tot = 0, p_rem_final = 0, p_rem_p_final = 0;
+        if (parent_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(parent_ram, &p_tot, &p_rem_final, &p_rem_p_final);
 
         if (child_fr != oz::INVALID_CAP_ID) oz::sys_cap_delete(child_fr);
         if (child_ram != oz::INVALID_CAP_ID) oz::sys_cap_delete(child_ram);
@@ -6260,11 +6222,12 @@ static void run_ram_slab_shadow_pt_tests() {
 
         TEST_REPORT("KTEST", "RAM::Slice(0) isolation & hierarchical RAM::Reset",
                     parent_ram != oz::INVALID_CAP_ID && sibling_fr != oz::INVALID_CAP_ID &&
-                    child_ram != oz::INVALID_CAP_ID && p_rem_after_slice == 0 &&
-                    c_tot > 0 && c_tot == c_rem && child_fr != oz::INVALID_CAP_ID &&
+                    child_ram != oz::INVALID_CAP_ID && p_rem_p_after_slice == 0 && p_rem_b_after_slice < 4096 &&
+                    c_tot == 27 * 4096 && c_tot == c_rem && c_rem_p == 27 && child_fr != oz::INVALID_CAP_ID &&
                     c_reset == 0 && child_fr_revoked && sibling_intact &&
-                    c_rem_after_reset == c_tot && p_reset == 0 &&
-                    child_ram_revoked && sibling_revoked && p_tot == 32 && p_rem_final == 32);
+                    c_rem_after_reset == c_tot && c_rem_p_after_reset == 27 && p_reset == 0 &&
+                    child_ram_revoked && sibling_revoked &&
+                    p_tot == 32 * 4096 && p_rem_final == 32 * 4096 && p_rem_p_final == 32);
     }
 }
 
@@ -8790,21 +8753,10 @@ static void run_code_review_regression_tests() {
         std::uint32_t sub_cn  = (sub_ram != oz::INVALID_CAP_ID) ? oz::sys_cnode_create(sub_ram, 10) : oz::INVALID_CAP_ID;
         bool created_520 = (sub_ram != oz::INVALID_CAP_ID && sub_cn != oz::INVALID_CAP_ID);
 
-        std::uint32_t cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
         for (std::uint32_t i = 0; i < 520 && created_520; ++i) {
-            int r = oz::sys_slab_create(cur_slab, oz::ObjectType::TCB, sub_cn, i, 10);
-            if (r == oz::SYS_ERR_NO_MEMORY) {
-                oz::sys_cap_delete(cur_slab);
-                cur_slab = oz::sys_ram_retype(sub_ram, oz::ObjectType::ObjectSlab, oz::SLAB_SLOT_SIZE_TCB);
-                if (cur_slab == oz::INVALID_CAP_ID) {
-                    created_520 = false;
-                    break;
-                }
-                r = oz::sys_slab_create(cur_slab, oz::ObjectType::TCB, sub_cn, i, 10);
-            }
+            int r = oz::sys_ram_retype(sub_ram, oz::ObjectType::TCB, 0, sub_cn, i, 10);
             if (r != 0) created_520 = false;
         }
-        if (cur_slab != oz::INVALID_CAP_ID) oz::sys_cap_delete(cur_slab);
 
         bool evict_520_ok = false;
         if (created_520) {
@@ -8862,9 +8814,10 @@ static void run_code_review_regression_tests() {
         std::uint32_t rr_cn = oz::sys_ram_retype(rr_ram, oz::ObjectType::CNode, 4);
         int ins_rr = oz::sys_cspace_cap_insert(rr_cn, 0, rr_ram, oz::CapRights::ALL.raw(), 4);
         int rst_rr = oz::sys_ram_reset(rr_ram);
-        std::uint64_t tot_p = 0, rem_p = 0;
+        std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
         bool rr_ok = (ins_rr == 0 && rst_rr == 0 &&
-                      oz::sys_ram_get_info(rr_ram, &tot_p, &rem_p) == 0 && tot_p == 32 && rem_p == 32);
+                      oz::sys_ram_get_info(rr_ram, &tot_b, &rem_b, &rem_p) == 0 &&
+                      tot_b == 32 * 4096 && rem_b == 32 * 4096 && rem_p == 32);
         oz::sys_cap_delete(rr_cn);
         oz::sys_cap_delete(rr_ram);
 

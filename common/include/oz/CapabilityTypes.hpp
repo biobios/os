@@ -92,13 +92,7 @@ namespace ObjectRights {
         RESET  = 1 << 2,
         ALL    = 0xFFFF,
     };
-    // ObjectSlab
-    enum class Slab : std::uint16_t {
-        NONE   = 0,
-        CREATE = 1 << 0,
-        RESET  = 1 << 1,
-        ALL    = 0xFFFF,
-    };
+    // 3: reserved (eliminated: ObjectSlab)
     // IOPort
     enum class IOPort : std::uint16_t {
         NONE     = 0,
@@ -167,12 +161,6 @@ namespace ObjectRights {
     }
     inline constexpr Ram operator&(Ram a, Ram b) {
         return static_cast<Ram>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Slab operator|(Slab a, Slab b) {
-        return static_cast<Slab>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Slab operator&(Slab a, Slab b) {
-        return static_cast<Slab>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
     inline constexpr IOPort operator|(IOPort a, IOPort b) {
         return static_cast<IOPort>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
@@ -265,9 +253,6 @@ struct CapRights {
     constexpr bool has_object(ObjectRights::Ram r) const {
         return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
     }
-    constexpr bool has_object(ObjectRights::Slab s) const {
-        return (object & static_cast<std::uint16_t>(s)) == static_cast<std::uint16_t>(s);
-    }
     constexpr bool has_object(ObjectRights::Tcb t) const {
         return (object & static_cast<std::uint16_t>(t)) == static_cast<std::uint16_t>(t);
     }
@@ -305,9 +290,6 @@ struct CapRights {
     }
     static constexpr CapRights for_ram(SlotRights s, CommRights c, ObjectRights::Ram r) {
         return CapRights(s, c, static_cast<std::uint16_t>(r));
-    }
-    static constexpr CapRights for_slab(SlotRights s, CommRights c, ObjectRights::Slab sb) {
-        return CapRights(s, c, static_cast<std::uint16_t>(sb));
     }
     static constexpr CapRights for_pagetable(SlotRights s, CommRights c, ObjectRights::PageTable pt) {
         return CapRights(s, c, static_cast<std::uint16_t>(pt));
@@ -404,7 +386,7 @@ enum class CapType : std::uint8_t {
     // カテゴリ A: インライン型 / KernelObject 不要型
     Ram             = 1,
     IOPort          = 2,
-    ObjectSlab      = 3,
+    // 3: reserved (eliminated: ObjectSlab)
     IRQHandler      = 4,
     Frame           = 5,
     PageTable       = 6,
@@ -421,10 +403,6 @@ enum class CapType : std::uint8_t {
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;
 
-inline constexpr std::uint16_t SLAB_SLOT_SIZE_SMALL = 256;
-inline constexpr std::uint16_t SLAB_SLOT_SIZE_LARGE = 1024;
-inline constexpr std::uint16_t SLAB_SLOT_SIZE_TCB   = 1920;
-
 // 互換性エイリアス: ObjectType を CapType と一本化
 using ObjectType = CapType;
 using KernelCapType = CapType;
@@ -434,7 +412,7 @@ inline constexpr CapType to_cap_type(CapType t) {
 }
 
 inline constexpr CapType to_cap_type(std::uint32_t val) {
-    if (val >= 1 && val <= 13) {
+    if (val >= 1 && val <= 13 && val != 3) {
         return static_cast<CapType>(val);
     }
     return CapType::Null;

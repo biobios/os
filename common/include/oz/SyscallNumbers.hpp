@@ -159,22 +159,11 @@ enum class RamOp : std::uint32_t {
     Slice   = 2,
     // Reset:   CapMode=NONE -> out: (rsi=0) | req: Ram RESET
     Reset   = 3,
-    // GetInfo: CapMode=NONE -> out: (rsi=0, rdx=total_pages, r10=remaining_pages) | req: なし
+    // GetInfo: CapMode=NONE -> out: (rsi=0, rdx=total_bytes, r10=remaining_bytes, r8=remaining_pages) | req: なし
     GetInfo = 4,
     // Derive:  CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //          -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive  = 5,
-};
-
-enum class SlabOp : std::uint32_t {
-    // Create: CapMode=NONE, rdx=ObjectType, r13=dest_cptr
-    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: Slab CREATE, out親 INSERT
-    Create = 1,
-    // Reset:  CapMode=NONE -> out: (rsi=0) | req: Slab RESET
-    Reset  = 2,
-    // Derive: CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
-    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
-    Derive = 3,
 };
 
 enum class BatonOp : std::uint32_t {

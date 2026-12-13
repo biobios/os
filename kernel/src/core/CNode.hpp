@@ -12,7 +12,7 @@ namespace oz {
 
 class CNode : public KernelObject {
 private:
-    Capability*  slots_{nullptr}; // 8 bytes: ページ単位で確保されたスロット配列先頭
+    Capability*  slots_{nullptr}; // 8 bytes: 64B アラインで確保されたスロット配列先頭
     std::uint8_t size_bits_{0};   // 1 byte: Radix k (スロット数 = 1 << size_bits_)
     [[maybe_unused]] std::uint8_t pad_[7]{0}; // 7 bytes (計32バイト)
 

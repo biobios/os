@@ -69,7 +69,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_slab_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);

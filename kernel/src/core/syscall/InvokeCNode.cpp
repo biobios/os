@@ -165,10 +165,8 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 size = 4096;
             } else if (res.slot->type() == CapType::Ram) {
                 if (auto r = TypedCap<RamData>::from(res.slot)) {
-                    if (r->ram) size = r->ram->page_count() * 4096ULL;
+                    if (r->ram) size = r->ram->total_bytes();
                 }
-            } else if (res.slot->type() == CapType::ObjectSlab) {
-                size = 4096;
             }
 
             std::uint64_t packed_meta =

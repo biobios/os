@@ -77,8 +77,6 @@ private:
     void remove_child_internal(Notification* child);
 };
 
-static_assert(sizeof(Notification) <= SLAB_SLOT_SIZE_SMALL, "Notification must fit in 256B ObjectSlab");
-
 void remove_thread_from_all_notifications(Thread* t);
 
 } // namespace oz
