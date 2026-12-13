@@ -604,12 +604,12 @@ public:
     static PageTableHandle from(std::uint64_t cptr) { return PageTableHandle(cptr, false); }
     static PageTableHandle self_vspace() { return PageTableHandle(encode_cptr(CAP_SELF_VSPACE, 12), false); }
 
-    std::int64_t map_frame(std::uint64_t vaddr_or_index, std::uint64_t frame_cptr, std::uint64_t flags, std::uint64_t page_offset = 0) const {
+    std::int64_t map_frame(std::uint64_t index, std::uint64_t frame_cptr, std::uint64_t flags, std::uint64_t page_offset = 0) const {
         if (frame_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
                                   static_cast<std::uint64_t>(PTOp::MapFrame),
-                                  vaddr_or_index,
+                                  index,
                                   page_offset,
                                   flags,
                                   0,
@@ -618,12 +618,12 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t map_child(std::uint64_t vaddr_or_index, std::uint64_t child_pt_cptr) const {
+    std::int64_t map_child(std::uint64_t index, std::uint64_t child_pt_cptr) const {
         if (child_pt_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
                                   static_cast<std::uint64_t>(PTOp::MapTable),
-                                  vaddr_or_index,
+                                  index,
                                   0, 0, 0,
                                   to_root_cptr(child_pt_cptr),
                                   0);
@@ -642,8 +642,8 @@ public:
         return res == 0 ? Result<void>() : to_oz_error(res);
     }
 
-    std::int64_t unmap(std::uint64_t vaddr_or_index) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::Unmap), vaddr_or_index);
+    std::int64_t unmap(std::uint64_t index) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(PTOp::Unmap), index);
     }
 };
 static_assert(sizeof(PageTableHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -670,12 +670,12 @@ public:
 
     static IOPageTableHandle from(std::uint64_t cptr) { return IOPageTableHandle(cptr, false); }
 
-    std::int64_t map_frame(std::uint64_t iova_or_index, std::uint64_t frame_cptr, std::uint64_t io_flags, std::uint64_t page_offset = 0) const {
+    std::int64_t map_frame(std::uint64_t index, std::uint64_t frame_cptr, std::uint64_t io_flags, std::uint64_t page_offset = 0) const {
         if (frame_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
                                   static_cast<std::uint64_t>(IOPTOp::MapFrame),
-                                  iova_or_index,
+                                  index,
                                   page_offset,
                                   io_flags,
                                   0,
@@ -684,20 +684,20 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t map_child(std::uint64_t iova_or_index, std::uint64_t child_iopt_cptr) const {
+    std::int64_t map_child(std::uint64_t index, std::uint64_t child_iopt_cptr) const {
         if (child_iopt_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
                                   static_cast<std::uint64_t>(IOPTOp::MapTable),
-                                  iova_or_index,
+                                  index,
                                   0, 0, 0,
                                   to_root_cptr(child_iopt_cptr),
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t unmap(std::uint64_t iova_or_index) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(IOPTOp::Unmap), iova_or_index);
+    std::int64_t unmap(std::uint64_t index) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IOPTOp::Unmap), index);
     }
 };
 static_assert(sizeof(IOPageTableHandle) == sizeof(CapHandle), "Derived handle must not add members");

@@ -2,9 +2,11 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <utility>
 #include "memory/Address.hpp"
 #include "utils/FlagClass.hpp"
+#include "utils/MemoryUtils.hpp"
 
 namespace oz {
 
@@ -60,15 +62,14 @@ public:
 
 template <typename T>
 concept page_owner = requires {
-    { T::OWNER_TYPE } -> std::same_as<PageOwnerType>;
+    { T::OWNER_TYPE } -> std::convertible_to<PageOwnerType>;
 };
 
 template <typename Metadata>
-concept page_block_metadata = requires {
-    sizeof(Metadata) <= sizeof(PageFrameDescriptor::ownerData);
-    alignof(PageFrameDescriptor) % alignof(Metadata) == 0;
-    { Metadata::OWNER_TYPE } -> std::same_as<PageOwnerType>;
-};
+concept page_block_metadata =
+    (sizeof(Metadata) <= sizeof(PageFrameDescriptor::ownerData)) &&
+    (alignof(PageFrameDescriptor) % alignof(Metadata) == 0) &&
+    page_owner<Metadata>;
 
 template <typename MetadataType = std::monostate>
 class PageBlock {
@@ -94,10 +95,10 @@ public:
     }
 
     MetadataType& operator[](std::size_t index) {
-        return *reinterpret_cast<MetadataType*>(&(pfd + index)->ownerData);
+        return *std::launder(reinterpret_cast<MetadataType*>(&(pfd + index)->ownerData));
     }
     const MetadataType& operator[](std::size_t index) const {
-        return *reinterpret_cast<const MetadataType*>(&(pfd + index)->ownerData);
+        return *std::launder(reinterpret_cast<const MetadataType*>(&(pfd + index)->ownerData));
     }
 
     constexpr explicit operator bool() const {
@@ -137,7 +138,7 @@ public:
     }
 
     void constructAt(std::size_t index) {
-        new (&(*this)[index]) MetadataType();
+        oz::construct_at(reinterpret_cast<MetadataType*>(&(pfd + index)->ownerData));
     }
     void constructAll() {
         for (std::size_t i = 0; i < size(); i++) {

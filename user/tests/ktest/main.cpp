@@ -614,7 +614,7 @@ static void test_pf_pager_thread() {
     g_pf_fault_addr = req.data[1];
 
     std::uint64_t map_vaddr = g_pf_fault_addr & ~0xFFFULL;
-    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_pf_frame_cap, map_vaddr, 0x07, 4096);
+    oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_pf_frame_cap, map_vaddr, oz::MapFrameFlags::WRITABLE, 4096);
     g_pf_resolved = true;
 
     oz::sys_reply_recv(g_pf_pager_ep, &rep, &req);
@@ -4377,7 +4377,7 @@ static void s2_pf_gpr_pager_worker() {
     if (res == 0) {
         g_s2_pf_pager_saw_cap = req.has_cap;
         std::uint64_t map_va = req.data[1] & ~0xFFFULL;
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_s2_pf_map_frame, map_va, 0x07, 4096);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_s2_pf_map_frame, map_va, oz::MapFrameFlags::WRITABLE, 4096);
         oz::sys_reply(&rep);
     }
     worker_exit();
@@ -6721,7 +6721,7 @@ static void ph_pf_pager_worker() {
     if (r.code == 0) {
         g_ph_pf_addr = r.rdx;
         std::uint64_t map_va = r.rdx & ~0xFFFULL;
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_ph_pf_frame, map_va, 0x07, 4096);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, g_ph_pf_frame, map_va, oz::MapFrameFlags::WRITABLE, 4096);
         // Check that pager's reserved Placeholder slot is already Null before replying
         oz::CapInfo dummy{};
         g_ph_worker_ok = (oz::sys_cap_identify(g_ph_recv_slot, &dummy) != 0);

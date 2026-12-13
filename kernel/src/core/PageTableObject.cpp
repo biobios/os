@@ -93,8 +93,14 @@ int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) 
 
 int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
     if (level_ != 1 || pt_idx >= 512 || !frame_slot) return static_cast<int>(SYS_ERR_INVALID);
+    if ((req_flags & ~(MapFrameFlags::WRITABLE | MapFrameFlags::EXECUTABLE | MapFrameFlags::NO_CACHE)) != 0) {
+        return static_cast<int>(SYS_ERR_INVALID);
+    }
     auto frame = TypedCap<FrameData>::from(frame_slot);
     if (!frame) return static_cast<int>(SYS_ERR_INVALID);
+    if (!frame_slot->has_rights(CapRights::READ)) {
+        return static_cast<int>(SYS_ERR_PERM);
+    }
     if (page_offset >= frame->page_count) return static_cast<int>(SYS_ERR_INVALID);
 
     PageTable* hw = hw_table();

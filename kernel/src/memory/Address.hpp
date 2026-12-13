@@ -7,6 +7,7 @@ namespace oz {
 
 // Virtual address layout constants
 constexpr std::uintptr_t DIRECT_MAP_OFFSET = 0xFFFF880000000000ULL;
+constexpr std::uintptr_t DIRECT_MAP_END    = 0xFFFFC80000000000ULL;
 constexpr std::uintptr_t KERNEL_VIRT_OFFSET = 0xFFFFFFFF80000000ULL;
 
 template <typename T = void>

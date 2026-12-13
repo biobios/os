@@ -131,7 +131,7 @@ public:
     }
 
     std::size_t pt_shadow_index() const {
-        return static_cast<std::size_t>((flags >> 16) & 0x1FFULL);
+        return static_cast<std::size_t>((flags >> 16) & 0xFFFFULL);
     }
 
     BindingSlotKind binding_kind() const {

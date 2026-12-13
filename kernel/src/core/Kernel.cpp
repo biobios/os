@@ -338,7 +338,11 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
 
     auto ensure_pt = [&](std::uintptr_t vaddr) -> bool {
         for (std::uint8_t lvl = 3; lvl >= 1; --lvl) {
-            if (user_as.getMissingTableLevel(vaddr) == lvl) {
+            std::uint8_t missing = user_as.getMissingTableLevel(vaddr);
+            if (missing == PageTableManager::TABLE_LEVEL_HUGE_CONFLICT) {
+                return false;
+            }
+            if (missing == lvl) {
                 PageTableObject* pt = boot_ram.retype_pagetable(lvl);
                 if (!pt) return false;
                 if (!user_as.installPageTable(vaddr, createPhysicalAddress<PageTable>(pt->phys_addr()), lvl)) {

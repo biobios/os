@@ -51,7 +51,7 @@ public:
             std::uint64_t cur_iova = base_iova + static_cast<std::uint64_t>(p) * 4096ULL;
             std::uint32_t l1_cap = ensure_l1(cur_iova);
             if (l1_cap == INVALID_CAP_ID) return 0;
-            if (sys_iopt_map_frame(l1_cap, cur_iova, frame_cap, io_flags, p) != 0) {
+            if (sys_iopt_map_frame(l1_cap, static_cast<std::uint64_t>((cur_iova >> 12) & 0x1FFULL), frame_cap, io_flags, p) != 0) {
                 return 0;
             }
         }

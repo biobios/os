@@ -76,13 +76,18 @@ private:
     }
 
 public:
-    RamObject() : ObjectHeader(KernelObjectKind::RamObject) {}
+    RamObject() : ObjectHeader(KernelObjectKind::RamObject) {
+        children_root_.init_internal_node(CapType::RamRoot);
+    }
     RamObject(std::uintptr_t phys_base, std::size_t page_count)
         : ObjectHeader(KernelObjectKind::RamObject),
-          phys_base_(phys_base & ~0xFFFULL),
+          phys_base_(phys_base),
           total_bytes_(page_count * 4096ULL),
           front_offset_(0),
           tail_offset_(total_bytes_) {
+        if ((phys_base & 0xFFFULL) != 0 || page_count > SIZE_MAX / 4096ULL) {
+            kernel_panic("RamObject: invalid phys_base alignment or page_count overflow");
+        }
         children_root_.init_internal_node(CapType::RamRoot);
     }
 

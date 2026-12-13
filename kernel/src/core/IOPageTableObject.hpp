@@ -79,15 +79,11 @@ public:
         return reinterpret_cast<CdtNode*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET);
     }
 
-    bool resolve_index(std::uint64_t iova_or_index, std::size_t& out_index) const {
-        std::size_t idx = static_cast<std::size_t>(iova_or_index);
-        if (iova_or_index >= 512) {
-            idx = static_cast<std::size_t>((iova_or_index >> (12 + (level_ - 1) * 9)) & 0x1FFULL);
-        }
+    bool validate_index(std::uint64_t idx, std::size_t& out_index) const {
         if (idx >= 512) {
             return false;
         }
-        out_index = idx;
+        out_index = static_cast<std::size_t>(idx);
         return true;
     }
 

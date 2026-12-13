@@ -34,7 +34,7 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!pt_obj->resolve_index(args.payload[0], index)) {
+            if (!pt_obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::uint64_t page_offset = args.payload[1];
@@ -57,7 +57,7 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!pt_obj->resolve_index(args.payload[0], index)) {
+            if (!pt_obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             int res = pt_obj->map_child_table(index, in.slot);
@@ -70,7 +70,7 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!pt_obj->resolve_index(args.payload[0], index)) {
+            if (!pt_obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(pt_obj->unmap_entry(index)));
@@ -107,7 +107,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
             std::size_t index = 0;
-            if (!iopt_obj->resolve_index(args.payload[0], index)) {
+            if (!iopt_obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::uint64_t page_offset  = args.payload[1];
@@ -130,7 +130,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!iopt_obj->resolve_index(args.payload[0], index)) {
+            if (!iopt_obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             int res = iopt_obj->map_child_table(index, in.slot);
@@ -143,7 +143,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!iopt_obj->resolve_index(args.payload[0], index)) {
+            if (!iopt_obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(iopt_obj->unmap_entry(index)));

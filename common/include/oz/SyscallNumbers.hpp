@@ -137,13 +137,13 @@ inline constexpr std::uint64_t NO_CACHE   = 0x10ULL;
 } // namespace MapFrameFlags
 
 enum class IOPTOp : std::uint32_t {
-    // MapFrame: CapMode=COPY/COPY_EXT(必須), rdx=idx_or_iova, r10=page_offset, r8=IoMapFrameFlags, r12=frame_cptr
+    // MapFrame: CapMode=COPY/COPY_EXT(必須), rdx=index, r10=page_offset, r8=IoMapFrameFlags, r12=frame_cptr
     //           -> out: (rsi=0) | req: IOPT MAP, frame Memory::READ/WRITE (per flags), !FRAME_FLAG_IS_DEVICE
     MapFrame = 1,
-    // MapTable: CapMode=COPY/COPY_EXT(必須), rdx=idx_or_iova, r12=child_iopt_cptr
+    // MapTable: CapMode=COPY/COPY_EXT(必須), rdx=index, r12=child_iopt_cptr
     //           -> out: (rsi=0) | req: parent IOPT MAP, child IOPT MAP
     MapTable = 2,
-    // Unmap:    CapMode=NONE, rdx=idx_or_iova -> out: (rsi=0) | req: IOPT UNMAP
+    // Unmap:    CapMode=NONE, rdx=index -> out: (rsi=0) | req: IOPT UNMAP
     Unmap    = 3,
     // Derive:   CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //           -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE

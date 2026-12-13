@@ -389,8 +389,8 @@ int sys_pagetable_map_frame(std::uint32_t pt_cap, std::uint32_t index, std::uint
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_pt_unmap(std::uint32_t pt_cap, std::uint64_t vaddr_or_index) {
-    return static_cast<int>(sys_invoke(root_slot_cptr(pt_cap), static_cast<std::uint64_t>(PTOp::Unmap), vaddr_or_index));
+int sys_pt_unmap(std::uint32_t pt_cap, std::uint64_t index) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(pt_cap), static_cast<std::uint64_t>(PTOp::Unmap), index));
 }
 
 static int cap_identify_cptr(std::uint64_t target_cptr, CapInfo* info) {
@@ -424,23 +424,23 @@ std::uint32_t sys_io_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level)
     return sys_ram_retype(ram_cap, ObjectType::IOPageTable, level);
 }
 
-int sys_iopt_map_table(std::uint32_t parent_iopt_cap, std::uint64_t idx_or_iova, std::uint32_t child_iopt_cap) {
+int sys_iopt_map_table(std::uint32_t parent_iopt_cap, std::uint64_t index, std::uint32_t child_iopt_cap) {
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                               root_slot_cptr(parent_iopt_cap),
                               static_cast<std::uint64_t>(IOPTOp::MapTable),
-                              idx_or_iova,
+                              index,
                               0, 0, 0,
                               root_slot_cptr(child_iopt_cap),
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_iopt_map_frame(std::uint32_t iopt_cap, std::uint64_t idx_or_iova, std::uint64_t frame_cap,
+int sys_iopt_map_frame(std::uint32_t iopt_cap, std::uint64_t index, std::uint64_t frame_cap,
                        std::uint64_t io_flags, std::uint64_t page_offset) {
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                               root_slot_cptr(iopt_cap),
                               static_cast<std::uint64_t>(IOPTOp::MapFrame),
-                              idx_or_iova,
+                              index,
                               page_offset,
                               io_flags,
                               0,
@@ -449,8 +449,8 @@ int sys_iopt_map_frame(std::uint32_t iopt_cap, std::uint64_t idx_or_iova, std::u
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_iopt_unmap(std::uint32_t iopt_cap, std::uint64_t idx_or_iova) {
-    return static_cast<int>(sys_invoke(root_slot_cptr(iopt_cap), static_cast<std::uint64_t>(IOPTOp::Unmap), idx_or_iova));
+int sys_iopt_unmap(std::uint32_t iopt_cap, std::uint64_t index) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(iopt_cap), static_cast<std::uint64_t>(IOPTOp::Unmap), index));
 }
 
 std::uint32_t sys_alloc_shared_pt(std::uint32_t ram_cap, std::size_t num_pages, std::uint64_t flags) {
@@ -493,7 +493,7 @@ int sys_vspace_unmap(std::uint32_t vspace_cap, std::uint64_t virt_addr) {
     std::uint64_t prefix_pt = (virt_addr >> 21) & 0x7FFFFFFULL;
     std::uint32_t pt_cap = cache_lookup(vspace_cap, 1, prefix_pt);
     if (pt_cap == 0) return SYS_ERR_INVALID;
-    return sys_pt_unmap(pt_cap, virt_addr);
+    return sys_pt_unmap(pt_cap, (virt_addr >> 12) & 0x1FFULL);
 }
 
 int sys_vspace_unmap_range(std::uint32_t vspace_cap, std::uint64_t start_virt_addr, std::uint64_t size) {
