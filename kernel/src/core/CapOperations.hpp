@@ -132,10 +132,11 @@ inline bool cap_derive_slot(
     // フェーズ 2: スロット実体生成・設定（以降は失敗しないことが保証される）
     // =========================================================================
 
-    // 8. 生データおよび基本フラグの複製
+    // 8. 生データおよび基本ヘッダの複製（内部フラグやバインディング種別は引き継がない）
     __builtin_memcpy(dest_slot->data, arg1_cap->data, sizeof(dest_slot->data));
-    dest_slot->flags = arg1_cap->flags;
-    dest_slot->set_rights(final_rights);
+    dest_slot->init_header(arg1_cap->type(),
+                           arg1_cap->slot_flags() & SLOT_FLAG_HAS_KERNEL_OBJECT,
+                           final_rights);
 
     // 9. TypedCap を用いた型安全なバッジ設定
     if (badge != 0) {
@@ -180,8 +181,9 @@ inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     if (src_slot->type() == CapType::Placeholder) return false;
 
     __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
-    dest_slot->flags = src_slot->flags;
-    dest_slot->clear_slot_flag(SLOT_FLAG_IN_REVOKE | SLOT_FLAG_PENDING_DELETE);
+    dest_slot->init_header(src_slot->type(),
+                           src_slot->slot_flags() & SLOT_FLAG_HAS_KERNEL_OBJECT,
+                           src_slot->rights());
 
     acquire_slot_references(dest_slot);
 
@@ -205,16 +207,20 @@ inline bool cap_bind_slot(
     static_assert(__builtin_offsetof(BatonData, reserved) + sizeof(std::uint64_t) == 24);
 
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) return false;
-    if (src_slot->type() == CapType::Placeholder) return false;
+    if (kind == BindingSlotKind::None) return false;
 
     CapType target_type = src_slot->type();
-    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
-    std::uint8_t sflags = src_slot->slot_flags() & ~(SLOT_FLAG_IN_REVOKE | SLOT_FLAG_PENDING_DELETE);
-    sflags |= SLOT_FLAG_KERNEL_BINDING;
-
-    if (target_type == CapType::RecvEndpoint) {
+    if (target_type != CapType::PageTable &&
+        target_type != CapType::VSpace &&
+        target_type != CapType::SendEndpoint &&
+        target_type != CapType::Notification &&
+        target_type != CapType::Baton) {
         return false;
     }
+
+    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
+    std::uint8_t sflags = src_slot->slot_flags() & SLOT_FLAG_HAS_KERNEL_OBJECT;
+
     if (target_type == CapType::Notification && use_badge_override) {
         auto* n = reinterpret_cast<NotificationData*>(dest_slot->data);
         if (n->badge == 0) {

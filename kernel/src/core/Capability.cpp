@@ -112,8 +112,8 @@ void Capability::release_and_clear() {
 
     KernelObject* obj = has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT) ? object() : nullptr;
 
-    bool is_binding = has_slot_flag(SLOT_FLAG_KERNEL_BINDING);
-    BindingSlotKind bkind = is_binding ? binding_kind() : BindingSlotKind::None;
+    bool is_binding = is_kernel_binding();
+    BindingSlotKind bkind = binding_kind();
     void* bowner = is_binding ? binding_owner() : nullptr;
     void* btarget = nullptr;
     if (is_binding) {

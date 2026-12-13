@@ -84,7 +84,7 @@ int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) 
     child_pt->add_ref();
     (*hw)[idx].set(child_pt->phys_addr(), pflags);
 
-    shadow->init_internal_node(NODE_FLAG_PT_SHADOW, static_cast<std::uint16_t>(idx));
+    shadow->init_internal_node(CapType::PtShadow, static_cast<std::uint16_t>(idx));
     cdt_insert_child(child_slot, shadow);
     shadow->set_shadow_child_pt(child_pt);
 
@@ -129,7 +129,7 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     std::uintptr_t target_phys = frame->phys_base + page_offset * 4096ULL;
     (*hw)[pt_idx].set(target_phys, pflags);
 
-    shadow->init_internal_node(NODE_FLAG_PT_SHADOW, static_cast<std::uint16_t>(pt_idx));
+    shadow->init_internal_node(CapType::PtShadow, static_cast<std::uint16_t>(pt_idx));
     cdt_insert_child(frame_slot, shadow);
     shadow->set_shadow_child_pt(nullptr);
 

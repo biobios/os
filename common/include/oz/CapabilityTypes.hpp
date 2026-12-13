@@ -399,6 +399,8 @@ enum class CapType : std::uint8_t {
     VSpace          = 12,
     CNode           = 13,
     Placeholder     = 14, // カーネル内部専用: IPC 受信スロット予約プレースホルダ
+    PtShadow        = 0xF0, // カーネル内部専用: PageTableObject::shadow_slots()
+    RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
 };
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;

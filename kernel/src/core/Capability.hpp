@@ -24,14 +24,10 @@ class KernelObject;
 [[noreturn]] void kernel_panic(const char* msg);
 void pt_shadow_release(CdtNode* node);
 
-// Node / Slot flags stored in CdtNode::flags bits [15:8]
+// Node / Slot flags stored in CdtNode::flags bits [15:8] (removed progressively through Phase 3)
 constexpr std::uint8_t SLOT_FLAG_HAS_KERNEL_OBJECT = 1 << 0;
 constexpr std::uint8_t SLOT_FLAG_IN_REVOKE         = 1 << 1;
 constexpr std::uint8_t SLOT_FLAG_PENDING_DELETE    = 1 << 2;
-constexpr std::uint8_t NODE_FLAG_PT_SHADOW         = 1 << 3;
-constexpr std::uint8_t NODE_FLAG_RAM_ROOT          = 1 << 4;
-// 1 << 5: reserved (eliminated: NODE_FLAG_SLAB_ROOT)
-constexpr std::uint8_t SLOT_FLAG_KERNEL_BINDING    = 1 << 6;
 
 enum class BindingSlotKind : std::uint8_t {
     None = 0,
@@ -92,7 +88,7 @@ struct alignas(8) CdtNode {
 private:
     union {
         CdtNode*         next_child_{nullptr};    //  8 bytes
-        PageTableObject* shadow_child_pt_;        //  8 bytes (NODE_FLAG_PT_SHADOW 専用)
+        PageTableObject* shadow_child_pt_;        //  8 bytes (CapType::PtShadow 専用)
     };
 protected:
     void clear_cdt_links() {
@@ -103,12 +99,14 @@ protected:
 public:
     CdtNode*      cdt_next_sibling{nullptr}; //  8 bytes
     std::uint64_t flags{0};                  //  8 bytes
-    //   [7:0]   CapType
-    //   [15:8]  node_flags (SLOT_FLAG_* / NODE_FLAG_*)
-    //   [23:16] BindingSlotKind (when SLOT_FLAG_KERNEL_BINDING is set)
-    //   [31:16] pt_entry_index (0..511, when NODE_FLAG_PT_SHADOW is set; mutually exclusive with BindingSlotKind)
+    //   [7:0]   CapType (including PtShadow = 0xF0, RamRoot = 0xF1)
+    //   [15:8]  node_flags (SLOT_FLAG_{HAS_KERNEL_OBJECT, IN_REVOKE, PENDING_DELETE})
+    //   [23:16] BindingSlotKind (0 = None; non-zero = kernel binding CSlot)
+    //   [31:16] pt_entry_index (0..511, when type() == CapType::PtShadow; mutually exclusive with BindingSlotKind)
     //   [31:24] reserved
     //   [63:32] CapRights (Capability slots only)
+
+    CapType type() const { return static_cast<CapType>(flags & 0xFF); }
 
     CdtNode* first_child() const {
         return is_pt_shadow() ? nullptr : next_child_;
@@ -129,8 +127,8 @@ public:
         return pt;
     }
 
-    std::uint16_t pt_shadow_index() const {
-        return static_cast<std::uint16_t>((flags >> 16) & 0xFFFFU);
+    std::size_t pt_shadow_index() const {
+        return static_cast<std::size_t>((flags >> 16) & 0x1FFULL);
     }
 
     BindingSlotKind binding_kind() const {
@@ -138,6 +136,9 @@ public:
     }
     void set_binding_kind(BindingSlotKind kind) {
         flags = (flags & ~0x0000000000FF0000ULL) | (static_cast<std::uint64_t>(kind) << 16);
+    }
+    bool is_kernel_binding() const {
+        return binding_kind() != BindingSlotKind::None;
     }
 
     std::uint8_t node_flags() const {
@@ -153,19 +154,19 @@ public:
         flags &= ~(static_cast<std::uint64_t>(f) << 8);
     }
 
-    bool is_pt_shadow() const { return has_node_flag(NODE_FLAG_PT_SHADOW); }
-    bool is_ram_root()  const { return has_node_flag(NODE_FLAG_RAM_ROOT); }
+    bool is_pt_shadow() const { return type() == CapType::PtShadow; }
+    bool is_ram_root()  const { return type() == CapType::RamRoot; }
     bool is_internal_cdt_node() const {
-        return has_node_flag(NODE_FLAG_PT_SHADOW | NODE_FLAG_RAM_ROOT);
+        return static_cast<std::uint8_t>(flags & 0xFF) >= 0xF0;
     }
     bool is_null_node() const {
-        return !is_internal_cdt_node() && static_cast<CapType>(flags & 0xFF) == CapType::Null;
+        return type() == CapType::Null;
     }
-    void init_internal_node(std::uint8_t type_flag, std::uint16_t aux = 0) {
+    void init_internal_node(CapType node_type, std::uint16_t aux = 0) {
         cdt_parent = nullptr;
         next_child_ = nullptr;
         cdt_next_sibling = nullptr;
-        flags = (static_cast<std::uint64_t>(type_flag) << 8)
+        flags = static_cast<std::uint64_t>(node_type)
               | (static_cast<std::uint64_t>(aux) << 16);
     }
 };
@@ -184,7 +185,6 @@ struct alignas(64) Capability : public CdtNode {
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
 
-    CapType type() const { return static_cast<CapType>(flags & 0xFF); }
     void set_type(CapType t) {
         flags = (flags & ~0xFFULL) | static_cast<std::uint8_t>(t);
     }
@@ -215,7 +215,7 @@ struct alignas(64) Capability : public CdtNode {
     }
 
     void* binding_owner() const {
-        if (has_slot_flag(SLOT_FLAG_KERNEL_BINDING)) {
+        if (is_kernel_binding()) {
             return reinterpret_cast<void* const*>(data)[3];
         }
         return nullptr;

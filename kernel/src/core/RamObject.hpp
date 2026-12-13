@@ -81,7 +81,7 @@ public:
           total_bytes_(page_count * 4096ULL),
           front_offset_(0),
           tail_offset_(total_bytes_) {
-        children_root_.init_internal_node(NODE_FLAG_RAM_ROOT);
+        children_root_.init_internal_node(CapType::RamRoot);
     }
 
     ~RamObject() override {

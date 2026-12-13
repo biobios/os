@@ -28,9 +28,15 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
             return dispatch_ioport_invocation(cur, resolved, args);
         case CapType::Frame:
             return dispatch_frame_invocation(cur, resolved, args);
-        default:
+        case CapType::Null:
+        case CapType::SendEndpoint:
+        case CapType::Placeholder:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+        case CapType::PtShadow:
+        case CapType::RamRoot:
+            kernel_panic("dispatch_kernel_invocation: internal CDT node reached invocation");
     }
+    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
 }
 
 } // namespace oz
