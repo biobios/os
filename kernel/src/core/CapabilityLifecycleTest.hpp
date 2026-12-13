@@ -21,6 +21,71 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
     static_assert(sizeof(PageTableObject) == 32, "PageTableObject must be exactly 32 bytes");
 
+    // Verify ObjectHeader base offset == 0 for all 7 kernel object types
+    {
+        auto check_base = []<typename T>(T*) -> bool {
+            T* p = reinterpret_cast<T*>(0x1000);
+            return reinterpret_cast<std::uintptr_t>(static_cast<ObjectHeader*>(p)) == 0x1000;
+        };
+        if (!check_base(static_cast<RamObject*>(nullptr))) return 170;
+        if (!check_base(static_cast<PageTableObject*>(nullptr))) return 171;
+        if (!check_base(static_cast<CNode*>(nullptr))) return 172;
+        if (!check_base(static_cast<Endpoint*>(nullptr))) return 173;
+        if (!check_base(static_cast<Notification*>(nullptr))) return 174;
+        if (!check_base(static_cast<Baton*>(nullptr))) return 175;
+        if (!check_base(static_cast<TCB*>(nullptr))) return 176;
+    }
+
+    // Verify CdtNode::flags layout (CapType in [7:0], BindingSlotKind in [15:8], pt_entry_index in [31:16])
+    {
+        CdtNode pt_node;
+        pt_node.init_internal_node(CapType::PtShadow, 313);
+        if (pt_node.type() != CapType::PtShadow || !pt_node.is_pt_shadow() || pt_node.is_ram_root()) return 180;
+        if (!pt_node.is_internal_cdt_node() || pt_node.is_null_node()) return 181;
+        if (pt_node.pt_shadow_index() != 313 || pt_node.first_child() != nullptr) return 182;
+
+        CdtNode ram_node;
+        ram_node.init_internal_node(CapType::RamRoot);
+        if (ram_node.type() != CapType::RamRoot || !ram_node.is_ram_root() || ram_node.is_pt_shadow()) return 183;
+        if (!ram_node.is_internal_cdt_node() || ram_node.is_null_node()) return 184;
+
+        CdtNode null_node;
+        if (!null_node.is_null_node() || null_node.is_internal_cdt_node()) return 185;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::PtShadow)) != CapType::Null) return 186;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::RamRoot)) != CapType::Null) return 187;
+
+        // cap_bind_slot guard checks: reject None and non-whitelisted types; verify [15:8] placement
+        Baton dummy_baton;
+        dummy_baton.add_ref();
+        Capability src_baton, dst_bind, src_frame, src_cnode, src_ram, src_recv;
+        init_baton_slot(&src_baton, &dummy_baton, CapRights::ALL);
+        init_frame_slot(&src_frame, 0x1000, 1, CapRights::ALL);
+        CNode dummy_cnode(1, nullptr);
+        dummy_cnode.add_ref();
+        init_cnode_slot(&src_cnode, &dummy_cnode, CapRights::ALL);
+        init_ram_slot(&src_ram, &boot_ram);
+        boot_ram.add_ref(); // Keep boot_ram alive when src_ram clears
+        Endpoint dummy_ep;
+        dummy_ep.add_ref();
+        init_recv_endpoint_slot(&src_recv, &dummy_ep);
+
+        if (cap_bind_slot(&dst_bind, &src_baton, BindingSlotKind::None, &dummy_baton)) return 188;
+        if (cap_bind_slot(&dst_bind, &src_frame, BindingSlotKind::ThreadVSpace, &dummy_baton)) return 189;
+        if (cap_bind_slot(&dst_bind, &src_cnode, BindingSlotKind::ThreadOwnBaton, &dummy_baton)) return 190;
+        if (cap_bind_slot(&dst_bind, &src_ram, BindingSlotKind::ThreadOwnBaton, &dummy_baton)) return 191;
+        if (cap_bind_slot(&dst_bind, &src_recv, BindingSlotKind::ThreadFaultEp, &dummy_baton)) return 192;
+        if (!cap_bind_slot(&dst_bind, &src_baton, BindingSlotKind::ThreadOwnBaton, &dummy_baton)) return 193;
+        if (!dst_bind.is_kernel_binding() || dst_bind.binding_kind() != BindingSlotKind::ThreadOwnBaton) return 194;
+        if (((dst_bind.flags >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnBaton)) return 195;
+        if (dst_bind.binding_owner() != &dummy_baton) return 196;
+
+        cdt_remove_and_reparent(&dst_bind);
+        cdt_remove_and_reparent(&src_baton);
+        cdt_remove_and_reparent(&src_cnode);
+        cdt_remove_and_reparent(&src_ram);
+        cdt_remove_and_reparent(&src_recv);
+    }
+
     Capability test_ram_slot;
     Capability* slice_slot = &test_ram_slot;
     // Slice 32 pages (128KB) from boot_ram for isolated lifecycle tests
@@ -254,6 +319,136 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         cdt_remove_and_reparent(&recv_slot);
         if (!recv_slot.is_null() || ep.recv_cap_count() != 0) return 118;
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 7: O(1) stack Delete / Revoke on 300-deep serial CNode & CDT chains
+    // -------------------------------------------------------------------------
+    {
+        test_ram->reset();
+        constexpr std::size_t kChainDepth = 300;
+
+        // 7a. 300-deep serial CNode chain single Delete
+        {
+            Endpoint sentinel_ep;
+            sentinel_ep.add_ref();
+            Capability head_slot;
+
+            CNode* prev = test_ram->retype_cnode(1);
+            if (!prev) return 200;
+            init_cnode_slot(&head_slot, prev, CapRights::ALL);
+            cdt_insert_child(test_ram->children_root_ptr(), &head_slot);
+
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                CNode* next = test_ram->retype_cnode(1);
+                if (!next) return 201;
+                init_cnode_slot(prev->getSlot(0), next, CapRights::ALL);
+                prev = next;
+            }
+            init_recv_endpoint_slot(prev->getSlot(0), &sentinel_ep, CapRights::ALL);
+            if (sentinel_ep.recv_cap_count() != 1) return 202;
+
+            cdt_remove_and_reparent(&head_slot);
+            if (!head_slot.is_null() || sentinel_ep.recv_cap_count() != 0) return 203;
+        }
+
+        // 7b. 300-deep serial CNode chain single Revoke
+        test_ram->reset();
+        {
+            Endpoint sentinel_ep;
+            sentinel_ep.add_ref();
+            Capability revoke_root_slot, head_slot;
+            init_frame_slot(&revoke_root_slot, 0x20000000, 1, CapRights::ALL);
+
+            CNode* prev = test_ram->retype_cnode(1);
+            if (!prev) return 210;
+            init_cnode_slot(&head_slot, prev, CapRights::ALL);
+            cdt_insert_child(&revoke_root_slot, &head_slot);
+
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                CNode* next = test_ram->retype_cnode(1);
+                if (!next) return 211;
+                init_cnode_slot(prev->getSlot(0), next, CapRights::ALL);
+                prev = next;
+            }
+            init_recv_endpoint_slot(prev->getSlot(0), &sentinel_ep, CapRights::ALL);
+            if (sentinel_ep.recv_cap_count() != 1) return 212;
+
+            cdt_revoke_subtree(&revoke_root_slot);
+            if (revoke_root_slot.is_null() || revoke_root_slot.first_child() != nullptr) return 213;
+            if (!head_slot.is_null() || sentinel_ep.recv_cap_count() != 0) return 214;
+        }
+
+        // 7c. 300-deep CDT derivation chain inside a 512-slot CNode
+        test_ram->reset();
+        {
+            CNode* flat_cn = test_ram->retype_cnode(9); // 512 slots
+            if (!flat_cn) return 220;
+            init_frame_slot(flat_cn->getSlot(0), 0x30000000, 1, CapRights::ALL);
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                if (!cap_copy_slot(flat_cn->getSlot(i), flat_cn->getSlot(i - 1), CapRights::ALL)) return 221;
+            }
+            cdt_revoke_subtree(flat_cn->getSlot(0));
+            if (flat_cn->getSlot(0)->is_null() || flat_cn->getSlot(0)->first_child() != nullptr) return 222;
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                if (!flat_cn->getSlot(i)->is_null()) return 223;
+            }
+            cdt_remove_and_reparent(flat_cn->getSlot(0));
+            flat_cn->release();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 8: Re-entrant root self-deletion during Revoke & RamObject::reset() cascade
+    // -------------------------------------------------------------------------
+    {
+        test_ram->reset();
+        CNode* holder_cn = test_ram->retype_cnode(2);
+        if (!holder_cn) return 230;
+
+        Capability* root_in_holder = holder_cn->getSlot(0);
+        init_frame_slot(root_in_holder, 0x40000000, 1, CapRights::ALL);
+
+        Endpoint sentinel_ep;
+        sentinel_ep.add_ref();
+        init_recv_endpoint_slot(holder_cn->getSlot(1), &sentinel_ep, CapRights::ALL);
+
+        Capability child_holder_cap;
+        init_cnode_slot(&child_holder_cap, holder_cn, CapRights::ALL);
+        cdt_insert_child(root_in_holder, &child_holder_cap);
+
+        cdt_revoke_subtree(root_in_holder);
+        if (!child_holder_cap.is_null()) return 231;
+        if (!root_in_holder->is_null() || !holder_cn->getSlot(1)->is_null()) return 232;
+        if (sentinel_ep.recv_cap_count() != 0) return 233;
+
+        // RamObject::reset() cascade reclamation of 64-deep CNode chain
+        test_ram->reset();
+        Capability sub_cap;
+        RamObject* sub_ram = test_ram->slice(16, &sub_cap);
+        if (!sub_ram) return 234;
+
+        Endpoint sentinel_ep2;
+        sentinel_ep2.add_ref();
+        Capability sub_head_slot;
+        CNode* prev = sub_ram->retype_cnode(1);
+        if (!prev) return 235;
+        init_cnode_slot(&sub_head_slot, prev, CapRights::ALL);
+        cdt_insert_child(sub_ram->children_root_ptr(), &sub_head_slot);
+        for (std::size_t i = 1; i < 64; ++i) {
+            CNode* next = sub_ram->retype_cnode(1);
+            if (!next) return 236;
+            init_cnode_slot(prev->getSlot(0), next, CapRights::ALL);
+            prev = next;
+        }
+        init_recv_endpoint_slot(prev->getSlot(0), &sentinel_ep2, CapRights::ALL);
+        if (sentinel_ep2.recv_cap_count() != 1) return 237;
+
+        sub_ram->reset();
+        if (!sub_head_slot.is_null() || sentinel_ep2.recv_cap_count() != 0) return 238;
+        if (sub_ram->front_offset() != 0 || sub_ram->remaining_pages() != 16) return 239;
+
+        cdt_remove_and_reparent(&sub_cap);
     }
 
     // Reclaim test_ram slice cleanly

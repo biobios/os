@@ -12606,6 +12606,234 @@ static void run_irq_baton_domain_unification_tests() {
     }
 }
 
+// =============================================================================
+// 34. O(1) Stack Revoke / Delete & Deep CNode Chain Regression Tests
+// =============================================================================
+static void run_o1_revoke_and_deep_cnode_tests() {
+    oz::sys_debug_print("\n\r--- 34. O(1) Stack Revoke / Delete & Deep CNode Chain Tests ---\n\r");
+
+    // 1. 300-deep serial CNode chain single sys_cap_delete + bound Notification sentinel
+    {
+        constexpr std::size_t kDepth = 300;
+        std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
+        std::uint32_t sentinel_notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
+        int bind_res = oz::sys_recv_endpoint_bind_notification(leaf_ep, sentinel_notif, 0x1111);
+
+        std::uint32_t head_cn = oz::sys_cnode_create(ram, 1);
+        std::uint32_t cur_cn = oz::g_slot_allocator.allocate_one();
+        bool chain_ok = (ram != oz::INVALID_CAP_ID && sentinel_notif != oz::INVALID_CAP_ID &&
+                         leaf_ep != oz::INVALID_CAP_ID && bind_res == 0 &&
+                         head_cn != oz::INVALID_CAP_ID && cur_cn != oz::INVALID_CAP_ID);
+
+        if (chain_ok) {
+            chain_ok = (oz::sys_cap_copy(cur_cn, head_cn, oz::CapRights::ALL.raw()) == 0);
+        }
+        for (std::size_t i = 1; i < kDepth && chain_ok; ++i) {
+            std::uint32_t next_cn = oz::g_slot_allocator.allocate_one();
+            if (next_cn == oz::INVALID_CAP_ID) {
+                chain_ok = false;
+                break;
+            }
+            if (oz::sys_ram_retype(ram, oz::ObjectType::CNode, 1, cur_cn, 0, 1) != 0) {
+                oz::g_slot_allocator.free(next_cn);
+                chain_ok = false;
+                break;
+            }
+            std::int64_t cp_res = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::encode_cptr(next_cn, 12),
+                oz::compose_cptr(cur_cn, 0, 1),
+                oz::CapRights::ALL.raw()));
+            oz::sys_cap_delete(cur_cn);
+            if (cp_res != 0) {
+                oz::g_slot_allocator.free(next_cn);
+                chain_ok = false;
+                break;
+            }
+            cur_cn = next_cn;
+        }
+        if (chain_ok) {
+            std::int64_t ep_cp = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::compose_cptr(cur_cn, 0, 1),
+                oz::encode_cptr(leaf_ep, 12),
+                oz::CapRights::ALL.raw()));
+            oz::sys_cap_delete(leaf_ep);
+            oz::sys_cap_delete(cur_cn);
+            chain_ok = (ep_cp == 0);
+        }
+
+        std::uint64_t before_badge = 0xDEAD;
+        oz::sys_notification_poll(sentinel_notif, &before_badge);
+        int del_res = chain_ok ? oz::sys_cap_delete(head_cn) : -1;
+        std::uint64_t after_badge = 0;
+        oz::sys_notification_poll(sentinel_notif, &after_badge);
+
+        oz::sys_ram_reset(ram);
+        oz::sys_cap_delete(ram);
+        oz::sys_cap_delete(sentinel_notif);
+
+        TEST_REPORT("KTEST", "O(1) Delete [1/3] 300-deep serial CNode chain single sys_cap_delete",
+                    chain_ok && before_badge == 0 && del_res == 0 && after_badge == 0x1111);
+    }
+
+    // 2. 300-deep CNode chain sys_ram_reset cascade & 300-deep CDT derivation sys_cap_revoke
+    {
+        constexpr std::size_t kDepth = 300;
+        std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
+        std::uint32_t sentinel_notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
+        int bind_res = oz::sys_recv_endpoint_bind_notification(leaf_ep, sentinel_notif, 0x2222);
+
+        std::uint32_t head_cn = oz::sys_cnode_create(ram, 1);
+        std::uint32_t cur_cn = oz::g_slot_allocator.allocate_one();
+        bool reset_chain_ok = (ram != oz::INVALID_CAP_ID && sentinel_notif != oz::INVALID_CAP_ID &&
+                               leaf_ep != oz::INVALID_CAP_ID && bind_res == 0 &&
+                               head_cn != oz::INVALID_CAP_ID && cur_cn != oz::INVALID_CAP_ID &&
+                               oz::sys_cap_copy(cur_cn, head_cn, oz::CapRights::ALL.raw()) == 0);
+
+        for (std::size_t i = 1; i < kDepth && reset_chain_ok; ++i) {
+            std::uint32_t next_cn = oz::g_slot_allocator.allocate_one();
+            if (next_cn == oz::INVALID_CAP_ID ||
+                oz::sys_ram_retype(ram, oz::ObjectType::CNode, 1, cur_cn, 0, 1) != 0) {
+                if (next_cn != oz::INVALID_CAP_ID) oz::g_slot_allocator.free(next_cn);
+                reset_chain_ok = false;
+                break;
+            }
+            std::int64_t cp_res = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::encode_cptr(next_cn, 12),
+                oz::compose_cptr(cur_cn, 0, 1),
+                oz::CapRights::ALL.raw()));
+            oz::sys_cap_delete(cur_cn);
+            if (cp_res != 0) {
+                oz::g_slot_allocator.free(next_cn);
+                reset_chain_ok = false;
+                break;
+            }
+            cur_cn = next_cn;
+        }
+        if (reset_chain_ok) {
+            std::int64_t ep_cp = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::compose_cptr(cur_cn, 0, 1),
+                oz::encode_cptr(leaf_ep, 12),
+                oz::CapRights::ALL.raw()));
+            oz::sys_cap_delete(leaf_ep);
+            oz::sys_cap_delete(cur_cn);
+            reset_chain_ok = (ep_cp == 0);
+        }
+
+        int reset_res = reset_chain_ok ? oz::sys_ram_reset(ram) : -1;
+        std::uint64_t reset_badge = 0;
+        oz::sys_notification_poll(sentinel_notif, &reset_badge);
+        oz::CapInfo head_info{};
+        int head_after = oz::sys_cap_identify(head_cn, &head_info);
+        oz::g_slot_allocator.free(head_cn);
+        std::uint64_t total_b = 0, rem_b = 0, rem_p = 0;
+        oz::sys_ram_get_info(ram, &total_b, &rem_b, &rem_p);
+
+        // 300-deep CDT derivation chain inside a 512-slot CNode
+        std::uint32_t flat_cn = oz::sys_cnode_create(ram, 9);
+        std::uint32_t ep_cdt = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
+        std::uint32_t notif_cdt = oz::sys_notification_create(oz::CAP_RAM);
+        bool cdt_ok = (flat_cn != oz::INVALID_CAP_ID && ep_cdt != oz::INVALID_CAP_ID &&
+                       notif_cdt != oz::INVALID_CAP_ID &&
+                       oz::sys_recv_endpoint_bind_notification(ep_cdt, notif_cdt, 0x3333) == 0);
+        if (cdt_ok) {
+            cdt_ok = (static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::compose_cptr(flat_cn, 0, 9),
+                oz::encode_cptr(ep_cdt, 12),
+                oz::CapRights::ALL.raw())) == 0);
+            oz::sys_cap_delete(ep_cdt);
+        }
+        for (std::size_t i = 1; i < kDepth && cdt_ok; ++i) {
+            std::int64_t r = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::compose_cptr(flat_cn, static_cast<std::uint32_t>(i), 9),
+                oz::compose_cptr(flat_cn, static_cast<std::uint32_t>(i - 1), 9),
+                oz::CapRights::ALL.raw()));
+            if (r != 0) cdt_ok = false;
+        }
+        std::int64_t rev_res = cdt_ok ? static_cast<std::int64_t>(oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Revoke),
+            oz::compose_cptr(flat_cn, 0, 9))) : -1;
+        std::uint64_t mid_badge = 0;
+        oz::sys_notification_poll(notif_cdt, &mid_badge);
+
+        std::int64_t id_root = static_cast<std::int64_t>(oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            oz::compose_cptr(flat_cn, 0, 9)));
+        std::int64_t id_leaf = static_cast<std::int64_t>(oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            oz::compose_cptr(flat_cn, kDepth - 1, 9)));
+
+        oz::sys_cap_delete(flat_cn);
+        std::uint64_t end_badge = 0;
+        oz::sys_notification_poll(notif_cdt, &end_badge);
+
+        oz::sys_ram_reset(ram);
+        oz::sys_cap_delete(ram);
+        oz::sys_cap_delete(sentinel_notif);
+        oz::sys_cap_delete(notif_cdt);
+
+        TEST_REPORT("KTEST", "O(1) Revoke [2/3] 300-deep CNode sys_ram_reset & 300-deep CDT sys_cap_revoke",
+                    reset_chain_ok && reset_res == 0 && reset_badge == 0x2222 &&
+                    head_after != 0 && rem_p == 32 &&
+                    cdt_ok && rev_res == 0 && mid_badge == 0 &&
+                    id_root == 0 && id_leaf != 0 && end_badge == 0x3333);
+    }
+
+    // 3. Self-referencing RamObject::reset() where invoked Ram cap lives inside a CNode from that RamObject
+    {
+        std::uint32_t self_ram = oz::sys_ram_slice(oz::CAP_RAM, 16);
+        std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ep = oz::sys_ram_retype(self_ram, oz::ObjectType::RecvEndpoint, 0);
+        std::uint32_t inner_cn = oz::sys_cnode_create(self_ram, 2);
+
+        bool setup_ok = (self_ram != oz::INVALID_CAP_ID && notif != oz::INVALID_CAP_ID &&
+                         ep != oz::INVALID_CAP_ID && inner_cn != oz::INVALID_CAP_ID &&
+                         oz::sys_recv_endpoint_bind_notification(ep, notif, 0x4444) == 0);
+        if (setup_ok) {
+            std::int64_t c0 = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::compose_cptr(inner_cn, 0, 2),
+                oz::encode_cptr(self_ram, 12),
+                oz::CapRights::ALL.raw()));
+            std::int64_t c1 = static_cast<std::int64_t>(oz::sys_invoke(
+                oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+                oz::compose_cptr(inner_cn, 1, 2),
+                oz::encode_cptr(ep, 12),
+                oz::CapRights::ALL.raw()));
+            oz::sys_cap_delete(ep);
+            setup_ok = (c0 == 0 && c1 == 0);
+        }
+
+        // Invoke RamOp::Reset via the Ram cap stored inside inner_cn[0] itself
+        std::int64_t self_reset_res = setup_ok ? static_cast<std::int64_t>(oz::sys_invoke(
+            oz::compose_cptr(inner_cn, 0, 2),
+            static_cast<std::uint64_t>(oz::RamOp::Reset))) : -1;
+
+        oz::CapInfo cn_info{};
+        int cn_after = oz::sys_cap_identify(inner_cn, &cn_info);
+        oz::g_slot_allocator.free(inner_cn);
+
+        std::uint64_t self_badge = 0;
+        oz::sys_notification_poll(notif, &self_badge);
+
+        std::uint64_t total_b = 0, rem_b = 0, rem_p = 0;
+        oz::sys_ram_get_info(self_ram, &total_b, &rem_b, &rem_p);
+        oz::sys_cap_delete(self_ram);
+        oz::sys_cap_delete(notif);
+
+        TEST_REPORT("KTEST", "O(1) Reset [3/3] Self-referencing RamOp::Reset via inner CNode cap",
+                    setup_ok && self_reset_res == 0 && cn_after != 0 &&
+                    self_badge == 0x4444 && rem_p == 16);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -12648,6 +12876,7 @@ extern "C" void _start() {
     oz::ktest::run_fault_handling_redesign_tests();
     oz::ktest::run_empty_vspace_execution_tests();
     oz::ktest::run_irq_baton_domain_unification_tests();
+    oz::ktest::run_o1_revoke_and_deep_cnode_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
