@@ -115,7 +115,7 @@ void probe_device_bars(PciDeviceEntry& e) {
 
             std::uint64_t phys = (orig_lo & ~0xFULL) | (static_cast<std::uint64_t>(orig_hi) << 32);
             std::uint64_t mask64 = (static_cast<std::uint64_t>(mask_hi) << 32) | (mask_lo & ~0xFULL);
-            if (phys != 0 && (mask_lo & ~0xFULL) != 0) {
+            if (phys != 0 && mask64 != 0 && !(mask_lo == 0xFFFFFFFFU && mask_hi == 0xFFFFFFFFU)) {
                 e.bars[b].valid = true;
                 e.bars[b].is_64bit = true;
                 e.bars[b].phys_base = phys;
@@ -211,23 +211,57 @@ void PciDeviceEntry::restore_cached_bars() {
     cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>((cmd & ~0x0004U) | 0x0002U));
 }
 
+bool PciDeviceEntry::is_msix_table_valid() const {
+    if (!msix.present || msix.table_bar >= 6 || msix.num_vectors == 0) return false;
+    const PciBarInfo& bar = bars[msix.table_bar];
+    if (!bar.valid || bar.is_io || bar.is_upper_64) return false;
+    std::uint64_t tbl_bytes = static_cast<std::uint64_t>(msix.num_vectors) * 16ULL;
+    if (static_cast<std::uint64_t>(msix.table_offset) > bar.size) return false;
+    return tbl_bytes <= (bar.size - static_cast<std::uint64_t>(msix.table_offset));
+}
+
 int PciDeviceEntry::reset_flr(std::uint64_t phase) {
     if (!is_pcie || !has_flr || pcie_cap_offset == 0) {
         return SYS_ERR_NOT_SUPPORTED;
     }
     if (phase == 0) {
         set_bus_master(false);
+        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+            if (!irq_cslots[i].is_null()) {
+                cdt_remove_and_reparent(&irq_cslots[i]);
+            }
+        }
         std::uint16_t dev_sts_off  = static_cast<std::uint16_t>(pcie_cap_offset + 0x0A);
         std::uint16_t dev_ctrl_off = static_cast<std::uint16_t>(pcie_cap_offset + 0x08);
         // Wait for Transactions Pending (bit 5) to clear
+        bool tp_cleared = false;
         for (int i = 0; i < 100000; ++i) {
-            if ((cfg_read16(config_virt, dev_sts_off) & (1U << 5)) == 0) break;
+            if ((cfg_read16(config_virt, dev_sts_off) & (1U << 5)) == 0) {
+                tp_cleared = true;
+                break;
+            }
             __asm__ volatile("pause");
+        }
+        if (!tp_cleared) {
+            dprint("[DeviceManager] WARNING: FLR Transactions Pending timeout\n\r");
+            return SYS_ERR_BUSY;
         }
         std::uint16_t dev_ctrl = cfg_read16(config_virt, dev_ctrl_off);
         cfg_write16(config_virt, dev_ctrl_off, static_cast<std::uint16_t>(dev_ctrl | (1U << 15)));
+        flr_start_tsc = oz::x86_64::rdtsc();
+        flr_in_progress = true;
         return 0;
     } else if (phase == 1) {
+        if (flr_in_progress) {
+            std::uint64_t ticks_per_us = oz::x86_64::getTSCTicksPerUs();
+            if (ticks_per_us == 0) ticks_per_us = 1;
+            std::uint64_t required_ticks = 100000ULL * ticks_per_us;
+            std::uint64_t now = oz::x86_64::rdtsc();
+            if (now >= flr_start_tsc && (now - flr_start_tsc) < required_ticks) {
+                return SYS_ERR_BUSY;
+            }
+            flr_in_progress = false;
+        }
         restore_cached_bars();
         return 0;
     }
@@ -264,12 +298,13 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, Capability* device_slo
         return SYS_ERR_INVALID;
     }
 
+    CapRights parent_r = device_slot->rights();
     CapRights frame_rights = CapRights::for_frame(
-        SlotRights::ALL,
-        CommRights::ALL,
+        parent_r.slot,
+        parent_r.comm,
         ObjectRights::Memory::READ | ObjectRights::Memory::WRITE | ObjectRights::Memory::NOCACHE);
     init_frame_slot(dst_slot, bar.phys_base, static_cast<std::uint32_t>(page_count),
-                    frame_rights, FRAME_FLAG_IS_DEVICE);
+                    frame_rights, FRAME_FLAG_IS_DEVICE, this);
     cdt_insert_child(device_slot, dst_slot);
     return 0;
 }
@@ -307,6 +342,13 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
         if (((new_val ^ cur) & ~ALLOWED_CMD_BITS) != 0) {
             return SYS_ERR_PERM;
         }
+        if ((new_val & (1U << 10)) == 0) {
+            for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+                if (irq_active[i]) {
+                    return SYS_ERR_PERM;
+                }
+            }
+        }
         cfg_write16(config_virt, 0x04U, new_val);
         return 0;
     }
@@ -318,7 +360,7 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
     return SYS_ERR_PERM;
 }
 
-int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
+int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNode* parent_cnode) {
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
         return SYS_ERR_INVALID;
     }
@@ -333,29 +375,28 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
     if (irq_slot->type() != CapType::IRQHandler) {
         return SYS_ERR_INVALID_TYPE;
     }
+    if (!irq_slot->rights().has_object(ObjectRights::IRQHandler::BIND_MSI)) {
+        return SYS_ERR_PERM;
+    }
     auto irq_cap = TypedCap<IRQHandlerData>::from(irq_slot);
     if (!irq_cap) return SYS_ERR_INVALID;
     std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
 
-    bool use_msix = msix.present && (msi_idx < msix.num_vectors) &&
-                    (msix.table_bar < 6) && bars[msix.table_bar].valid && !bars[msix.table_bar].is_io;
+    bool use_msix = is_msix_table_valid() && (msi_idx < msix.num_vectors);
     bool use_msi = !use_msix && msi.present && (msi_idx == 0);
     if (!use_msix && !use_msi) {
         return SYS_ERR_NOT_SUPPORTED;
     }
 
-    // Unbind previous IRQ if any (preventing stale IRTE leak)
-    if (!irq_cslots[msi_idx].is_null()) {
-        cdt_remove_and_reparent(&irq_cslots[msi_idx]);
-    }
-
+    // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding
     int irte_idx = -1;
     std::uint64_t msg_addr = 0;
     std::uint32_t msg_data = 0;
     std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
+    std::uint16_t sid = effective_source_id();
 
     if (iommu::is_enabled()) {
-        irte_idx = iommu::allocate_irte(segment, source_id(), vec, apic_id, false);
+        irte_idx = iommu::allocate_irte(segment, sid, vec, apic_id, false);
         if (irte_idx < 0) {
             return SYS_ERR_NO_SLOTS;
         }
@@ -375,9 +416,18 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         msg_data = PCI::x86_64::makeMSIMessageData(vec);
     }
 
-    if (!cap_bind_slot(&irq_cslots[msi_idx], irq_slot, BindingSlotKind::DeviceIrq, this)) {
+    if (parent_cnode) parent_cnode->add_ref();
+    if (!irq_cslots[msi_idx].is_null()) {
+        cdt_remove_and_reparent(&irq_cslots[msi_idx]);
+    }
+
+    bool bind_ok = !irq_slot->is_null() &&
+                   cap_bind_slot(&irq_cslots[msi_idx], irq_slot, BindingSlotKind::DeviceIrq, this);
+    if (parent_cnode) parent_cnode->release();
+
+    if (!bind_ok) {
         if (irte_idx >= 0) {
-            iommu::free_irte(segment, source_id(), irte_idx);
+            iommu::free_irte(segment, sid, irte_idx);
             iommu::flush_iotlb_if_pending();
         }
         return SYS_ERR_INVALID;
@@ -397,9 +447,12 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         }
         std::uintptr_t tbl_virt = bars[msix.table_bar].phys_base + msix.table_offset + DIRECT_MAP_OFFSET;
         auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
+        tbl[msi_idx].Vector_Control = 1; // Mask vector before reprogramming address/data
+        __asm__ volatile("" ::: "memory");
         tbl[msi_idx].MessageAddressLower32Bits = static_cast<std::uint32_t>(msg_addr);
         tbl[msi_idx].MessageAddressUpper32Bits = static_cast<std::uint32_t>(msg_addr >> 32);
         tbl[msi_idx].MessageData = msg_data;
+        __asm__ volatile("" ::: "memory");
         tbl[msi_idx].Vector_Control = 0; // Unmask vector
 
         std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2));
@@ -421,7 +474,9 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
             }
         }
         std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2));
-        cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2), static_cast<std::uint16_t>(mc | 1U));
+        // Clear Multiple Message Enable (bits [6:4]) and set MSI Enable (bit 0)
+        cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2),
+                    static_cast<std::uint16_t>((mc & ~(0x7U << 4)) | 1U));
     }
 
     return 0;
@@ -433,13 +488,18 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* /*ol
         if (dev->irq_active[i] && dev->irq_cslots[i].is_null()) {
             dev->irq_active[i] = false;
 
-            if (dev->msix.present && i < dev->msix.num_vectors &&
-                dev->msix.table_bar < 6 && dev->bars[dev->msix.table_bar].valid &&
-                !dev->bars[dev->msix.table_bar].is_io) {
-                std::uintptr_t tbl_virt = dev->bars[dev->msix.table_bar].phys_base +
-                                          dev->msix.table_offset + DIRECT_MAP_OFFSET;
-                auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
-                tbl[i].Vector_Control = 1; // Mask vector
+            if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && dev->config_virt) {
+                std::uint16_t cmd = cfg_read16(dev->config_virt, 0x04);
+                if (cmd & 0x0002U) {
+                    std::uintptr_t tbl_virt = dev->bars[dev->msix.table_bar].phys_base +
+                                              dev->msix.table_offset + DIRECT_MAP_OFFSET;
+                    auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
+                    tbl[i].Vector_Control = 1; // Mask vector
+                } else {
+                    std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
+                    cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
+                                static_cast<std::uint16_t>(mc & ~(1U << 15)));
+                }
             } else if (dev->msi.present && i == 0 && dev->config_virt) {
                 std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msi.cap_offset + 2));
                 cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msi.cap_offset + 2),
@@ -447,7 +507,7 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* /*ol
             }
 
             if (dev->irte_indices[i] >= 0) {
-                iommu::free_irte(dev->segment, dev->source_id(), dev->irte_indices[i]);
+                iommu::free_irte(dev->segment, dev->effective_source_id(), dev->irte_indices[i]);
                 dev->irte_indices[i] = -1;
             }
         }
@@ -469,6 +529,29 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* /*ol
 // ---------------------------------------------------------------------------
 // IommuGroupEntry
 // ---------------------------------------------------------------------------
+
+void IommuGroupEntry::add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
+    for (std::size_t i = 0; i < context_bdf_count; ++i) {
+        if (context_bdfs[i] &&
+            context_bdfs[i]->segment == seg &&
+            context_bdfs[i]->bus == bus &&
+            context_bdfs[i]->dev == dev &&
+            context_bdfs[i]->func == func) {
+            return;
+        }
+    }
+    for (std::size_t i = 0; i < alias_bdf_count; ++i) {
+        if (alias_bdfs[i].segment == seg &&
+            alias_bdfs[i].bus == bus &&
+            alias_bdfs[i].dev == dev &&
+            alias_bdfs[i].func == func) {
+            return;
+        }
+    }
+    if (alias_bdf_count < MAX_GROUP_BDFS) {
+        alias_bdfs[alias_bdf_count++] = {seg, bus, dev, func};
+    }
+}
 
 void IommuGroupEntry::add_ref() {
     ++ref_count;
@@ -519,6 +602,11 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
             iommu::set_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func,
                                      iopt->phys_addr(), iopt->domain_id());
         }
+    }
+    for (std::size_t i = 0; i < alias_bdf_count; ++i) {
+        const BdfKey& ak = alias_bdfs[i];
+        iommu::set_context_entry(ak.segment, ak.bus, ak.dev, ak.func,
+                                 iopt->phys_addr(), iopt->domain_id());
     }
     return 0;
 }
@@ -583,12 +671,16 @@ void IommuGroupEntry::on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableOb
         }
     }
 
-    // 2. Clear VT-d Context Entries for all BDFs (endpoints + aliasing bridges)
+    // 2. Clear VT-d Context Entries for all BDFs (endpoints + bridges + alias BDFs)
     for (std::size_t i = 0; i < grp->context_bdf_count; ++i) {
         PciDeviceEntry* bdf_ent = grp->context_bdfs[i];
         if (bdf_ent) {
             iommu::clear_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func);
         }
+    }
+    for (std::size_t i = 0; i < grp->alias_bdf_count; ++i) {
+        const BdfKey& ak = grp->alias_bdfs[i];
+        iommu::clear_context_entry(ak.segment, ak.bus, ak.dev, ak.func);
     }
 
     // 3. Decrement IOAS bound count and defer DID return until IOTLB flush completes
@@ -626,7 +718,7 @@ void DeviceManager::init(void* rsdp_virt) {
 
     if (!rsdp_virt) return;
     auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(rsdp_virt);
-    if (!rsdp->XsdtAddress) return;
+    if (!ACPIUtils::isValidRsdpV2(rsdp)) return;
     auto* xsdt = reinterpret_cast<ACPI::ExtendedSystemDescriptionTable*>(rsdp->XsdtAddress + DIRECT_MAP_OFFSET);
     ACPIUtils::ExtendedSystemDescriptionTableWrapper xsdt_wrap(xsdt);
 
@@ -639,14 +731,11 @@ void DeviceManager::init(void* rsdp_virt) {
     std::size_t mcfg_cnt = mcfg->size();
     for (std::size_t m = 0; m < mcfg_cnt; ++m) {
         auto* desc = mcfg->getDescription(m);
-        std::uint64_t ecam_base = desc->getBaseAddress() & ~0xFFFULL;
         std::uint16_t seg = desc->PCISegmentGroupNumber;
 
         for (std::uint32_t bus = desc->StartPCIBusNumber; bus <= desc->EndPCIBusNumber; ++bus) {
             for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                std::uintptr_t f0_phys = ecam_base +
-                    ((bus - desc->StartPCIBusNumber) << 20) +
-                    (static_cast<std::uintptr_t>(dev) << 15);
+                std::uintptr_t f0_phys = desc->getEcamPhys(static_cast<std::uint8_t>(bus), dev, 0);
                 std::uintptr_t f0_virt = f0_phys + DIRECT_MAP_OFFSET;
                 std::uint16_t f0_vid = cfg_read16(f0_virt, 0x00);
                 if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
@@ -725,6 +814,7 @@ void DeviceManager::init(void* rsdp_virt) {
                                 constexpr std::uint16_t ACS_REQ = 0x001FU;
                                 acs_ctrl = static_cast<std::uint16_t>((acs_ctrl & ~ACS_REQ) | (acs_cap & ACS_REQ));
                                 cfg_write16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6), acs_ctrl);
+                                acs_ctrl = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6));
                             }
                             e.acs_isolated = ((acs_ctrl & 0x001DU) == 0x001DU);
                         }
@@ -734,6 +824,10 @@ void DeviceManager::init(void* rsdp_virt) {
                             if (ats_ctrl & (1U << 15)) {
                                 cfg_write16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6),
                                             static_cast<std::uint16_t>(ats_ctrl & ~(1U << 15)));
+                                ats_ctrl = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6));
+                            }
+                            if (ats_ctrl & (1U << 15)) {
+                                e.acs_isolated = false;
                             }
                         }
                     }
@@ -747,6 +841,9 @@ void DeviceManager::init(void* rsdp_virt) {
                     } else {
                         // Cache BARs once at boot while Memory/IO/BME are off, then leave BME=0
                         probe_device_bars(e);
+                        if (e.msix.present && !e.is_msix_table_valid()) {
+                            e.msix.present = false;
+                        }
                     }
                 }
             }
@@ -771,7 +868,7 @@ void DeviceManager::init(void* rsdp_virt) {
     };
 
     for (std::size_t i = 0; i < device_count_; ++i) {
-        const PciDeviceEntry& di = devices_[i];
+        PciDeviceEntry& di = devices_[i];
         // 1. Merge functions behind non-ACS bridges or PCIe-to-PCI bridges (aliasing)
         for (std::size_t j = 0; j < device_count_; ++j) {
             if (i == j) continue;
@@ -780,7 +877,15 @@ void DeviceManager::init(void* rsdp_virt) {
                 dj.secondary_bus != 0 &&
                 di.bus >= dj.secondary_bus && di.bus <= dj.subordinate_bus) {
                 bool pcie_to_pci = (dj.is_pcie && dj.device_port_type == 7);
-                if (pcie_to_pci || !dj.acs_isolated) {
+                bool switch_upstream = (dj.is_pcie && dj.device_port_type == 5);
+                if (pcie_to_pci) {
+                    uf_unite(i, j);
+                    std::uint16_t cand_sid = static_cast<std::uint16_t>(dj.secondary_bus) << 8;
+                    if (!di.has_alias_sid || cand_sid < di.alias_sid) {
+                        di.has_alias_sid = true;
+                        di.alias_sid = cand_sid;
+                    }
+                } else if (!switch_upstream && !dj.acs_isolated) {
                     uf_unite(i, j);
                 }
             }
@@ -820,6 +925,10 @@ void DeviceManager::init(void* rsdp_virt) {
             if (grp.context_bdf_count < MAX_GROUP_BDFS) {
                 grp.context_bdfs[grp.context_bdf_count++] = &devices_[k];
             }
+            if (devices_[k].is_bridge && devices_[k].is_pcie &&
+                devices_[k].device_port_type == 7 && devices_[k].secondary_bus != 0) {
+                grp.add_alias_bdf(devices_[k].segment, devices_[k].secondary_bus, 0, 0);
+            }
             if (!devices_[k].is_bridge && grp.device_count < MAX_GROUP_BDFS) {
                 grp.devices[grp.device_count++] = &devices_[k];
                 devices_[k].group = &grp;
@@ -845,6 +954,11 @@ IommuGroupEntry* DeviceManager::find_group_by_bdf(std::uint16_t segment, std::ui
         for (std::size_t i = 0; i < groups_[g].context_bdf_count; ++i) {
             PciDeviceEntry* e = groups_[g].context_bdfs[i];
             if (e && e->source_id() == source_id) {
+                return &groups_[g];
+            }
+        }
+        for (std::size_t i = 0; i < groups_[g].alias_bdf_count; ++i) {
+            if (groups_[g].alias_bdfs[i].source_id() == source_id) {
                 return &groups_[g];
             }
         }

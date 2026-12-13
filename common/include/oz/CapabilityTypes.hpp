@@ -126,9 +126,10 @@ namespace ObjectRights {
     // IRQHandler
     enum class IRQHandler : std::uint16_t {
         NONE             = 0,
-        CONFIGURE_BUDGET = 1 << 1, // IRQOp::ConfigureBudget (旧 CapRights::WRITE 互換)
-        TRIGGER          = 1 << 1, // IRQOp::Trigger (旧 CapRights::WRITE 互換)
-        SET_NOTIFICATION = 1 << 2, // IRQOp::SetNotification (旧 CapRights::BIND 互換)
+        CONFIGURE_BUDGET = 1 << 0, // IRQOp::ConfigureBudget
+        TRIGGER          = 1 << 1, // IRQOp::Trigger
+        SET_NOTIFICATION = 1 << 2, // IRQOp::SetNotification
+        BIND_MSI         = 1 << 3, // DeviceOp::ConfigureMsi
         ALL              = 0xFFFF,
     };
     // RecvEndpoint

@@ -79,9 +79,10 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
 
                 handler.irq_endpoint.add_ref();
+                CapRights parent_r = resolved.slot->rights();
                 CapRights ep_rights = CapRights::for_recv_endpoint(
-                    SlotRights::ALL,
-                    CommRights::ALL,
+                    parent_r.slot,
+                    parent_r.comm,
                     ObjectRights::RecvEndpoint::RECV | ObjectRights::RecvEndpoint::BIND_NOTIF
                 );
                 init_recv_endpoint_slot(out.slot, &handler.irq_endpoint, ep_rights);
@@ -476,7 +477,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
             if (args.payload[0] >= MAX_DEVICE_IRQS) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot);
+            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot, in.parent_cnode);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 

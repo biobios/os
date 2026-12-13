@@ -368,7 +368,17 @@ static void handle_driver_crash(std::uint32_t dev_id) {
         oz::sys_cap_revoke(dev.iommu_group_cap);
     }
     if (dev.device_cap != oz::INVALID_CAP_ID) {
-        oz::sys_device_reset(dev.device_cap, 0);
+        if (oz::sys_device_reset(dev.device_cap, 0) == 0) {
+            for (std::size_t retry = 0; retry < 2000; ++retry) {
+                for (int p = 0; p < 10000; ++p) {
+                    __asm__ volatile("pause");
+                }
+                int r1 = oz::sys_device_reset(dev.device_cap, 1);
+                if (r1 != oz::SYS_ERR_BUSY) {
+                    break;
+                }
+            }
+        }
     }
     if (dev.mmio_caps[0] != 0 && dev.mmio_caps[0] != oz::CAP_FRAMEBUFFER && dev.mmio_caps[0] != oz::INVALID_CAP_ID) {
         oz::sys_cap_delete(dev.mmio_caps[0]);

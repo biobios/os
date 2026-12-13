@@ -20,7 +20,8 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             auto fb = TypedCap<FrameData>::from(b);
             return fa && fb && (fa->phys_base == fb->phys_base) &&
                    (fa->page_count == fb->page_count) &&
-                   (fa->frame_flags == fb->frame_flags);
+                   (fa->frame_flags == fb->frame_flags) &&
+                   (fa->owner_device == fb->owner_device);
         }
         case CapType::IOPort: {
             auto ia = TypedCap<IOPortData>::from(a);

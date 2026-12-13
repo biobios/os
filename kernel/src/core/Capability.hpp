@@ -79,10 +79,13 @@ static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");
 struct alignas(8) CdtNode {
     CdtNode*      cdt_parent{nullptr};       //  8 bytes
 private:
+    static constexpr std::uint64_t PT_SHADOW_FLAG_DEVICE_OWNER = 1ULL << 32;
+
     union {
         CdtNode*           next_child_{nullptr};    //  8 bytes
         PageTableObject*   shadow_child_pt_;        //  8 bytes (CapType::PtShadow 専用)
         IOPageTableObject* shadow_child_iopt_;      //  8 bytes (CapType::IoPtShadow 専用)
+        PciDeviceEntry*    shadow_owner_device_;    //  8 bytes (CapType::PtShadow && PT_SHADOW_FLAG_DEVICE_OWNER)
     };
 protected:
     void clear_cdt_links() {
@@ -108,15 +111,35 @@ public:
         next_child_ = c;
     }
 
+    bool has_shadow_owner_device() const {
+        return is_pt_shadow() && (flags & PT_SHADOW_FLAG_DEVICE_OWNER) != 0;
+    }
+
     void set_shadow_child_pt(PageTableObject* child_pt) {
         if (!is_pt_shadow()) kernel_panic("CdtNode: set_shadow_child_pt on non-PT_SHADOW");
+        flags &= ~PT_SHADOW_FLAG_DEVICE_OWNER;
         shadow_child_pt_ = child_pt;
     }
     PageTableObject* take_shadow_child_pt() {
         if (!is_pt_shadow()) kernel_panic("CdtNode: take_shadow_child_pt on non-PT_SHADOW");
+        if (has_shadow_owner_device()) return nullptr;
         PageTableObject* pt = shadow_child_pt_;
         shadow_child_pt_ = nullptr;
         return pt;
+    }
+
+    void set_shadow_owner_device(PciDeviceEntry* dev) {
+        if (!is_pt_shadow()) kernel_panic("CdtNode: set_shadow_owner_device on non-PT_SHADOW");
+        flags |= PT_SHADOW_FLAG_DEVICE_OWNER;
+        shadow_owner_device_ = dev;
+    }
+    PciDeviceEntry* take_shadow_owner_device() {
+        if (!is_pt_shadow()) kernel_panic("CdtNode: take_shadow_owner_device on non-PT_SHADOW");
+        if (!has_shadow_owner_device()) return nullptr;
+        PciDeviceEntry* dev = shadow_owner_device_;
+        shadow_owner_device_ = nullptr;
+        flags &= ~PT_SHADOW_FLAG_DEVICE_OWNER;
+        return dev;
     }
 
     void set_shadow_child_iopt(IOPageTableObject* child_iopt) {
@@ -215,10 +238,11 @@ constexpr std::uint32_t FRAME_FLAG_IS_DEVICE = 1u << 0;
 
 // Type-safe Capability Data Layouts (32 bytes each)
 struct FrameData {
-    std::uintptr_t phys_base;   // 8 bytes: 4KB aligned physical base address
-    std::uint32_t  page_count;  // 4 bytes: contiguous 4KB page count
-    std::uint32_t  frame_flags; // 4 bytes: bit0 = FRAME_FLAG_IS_DEVICE
-    std::uint64_t  reserved[2]; // 16 bytes
+    std::uintptr_t  phys_base;    // 8 bytes: 4KB aligned physical base address
+    std::uint32_t   page_count;   // 4 bytes: contiguous 4KB page count
+    std::uint32_t   frame_flags;  // 4 bytes: bit0 = FRAME_FLAG_IS_DEVICE
+    PciDeviceEntry* owner_device; // 8 bytes: BAR Frame owner device (nullptr for RAM/FB)
+    std::uint64_t   reserved;     // 8 bytes
 };
 
 struct PageTableData {
@@ -538,19 +562,22 @@ inline void init_ram_slot(Capability* slot, RamObject* ram,
 
 #ifdef OZ_TESTING_KERNEL_CNODE
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
-                            CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0) {
+                            CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0,
+                            PciDeviceEntry* owner_device = nullptr) {
     slot->clear_without_release();
     oz::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
         .phys_base = phys_base,
         .page_count = page_count,
         .frame_flags = frame_flags,
-        .reserved = {0, 0}
+        .owner_device = owner_device,
+        .reserved = 0
     });
     slot->init_header(CapType::Frame, rights);
 }
 #else
 void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
-                     CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0);
+                     CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0,
+                     PciDeviceEntry* owner_device = nullptr);
 #endif
 
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level,

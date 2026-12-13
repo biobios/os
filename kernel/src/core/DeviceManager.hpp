@@ -38,6 +38,19 @@ struct MsiInfo {
     bool         per_vector_mask{false};
 };
 
+struct BdfKey {
+    std::uint16_t segment{0};
+    std::uint8_t  bus{0};
+    std::uint8_t  dev{0};
+    std::uint8_t  func{0};
+
+    std::uint16_t source_id() const {
+        return static_cast<std::uint16_t>((static_cast<std::uint16_t>(bus) << 8) |
+                                          (static_cast<std::uint16_t>(dev) << 3) |
+                                          static_cast<std::uint16_t>(func));
+    }
+};
+
 struct IommuGroupEntry;
 
 struct PciDeviceEntry {
@@ -75,6 +88,10 @@ struct PciDeviceEntry {
 
     IommuGroupEntry* group{nullptr};
     std::uint32_t    ref_count{0};
+    bool             has_alias_sid{false};
+    std::uint16_t    alias_sid{0};
+    std::uint64_t    flr_start_tsc{0};
+    bool             flr_in_progress{false};
 
     std::uint32_t segment_bdf() const {
         return (static_cast<std::uint32_t>(segment) << 16) |
@@ -87,6 +104,11 @@ struct PciDeviceEntry {
                                           (static_cast<std::uint16_t>(dev) << 3) |
                                           static_cast<std::uint16_t>(func));
     }
+    std::uint16_t effective_source_id() const {
+        return has_alias_sid ? alias_sid : source_id();
+    }
+
+    bool is_msix_table_valid() const;
 
     void add_ref();
     void release_ref();
@@ -97,7 +119,7 @@ struct PciDeviceEntry {
     int  derive_bar_frame(std::size_t bar_idx, Capability* device_slot, Capability* dst_slot);
     int  read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const;
     int  write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val);
-    int  configure_msi(std::size_t msi_idx, Capability* irq_slot);
+    int  configure_msi(std::size_t msi_idx, Capability* irq_slot, CNode* parent_cnode = nullptr);
 
     static void on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq);
 };
@@ -110,8 +132,13 @@ struct IommuGroupEntry {
     PciDeviceEntry* devices[MAX_GROUP_BDFS]{};      // Endpoints only (exposed to userspace)
     std::size_t     device_count{0};
 
-    PciDeviceEntry* context_bdfs[MAX_GROUP_BDFS]{}; // Endpoints + aliasing PCIe-to-PCI bridges
+    PciDeviceEntry* context_bdfs[MAX_GROUP_BDFS]{}; // Discovered functions (endpoints + bridges)
     std::size_t     context_bdf_count{0};
+
+    BdfKey          alias_bdfs[MAX_GROUP_BDFS]{};   // PCIe-to-PCI bridge alias BDFs (seg, sec_bus, 0, 0)
+    std::size_t     alias_bdf_count{0};
+
+    void add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
 
     Capability      ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
     Capability      fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif

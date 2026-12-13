@@ -1,5 +1,6 @@
 #include "core/PageTableObject.hpp"
 #include <oz/SyscallNumbers.hpp>
+#include "core/DeviceManager.hpp"
 #include "core/Thread.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
@@ -137,7 +138,12 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
 
     shadow->init_internal_node(CapType::PtShadow, static_cast<std::uint16_t>(pt_idx));
     cdt_insert_child(frame_slot, shadow);
-    shadow->set_shadow_child_pt(nullptr);
+    if (frame->owner_device != nullptr) {
+        frame->owner_device->add_ref();
+        shadow->set_shadow_owner_device(frame->owner_device);
+    } else {
+        shadow->set_shadow_child_pt(nullptr);
+    }
 
     return 0;
 }
@@ -156,6 +162,7 @@ void pt_shadow_release(CdtNode* node) {
     if (!node || !node->is_pt_shadow()) return;
 
     std::size_t idx = node->pt_shadow_index();
+    PciDeviceEntry* owner_dev = node->take_shadow_owner_device();
     PageTableObject* child_pt = node->take_shadow_child_pt();
 
     if (idx < 512) {
@@ -173,6 +180,9 @@ void pt_shadow_release(CdtNode* node) {
     node->flags            = 0;
     node->set_first_child(nullptr);
 
+    if (owner_dev) {
+        owner_dev->release_ref();
+    }
     if (child_pt) {
         child_pt->release();
     }

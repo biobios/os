@@ -37,14 +37,16 @@ void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, s
 }
 
 void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
-                     CapRights rights, std::uint32_t frame_flags) {
+                     CapRights rights, std::uint32_t frame_flags, PciDeviceEntry* owner_device) {
     slot->clear_without_release();
     oz::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
         .phys_base = phys_base,
         .page_count = page_count,
         .frame_flags = frame_flags,
-        .reserved = {0, 0}
+        .owner_device = owner_device,
+        .reserved = 0
     });
+    if (owner_device) owner_device->add_ref();
     slot->init_header(CapType::Frame, rights);
 }
 
@@ -197,9 +199,13 @@ void release_dead_object(ObjectHeader* obj) {
 void acquire_slot_references(Capability* slot) {
     if (!slot) return;
     switch (slot->type()) {
+        case CapType::Frame:
+            if (auto f = TypedCap<FrameData>::from(slot); f && f->owner_device) {
+                f->owner_device->add_ref();
+            }
+            break;
         case CapType::Null:
         case CapType::IOPort:
-        case CapType::Frame:
         case CapType::Placeholder:
         case CapType::DeviceControl:
             break;
@@ -315,8 +321,12 @@ void Capability::release_and_clear() {
         case CapType::Null:
         case CapType::Placeholder:
             return;
-        case CapType::IOPort:
         case CapType::Frame:
+            if (auto f = TypedCap<FrameData>::from(this)) {
+                pci_dev_ptr = f->owner_device;
+            }
+            break;
+        case CapType::IOPort:
         case CapType::DeviceControl:
             break;
         case CapType::IommuGroup:

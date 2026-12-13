@@ -339,7 +339,7 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
 
             std::uintptr_t sub_phys = frame->phys_base + offset_pages * 4096ULL;
             init_frame_slot(out.slot, sub_phys, static_cast<std::uint32_t>(count_pages),
-                            req_rights, frame->frame_flags);
+                            req_rights, frame->frame_flags, frame->owner_device);
             cdt_insert_child(resolved.slot, out.slot);
             return InvocationOutcome::capAttached();
         }
