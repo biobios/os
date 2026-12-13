@@ -58,7 +58,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~CNode();
+            release_dead_object(this);
         }
     }
 };

@@ -63,7 +63,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~Baton();
+            release_dead_object(this);
         }
     }
 

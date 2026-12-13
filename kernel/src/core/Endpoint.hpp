@@ -40,7 +40,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~Endpoint();
+            release_dead_object(this);
         }
     }
 

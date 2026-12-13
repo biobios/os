@@ -23,10 +23,8 @@ struct Capability;
 struct ObjectHeader;
 [[noreturn]] void kernel_panic(const char* msg);
 void pt_shadow_release(CdtNode* node);
-
-// Node / Slot flags stored in CdtNode::flags bits [15:8] (removed in Phase 3)
-constexpr std::uint8_t SLOT_FLAG_IN_REVOKE         = 1 << 1;
-constexpr std::uint8_t SLOT_FLAG_PENDING_DELETE    = 1 << 2;
+void release_dead_object(ObjectHeader* obj);
+bool is_in_destruction_drain();
 
 enum class BindingSlotKind : std::uint8_t {
     None = 0,
@@ -85,10 +83,8 @@ public:
     CdtNode*      cdt_next_sibling{nullptr}; //  8 bytes
     std::uint64_t flags{0};                  //  8 bytes
     //   [7:0]   CapType (including PtShadow = 0xF0, RamRoot = 0xF1)
-    //   [15:8]  node_flags (SLOT_FLAG_{IN_REVOKE, PENDING_DELETE})
-    //   [23:16] BindingSlotKind (0 = None; non-zero = kernel binding CSlot)
-    //   [31:16] pt_entry_index (0..511, when type() == CapType::PtShadow; mutually exclusive with BindingSlotKind)
-    //   [31:24] reserved
+    //   [15:8]  BindingSlotKind (0 = None; non-zero = kernel binding CSlot)
+    //   [31:16] pt_entry_index (0..511, when type() == CapType::PtShadow; unused otherwise)
     //   [63:32] CapRights (Capability slots only)
 
     CapType type() const { return static_cast<CapType>(flags & 0xFF); }
@@ -117,26 +113,13 @@ public:
     }
 
     BindingSlotKind binding_kind() const {
-        return static_cast<BindingSlotKind>((flags >> 16) & 0xFF);
+        return static_cast<BindingSlotKind>((flags >> 8) & 0xFF);
     }
     void set_binding_kind(BindingSlotKind kind) {
-        flags = (flags & ~0x0000000000FF0000ULL) | (static_cast<std::uint64_t>(kind) << 16);
+        flags = (flags & ~0x000000000000FF00ULL) | (static_cast<std::uint64_t>(kind) << 8);
     }
     bool is_kernel_binding() const {
         return binding_kind() != BindingSlotKind::None;
-    }
-
-    std::uint8_t node_flags() const {
-        return static_cast<std::uint8_t>((flags >> 8) & 0xFF);
-    }
-    bool has_node_flag(std::uint8_t f) const {
-        return (node_flags() & f) != 0;
-    }
-    void set_node_flag(std::uint8_t f) {
-        flags |= (static_cast<std::uint64_t>(f) << 8);
-    }
-    void clear_node_flag(std::uint8_t f) {
-        flags &= ~(static_cast<std::uint64_t>(f) << 8);
     }
 
     bool is_pt_shadow() const { return type() == CapType::PtShadow; }
@@ -173,11 +156,6 @@ struct alignas(64) Capability : public CdtNode {
     void set_type(CapType t) {
         flags = (flags & ~0xFFULL) | static_cast<std::uint8_t>(t);
     }
-
-    std::uint8_t slot_flags() const { return node_flags(); }
-    bool has_slot_flag(std::uint8_t f) const { return has_node_flag(f); }
-    void set_slot_flag(std::uint8_t f) { set_node_flag(f); }
-    void clear_slot_flag(std::uint8_t f) { clear_node_flag(f); }
 
     CapRights rights() const {
         return CapRights::from_raw(static_cast<std::uint32_t>((flags >> 32) & 0xFFFFFFFF));

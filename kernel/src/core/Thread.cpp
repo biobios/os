@@ -515,10 +515,10 @@ Thread::~Thread() {
                 unwind_frozen_tail(loc.frozen_root, b, SchedReason::ORPHANED, 0);
                 b->state = BatonState::IDLE;
                 b->thread = nullptr;
-                if (is_self) {
+                if (is_self && sched->pending_destruction_decision.next == nullptr) {
                     sched->pending_destruction_decision = {nullptr};
                 }
-            } else if (is_self) {
+            } else if (is_self && sched->pending_destruction_decision.next == nullptr) {
                 sched->pending_destruction_decision = {nullptr};
             }
         }

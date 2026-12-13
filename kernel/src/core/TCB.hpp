@@ -53,7 +53,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~TCB();
+            release_dead_object(this);
         }
     }
 

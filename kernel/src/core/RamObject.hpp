@@ -92,7 +92,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~RamObject();
+            release_dead_object(this);
         }
     }
 
@@ -234,6 +234,9 @@ public:
     }
 
     void reset() {
+        if (is_in_destruction_drain()) {
+            kernel_panic("RamObject::reset called during drain");
+        }
         add_ref();
         cdt_revoke_children(&children_root_);
         front_offset_ = 0;

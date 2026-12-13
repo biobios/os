@@ -25,7 +25,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~PageTableObject();
+            release_dead_object(this);
         }
     }
 

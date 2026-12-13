@@ -34,7 +34,7 @@ public:
 
     void release() {
         if (release_ref()) {
-            this->~Notification();
+            release_dead_object(this);
         }
     }
 

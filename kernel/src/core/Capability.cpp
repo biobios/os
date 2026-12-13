@@ -57,6 +57,64 @@ void on_irq_handler_cap_created(Capability* slot) {
     }
 }
 
+static CdtNode       g_revoke_root{};
+static ObjectHeader* g_dead_head = nullptr;
+static ObjectHeader* g_dead_tail = nullptr;
+static bool          g_in_drain  = false;
+
+bool is_in_destruction_drain() {
+    return g_in_drain;
+}
+
+static void enqueue_dead_object(ObjectHeader* obj) {
+    if (!obj) return;
+    obj->next_dead_ = nullptr;
+    if (g_dead_tail) {
+        g_dead_tail->next_dead_ = obj;
+    } else {
+        g_dead_head = obj;
+    }
+    g_dead_tail = obj;
+}
+
+static ObjectHeader* pop_dead_object() {
+    ObjectHeader* obj = g_dead_head;
+    if (!obj) return nullptr;
+    g_dead_head = obj->next_dead_;
+    if (!g_dead_head) {
+        g_dead_tail = nullptr;
+    }
+    obj->next_dead_ = nullptr;
+    return obj;
+}
+
+static void destroy_dead_object(ObjectHeader* obj) {
+    if (!obj) return;
+    switch (obj->kind()) {
+        case KernelObjectKind::RamObject:
+            static_cast<RamObject*>(obj)->~RamObject();
+            break;
+        case KernelObjectKind::PageTableObject:
+            static_cast<PageTableObject*>(obj)->~PageTableObject();
+            break;
+        case KernelObjectKind::CNode:
+            static_cast<CNode*>(obj)->~CNode();
+            break;
+        case KernelObjectKind::Endpoint:
+            static_cast<Endpoint*>(obj)->~Endpoint();
+            break;
+        case KernelObjectKind::Notification:
+            static_cast<Notification*>(obj)->~Notification();
+            break;
+        case KernelObjectKind::Baton:
+            static_cast<Baton*>(obj)->~Baton();
+            break;
+        case KernelObjectKind::TCB:
+            static_cast<TCB*>(obj)->~TCB();
+            break;
+    }
+}
+
 static void clear_internal_node(CdtNode* node) {
     node->cdt_parent       = nullptr;
     node->cdt_next_sibling = nullptr;
@@ -64,7 +122,7 @@ static void clear_internal_node(CdtNode* node) {
     node->set_first_child(nullptr);
 }
 
-static void release_cdt_node(CdtNode* node) {
+static void release_cdt_node_nonrecursive(CdtNode* node) {
     if (!node) return;
     if (node->is_pt_shadow()) {
         pt_shadow_release(node);
@@ -75,6 +133,42 @@ static void release_cdt_node(CdtNode* node) {
         return;
     }
     static_cast<Capability*>(node)->release_and_clear();
+}
+
+static void drain_destruction_loop() {
+    while (g_revoke_root.first_child() != nullptr || g_dead_head != nullptr) {
+        // 優先順位 A: g_revoke_root 配下の葉ノードを 1 つ取り出して解放
+        if (CdtNode* curr = g_revoke_root.first_child()) {
+            while (curr->first_child() != nullptr) {
+                curr = curr->first_child();
+            }
+            CdtNode* p = curr->cdt_parent;
+            p->set_first_child(curr->cdt_next_sibling);
+            curr->cdt_parent       = nullptr;
+            curr->cdt_next_sibling = nullptr;
+            release_cdt_node_nonrecursive(curr);
+            continue;
+        }
+
+        // 優先順位 B: 破棄キューから 1 オブジェクトを取り出してデストラクタ実行
+        ObjectHeader* obj = pop_dead_object();
+        destroy_dead_object(obj);
+    }
+}
+
+static void drain_destruction() {
+    if (g_in_drain) return;
+    g_in_drain = true;
+    drain_destruction_loop();
+    g_in_drain = false;
+}
+
+void release_dead_object(ObjectHeader* obj) {
+    if (!obj) return;
+    enqueue_dead_object(obj);
+    if (!g_in_drain) {
+        drain_destruction();
+    }
 }
 
 void acquire_slot_references(Capability* slot) {
@@ -305,14 +399,7 @@ void cdt_insert_child(CdtNode* parent, CdtNode* child) {
     parent->set_first_child(child);
 }
 
-void cdt_remove_and_reparent(CdtNode* target) {
-    if (!target || target->is_null_node()) return;
-
-    if (target->has_node_flag(SLOT_FLAG_IN_REVOKE)) {
-        target->set_node_flag(SLOT_FLAG_PENDING_DELETE);
-        return;
-    }
-
+static void unlink_and_reparent_cdt_node(CdtNode* target) {
     CdtNode* parent = target->cdt_parent;
     CdtNode* first_child = target->first_child();
     CdtNode* last_child = nullptr;
@@ -345,12 +432,27 @@ void cdt_remove_and_reparent(CdtNode* target) {
         }
     }
 
-    target->cdt_parent       = nullptr;
+    target->cdt_parent = nullptr;
     if (!target->is_pt_shadow()) {
         target->set_first_child(nullptr);
     }
     target->cdt_next_sibling = nullptr;
-    release_cdt_node(target);
+}
+
+void cdt_remove_and_reparent(CdtNode* target) {
+    if (!target || target->is_null_node()) return;
+
+    unlink_and_reparent_cdt_node(target);
+
+    if (g_in_drain) {
+        release_cdt_node_nonrecursive(target);
+        return;
+    }
+
+    g_in_drain = true;
+    release_cdt_node_nonrecursive(target);
+    drain_destruction_loop();
+    g_in_drain = false;
 }
 
 void cdt_revoke_subtree(CdtNode* root) {
@@ -359,33 +461,21 @@ void cdt_revoke_subtree(CdtNode* root) {
 }
 
 void cdt_revoke_children(CdtNode* root) {
-    if (!root) return;
+    if (!root || !root->first_child()) return;
 
-    bool was_in_revoke = root->has_node_flag(SLOT_FLAG_IN_REVOKE);
-    root->set_node_flag(SLOT_FLAG_IN_REVOKE);
-
-    while (CdtNode* curr = root->first_child()) {
-        while (curr->first_child() != nullptr) {
-            curr = curr->first_child();
-        }
-        CdtNode* p = curr->cdt_parent;
-        p->set_first_child(curr->cdt_next_sibling);
-
-        curr->cdt_parent       = nullptr;
-        curr->cdt_next_sibling = nullptr;
-        if (curr->has_node_flag(SLOT_FLAG_IN_REVOKE)) {
-            curr->set_node_flag(SLOT_FLAG_PENDING_DELETE);
-        } else {
-            release_cdt_node(curr);
-        }
+    // root の直接の子リスト全体を g_revoke_root 配下へ O(直接の子数) で移譲 (splice)
+    CdtNode* first = root->first_child();
+    CdtNode* last  = nullptr;
+    for (CdtNode* c = first; c != nullptr; c = c->cdt_next_sibling) {
+        c->cdt_parent = &g_revoke_root;
+        last = c;
     }
+    last->cdt_next_sibling = g_revoke_root.first_child();
+    g_revoke_root.set_first_child(first);
+    root->set_first_child(nullptr);
 
-    if (!was_in_revoke) {
-        root->clear_node_flag(SLOT_FLAG_IN_REVOKE);
-        if (root->has_node_flag(SLOT_FLAG_PENDING_DELETE)) {
-            root->clear_node_flag(SLOT_FLAG_PENDING_DELETE);
-            cdt_remove_and_reparent(root);
-        }
+    if (!g_in_drain) {
+        drain_destruction();
     }
 }
 
