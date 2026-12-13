@@ -364,7 +364,8 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
             if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            return InvocationOutcome::payloadOnly(IpcPayload(grp->set_fault_notification(in.slot, args.payload[0])));
+            return InvocationOutcome::payloadOnly(IpcPayload(
+                grp->set_fault_notification(in.slot, args.payload[0], in.parent_cnode)));
         }
 
         case IommuGroupOp::GetLastFault: {

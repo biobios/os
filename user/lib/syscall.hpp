@@ -219,12 +219,15 @@ int sys_iommu_group_bind_ioas(std::uint32_t group_cap, std::uint32_t root_iopt_c
 int sys_iommu_group_unbind_ioas(std::uint32_t group_cap);
 int sys_iommu_group_create_device(std::uint32_t group_cap, std::uint32_t segment_bdf,
                                   std::uint32_t target_cspace, std::uint32_t target_slot);
+int sys_iommu_group_set_fault_notification(std::uint32_t group_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_iommu_group_get_last_fault(std::uint32_t group_cap, std::uint64_t* out_addr, std::uint64_t* out_info);
 int sys_device_set_bus_master(std::uint32_t device_cap, bool enable);
 int sys_device_derive_bar_frame(std::uint32_t device_cap, std::uint32_t bar_idx,
                                 std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_device_read_config(std::uint32_t device_cap, std::uint16_t offset, std::uint8_t width, std::uint32_t* out_val);
 int sys_device_write_config(std::uint32_t device_cap, std::uint16_t offset, std::uint8_t width, std::uint32_t val);
 int sys_device_reset(std::uint32_t device_cap, std::uint64_t phase = 0);
+int sys_device_configure_msi(std::uint32_t device_cap, std::uint32_t msi_index, std::uint32_t irq_handler_cap);
 
 // Notification management
 int sys_notification_signal(std::uint32_t notif_cap, std::uint64_t badge);

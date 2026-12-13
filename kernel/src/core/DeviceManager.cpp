@@ -1,5 +1,8 @@
 #include "core/DeviceManager.hpp"
 #include "core/CapOperations.hpp"
+#include "core/IRQHandler.hpp"
+#include "core/Notification.hpp"
+#include "core/CNode.hpp"
 #include "hardware/ACPI.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/IOMMU.hpp"
@@ -317,13 +320,152 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
     return SYS_ERR_PERM;
 }
 
-int PciDeviceEntry::configure_msi(std::size_t /*msi_idx*/, Capability* /*irq_slot*/) {
-    // Implemented in Phase 4 (Step 4)
-    return SYS_ERR_NOT_SUPPORTED;
+int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
+    if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
+        return SYS_ERR_INVALID;
+    }
+
+    if (!irq_slot || irq_slot->is_null()) {
+        if (!irq_cslots[msi_idx].is_null()) {
+            cdt_remove_and_reparent(&irq_cslots[msi_idx]);
+        }
+        return 0;
+    }
+
+    if (irq_slot->type() != CapType::IRQHandler) {
+        return SYS_ERR_INVALID_TYPE;
+    }
+    auto irq_cap = TypedCap<IRQHandlerData>::from(irq_slot);
+    if (!irq_cap) return SYS_ERR_INVALID;
+    std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
+
+    bool use_msix = msix.present && (msi_idx < msix.num_vectors) &&
+                    (msix.table_bar < 6) && bars[msix.table_bar].valid && !bars[msix.table_bar].is_io;
+    bool use_msi = !use_msix && msi.present && (msi_idx == 0);
+    if (!use_msix && !use_msi) {
+        return SYS_ERR_NOT_SUPPORTED;
+    }
+
+    // Unbind previous IRQ if any (preventing stale IRTE leak)
+    if (!irq_cslots[msi_idx].is_null()) {
+        cdt_remove_and_reparent(&irq_cslots[msi_idx]);
+    }
+
+    int irte_idx = -1;
+    std::uint64_t msg_addr = 0;
+    std::uint32_t msg_data = 0;
+    std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
+
+    if (iommu::is_enabled()) {
+        irte_idx = iommu::allocate_irte(segment, source_id(), vec, apic_id, false);
+        if (irte_idx < 0) {
+            return SYS_ERR_NO_SLOTS;
+        }
+        // Synchronously flush Interrupt Entry Cache so IRTE is visible before MSI fires
+        iommu::mark_iec_flush_pending();
+        iommu::flush_iotlb_if_pending();
+
+        // Remappable Interrupt Format (Intel VT-d §5.1.2.2): SHV=0, IntFmt=1 (bit 4)
+        std::uint32_t handle = static_cast<std::uint32_t>(irte_idx);
+        msg_addr = 0xFEE00000ULL
+                 | (1ULL << 4)
+                 | (static_cast<std::uint64_t>(handle & 0x7FFFU) << 5)
+                 | (static_cast<std::uint64_t>((handle >> 15) & 0x1U) << 2);
+        msg_data = 0;
+    } else {
+        msg_addr = PCI::x86_64::makeMSIMessageAddress(apic_id);
+        msg_data = PCI::x86_64::makeMSIMessageData(vec);
+    }
+
+    if (!cap_bind_slot(&irq_cslots[msi_idx], irq_slot, BindingSlotKind::DeviceIrq, this)) {
+        if (irte_idx >= 0) {
+            iommu::free_irte(segment, irte_idx);
+            iommu::flush_iotlb_if_pending();
+        }
+        return SYS_ERR_INVALID;
+    }
+
+    irte_indices[msi_idx] = irte_idx;
+    irq_active[msi_idx] = true;
+
+    // Suppress legacy INTx when MSI/MSI-X is active
+    std::uint16_t cmd = cfg_read16(config_virt, 0x04);
+    cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>(cmd | (1U << 10)));
+
+    if (use_msix) {
+        // Ensure Memory Space is enabled so MSI-X table MMIO writes reach the device
+        if ((cmd & 0x0002U) == 0) {
+            cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>(cmd | (1U << 10) | 0x0002U));
+        }
+        std::uintptr_t tbl_virt = bars[msix.table_bar].phys_base + msix.table_offset + DIRECT_MAP_OFFSET;
+        auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
+        tbl[msi_idx].MessageAddressLower32Bits = static_cast<std::uint32_t>(msg_addr);
+        tbl[msi_idx].MessageAddressUpper32Bits = static_cast<std::uint32_t>(msg_addr >> 32);
+        tbl[msi_idx].MessageData = msg_data;
+        tbl[msi_idx].Vector_Control = 0; // Unmask vector
+
+        std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2));
+        mc = static_cast<std::uint16_t>((mc & ~(1U << 14)) | (1U << 15)); // Enable=1, FunctionMask=0
+        cfg_write16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2), mc);
+    } else {
+        // Classic MSI
+        cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 4), static_cast<std::uint32_t>(msg_addr));
+        if (msi.is_64bit) {
+            cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint32_t>(msg_addr >> 32));
+            cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), static_cast<std::uint16_t>(msg_data));
+            if (msi.per_vector_mask) {
+                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 16), 0);
+            }
+        } else {
+            cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint16_t>(msg_data));
+            if (msi.per_vector_mask) {
+                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), 0);
+            }
+        }
+        std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2));
+        cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2), static_cast<std::uint16_t>(mc | 1U));
+    }
+
+    return 0;
 }
 
-void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* /*dev*/, IRQHandler* /*old_irq*/) {
-    // Implemented in Phase 4 (Step 4)
+void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* /*old_irq*/) {
+    if (!dev) return;
+    for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+        if (dev->irq_active[i] && dev->irq_cslots[i].is_null()) {
+            dev->irq_active[i] = false;
+
+            if (dev->msix.present && i < dev->msix.num_vectors &&
+                dev->msix.table_bar < 6 && dev->bars[dev->msix.table_bar].valid &&
+                !dev->bars[dev->msix.table_bar].is_io) {
+                std::uintptr_t tbl_virt = dev->bars[dev->msix.table_bar].phys_base +
+                                          dev->msix.table_offset + DIRECT_MAP_OFFSET;
+                auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
+                tbl[i].Vector_Control = 1; // Mask vector
+            } else if (dev->msi.present && i == 0 && dev->config_virt) {
+                std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msi.cap_offset + 2));
+                cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msi.cap_offset + 2),
+                            static_cast<std::uint16_t>(mc & ~1U));
+            }
+
+            if (dev->irte_indices[i] >= 0) {
+                iommu::free_irte(dev->segment, dev->irte_indices[i]);
+                dev->irte_indices[i] = -1;
+            }
+        }
+    }
+
+    if (dev->msix.present && dev->config_virt) {
+        bool any_active = false;
+        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+            if (dev->irq_active[i]) { any_active = true; break; }
+        }
+        if (!any_active) {
+            std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
+            cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
+                        static_cast<std::uint16_t>(mc & ~(1U << 15)));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -391,9 +533,32 @@ int IommuGroupEntry::unbind_ioas() {
     return 0;
 }
 
-int IommuGroupEntry::set_fault_notification(Capability* /*notif_slot*/, std::uint64_t /*badge*/) {
-    // Implemented in Phase 4 (Step 4)
-    return SYS_ERR_NOT_SUPPORTED;
+int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+    if (notif_slot && !notif_slot->is_null()) {
+        if (notif_slot->type() != CapType::Notification) {
+            return SYS_ERR_INVALID_TYPE;
+        }
+        if (!notif_slot->rights().has_object(ObjectRights::Notification::WRITE)) {
+            return SYS_ERR_PERM;
+        }
+        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
+        if (!notif_cap || !notif_cap->notification) {
+            return SYS_ERR_INVALID;
+        }
+        if (notif_cap->badge != 0) {
+            badge = notif_cap->badge;
+        }
+    }
+
+    if (parent_cnode) parent_cnode->add_ref();
+    if (!fault_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&fault_notif_cslot);
+    }
+    if (notif_slot && !notif_slot->is_null()) {
+        cap_bind_slot(&fault_notif_cslot, notif_slot, BindingSlotKind::IommuGroupFaultNotif, this, badge, true);
+    }
+    if (parent_cnode) parent_cnode->release();
+    return 0;
 }
 
 void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr,
@@ -403,6 +568,11 @@ void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint
                     | (is_read ? (1ULL << 62) : 0ULL)
                     | (static_cast<std::uint64_t>(reason) << 32)
                     | static_cast<std::uint64_t>(source_id);
+    if (auto cap = TypedCap<NotificationData>::from(&fault_notif_cslot)) {
+        if (cap->notification && cap->badge != 0) {
+            cap->notification->signal(cap->badge);
+        }
+    }
 }
 
 void IommuGroupEntry::on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt) {
@@ -442,11 +612,19 @@ DeviceManager& DeviceManager::instance() {
     return inst;
 }
 
+void on_iommu_fault_callback(std::uint16_t segment, std::uint16_t source_id,
+                             std::uint64_t fault_addr, std::uint8_t reason, bool is_read) {
+    if (IommuGroupEntry* grp = DeviceManager::instance().find_group_by_bdf(segment, source_id)) {
+        grp->record_and_notify_fault(source_id, fault_addr, reason, is_read);
+    }
+}
+
 void DeviceManager::init(void* rsdp_virt) {
     if (initialized_) return;
     initialized_ = true;
     device_count_ = 0;
     group_count_ = 0;
+    iommu::set_fault_callback(&on_iommu_fault_callback);
 
     if (!rsdp_virt) return;
     auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(rsdp_virt);

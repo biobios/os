@@ -1112,4 +1112,39 @@ int sys_device_reset(std::uint32_t device_cap, std::uint64_t phase) {
     return static_cast<int>(sys_invoke(root_slot_cptr(device_cap), static_cast<std::uint64_t>(DeviceOp::Reset), phase));
 }
 
+int sys_iommu_group_set_fault_notification(std::uint32_t group_cap, std::uint32_t notif_cap, std::uint64_t badge) {
+    bool bind = (notif_cap != 0 && notif_cap != INVALID_CAP_ID);
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                              root_slot_cptr(group_cap),
+                              static_cast<std::uint64_t>(IommuGroupOp::SetFaultNotification),
+                              badge,
+                              0, 0, 0,
+                              bind ? root_slot_cptr(notif_cap) : 0,
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_iommu_group_get_last_fault(std::uint32_t group_cap, std::uint64_t* out_addr, std::uint64_t* out_info) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(group_cap),
+                              static_cast<std::uint64_t>(IommuGroupOp::GetLastFault));
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_addr) *out_addr = res.rdx;
+    if (out_info) *out_info = res.r10;
+    return 0;
+}
+
+int sys_device_configure_msi(std::uint32_t device_cap, std::uint32_t msi_index, std::uint32_t irq_handler_cap) {
+    bool bind = (irq_handler_cap != 0 && irq_handler_cap != INVALID_CAP_ID);
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                              root_slot_cptr(device_cap),
+                              static_cast<std::uint64_t>(DeviceOp::ConfigureMsi),
+                              msi_index,
+                              0, 0, 0,
+                              bind ? root_slot_cptr(irq_handler_cap) : 0,
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
 } // namespace oz

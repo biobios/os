@@ -244,6 +244,7 @@ inline bool cap_bind_slot(
     static_assert(__builtin_offsetof(SendEndpointData, reserved) == 24);
     static_assert(__builtin_offsetof(NotificationData, reserved) + sizeof(std::uint64_t) == 24);
     static_assert(__builtin_offsetof(BatonData, reserved) + sizeof(std::uint64_t) == 24);
+    static_assert(__builtin_offsetof(IRQHandlerData, reserved) + sizeof(std::uint64_t) == 24);
 
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) return false;
     if (kind == BindingSlotKind::None) return false;
@@ -254,7 +255,8 @@ inline bool cap_bind_slot(
         target_type != CapType::IOPageTable &&
         target_type != CapType::SendEndpoint &&
         target_type != CapType::Notification &&
-        target_type != CapType::Baton) {
+        target_type != CapType::Baton &&
+        target_type != CapType::IRQHandler) {
         return false;
     }
 

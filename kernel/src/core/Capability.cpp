@@ -315,6 +315,7 @@ void Capability::release_and_clear() {
         case CapType::IRQHandler:
             if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
                 irq_h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
+                if (is_binding) btarget = irq_h;
             }
             break;
         case CapType::Ram:

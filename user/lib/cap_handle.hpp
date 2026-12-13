@@ -1171,6 +1171,18 @@ public:
                                   to_root_cptr(dest_cptr));
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
+
+    std::int64_t set_fault_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
+        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IommuGroupOp::SetFaultNotification),
+                                  badge,
+                                  0, 0, 0,
+                                  bind ? to_root_cptr(notif_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
 };
 static_assert(sizeof(IommuGroupHandle) == sizeof(CapHandle));
 
@@ -1191,6 +1203,18 @@ public:
                                   bar_idx,
                                   0, 0, 0, 0,
                                   to_root_cptr(dest_cptr));
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t configure_msi(std::uint32_t msi_index, std::uint64_t irq_cptr) const {
+        bool bind = (irq_cptr != 0 && irq_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(DeviceOp::ConfigureMsi),
+                                  msi_index,
+                                  0, 0, 0,
+                                  bind ? to_root_cptr(irq_cptr) : 0,
+                                  0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 };

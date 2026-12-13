@@ -71,6 +71,7 @@ struct PciDeviceEntry {
 
     Capability     irq_cslots[MAX_DEVICE_IRQS]{};
     int            irte_indices[MAX_DEVICE_IRQS]{-1, -1, -1, -1};
+    bool           irq_active[MAX_DEVICE_IRQS]{};
 
     IommuGroupEntry* group{nullptr};
     std::uint32_t    ref_count{0};
@@ -123,7 +124,7 @@ struct IommuGroupEntry {
 
     int bind_ioas(Capability* iopt_slot);
     int unbind_ioas();
-    int set_fault_notification(Capability* notif_slot, std::uint64_t badge);
+    int set_fault_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
     void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
     static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);
