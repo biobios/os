@@ -6229,6 +6229,121 @@ static void run_ram_slab_shadow_pt_tests() {
                     child_ram_revoked && sibling_revoked &&
                     p_tot == 32 * 4096 && p_rem_final == 32 * 4096 && p_rem_p_final == 32);
     }
+
+    // 3. RamOp::Retype argument & eliminated ObjectSlab (CapType 3) validation
+    {
+        std::uint32_t slot_tmp = oz::g_slot_allocator.allocate_one();
+        bool valid_ok = (slot_tmp != oz::INVALID_CAP_ID);
+
+        auto call_retype = [&](std::uint64_t type_val, std::uint64_t arg_val) -> std::int64_t {
+            auto r = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call),
+                oz::CAP_RAM,
+                static_cast<std::uint64_t>(oz::RamOp::Retype),
+                type_val,
+                arg_val,
+                0, 0, 0,
+                oz::to_root_cptr(slot_tmp)
+            );
+            if (r.code == 0 && r.rsi == 0 && r.has_cap) {
+                oz::sys_cap_delete(slot_tmp);
+                slot_tmp = oz::g_slot_allocator.allocate_one();
+            }
+            return (r.code < 0) ? r.code : static_cast<std::int64_t>(r.rsi);
+        };
+
+        bool non_zero_arg_rejected =
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvEndpoint), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Notification), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Baton), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::TCB), 1) == oz::SYS_ERR_INVALID);
+
+        bool invalid_type_rejected =
+            (call_retype(3 /* eliminated ObjectSlab */, 256) == oz::SYS_ERR_INVALID_TYPE) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::SendEndpoint), 0) == oz::SYS_ERR_INVALID_TYPE) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Placeholder), 0) == oz::SYS_ERR_INVALID_TYPE);
+
+        if (slot_tmp != oz::INVALID_CAP_ID) oz::g_slot_allocator.free(slot_tmp);
+        TEST_REPORT("KTEST", "RamOp::Retype arg!=0 (SYS_ERR_INVALID) & CapType(3)/SendEP rejected",
+                    valid_ok && non_zero_arg_rejected && invalid_type_rejected);
+    }
+
+    // 4. Slice(1ULL << 52) overflow & 1-page Slice(0) non-pollution boundary checks
+    {
+        std::uint32_t one_ram = oz::sys_ram_slice(oz::CAP_RAM, 1);
+        std::uint32_t big_slice = (one_ram != oz::INVALID_CAP_ID)
+            ? oz::sys_ram_slice(oz::CAP_RAM, (1ULL << 52))
+            : oz::INVALID_CAP_ID;
+        std::uint32_t zero_slice = (one_ram != oz::INVALID_CAP_ID)
+            ? oz::sys_ram_slice(one_ram, 0)
+            : oz::INVALID_CAP_ID;
+
+        std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
+        int info_res = (one_ram != oz::INVALID_CAP_ID)
+            ? oz::sys_ram_get_info(one_ram, &tot_b, &rem_b, &rem_p)
+            : -1;
+        std::uint32_t fr_after = (one_ram != oz::INVALID_CAP_ID)
+            ? oz::sys_frame_alloc(one_ram, 1)
+            : oz::INVALID_CAP_ID;
+
+        if (fr_after != oz::INVALID_CAP_ID) oz::sys_cap_delete(fr_after);
+        if (zero_slice != oz::INVALID_CAP_ID) oz::sys_cap_delete(zero_slice);
+        if (big_slice != oz::INVALID_CAP_ID) oz::sys_cap_delete(big_slice);
+        if (one_ram != oz::INVALID_CAP_ID) oz::sys_cap_delete(one_ram);
+
+        TEST_REPORT("KTEST", "RamOp::Slice overflow & 1-page Slice(0) non-pollution",
+                    one_ram != oz::INVALID_CAP_ID && big_slice == oz::INVALID_CAP_ID &&
+                    zero_slice == oz::INVALID_CAP_ID && info_res == 0 &&
+                    tot_b == 4096 && rem_b == 4096 && rem_p == 1 &&
+                    fr_after != oz::INVALID_CAP_ID);
+    }
+
+    // 5. 4 KiB-aligned 20 KiB PageTableObject & PT_SHADOW unmap / child PT survival
+    {
+        // 11 pages holds two 20 KiB PTs (10 pages Back + 64B Front headers)
+        std::uint32_t pt_ram = oz::sys_ram_slice(oz::CAP_RAM, 11);
+        std::uint32_t pd = (pt_ram != oz::INVALID_CAP_ID) ? oz::sys_pagetable_alloc(pt_ram, 2) : oz::INVALID_CAP_ID;
+        std::uint32_t pt = (pt_ram != oz::INVALID_CAP_ID) ? oz::sys_pagetable_alloc(pt_ram, 1) : oz::INVALID_CAP_ID;
+        std::uint64_t rem_p = 999;
+        if (pt_ram != oz::INVALID_CAP_ID) oz::sys_ram_get_info(pt_ram, nullptr, nullptr, &rem_p);
+
+        std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        bool setup_ok = (pt_ram != oz::INVALID_CAP_ID && pd != oz::INVALID_CAP_ID &&
+                         pt != oz::INVALID_CAP_ID && rem_p == 0 && fr != oz::INVALID_CAP_ID);
+
+        // L1 Frame map & unmap via PT_SHADOW index
+        bool l1_ok = false;
+        if (setup_ok) {
+            int m1 = oz::sys_pagetable_map_frame(pt, 7, fr, 0x03, 0);
+            int u1 = oz::sys_pt_unmap(pt, 7);
+            int u1_dup = oz::sys_pt_unmap(pt, 7);
+            l1_ok = (m1 == 0 && u1 == 0 && u1_dup != 0);
+        }
+
+        // L2 -> L1 map, unmap (child PT survives), remap, then destroy parent L2
+        bool l2_ok = false;
+        if (setup_ok) {
+            int m2 = oz::sys_pagetable_map(pd, 5, pt);
+            int u2 = oz::sys_pt_unmap(pd, 5);
+            int u2_dup = oz::sys_pt_unmap(pd, 5);
+            oz::CapInfo pt_info{};
+            bool child_alive = (oz::sys_cap_identify(pt, &pt_info) == 0 &&
+                                pt_info.type == static_cast<std::uint8_t>(oz::CapType::PageTable));
+            int remap = oz::sys_pagetable_map(pd, 6, pt);
+            oz::sys_cap_delete(pd);
+            pd = oz::INVALID_CAP_ID;
+            bool child_alive_after_pd_del = (oz::sys_cap_identify(pt, &pt_info) == 0);
+            l2_ok = (m2 == 0 && u2 == 0 && u2_dup != 0 && child_alive && remap == 0 && child_alive_after_pd_del);
+        }
+
+        if (fr != oz::INVALID_CAP_ID) oz::sys_cap_delete(fr);
+        if (pt != oz::INVALID_CAP_ID) oz::sys_cap_delete(pt);
+        if (pd != oz::INVALID_CAP_ID) oz::sys_cap_delete(pd);
+        if (pt_ram != oz::INVALID_CAP_ID) oz::sys_cap_delete(pt_ram);
+
+        TEST_REPORT("KTEST", "4 KiB-aligned 20 KiB PageTable (2 PTs in 11 pages) & PT_SHADOW survival",
+                    setup_ok && l1_ok && l2_ok);
+    }
 }
 
 // =============================================================================
