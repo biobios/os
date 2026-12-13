@@ -191,7 +191,6 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
     sys_exit(exit_code);
     while (1) {}
 }
-int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us);
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot = 0);
 int sys_irq_trigger(std::uint32_t irq_handler_cap);
 int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot);

@@ -292,11 +292,13 @@ static void sched_ipc_worker() {
                     oz::sys_tcb_bind_sched_notification(req.transferred_cap, CAP_SCHED_NOTIF, badge);
                 }
 
-                int inj_res = oz::sys_baton_inject(baton, budget_us);
-                resp.data[0] = (inj_res == 0) ? 0 : 1;
+                resp.data[0] = 0;
 
                 // Run handler once to let it initialize and enter reservation wait (sys_irq_wait)
-                oz::sys_baton_switch(baton);
+                oz::SchedResult init_res = oz::sys_baton_switch(baton, budget_us);
+                if (static_cast<std::int64_t>(init_res.reason) < 0) {
+                    resp.data[0] = 1;
+                }
             } else {
                 resp.data[0] = 1;
             }
@@ -314,10 +316,9 @@ static void process_woken_mask(std::uint64_t woken_mask) {
             woken_mask &= ~g_irq_handlers[i].badge;
 
             oz::sys_debug_print("[Sched] IRQ Handler budget exhausted. Resuming handler on own_baton...\n\r");
-            oz::sys_baton_inject(g_irq_handlers[i].baton_cap, g_irq_handlers[i].budget_us);
 
             // Resume interrupted IRQ handler from its interrupted rip
-            oz::SchedResult res = oz::sys_baton_switch(g_irq_handlers[i].baton_cap);
+            oz::SchedResult res = oz::sys_baton_switch(g_irq_handlers[i].baton_cap, g_irq_handlers[i].budget_us);
             oz::sys_debug_print("[Sched] Replenishment baton_switch returned reason=");
             print_dec(static_cast<std::uint64_t>(res.reason));
             oz::sys_debug_print("\n\r");
@@ -397,8 +398,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = alloc_baton();
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
-    oz::sys_baton_inject(worker_baton, 10000);
-    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton);
+    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton, 10000);
     if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
         oz::sys_debug_print("[Sched] IPC worker initialized and passive.\n\r");
     }
@@ -434,8 +434,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         std::size_t slot = next_idx % BATONS_PER_GROUP;
 
         // 4. Inject time and switch to target baton (Pure Baton Model)
-        oz::sys_baton_inject(target.baton_cap, target.time_slice_us);
-        oz::SchedResult res = oz::sys_baton_switch(target.baton_cap);
+        oz::SchedResult res = oz::sys_baton_switch(target.baton_cap, target.time_slice_us);
 
         oz::sys_debug_print("[Sched] baton_switch slot=");
         print_dec(next_idx);

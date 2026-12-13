@@ -920,10 +920,6 @@ public:
         return res;
     }
 
-    std::int64_t inject(std::uint64_t budget_us) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(BatonOp::Inject), budget_us);
-    }
-
     std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),

@@ -124,8 +124,7 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
 
     std::uint32_t sched_baton = oz::sys_baton_create(oz::CAP_RAM);
     oz::sys_tcb_bind_baton(sched_proc.tcb_cap, sched_baton);
-    oz::sys_baton_inject(sched_baton, 100000);
-    oz::sys_baton_switch(sched_baton);
+    oz::sys_baton_switch(sched_baton, 100000);
 
     // Test thread registration IPC
     std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);

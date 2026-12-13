@@ -98,14 +98,8 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
     }
 
-    // 8. Explicit quantum injection and budget check after passing all validations
-    if (quantum_us > 0) {
-        baton->quantum = quantum_us;
-        baton->remaining = quantum_us;
-        baton->lazy_delta = 0;
-    }
-
-    if (!baton->has_budget()) {
+    // 8. Validate budget and call-chain depth BEFORE mutating baton budget
+    if (quantum_us == 0 && !baton->has_budget()) {
         return fail_self(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
     }
 
@@ -126,6 +120,12 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     }
     if (caller_depth + sub_depth > 32) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
+    }
+
+    if (quantum_us > 0) {
+        baton->quantum = quantum_us;
+        baton->remaining = quantum_us;
+        baton->lazy_delta = 0;
     }
 
     std::uint64_t now = oz::x86_64::rdtsc();
@@ -152,34 +152,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     sched.current_domain->running_baton = baton;
     sched.rearmLapicTimerFromCartesianRoot();
     return {target};
-}
-
-IpcPayload sys_baton_inject_handler(Capability* slot, std::uint64_t budget_us) {
-    if (!slot || slot->type() != CapType::Baton) {
-        return IpcPayload(SYS_ERR_INVALID_TYPE);
-    }
-    if (!slot->rights().has_object(ObjectRights::Baton::INJECT)) {
-        return IpcPayload(SYS_ERR_PERM);
-    }
-
-    auto baton_cap = TypedCap<BatonData>::from(slot);
-    if (!baton_cap || !baton_cap->baton) {
-        return IpcPayload(static_cast<std::uint64_t>(SYS_ERR_INVALID));
-    }
-    Baton* baton = baton_cap->baton;
-
-    if (baton->state == BatonState::RUNNING) {
-        return IpcPayload(SYS_ERR_BUSY);
-    }
-    if (baton->state == BatonState::WAIT_RETURN) {
-        return IpcPayload(SYS_ERR_INVALID);
-    }
-
-    baton->quantum = budget_us;
-    baton->remaining = budget_us;
-    baton->lazy_delta = 0;
-
-    return IpcPayload(0);
 }
 
 IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge, CNode* notif_parent_cnode) {
@@ -246,10 +218,6 @@ InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& res
         case BatonOp::Switch:
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::dispatch(sys_baton_switch_handler(ctx, resolved.slot, args.payload[0]));
-
-        case BatonOp::Inject:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            return InvocationOutcome::payloadOnly(sys_baton_inject_handler(resolved.slot, args.payload[0]));
 
         case BatonOp::BindNotif: {
             auto in = resolve_invocation_input_cap(ctx, args, false);

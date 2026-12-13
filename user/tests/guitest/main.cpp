@@ -234,8 +234,7 @@ extern "C" void _start() {
     auto init_coroutine = [&](std::uint32_t tcb_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
         oz::sys_tcb_bind_baton(tcb_cap, init_baton);
-        oz::sys_baton_inject(init_baton, 1000000);
-        oz::sys_baton_switch(init_baton);
+        oz::sys_baton_switch(init_baton, 1000000);
     };
 
     std::uint32_t cons_send = 0, cons_recv = 0;

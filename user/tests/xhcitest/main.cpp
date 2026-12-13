@@ -94,10 +94,9 @@ extern "C" void _start() {
 
             // Bind baton and dispatch xhci driver
             std::uint32_t xhci_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_baton_inject(xhci_baton, 100000);
             oz::sys_tcb_bind_baton(xhci_proc.tcb_cap, xhci_baton);
 
-            oz::SchedResult res = oz::sys_baton_switch(xhci_baton);
+            oz::SchedResult res = oz::sys_baton_switch(xhci_baton, 100000);
             TEST_REPORT("XHCITEST", "xHCI driver initialization executed cleanly", res.reason != oz::SchedReason::TIMEOUT);
         }
     }

@@ -190,8 +190,6 @@ enum class BatonOp : std::uint32_t {
     // Switch:    CapMode=NONE, rdx=quantum_us (0で注入なし)
     //            -> out: (rsi=SchedReason/SYS_ERR_*, rdx=detail) | req: Baton USE
     Switch    = 1,
-    // Inject:    CapMode=NONE, rdx=budget_us -> out: (rsi=0) | req: Baton INJECT
-    Inject    = 2,
     // BindNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
     //            -> out: (rsi=0) | req: Baton BIND_NOTIF, (notif WRITE)
     BindNotif = 4,

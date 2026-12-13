@@ -819,10 +819,6 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
 
 #pragma GCC diagnostic pop
 
-int sys_baton_inject(std::uint32_t target_baton_cap, std::uint64_t budget_us) {
-    return static_cast<int>(sys_invoke(root_slot_cptr(target_baton_cap), static_cast<std::uint64_t>(BatonOp::Inject), budget_us));
-}
-
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot) {
     std::uint64_t dest_cptr = (dest_slot != 0 && dest_slot != INVALID_CAP_ID) ? root_slot_cptr(dest_slot) : 0;
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),

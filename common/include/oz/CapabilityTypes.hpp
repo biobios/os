@@ -112,7 +112,6 @@ namespace ObjectRights {
     enum class Baton : std::uint16_t {
         NONE       = 0,
         USE        = 1 << 0, // BatonOp::Switch, TCBOp::BindBaton
-        INJECT     = 1 << 1, // BatonOp::Inject
         BIND_NOTIF = 1 << 2, // BatonOp::BindNotif
         ALL        = 0xFFFF,
     };

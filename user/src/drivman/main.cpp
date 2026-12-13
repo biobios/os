@@ -730,8 +730,7 @@ extern "C" void _start() {
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
-    oz::sys_baton_inject(worker_baton, 10000);
-    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton);
+    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton, 10000);
     if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
         oz::sys_write("[DrivMan] IPC worker initialized and passive.\n\r");
     }

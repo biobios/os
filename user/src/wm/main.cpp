@@ -769,9 +769,8 @@ extern "C" void _start() {
     std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
     print_val("[WM] worker_baton: ", worker_baton);
     oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
-    oz::sys_baton_inject(worker_baton, 10000);
     oz::sys_debug_print("[WM] DEBUG: switching to worker baton...\n\r");
-    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton);
+    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton, 10000);
     oz::sys_debug_print("[WM] DEBUG: returned from worker baton!\n\r");
     if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
         oz::sys_debug_print("[WM] Command worker initialized and passive.\n\r");

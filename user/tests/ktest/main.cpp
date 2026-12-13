@@ -866,7 +866,6 @@ static void run_baton_scheduling_tests() {
 
     // 1. Rebind-and-Switch cooperative thread switching
     g_rebind_shared_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(g_rebind_shared_baton, 100000);
 
     g_rebind_t1_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t t1_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -887,12 +886,12 @@ static void run_baton_scheduling_tests() {
     g_rebind_t1_resumed = false;
 
     oz::sys_tcb_bind_baton(g_rebind_t1_tcb, g_rebind_shared_baton);
-    oz::SchedResult res = oz::sys_baton_switch(g_rebind_shared_baton);
+    oz::SchedResult res = oz::sys_baton_switch(g_rebind_shared_baton, 100000);
     bool rebind_ok = (g_rebind_t1_entered && g_rebind_t2_entered && g_rebind_t1_resumed &&
                       (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Rebind-and-Switch cooperative thread switching", rebind_ok);
 
-    // 2. Test budget == 0 Notification Wakeup + sys_baton_inject Replenishment
+    // 2. Test budget == 0 Notification Wakeup + sys_baton_switch Replenishment
     std::uint32_t zero_notif = oz::sys_notification_create(oz::CAP_RAM);
     std::uint32_t zero_baton = oz::sys_baton_create(oz::CAP_RAM);
     static constexpr std::uint64_t ZERO_BADGE = (1ULL << 8);
@@ -913,11 +912,10 @@ static void run_baton_scheduling_tests() {
     bool budget_wakeup_ok = (!g_zero_worker_ran && zres.reason == oz::SYS_BATON_SWITCH_TIMEOUT && notif_received);
     TEST_REPORT("KTEST", "budget == 0 Notification wakeup", budget_wakeup_ok);
 
-    oz::sys_baton_inject(zero_baton, 50000);
-    zres = oz::sys_baton_switch(zero_baton);
+    zres = oz::sys_baton_switch(zero_baton, 50000);
     bool replenish_ok = (g_zero_worker_ran &&
                          (zres.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "sys_baton_inject replenishment and execution", replenish_ok);
+    TEST_REPORT("KTEST", "sys_baton_switch quantum replenishment and execution", replenish_ok);
 
     // 3. Test Orthogonal BindBaton & CancelIPC (BindBaton must NOT cancel IPC)
     std::uint32_t abort_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -932,22 +930,20 @@ static void run_baton_scheduling_tests() {
     g_abort_ep = ep_a1;
 
     std::uint32_t abort_baton1 = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(abort_baton1, 50000);
     oz::sys_tcb_bind_baton(abort_tcb, abort_baton1);
 
     g_abort_worker_ran = false;
     g_abort_result = 0;
-    res = oz::sys_baton_switch(abort_baton1);
+    res = oz::sys_baton_switch(abort_baton1, 50000);
     bool blocked_in_ipc = (g_abort_worker_ran && res.reason == oz::SchedReason::BLOCKED);
 
     std::uint32_t rescue_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(rescue_baton, 50000);
     int bind_res = oz::sys_tcb_bind_baton(abort_tcb, rescue_baton);
-    oz::SchedResult blocked_res = oz::sys_baton_switch(rescue_baton);
+    oz::SchedResult blocked_res = oz::sys_baton_switch(rescue_baton, 50000);
     bool preserved_ipc = (bind_res == 0 && blocked_res.reason == oz::SchedReason::BLOCKED && g_abort_result == 0);
 
     int cancel_res = oz::sys_tcb_cancel_ipc(abort_tcb);
-    res = oz::sys_baton_switch(rescue_baton);
+    res = oz::sys_baton_switch(rescue_baton, 50000);
     bool abort_ipc_ok = (blocked_in_ipc && preserved_ipc && cancel_res == 0 &&
                          g_abort_result == oz::SYS_ERR_CANCELLED &&
                          (res.reason == oz::SchedReason::ORPHANED));
@@ -978,17 +974,15 @@ static void run_baton_scheduling_tests() {
 
     // Start server first with a temporary baton so it enters sys_reply_recv
     std::uint32_t srv_init_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(srv_init_baton, 50000);
     oz::sys_tcb_bind_baton(orphan_srv_tcb, srv_init_baton);
-    res = oz::sys_baton_switch(srv_init_baton);
+    res = oz::sys_baton_switch(srv_init_baton, 50000);
 
     // Now dispatch client with client_baton
     std::uint32_t client_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(client_baton, 100000);
     oz::sys_tcb_bind_baton(orphan_cli_tcb, client_baton);
 
     g_server_first_recv_ok = false;
-    res = oz::sys_baton_switch(client_baton);
+    res = oz::sys_baton_switch(client_baton, 100000);
     bool dead_client_ok = (g_server_first_recv_ok && res.reason == oz::SchedReason::ORPHANED);
     TEST_REPORT("KTEST", "Dead Client Silent Drop & SchedReason::ORPHANED", dead_client_ok);
 
@@ -1018,20 +1012,18 @@ static void run_baton_scheduling_tests() {
 
     // Initial switch to pager so it enters sys_reply_recv
     std::uint32_t pager_init_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(pager_init_baton, 50000);
     oz::sys_tcb_bind_baton(pf_pager_tcb, pager_init_baton);
-    res = oz::sys_baton_switch(pager_init_baton);
+    res = oz::sys_baton_switch(pager_init_baton, 50000);
 
     // Now give client a baton and dispatch client
     std::uint32_t pf_client_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(pf_client_baton, 100000);
     oz::sys_tcb_bind_baton(pf_client_tcb, pf_client_baton);
 
     g_pf_resolved = false;
     g_pf_fault_addr = 0;
     g_pf_client_success = false;
 
-    res = oz::sys_baton_switch(pf_client_baton);
+    res = oz::sys_baton_switch(pf_client_baton, 100000);
     bool pf_ok = (g_pf_resolved && g_pf_fault_addr == FAULT_TEST_VADDR && g_pf_client_success &&
                   (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Fault IPC Page Fault Resolution", pf_ok);
@@ -1077,20 +1069,17 @@ static void run_baton_scheduling_tests() {
     oz::sys_tcb_bind_baton(ithread, own_baton);
 
     g_irq_replenish_step = 0;
-    oz::sys_baton_inject(own_baton, 50000);
-    oz::SchedResult ires = oz::sys_baton_switch(own_baton);
+    oz::SchedResult ires = oz::sys_baton_switch(own_baton, 50000);
     bool irq_resv_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Thread sys_recv on IRQ RecvEndpoint initial block", irq_resv_ok);
 
-    oz::sys_baton_inject(own_baton, 50000);
-    ires = oz::sys_baton_switch(own_baton);
+    ires = oz::sys_baton_switch(own_baton, 50000);
     bool irq_blocked_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Thread remains blocked until IRQ event/stop", irq_blocked_ok);
 
     // Budget == 0 auto-revokes RecvEndpoint and wakes waiter with SYS_ERR_CANCELLED
     int stop_ret = oz::sys_irq_configure_budget(dummy_irq, 0, 0);
-    oz::sys_baton_inject(own_baton, 50000);
-    ires = oz::sys_baton_switch(own_baton);
+    ires = oz::sys_baton_switch(own_baton, 50000);
     bool irq_complete_ok = (stop_ret == 0 && g_irq_replenish_step == 3 &&
                             g_test_irq_recv_res == oz::SYS_ERR_CANCELLED &&
                             (ires.reason == oz::SchedReason::ORPHANED));
@@ -1163,11 +1152,10 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_forced_block_worker), fb_stack_top);
 
     std::uint32_t fb_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(fb_baton, 50000);
     oz::sys_tcb_bind_baton(fb_tcb, fb_baton);
 
     g_forced_block_ran = false;
-    oz::SchedResult fb_res = oz::sys_baton_switch(fb_baton);
+    oz::SchedResult fb_res = oz::sys_baton_switch(fb_baton, 50000);
     bool fb_ok = (g_forced_block_ran && fb_res.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Default blocking without IPC_FLAG_NONBLOCK on nonblocking endpoint", fb_ok);
 
@@ -1189,9 +1177,8 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_safety_guard_worker), sg_srv_stack_top);
 
     std::uint32_t sg_init_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(sg_init_baton, 50000);
     oz::sys_tcb_bind_baton(sg_srv_tcb, sg_init_baton);
-    oz::sys_baton_switch(sg_init_baton);
+    oz::sys_baton_switch(sg_init_baton, 50000);
     oz::sys_tcb_unbind_baton(sg_srv_tcb);
     oz::sys_cap_delete(sg_init_baton);
 
@@ -1204,12 +1191,11 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_safety_guard_client), sg_cli_stack_top);
 
     std::uint32_t sg_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(sg_cli_baton, 100000);
     oz::sys_tcb_bind_baton(sg_cli_tcb, sg_cli_baton);
 
     g_safety_guard_exit_res = -1;
     g_safety_client_received_reply = false;
-    oz::sys_baton_switch(sg_cli_baton);
+    oz::sys_baton_switch(sg_cli_baton, 100000);
     bool sg_ok = (g_safety_guard_exit_res == 0 && g_safety_client_received_reply);
     TEST_REPORT("KTEST", "Safety guard: bind_baton(0) preserves borrowed_baton", sg_ok);
 
@@ -1237,8 +1223,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_baton_bind_notification(nb6_own_baton, nb6_notif, BADGE_NB6);
     oz::sys_tcb_bind_baton(nb6_srv_tcb, nb6_own_baton);
 
-    oz::sys_baton_inject(nb6_own_baton, 50000);
-    oz::SchedResult nb6_init_res = oz::sys_baton_switch(nb6_own_baton);
+    oz::SchedResult nb6_init_res = oz::sys_baton_switch(nb6_own_baton, 50000);
     bool srv_blocked = (nb6_init_res.reason == oz::SchedReason::BLOCKED);
 
     g_nb_cli_ep = nb6_c;
@@ -1250,17 +1235,15 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_nb_rpc_client), nb6_cli_stack_top);
 
     std::uint32_t nb6_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(nb6_cli_baton, 100000);
     oz::sys_tcb_bind_baton(nb6_cli_tcb, nb6_cli_baton);
 
     g_nb_client_reply_ok = false;
-    oz::sys_baton_switch(nb6_cli_baton);
+    oz::sys_baton_switch(nb6_cli_baton, 100000);
 
     std::uint64_t notif_val = 0;
     bool notif_ok = (oz::sys_notification_poll(nb6_notif, &notif_val) == 0 && notif_val == BADGE_NB6);
 
-    oz::sys_baton_inject(nb6_own_baton, 50000);
-    oz::SchedResult nb6_srv_res = oz::sys_baton_switch(nb6_own_baton);
+    oz::SchedResult nb6_srv_res = oz::sys_baton_switch(nb6_own_baton, 50000);
 
     bool test6_ok = (srv_blocked && g_nb_client_reply_ok && notif_ok && (nb6_srv_res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Dual Baton RPC completion Notification & resume (SYS_ERR_WOULDBLOCK)", test6_ok);
@@ -1291,8 +1274,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_baton_bind_notification(dead_own_baton, dead_notif, BADGE_DEAD);
     oz::sys_tcb_bind_baton(dead_srv_tcb, dead_own_baton);
 
-    oz::sys_baton_inject(dead_own_baton, 50000);
-    oz::sys_baton_switch(dead_own_baton);
+    oz::sys_baton_switch(dead_own_baton, 50000);
 
     g_dead_cli_ep = dead_c;
     std::uint32_t dead_cli_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1303,11 +1285,10 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_dead_client_call), dead_cli_stack_top);
 
     std::uint32_t dead_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(dead_cli_baton, 100000);
     oz::sys_tcb_bind_baton(dead_cli_tcb, dead_cli_baton);
     g_dead_cli_pause_notif = oz::sys_notification_create(oz::CAP_RAM);
 
-    oz::SchedResult d_res1 = oz::sys_baton_switch(dead_cli_baton);
+    oz::SchedResult d_res1 = oz::sys_baton_switch(dead_cli_baton, 100000);
     bool srv_paused = (d_res1.reason == oz::SchedReason::BLOCKED);
 
     oz::sys_cap_delete(dead_cli_tcb);
@@ -1320,8 +1301,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     bool dead_notif_ok = (oz::sys_notification_poll(dead_notif, &dead_notif_val) == 0 && dead_notif_val == BADGE_DEAD);
 
     g_dead_cli_srv_ran = false;
-    oz::sys_baton_inject(dead_own_baton, 50000);
-    oz::sys_baton_switch(dead_own_baton);
+    oz::sys_baton_switch(dead_own_baton, 50000);
 
     bool test7_ok = (srv_paused && orphaned_detected && dead_notif_ok && g_dead_cli_srv_ran);
     TEST_REPORT("KTEST", "Dead client ORPHANED detection & own_baton Notification recovery", test7_ok);
@@ -1354,9 +1334,8 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_nested_server_c), srv_c_stack_top);
 
     std::uint32_t srv_c_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(srv_c_baton, 50000);
     oz::sys_tcb_bind_baton(srv_c_tcb, srv_c_baton);
-    oz::sys_baton_switch(srv_c_baton);
+    oz::sys_baton_switch(srv_c_baton, 50000);
     oz::sys_tcb_unbind_baton(srv_c_tcb);
     oz::sys_cap_delete(srv_c_baton);
 
@@ -1368,9 +1347,8 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_nested_server_b), srv_b_stack_top);
 
     std::uint32_t srv_b_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(srv_b_baton, 50000);
     oz::sys_tcb_bind_baton(srv_b_tcb, srv_b_baton);
-    oz::sys_baton_switch(srv_b_baton);
+    oz::sys_baton_switch(srv_b_baton, 50000);
     oz::sys_tcb_unbind_baton(srv_b_tcb);
     oz::sys_cap_delete(srv_b_baton);
 
@@ -1382,11 +1360,10 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_nested_client_a), cli_a_stack_top);
 
     std::uint32_t cli_a_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(cli_a_baton, 100000);
     oz::sys_tcb_bind_baton(cli_a_tcb, cli_a_baton);
 
     g_nested_client_res = 0;
-    oz::sys_baton_switch(cli_a_baton);
+    oz::sys_baton_switch(cli_a_baton, 100000);
     bool nested_ok = (g_nested_client_res == 210);
     TEST_REPORT("KTEST", "Nested RPC multi-hop baton propagation & distributed unwinding", nested_ok);
 
@@ -1416,11 +1393,10 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t cf_cli_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_CF_CLI = 0xCA11;
     oz::sys_baton_bind_notification(cf_cli_baton, cf_cli_notif, BADGE_CF_CLI);
-    oz::sys_baton_inject(cf_cli_baton, 100000);
     oz::sys_tcb_bind_baton(cf_cli_tcb, cf_cli_baton);
 
     // Client runs FIRST: blocks on Call 先行 (C-3)
-    oz::SchedResult c_res = oz::sys_baton_switch(cf_cli_baton);
+    oz::SchedResult c_res = oz::sys_baton_switch(cf_cli_baton, 100000);
     bool cli_blocked = (c_res.reason == oz::SchedReason::BLOCKED);
 
     std::uint32_t cf_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1431,12 +1407,11 @@ static void run_dual_baton_nonblocking_ipc_tests() {
                           reinterpret_cast<std::uint64_t>(test_call_first_server), cf_srv_stack_top);
 
     std::uint32_t cf_srv_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_baton_inject(cf_srv_baton, 50000);
     oz::sys_tcb_bind_baton(cf_srv_tcb, cf_srv_baton);
 
     // Server runs on own_baton, receives message (Matrix No. 1),
     // borrows client's baton, fires client baton notification, and yields own_baton BLOCKED!
-    oz::SchedResult s_res = oz::sys_baton_switch(cf_srv_baton);
+    oz::SchedResult s_res = oz::sys_baton_switch(cf_srv_baton, 50000);
     bool srv_yielded_blocked = (s_res.reason == oz::SchedReason::BLOCKED);
 
     // Check client baton notification fired
@@ -1444,8 +1419,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     bool cli_notified = (oz::sys_notification_poll(cf_cli_notif, &cli_notif_val) == 0 && cli_notif_val == BADGE_CF_CLI);
 
     // Sched dispatches client baton (now driving server)
-    oz::sys_baton_inject(cf_cli_baton, 100000);
-    oz::SchedResult c_res2 = oz::sys_baton_switch(cf_cli_baton);
+    oz::SchedResult c_res2 = oz::sys_baton_switch(cf_cli_baton, 100000);
     // Server completes, direct switches to client, client gets reply and exits!
     bool cli_completed = ((c_res2.reason == oz::SchedReason::ORPHANED) &&
                           g_call_first_cli_ok && g_call_first_srv_ran);
@@ -1879,11 +1853,10 @@ static void run_capability_lifecycle_new_spec_tests() {
             ktest_tcb_configure(sender_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(test_lazy_ipc_sender_thread), sender_stack_top);
             std::uint32_t sender_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_baton_inject(sender_baton, 50000);
             oz::sys_tcb_bind_baton(sender_tcb, sender_baton);
 
             // Switch to sender: sender calls sys_call with transferred cap and blocks because lep1 has no receiver
-            oz::sys_baton_switch(sender_baton);
+            oz::sys_baton_switch(sender_baton, 50000);
 
             // Cancel sender's IPC while blocked
             oz::sys_tcb_cancel_ipc(sender_tcb);
@@ -1928,11 +1901,10 @@ static void run_capability_lifecycle_new_spec_tests() {
         ktest_tcb_configure(sd_tcb, sd_cs, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(test_self_destruct_thread), sd_stack_top);
         std::uint32_t sd_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_baton_inject(sd_baton, 50000);
         oz::sys_tcb_bind_baton(sd_tcb, sd_baton);
 
         // Switch to self-destruct thread
-        auto switch_res = oz::sys_baton_switch(sd_baton);
+        auto switch_res = oz::sys_baton_switch(sd_baton, 50000);
 
         bool cspace_destruct_ok = g_self_destruct_ran && g_self_destruct_cspace_survived &&
                                   (switch_res.reason == oz::SchedReason::ORPHANED);
@@ -1948,7 +1920,6 @@ static void run_capability_lifecycle_new_spec_tests() {
         std::uint32_t ut_tcb = oz::sys_ram_slice(oz::CAP_RAM, 16);
         std::uint32_t tcb2 = oz::sys_tcb_create(ut_tcb);
         std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_baton_inject(b2, 50000);
         std::uint32_t stack2 = oz::sys_frame_alloc(oz::CAP_RAM, 4);
         std::uint64_t stack2_top = 0x700088000000ULL + 16384;
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, stack2, 0x700088000000ULL, 0x03, 16384);
@@ -1958,7 +1929,7 @@ static void run_capability_lifecycle_new_spec_tests() {
                               reinterpret_cast<std::uint64_t>(test_tcb_self_destruct_thread), stack2_top);
         oz::sys_tcb_bind_baton(tcb2, b2);
 
-        auto switch2_res = oz::sys_baton_switch(b2);
+        auto switch2_res = oz::sys_baton_switch(b2, 50000);
         bool tcb_destruct_ok = g_tcb_destruct_ran && (switch2_res.reason != oz::SchedReason::NONE);
 
         // RAM should have been reset when test_tcb_self_destruct_thread called sys_ram_reset
@@ -1993,11 +1964,10 @@ static void run_capability_lifecycle_new_spec_tests() {
             ktest_tcb_configure(s_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(test_drop_on_fail_server_thread), S_STACK_VA + 16384);
             std::uint32_t s_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_baton_inject(s_baton, 50000);
             oz::sys_tcb_bind_baton(s_tcb, s_baton);
 
             // Switch to server: server enters sys_reply_and_recv with recv_slot = 0
-            oz::sys_baton_switch(s_baton);
+            oz::sys_baton_switch(s_baton, 50000);
 
             // Client sends message with has_cap = true
             oz::IPCMessage send_msg{};
@@ -9693,7 +9663,6 @@ static void run_strict_permission_model_tests() {
         std::uint32_t t_read = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::READ_STATE).raw());
 
         std::uint32_t b_use = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::USE).raw());
-        std::uint32_t b_inj = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::INJECT).raw());
         std::uint32_t b_bn  = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::BIND_NOTIF).raw());
 
         std::uint64_t tid = 0, cpu = 0;
@@ -9704,7 +9673,7 @@ static void run_strict_permission_model_tests() {
                        oz::sys_tcb_get_id(t_cfg, &tid) == oz::SYS_ERR_PERM &&
                        oz::sys_tcb_set_context(t_ctx, 0x400000ULL, 0x700920001000ULL) == 0 &&
                        oz::sys_tcb_set_vspace(t_ctx, vs) == oz::SYS_ERR_PERM &&
-                       oz::sys_tcb_bind_baton(t_bb, b_inj) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_bind_baton(t_bb, b_bn) == oz::SYS_ERR_PERM &&
                        oz::sys_tcb_bind_baton(t_bb, b_use) == 0 &&
                        oz::sys_tcb_bind_baton(t_bb, 0) == 0 &&
                        oz::sys_tcb_cancel_ipc(t_bb) == oz::SYS_ERR_PERM &&
@@ -9715,17 +9684,14 @@ static void run_strict_permission_model_tests() {
                        oz::sys_tcb_cancel_ipc(t_read) == oz::SYS_ERR_PERM);
 
         oz::SchedResult sw_use = oz::sys_baton_switch(b_use, 100);
-        oz::SchedResult sw_inj = oz::sys_baton_switch(b_inj, 100);
+        oz::SchedResult sw_bn  = oz::sys_baton_switch(b_bn, 100);
         bool baton_ok = (static_cast<std::int64_t>(sw_use.reason) == static_cast<std::int64_t>(oz::SchedReason::ORPHANED) &&
-                         static_cast<std::int64_t>(sw_inj.reason) == oz::SYS_ERR_PERM &&
-                         oz::sys_baton_inject(b_use, 1000) == oz::SYS_ERR_PERM &&
-                         oz::sys_baton_inject(b_inj, 1000) == 0 &&
+                         static_cast<std::int64_t>(sw_bn.reason) == oz::SYS_ERR_PERM &&
                          oz::sys_baton_bind_notification(b_use, ntf, 1) == oz::SYS_ERR_PERM &&
                          oz::sys_baton_bind_notification(b_bn, ntf, 1) == 0 &&
                          oz::sys_baton_bind_notification(b_bn, 0, 0) == 0);
 
         oz::sys_cap_delete(b_bn);
-        oz::sys_cap_delete(b_inj);
         oz::sys_cap_delete(b_use);
         oz::sys_cap_delete(t_read);
         oz::sys_cap_delete(t_can);
