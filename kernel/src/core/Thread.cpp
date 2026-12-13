@@ -454,6 +454,8 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 }
 
 Thread::~Thread() {
+    unregister_thread(this);
+
     Scheduler* sched = g_scheduler_ptr;
     if (sched && sched->pending_destruction_decision.next == this) {
         sched->pending_destruction_decision = {};
@@ -495,6 +497,7 @@ Thread::~Thread() {
                     b->owner_domain = nullptr;
                 }
                 b->caller_baton = nullptr;
+                b->thread = nullptr;
                 Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
                 if (is_self) {
                     sched->pending_destruction_decision = {next};
@@ -531,6 +534,14 @@ Thread::~Thread() {
         this->own_baton = nullptr;
     }
 
+    if (is_self) {
+        cpu.current_thread = nullptr;
+        cpu.current_trap_frame_end = 0;
+        oz::x86_64::setKernelStack(0);
+    }
+
+    unbind_thread_from_all_batons(this);
+
     // キャッシュを先行クリアして内部 CSlot 解放フックの再入退避を防ぐ
     this->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
     this->fault_ep_mask = 0;
@@ -550,18 +561,8 @@ Thread::~Thread() {
         cdt_remove_and_reparent(&vspace_cslot);
     }
 
-    unbind_thread_from_all_batons(this);
-
     if (!root_cslot.is_null()) {
         cdt_remove_and_reparent(&root_cslot);
-    }
-
-    unregister_thread(this);
-
-    if (is_self) {
-        cpu.current_thread = nullptr;
-        cpu.current_trap_frame_end = 0;
-        oz::x86_64::setKernelStack(0);
     }
 }
 
