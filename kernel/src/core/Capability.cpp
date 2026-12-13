@@ -10,6 +10,7 @@
 #include "core/Baton.hpp"
 #include "core/Thread.hpp"
 #include "core/TCB.hpp"
+#include "core/DeviceManager.hpp"
 
 namespace oz {
 
@@ -186,6 +187,17 @@ void acquire_slot_references(Capability* slot) {
         case CapType::IOPort:
         case CapType::Frame:
         case CapType::Placeholder:
+        case CapType::DeviceControl:
+            break;
+        case CapType::IommuGroup:
+            if (auto g = TypedCap<IommuGroupData>::from(slot); g && g->group) {
+                g->group->add_ref();
+            }
+            break;
+        case CapType::Device:
+            if (auto d = TypedCap<DeviceData>::from(slot); d && d->device) {
+                d->device->add_ref();
+            }
             break;
         case CapType::IRQHandler:
             on_irq_handler_cap_created(slot);
@@ -279,6 +291,8 @@ void Capability::release_and_clear() {
     Baton* baton_ptr = nullptr;
     TCB* tcb_ptr = nullptr;
     IRQHandler* irq_h = nullptr;
+    IommuGroupEntry* iommu_grp_ptr = nullptr;
+    PciDeviceEntry* pci_dev_ptr = nullptr;
 
     switch (t) {
         case CapType::Null:
@@ -286,6 +300,17 @@ void Capability::release_and_clear() {
             return;
         case CapType::IOPort:
         case CapType::Frame:
+        case CapType::DeviceControl:
+            break;
+        case CapType::IommuGroup:
+            if (auto g = TypedCap<IommuGroupData>::from(this)) {
+                iommu_grp_ptr = g->group;
+            }
+            break;
+        case CapType::Device:
+            if (auto d = TypedCap<DeviceData>::from(this)) {
+                pci_dev_ptr = d->device;
+            }
             break;
         case CapType::IRQHandler:
             if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
@@ -378,6 +403,10 @@ void Capability::release_and_clear() {
         tcb_ptr->release();
     } else if (cnode_ptr) {
         cnode_ptr->release();
+    } else if (iommu_grp_ptr) {
+        iommu_grp_ptr->release_ref();
+    } else if (pci_dev_ptr) {
+        pci_dev_ptr->release_ref();
     }
 }
 
@@ -403,6 +432,17 @@ void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* tar
                 static_cast<Thread*>(owner),
                 static_cast<Baton*>(target));
             break;
+        case BindingSlotKind::IommuGroupIoas:
+            IommuGroupEntry::on_ioas_cslot_released(
+                static_cast<IommuGroupEntry*>(owner),
+                static_cast<IOPageTableObject*>(target));
+            break;
+        case BindingSlotKind::DeviceIrq:
+            PciDeviceEntry::on_irq_cslot_released(
+                static_cast<PciDeviceEntry*>(owner),
+                static_cast<IRQHandler*>(target));
+            break;
+        case BindingSlotKind::IommuGroupFaultNotif:
         case BindingSlotKind::EndpointBoundNotif:
         case BindingSlotKind::BatonBoundNotif:
         case BindingSlotKind::IrqNotif:

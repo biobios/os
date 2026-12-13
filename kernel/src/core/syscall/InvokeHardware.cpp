@@ -1,6 +1,8 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/IRQDispatch.hpp"
 #include "core/IRQHandler.hpp"
+#include "core/DeviceManager.hpp"
+#include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
 
 namespace oz {
@@ -215,6 +217,270 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         default:
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+}
+
+InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (!resolved.slot || resolved.slot->type() != CapType::DeviceControl) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+
+    auto op = static_cast<DeviceControlOp>(args.op);
+    if (args.op == GENERIC_OP_DERIVE || op == DeviceControlOp::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+    if (args.send_cap_mode != IpcSendCapMode::NONE) {
+        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    }
+
+    DeviceManager& dm = DeviceManager::instance();
+    switch (op) {
+        case DeviceControlOp::GetGroupCount: {
+            return InvocationOutcome::payloadOnly(IpcPayload(
+                0,
+                static_cast<std::uint64_t>(dm.group_count()),
+                static_cast<std::uint64_t>(iommu::pt_levels()),
+                iommu::is_enabled() ? 1ULL : 0ULL));
+        }
+
+        case DeviceControlOp::GetGroupDeviceCount: {
+            if (args.payload[0] > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            IommuGroupEntry* grp = dm.get_group(static_cast<std::uint32_t>(args.payload[0]));
+            if (!grp) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            return InvocationOutcome::payloadOnly(IpcPayload(0, static_cast<std::uint64_t>(grp->device_count)));
+        }
+
+        case DeviceControlOp::GetGroupDeviceInfo: {
+            if (args.payload[0] > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            IommuGroupEntry* grp = dm.get_group(static_cast<std::uint32_t>(args.payload[0]));
+            std::uint64_t idx = args.payload[1];
+            if (!grp || idx >= grp->device_count || !grp->devices[idx]) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            const PciDeviceEntry* dev = grp->devices[idx];
+            std::uint64_t vid_did = static_cast<std::uint64_t>(dev->vendor_id)
+                                  | (static_cast<std::uint64_t>(dev->device_id) << 16);
+            std::uint64_t cls = (static_cast<std::uint64_t>(dev->base_class) << 16)
+                              | (static_cast<std::uint64_t>(dev->sub_class) << 8)
+                              | static_cast<std::uint64_t>(dev->prog_if);
+            return InvocationOutcome::payloadOnly(IpcPayload(
+                0, static_cast<std::uint64_t>(dev->segment_bdf()), vid_did, cls));
+        }
+
+        case DeviceControlOp::CreateGroup: {
+            auto out = resolve_invocation_output_slot(ctx, args, true);
+            if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
+
+            if (!resolved.slot->rights().has(SlotRights::DUPLICATE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (args.payload[0] > 0xFFFFFFFFULL) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            IommuGroupEntry* grp = dm.get_group(static_cast<std::uint32_t>(args.payload[0]));
+            if (!grp) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            CapRights parent_r = resolved.slot->rights();
+            CapRights child_rights = CapRights::for_iommu_group(
+                parent_r.slot, parent_r.comm, ObjectRights::IommuGroup::ALL);
+            init_iommu_group_slot(out.slot, grp, child_rights);
+            cdt_insert_child(resolved.slot, out.slot);
+            return InvocationOutcome::capAttached();
+        }
+
+        default:
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+}
+
+InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (!resolved.slot || resolved.slot->type() != CapType::IommuGroup) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    auto grp_cap = TypedCap<IommuGroupData>::from(resolved.slot);
+    if (!grp_cap || !grp_cap->group) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    IommuGroupEntry* grp = grp_cap->group;
+
+    auto op = static_cast<IommuGroupOp>(args.op);
+    if (args.op == GENERIC_OP_DERIVE || op == IommuGroupOp::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+
+    switch (op) {
+        case IommuGroupOp::BindIOAS: {
+            auto in = resolve_invocation_input_cap(ctx, args, true);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+
+            if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::BIND_IOAS)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            int res = grp->bind_ioas(in.slot);
+            return InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        case IommuGroupOp::UnbindIOAS: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::BIND_IOAS)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            return InvocationOutcome::payloadOnly(IpcPayload(grp->unbind_ioas()));
+        }
+
+        case IommuGroupOp::CreateDevice: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            auto out = resolve_invocation_output_slot(ctx, args, true);
+            if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
+
+            if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::CREATE_DEVICE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (args.payload[0] > 0xFFFFFFFFULL) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            std::uint32_t target_bdf = static_cast<std::uint32_t>(args.payload[0]);
+            PciDeviceEntry* target_dev = nullptr;
+            for (std::size_t i = 0; i < grp->device_count; ++i) {
+                if (grp->devices[i] && grp->devices[i]->segment_bdf() == target_bdf) {
+                    target_dev = grp->devices[i];
+                    break;
+                }
+            }
+            if (!target_dev) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            CapRights parent_r = resolved.slot->rights();
+            CapRights child_rights = CapRights::for_device(
+                parent_r.slot, parent_r.comm, ObjectRights::Device::ALL);
+            init_device_slot(out.slot, target_dev, child_rights);
+            cdt_insert_child(resolved.slot, out.slot);
+            return InvocationOutcome::capAttached();
+        }
+
+        case IommuGroupOp::SetFaultNotification: {
+            auto in = resolve_invocation_input_cap(ctx, args, false);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+            if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            return InvocationOutcome::payloadOnly(IpcPayload(grp->set_fault_notification(in.slot, args.payload[0])));
+        }
+
+        case IommuGroupOp::GetLastFault: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            std::uint64_t addr = grp->last_fault_addr;
+            std::uint64_t info = grp->last_fault_info;
+            grp->last_fault_info &= ~(1ULL << 63);
+            return InvocationOutcome::payloadOnly(IpcPayload(0, addr, info));
+        }
+
+        default:
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+}
+
+InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (!resolved.slot || resolved.slot->type() != CapType::Device) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    auto dev_cap = TypedCap<DeviceData>::from(resolved.slot);
+    if (!dev_cap || !dev_cap->device) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    PciDeviceEntry* dev = dev_cap->device;
+
+    auto op = static_cast<DeviceOp>(args.op);
+    if (args.op == GENERIC_OP_DERIVE || op == DeviceOp::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+
+    switch (op) {
+        case DeviceOp::SetBusMaster: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::Device::BUS_MASTER)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            bool enable = (args.payload[0] != 0);
+            if (enable) {
+                if (!dev->group || dev->group->ioas_cslot.is_null()) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
+                }
+                // Ensure pending Context/IOTLB updates are visible before device begins DMA
+                iommu::flush_iotlb_if_pending();
+            }
+            dev->set_bus_master(enable);
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case DeviceOp::DeriveBarFrame: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            auto out = resolve_invocation_output_slot(ctx, args, true);
+            if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
+
+            if (!resolved.slot->rights().has_object(ObjectRights::Device::MAP_BAR)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            std::uint64_t bar_idx = args.payload[0];
+            if (bar_idx >= 6) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), resolved.slot, out.slot);
+            return (res == 0) ? InvocationOutcome::capAttached() : InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        case DeviceOp::ReadConfig: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::Device::CONFIG_READ)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (args.payload[0] >= 4096 || (args.payload[1] != 1 && args.payload[1] != 2 && args.payload[1] != 4)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            std::uint32_t val = 0;
+            int res = dev->read_config(static_cast<std::uint16_t>(args.payload[0]),
+                                       static_cast<std::uint8_t>(args.payload[1]), val);
+            return InvocationOutcome::payloadOnly(IpcPayload(res, val));
+        }
+
+        case DeviceOp::WriteConfig: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::Device::CONFIG_WRITE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (args.payload[0] >= 4096 || (args.payload[1] != 1 && args.payload[1] != 2 && args.payload[1] != 4)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            int res = dev->write_config(static_cast<std::uint16_t>(args.payload[0]),
+                                        static_cast<std::uint8_t>(args.payload[1]),
+                                        static_cast<std::uint32_t>(args.payload[2]));
+            return InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        case DeviceOp::Reset: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::Device::RESET)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            int res = dev->reset_flr(args.payload[0]);
+            return InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        case DeviceOp::ConfigureMsi: {
+            auto in = resolve_invocation_input_cap(ctx, args, false);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+            if (!resolved.slot->rights().has_object(ObjectRights::Device::CONFIGURE_IRQ)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (args.payload[0] >= MAX_DEVICE_IRQS) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot);
+            return InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        default:
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }

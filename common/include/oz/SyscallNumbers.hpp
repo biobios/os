@@ -240,6 +240,51 @@ enum class FrameOp : std::uint32_t {
     DeriveSubFrame = 4,
 };
 
+enum class DeviceControlOp : std::uint32_t {
+    // GetGroupCount:       CapMode=NONE -> out: (rsi=0, rdx=group_count, r10=iommu_pt_levels, r8=iommu_enabled)
+    GetGroupCount       = 1,
+    // GetGroupDeviceCount: CapMode=NONE, rdx=group_id -> out: (rsi=0, rdx=dev_count)
+    GetGroupDeviceCount = 2,
+    // GetGroupDeviceInfo:  CapMode=NONE, rdx=group_id, r10=index -> out: (rsi=0, rdx=segment_bdf, r10=vendor_device_id, r8=class_code)
+    GetGroupDeviceInfo  = 3,
+    // CreateGroup:         CapMode=NONE, rdx=group_id, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0)
+    CreateGroup         = 4,
+    // Derive:              CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    Derive              = 5,
+};
+
+enum class IommuGroupOp : std::uint32_t {
+    // BindIOAS:             CapMode=COPY/COPY_EXT(必須), r12=root_iopt_cptr -> out: (rsi=0) | req: BIND_IOAS, iopt BIND_GROUP
+    BindIOAS             = 1,
+    // UnbindIOAS:           CapMode=NONE -> out: (rsi=0) | req: BIND_IOAS
+    UnbindIOAS           = 2,
+    // CreateDevice:         CapMode=NONE, rdx=segment_bdf, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: CREATE_DEVICE
+    CreateDevice         = 3,
+    // SetFaultNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr -> out: (rsi=0) | req: SET_FAULT_NOTIF
+    SetFaultNotification = 4,
+    // GetLastFault:         CapMode=NONE -> out: (rsi=0, rdx=fault_addr, r10=fault_info) | req: SET_FAULT_NOTIF
+    GetLastFault         = 5,
+    // Derive:               CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    Derive               = 6,
+};
+
+enum class DeviceOp : std::uint32_t {
+    // SetBusMaster:   CapMode=NONE, rdx=enable(0/1) -> out: (rsi=0) | req: BUS_MASTER
+    SetBusMaster   = 1,
+    // DeriveBarFrame: CapMode=NONE, rdx=bar_idx, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: MAP_BAR
+    DeriveBarFrame = 2,
+    // ReadConfig:     CapMode=NONE, rdx=offset, r10=width(1/2/4) -> out: (rsi=0, rdx=value) | req: CONFIG_READ
+    ReadConfig     = 3,
+    // WriteConfig:    CapMode=NONE, rdx=offset, r10=width(1/2/4), r8=value -> out: (rsi=0) | req: CONFIG_WRITE
+    WriteConfig    = 4,
+    // Reset:          CapMode=NONE, rdx=phase(0: initiate FLR, 1: restore cached BARs after 100ms) -> out: (rsi=0) | req: RESET
+    Reset          = 5,
+    // ConfigureMsi:   CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=msi_index, r12=irq_handler_cptr -> out: (rsi=0) | req: CONFIGURE_IRQ
+    ConfigureMsi   = 6,
+    // Derive:         CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
+    Derive         = 7,
+};
+
 constexpr std::uint32_t GENERIC_OP_DERIVE = 0xDE81U;
 
 // 9-Register IPC control word (rax) definitions

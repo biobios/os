@@ -206,6 +206,26 @@ int sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint16_t base_port, 
 std::uint64_t sys_ioport_read(std::uint32_t ioport_cap, std::uint16_t port, std::uint32_t width);
 int sys_ioport_write(std::uint32_t ioport_cap, std::uint16_t port, std::uint64_t value, std::uint32_t width);
 
+// Device & IOMMU management
+int sys_device_control_get_group_count(std::uint32_t dev_ctrl_cap, std::uint32_t* out_count,
+                                       std::uint8_t* out_pt_levels = nullptr, bool* out_iommu_enabled = nullptr);
+int sys_device_control_get_group_device_count(std::uint32_t dev_ctrl_cap, std::uint32_t group_id, std::uint32_t* out_count);
+int sys_device_control_get_group_device_info(std::uint32_t dev_ctrl_cap, std::uint32_t group_id, std::uint32_t index,
+                                             std::uint32_t* out_segment_bdf, std::uint32_t* out_vendor_device_id,
+                                             std::uint32_t* out_class_code);
+int sys_device_control_create_group(std::uint32_t dev_ctrl_cap, std::uint32_t group_id,
+                                    std::uint32_t target_cspace, std::uint32_t target_slot);
+int sys_iommu_group_bind_ioas(std::uint32_t group_cap, std::uint32_t root_iopt_cap);
+int sys_iommu_group_unbind_ioas(std::uint32_t group_cap);
+int sys_iommu_group_create_device(std::uint32_t group_cap, std::uint32_t segment_bdf,
+                                  std::uint32_t target_cspace, std::uint32_t target_slot);
+int sys_device_set_bus_master(std::uint32_t device_cap, bool enable);
+int sys_device_derive_bar_frame(std::uint32_t device_cap, std::uint32_t bar_idx,
+                                std::uint32_t target_cspace, std::uint32_t target_slot);
+int sys_device_read_config(std::uint32_t device_cap, std::uint16_t offset, std::uint8_t width, std::uint32_t* out_val);
+int sys_device_write_config(std::uint32_t device_cap, std::uint16_t offset, std::uint8_t width, std::uint32_t val);
+int sys_device_reset(std::uint32_t device_cap, std::uint64_t phase = 0);
+
 // Notification management
 int sys_notification_signal(std::uint32_t notif_cap, std::uint64_t badge);
 int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge);

@@ -1,0 +1,153 @@
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+#include "core/Capability.hpp"
+#include "core/IOPageTableObject.hpp"
+
+namespace oz {
+
+inline constexpr std::size_t MAX_PCI_DEVICES  = 128;
+inline constexpr std::size_t MAX_IOMMU_GROUPS = 64;
+inline constexpr std::size_t MAX_GROUP_BDFS   = 32;
+inline constexpr std::size_t MAX_DEVICE_IRQS  = 4;
+
+struct PciBarInfo {
+    std::uint64_t phys_base{0};
+    std::uint64_t size{0};
+    bool          valid{false};
+    bool          is_io{false};
+    bool          is_64bit{false};
+    bool          is_upper_64{false};
+};
+
+struct MsixInfo {
+    bool          present{false};
+    std::uint8_t  cap_offset{0};
+    std::uint8_t  table_bar{0};
+    std::uint8_t  pba_bar{0};
+    std::uint32_t table_offset{0};
+    std::uint32_t pba_offset{0};
+    std::uint16_t num_vectors{0};
+};
+
+struct MsiInfo {
+    bool         present{false};
+    std::uint8_t cap_offset{0};
+    bool         is_64bit{false};
+    bool         per_vector_mask{false};
+};
+
+struct IommuGroupEntry;
+
+struct PciDeviceEntry {
+    std::uint16_t segment{0};
+    std::uint8_t  bus{0};
+    std::uint8_t  dev{0};
+    std::uint8_t  func{0};
+
+    std::uint16_t vendor_id{0};
+    std::uint16_t device_id{0};
+    std::uint8_t  base_class{0};
+    std::uint8_t  sub_class{0};
+    std::uint8_t  prog_if{0};
+    std::uint8_t  header_type{0};
+
+    bool          is_bridge{false};
+    bool          is_multifunction{false};
+    bool          is_pcie{false};
+    std::uint8_t  device_port_type{0};
+    bool          has_flr{false};
+    std::uint8_t  pcie_cap_offset{0};
+    bool          acs_isolated{false};
+    std::uint8_t  secondary_bus{0};
+    std::uint8_t  subordinate_bus{0};
+
+    std::uintptr_t config_virt{0};
+    PciBarInfo     bars[6]{};
+    std::uint32_t  raw_bars[6]{};
+    MsixInfo       msix{};
+    MsiInfo        msi{};
+
+    Capability     irq_cslots[MAX_DEVICE_IRQS]{};
+    int            irte_indices[MAX_DEVICE_IRQS]{-1, -1, -1, -1};
+
+    IommuGroupEntry* group{nullptr};
+    std::uint32_t    ref_count{0};
+
+    std::uint32_t segment_bdf() const {
+        return (static_cast<std::uint32_t>(segment) << 16) |
+               (static_cast<std::uint32_t>(bus) << 8) |
+               (static_cast<std::uint32_t>(dev) << 3) |
+               static_cast<std::uint32_t>(func);
+    }
+    std::uint16_t source_id() const {
+        return static_cast<std::uint16_t>((static_cast<std::uint16_t>(bus) << 8) |
+                                          (static_cast<std::uint16_t>(dev) << 3) |
+                                          static_cast<std::uint16_t>(func));
+    }
+
+    void add_ref();
+    void release_ref();
+
+    void set_bus_master(bool enable);
+    void restore_cached_bars();
+    int  reset_flr(std::uint64_t phase);
+    int  derive_bar_frame(std::size_t bar_idx, Capability* device_slot, Capability* dst_slot);
+    int  read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const;
+    int  write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val);
+    int  configure_msi(std::size_t msi_idx, Capability* irq_slot);
+
+    static void on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq);
+};
+
+struct IommuGroupEntry {
+    std::uint32_t   group_id{0};
+    std::uint16_t   segment{0};
+    std::uint32_t   ref_count{0};
+
+    PciDeviceEntry* devices[MAX_GROUP_BDFS]{};      // Endpoints only (exposed to userspace)
+    std::size_t     device_count{0};
+
+    PciDeviceEntry* context_bdfs[MAX_GROUP_BDFS]{}; // Endpoints + aliasing PCIe-to-PCI bridges
+    std::size_t     context_bdf_count{0};
+
+    Capability      ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
+    Capability      fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif
+
+    std::uint64_t   last_fault_addr{0};
+    std::uint64_t   last_fault_info{0};
+
+    void add_ref();
+    void release_ref();
+
+    int bind_ioas(Capability* iopt_slot);
+    int unbind_ioas();
+    int set_fault_notification(Capability* notif_slot, std::uint64_t badge);
+    void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
+
+    static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);
+};
+
+class DeviceManager {
+public:
+    static DeviceManager& instance();
+
+    void init(void* rsdp_virt);
+
+    std::size_t group_count() const { return group_count_; }
+    IommuGroupEntry* get_group(std::uint32_t group_id);
+    IommuGroupEntry* find_group_by_bdf(std::uint16_t segment, std::uint16_t source_id);
+    PciDeviceEntry*  find_device_by_segment_bdf(std::uint32_t segment_bdf);
+
+private:
+    DeviceManager() = default;
+
+    PciDeviceEntry  devices_[MAX_PCI_DEVICES]{};
+    std::size_t     device_count_{0};
+    IommuGroupEntry groups_[MAX_IOMMU_GROUPS]{};
+    std::size_t     group_count_{0};
+    bool            initialized_{false};
+};
+
+} // namespace oz

@@ -75,5 +75,8 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
 InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 
 } // namespace oz

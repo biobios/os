@@ -18,6 +18,7 @@ constexpr int SYS_ERR_INVALID_CPTR          = -10;
 constexpr int SYS_ERR_LOOKUP_GUARD_MISMATCH = -11;
 constexpr int SYS_ERR_LOOKUP_NOT_CNODE      = -12;
 constexpr int SYS_ERR_NO_SLOTS              = -13;
+constexpr int SYS_ERR_NOT_SUPPORTED         = -14;
 
 constexpr int SYS_OK = 0;
 constexpr int SYS_ERR_CAP_PERMISSION = SYS_ERR_PERM;

@@ -139,6 +139,25 @@ namespace ObjectRights {
         BIND_NOTIF  = 1 << 2, // RecvEndpointOp::BindNotification / UnbindNotification
         ALL         = 0xFFFF,
     };
+    // IommuGroup
+    enum class IommuGroup : std::uint16_t {
+        NONE            = 0,
+        BIND_IOAS       = 1 << 0, // BindIOAS / UnbindIOAS
+        CREATE_DEVICE   = 1 << 1, // CreateDevice
+        SET_FAULT_NOTIF = 1 << 2, // SetFaultNotification / GetLastFault
+        ALL             = 0xFFFF,
+    };
+    // Device
+    enum class Device : std::uint16_t {
+        NONE          = 0,
+        CONFIG_READ   = 1 << 0, // ReadConfig
+        CONFIG_WRITE  = 1 << 1, // WriteConfig
+        MAP_BAR       = 1 << 2, // DeriveBarFrame
+        BUS_MASTER    = 1 << 3, // SetBusMaster
+        RESET         = 1 << 4, // Reset (FLR)
+        CONFIGURE_IRQ = 1 << 5, // ConfigureMsi
+        ALL           = 0xFFFF,
+    };
 
     inline constexpr Memory operator|(Memory a, Memory b) {
         return static_cast<Memory>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
@@ -205,6 +224,18 @@ namespace ObjectRights {
     }
     inline constexpr IRQHandler operator&(IRQHandler a, IRQHandler b) {
         return static_cast<IRQHandler>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr IommuGroup operator|(IommuGroup a, IommuGroup b) {
+        return static_cast<IommuGroup>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr IommuGroup operator&(IommuGroup a, IommuGroup b) {
+        return static_cast<IommuGroup>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Device operator|(Device a, Device b) {
+        return static_cast<Device>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr Device operator&(Device a, Device b) {
+        return static_cast<Device>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
 }
 
@@ -282,6 +313,12 @@ struct CapRights {
     constexpr bool has_object(ObjectRights::IRQHandler irq) const {
         return (object & static_cast<std::uint16_t>(irq)) == static_cast<std::uint16_t>(irq);
     }
+    constexpr bool has_object(ObjectRights::IommuGroup g) const {
+        return (object & static_cast<std::uint16_t>(g)) == static_cast<std::uint16_t>(g);
+    }
+    constexpr bool has_object(ObjectRights::Device d) const {
+        return (object & static_cast<std::uint16_t>(d)) == static_cast<std::uint16_t>(d);
+    }
 
     constexpr bool is_subset_of(const CapRights& parent) const {
         bool slot_ok   = (static_cast<std::uint8_t>(slot) & ~static_cast<std::uint8_t>(parent.slot)) == 0;
@@ -325,6 +362,12 @@ struct CapRights {
     }
     static constexpr CapRights for_irq_handler(SlotRights s, CommRights c, ObjectRights::IRQHandler irq) {
         return CapRights(s, c, static_cast<std::uint16_t>(irq));
+    }
+    static constexpr CapRights for_iommu_group(SlotRights s, CommRights c, ObjectRights::IommuGroup g) {
+        return CapRights(s, c, static_cast<std::uint16_t>(g));
+    }
+    static constexpr CapRights for_device(SlotRights s, CommRights c, ObjectRights::Device d) {
+        return CapRights(s, c, static_cast<std::uint16_t>(d));
     }
 
     // 互換用静的定数の宣言
@@ -420,6 +463,9 @@ enum class CapType : std::uint8_t {
     VSpace          = 12,
     CNode           = 13,
     IOPageTable     = 15,
+    DeviceControl   = 16,
+    IommuGroup      = 17,
+    Device          = 18,
     PtShadow        = 0xF0, // カーネル内部専用: PageTableObject::shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()

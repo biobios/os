@@ -995,4 +995,121 @@ int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t 
     return -1;
 }
 
+int sys_device_control_get_group_count(std::uint32_t dev_ctrl_cap, std::uint32_t* out_count,
+                                       std::uint8_t* out_pt_levels, bool* out_iommu_enabled) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(dev_ctrl_cap),
+                              static_cast<std::uint64_t>(DeviceControlOp::GetGroupCount));
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_count) *out_count = static_cast<std::uint32_t>(res.rdx);
+    if (out_pt_levels) *out_pt_levels = static_cast<std::uint8_t>(res.r10);
+    if (out_iommu_enabled) *out_iommu_enabled = (res.r8 != 0);
+    return 0;
+}
+
+int sys_device_control_get_group_device_count(std::uint32_t dev_ctrl_cap, std::uint32_t group_id, std::uint32_t* out_count) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(dev_ctrl_cap),
+                              static_cast<std::uint64_t>(DeviceControlOp::GetGroupDeviceCount),
+                              group_id);
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_count) *out_count = static_cast<std::uint32_t>(res.rdx);
+    return 0;
+}
+
+int sys_device_control_get_group_device_info(std::uint32_t dev_ctrl_cap, std::uint32_t group_id, std::uint32_t index,
+                                             std::uint32_t* out_segment_bdf, std::uint32_t* out_vendor_device_id,
+                                             std::uint32_t* out_class_code) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(dev_ctrl_cap),
+                              static_cast<std::uint64_t>(DeviceControlOp::GetGroupDeviceInfo),
+                              group_id,
+                              index);
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_segment_bdf) *out_segment_bdf = static_cast<std::uint32_t>(res.rdx);
+    if (out_vendor_device_id) *out_vendor_device_id = static_cast<std::uint32_t>(res.r10);
+    if (out_class_code) *out_class_code = static_cast<std::uint32_t>(res.r8);
+    return 0;
+}
+
+int sys_device_control_create_group(std::uint32_t dev_ctrl_cap, std::uint32_t group_id,
+                                    std::uint32_t target_cspace, std::uint32_t target_slot) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, 12);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(dev_ctrl_cap),
+                              static_cast<std::uint64_t>(DeviceControlOp::CreateGroup),
+                              group_id,
+                              0, 0, 0, 0,
+                              dest_cptr);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_iommu_group_bind_ioas(std::uint32_t group_cap, std::uint32_t root_iopt_cap) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                              root_slot_cptr(group_cap),
+                              static_cast<std::uint64_t>(IommuGroupOp::BindIOAS),
+                              0, 0, 0, 0,
+                              root_slot_cptr(root_iopt_cap),
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_iommu_group_unbind_ioas(std::uint32_t group_cap) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(group_cap), static_cast<std::uint64_t>(IommuGroupOp::UnbindIOAS)));
+}
+
+int sys_iommu_group_create_device(std::uint32_t group_cap, std::uint32_t segment_bdf,
+                                  std::uint32_t target_cspace, std::uint32_t target_slot) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, 12);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(group_cap),
+                              static_cast<std::uint64_t>(IommuGroupOp::CreateDevice),
+                              segment_bdf,
+                              0, 0, 0, 0,
+                              dest_cptr);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_device_set_bus_master(std::uint32_t device_cap, bool enable) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(device_cap), static_cast<std::uint64_t>(DeviceOp::SetBusMaster), enable ? 1ULL : 0ULL));
+}
+
+int sys_device_derive_bar_frame(std::uint32_t device_cap, std::uint32_t bar_idx,
+                                std::uint32_t target_cspace, std::uint32_t target_slot) {
+    std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, 12);
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(device_cap),
+                              static_cast<std::uint64_t>(DeviceOp::DeriveBarFrame),
+                              bar_idx,
+                              0, 0, 0, 0,
+                              dest_cptr);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_device_read_config(std::uint32_t device_cap, std::uint16_t offset, std::uint8_t width, std::uint32_t* out_val) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(device_cap),
+                              static_cast<std::uint64_t>(DeviceOp::ReadConfig),
+                              offset,
+                              width);
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_val) *out_val = static_cast<std::uint32_t>(res.rdx);
+    return 0;
+}
+
+int sys_device_write_config(std::uint32_t device_cap, std::uint16_t offset, std::uint8_t width, std::uint32_t val) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(device_cap), static_cast<std::uint64_t>(DeviceOp::WriteConfig), offset, width, val));
+}
+
+int sys_device_reset(std::uint32_t device_cap, std::uint64_t phase) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(device_cap), static_cast<std::uint64_t>(DeviceOp::Reset), phase));
+}
+
 } // namespace oz

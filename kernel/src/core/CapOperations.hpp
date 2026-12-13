@@ -77,6 +77,18 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             auto cb = TypedCap<CNodeData>::from(b);
             return ca && cb && ca->cnode != nullptr && ca->cnode == cb->cnode;
         }
+        case CapType::DeviceControl:
+            return true;
+        case CapType::IommuGroup: {
+            auto ga = TypedCap<IommuGroupData>::from(a);
+            auto gb = TypedCap<IommuGroupData>::from(b);
+            return ga && gb && ga->group != nullptr && ga->group == gb->group;
+        }
+        case CapType::Device: {
+            auto da = TypedCap<DeviceData>::from(a);
+            auto db = TypedCap<DeviceData>::from(b);
+            return da && db && da->device != nullptr && da->device == db->device;
+        }
         case CapType::Null:
         case CapType::Placeholder:
             return false;

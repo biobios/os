@@ -1120,4 +1120,80 @@ public:
 };
 static_assert(sizeof(IOPortHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
+// ============================================================================
+// DeviceControlHandle / IommuGroupHandle / DeviceHandle
+// ============================================================================
+
+class DeviceControlHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit DeviceControlHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static DeviceControlHandle from(std::uint64_t cptr) { return DeviceControlHandle(cptr, false); }
+
+    std::int64_t create_group(std::uint32_t group_id, std::uint64_t dest_cptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(DeviceControlOp::CreateGroup),
+                                  group_id,
+                                  0, 0, 0, 0,
+                                  to_root_cptr(dest_cptr));
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+};
+static_assert(sizeof(DeviceControlHandle) == sizeof(CapHandle));
+
+class IommuGroupHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit IommuGroupHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static IommuGroupHandle from(std::uint64_t cptr) { return IommuGroupHandle(cptr, false); }
+
+    std::int64_t bind_ioas(std::uint64_t root_iopt_cptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IommuGroupOp::BindIOAS),
+                                  0, 0, 0, 0,
+                                  to_root_cptr(root_iopt_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t unbind_ioas() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IommuGroupOp::UnbindIOAS));
+    }
+
+    std::int64_t create_device(std::uint32_t segment_bdf, std::uint64_t dest_cptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IommuGroupOp::CreateDevice),
+                                  segment_bdf,
+                                  0, 0, 0, 0,
+                                  to_root_cptr(dest_cptr));
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+};
+static_assert(sizeof(IommuGroupHandle) == sizeof(CapHandle));
+
+class DeviceHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit DeviceHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static DeviceHandle from(std::uint64_t cptr) { return DeviceHandle(cptr, false); }
+
+    std::int64_t set_bus_master(bool enable) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(DeviceOp::SetBusMaster), enable ? 1ULL : 0ULL);
+    }
+
+    std::int64_t derive_bar_frame(std::uint32_t bar_idx, std::uint64_t dest_cptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(DeviceOp::DeriveBarFrame),
+                                  bar_idx,
+                                  0, 0, 0, 0,
+                                  to_root_cptr(dest_cptr));
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+};
+static_assert(sizeof(DeviceHandle) == sizeof(CapHandle));
+
 } // namespace oz

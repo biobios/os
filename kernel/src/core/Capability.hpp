@@ -14,6 +14,8 @@ class CNode;
 class IRQHandler;
 class Endpoint;
 class Thread;
+struct IommuGroupEntry;
+struct PciDeviceEntry;
 #ifndef OZ_TESTING_KERNEL_CNODE
 class TCB;
 class Notification;
@@ -39,6 +41,9 @@ enum class BindingSlotKind : std::uint8_t {
     EndpointBoundNotif,
     BatonBoundNotif,
     IrqNotif,
+    IommuGroupIoas,
+    IommuGroupFaultNotif,
+    DeviceIrq,
 };
 
 void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* target);
@@ -301,6 +306,25 @@ struct PlaceholderData {
     std::uint64_t reserved[2];
 };
 
+struct DeviceControlData {
+    std::uint8_t reserved[32];
+};
+static_assert(sizeof(DeviceControlData) == 32);
+
+struct IommuGroupData {
+    IommuGroupEntry* group;       // [0..7]
+    std::uint32_t    group_id;    // [8..11]
+    std::uint8_t     reserved[20];
+};
+static_assert(sizeof(IommuGroupData) == 32);
+
+struct DeviceData {
+    PciDeviceEntry*  device;      // [0..7]
+    std::uint32_t    segment_bdf; // [8..11]
+    std::uint8_t     reserved[20];
+};
+static_assert(sizeof(DeviceData) == 32);
+
 static_assert(sizeof(FrameData) == 32);
 static_assert(sizeof(PageTableData) == 32);
 static_assert(sizeof(RamData) == 32);
@@ -340,6 +364,9 @@ template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notif
 template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton> {};
 template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder> {};
 template <> struct CapTraits<IOPageTableData>     : CapTraitsBase<CapType::IOPageTable> {};
+template <> struct CapTraits<DeviceControlData>   : CapTraitsBase<CapType::DeviceControl> {};
+template <> struct CapTraits<IommuGroupData>      : CapTraitsBase<CapType::IommuGroup> {};
+template <> struct CapTraits<DeviceData>          : CapTraitsBase<CapType::Device> {};
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致
 template <>
@@ -537,5 +564,15 @@ inline void init_placeholder_slot(Capability* slot, Thread* owner_thread, CNode*
     };
     slot->init_header(CapType::Placeholder, CapRights::NONE);
 }
+
+inline void init_device_control_slot(Capability* slot, CapRights rights = CapRights::ALL) {
+    slot->clear_without_release();
+    slot->init_header(CapType::DeviceControl, rights);
+}
+
+void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group,
+                           CapRights rights = CapRights::for_iommu_group(SlotRights::ALL, CommRights::ALL, ObjectRights::IommuGroup::ALL));
+void init_device_slot(Capability* slot, PciDeviceEntry* dev,
+                      CapRights rights = CapRights::for_device(SlotRights::ALL, CommRights::ALL, ObjectRights::Device::ALL));
 
 } // namespace oz

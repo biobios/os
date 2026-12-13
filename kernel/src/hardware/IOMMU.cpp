@@ -35,6 +35,7 @@ constexpr std::uint32_t GCMD_WBF   = 1U << 27;
 constexpr std::uint32_t GCMD_QIE   = 1U << 26;
 constexpr std::uint32_t GCMD_IRE   = 1U << 25;
 constexpr std::uint32_t GCMD_SIRTP = 1U << 24;
+constexpr std::uint32_t GCMD_CFI   = 1U << 23;
 // One-shot bits in GSTS that must be masked to 0 when writing GCMD
 constexpr std::uint32_t GCMD_ONESHOT_MASK = GCMD_SRTP | GCMD_SFL | GCMD_WBF | GCMD_SIRTP;
 
@@ -313,7 +314,18 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
         }
         qi_flush_sync(u, true, true, true);
         // Ensure CFI = 0 (Compatibility Format Interrupts blocked) while enabling IRE
-        if (!set_gcmd_bit(u, GCMD_IRE, true)) {
+        std::uint32_t gsts_ire = mmio_read32(u, REG_GSTS) & ~(GCMD_ONESHOT_MASK | GCMD_CFI);
+        mmio_write32(u, REG_GCMD, gsts_ire | GCMD_IRE);
+        bool ire_ok = false;
+        for (std::uint32_t spin = 0; spin < 10000000; ++spin) {
+            std::uint32_t cur = mmio_read32(u, REG_GSTS);
+            if ((cur & GCMD_IRE) != 0 && (cur & GCMD_CFI) == 0) {
+                ire_ok = true;
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+        if (!ire_ok) {
             dprint("[IOMMU] ERROR: GCMD.IRE timeout\n\r");
             return false;
         }
@@ -455,6 +467,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     }
 
     g_iommu_enabled = true;
+    flush_iotlb_if_pending();
     dprint("[IOMMU] Intel VT-d enabled: units=");
     dprint_dec(active_units);
     dprint(" pt_levels=");
@@ -469,8 +482,14 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
 }
 
 bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, RamObject& boot_ram) {
-    DrhdUnit* u = find_drhd_for_segment(segment);
-    if (!u || !u->root_table_virt) return false;
+    DrhdUnit* u = nullptr;
+    for (std::size_t i = 0; i < g_drhd_count; ++i) {
+        if (g_drhds[i].root_table_virt != nullptr && g_drhds[i].segment == segment) {
+            u = &g_drhds[i];
+            break;
+        }
+    }
+    if (!u) return false;
     if (u->context_tables_virt[bus] != nullptr) return true;
 
     std::uintptr_t ctx_phys = 0;

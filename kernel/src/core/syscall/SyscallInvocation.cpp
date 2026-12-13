@@ -30,6 +30,12 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
             return dispatch_ioport_invocation(cur, resolved, args);
         case CapType::Frame:
             return dispatch_frame_invocation(cur, resolved, args);
+        case CapType::DeviceControl:
+            return dispatch_device_control_invocation(cur, resolved, args);
+        case CapType::IommuGroup:
+            return dispatch_iommu_group_invocation(cur, resolved, args);
+        case CapType::Device:
+            return dispatch_device_invocation(cur, resolved, args);
         case CapType::Null:
         case CapType::SendEndpoint:
         case CapType::Placeholder:

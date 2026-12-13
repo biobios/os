@@ -172,6 +172,14 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 if (auto r = TypedCap<RamData>::from(res.slot)) {
                     if (r->ram) size = r->ram->total_bytes();
                 }
+            } else if (res.slot->type() == CapType::IommuGroup) {
+                if (auto g = TypedCap<IommuGroupData>::from(res.slot)) {
+                    size = g->group_id;
+                }
+            } else if (res.slot->type() == CapType::Device) {
+                if (auto d = TypedCap<DeviceData>::from(res.slot)) {
+                    size = d->segment_bdf;
+                }
             }
 
             std::uint64_t packed_meta =
