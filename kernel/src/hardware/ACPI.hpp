@@ -42,6 +42,9 @@ struct RootSystemDescriptionTable {
         return reinterpret_cast<const std::uint32_t*>(this + 1)[index];
     }
     std::size_t size() const {
+        if (SDTH.Length < sizeof(SystemDescriptionTableHeader)) {
+            return 0;
+        }
         std::size_t length = SDTH.Length - sizeof(SystemDescriptionTableHeader);
         return length / sizeof(std::uint32_t);
     }
@@ -55,6 +58,9 @@ struct ExtendedSystemDescriptionTable {
         return static_cast<std::uint64_t>(entries[0]) | (static_cast<std::uint64_t>(entries[1]) << 32);
     }
     std::size_t size() const {
+        if (SDTH.Length < sizeof(SystemDescriptionTableHeader)) {
+            return 0;
+        }
         std::size_t length = SDTH.Length - sizeof(SystemDescriptionTableHeader);
         return length / (sizeof(std::uint64_t));
     }

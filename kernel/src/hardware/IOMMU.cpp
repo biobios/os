@@ -7,6 +7,10 @@
 #include "drivers/pci/PCIe.hpp"
 #include "utils/utils.hpp"
 
+#ifndef SIZE_MAX
+#define SIZE_MAX (~static_cast<std::size_t>(0))
+#endif
+
 namespace oz::iommu {
 
 namespace {
@@ -40,6 +44,7 @@ constexpr std::uint32_t GCMD_CFI   = 1U << 23;
 constexpr std::uint32_t GCMD_ONESHOT_MASK = GCMD_SRTP | GCMD_SFL | GCMD_WBF | GCMD_SIRTP;
 
 constexpr std::uint32_t FSTS_RW1C_MASK = 0x7DU; // PFO(0), AFO(2), APF(3), IQE(4), ICE(5), ITE(6)
+constexpr std::size_t   MAX_DRHD_SCOPES = 32;
 
 struct alignas(16) VtdEntry128 {
     std::uint64_t lo{0};
@@ -47,14 +52,26 @@ struct alignas(16) VtdEntry128 {
 };
 static_assert(sizeof(VtdEntry128) == 16);
 
+struct DeviceScopeEntry {
+    std::uint8_t type{0}; // 1=Endpoint, 2=Sub-hierarchy
+    std::uint8_t bus{0};
+    std::uint8_t dev{0};
+    std::uint8_t func{0};
+    std::uint8_t sub_bus_start{0};
+    std::uint8_t sub_bus_end{0};
+};
+
 struct DrhdUnit {
     bool           active{false};
+    bool           include_pci_all{false};
     std::uint8_t   flags{0};
     std::uint16_t  segment{0};
     std::uintptr_t reg_phys{0};
     std::uintptr_t reg_virt{0};
+    std::size_t    mmio_size{4096};
     std::uint64_t  cap{0};
     std::uint64_t  ecap{0};
+    bool           rwbf{false};
     bool           has_qi{false};
     bool           has_ir{false};
     bool           non_coherent{false};
@@ -62,6 +79,9 @@ struct DrhdUnit {
     std::uint16_t  iro_offset{0};
     std::uint16_t  fro_offset{0};
     std::uint16_t  nfr_count{0};
+
+    DeviceScopeEntry scopes[MAX_DRHD_SCOPES]{};
+    std::size_t      scope_count{0};
 
     std::uintptr_t root_table_phys{0};
     VtdEntry128*   root_table_virt{nullptr};
@@ -78,6 +98,7 @@ struct DrhdUnit {
     std::uintptr_t irte_table_phys{0};
     VtdEntry128*   irte_table_virt{nullptr};
     std::uint64_t  irte_used_bitmap[IRTE_COUNT / 64]{};
+    std::uint64_t  pending_free_irte_bitmap[IRTE_COUNT / 64]{};
 };
 
 DrhdUnit      g_drhds[MAX_DRHD_UNITS]{};
@@ -113,6 +134,44 @@ inline void mmio_write64(const DrhdUnit& u, std::uintptr_t off, std::uint64_t va
     *reinterpret_cast<volatile std::uint64_t*>(u.reg_virt + off) = val;
 }
 
+inline std::uint8_t ecam_read8(std::uintptr_t base, std::uint16_t off) {
+    return *reinterpret_cast<const volatile std::uint8_t*>(base + off);
+}
+inline std::uint16_t ecam_read16(std::uintptr_t base, std::uint16_t off) {
+    return *reinterpret_cast<const volatile std::uint16_t*>(base + off);
+}
+
+std::uintptr_t find_ecam_virt(
+    PCIe::MemorymappedConfigurationSpaceDescriptionTable* mcfg,
+    std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
+    if (!mcfg) return 0;
+    std::size_t cnt = mcfg->size();
+    for (std::size_t i = 0; i < cnt; ++i) {
+        auto* desc = mcfg->getDescription(i);
+        if (desc->PCISegmentGroupNumber == segment &&
+            bus >= desc->StartPCIBusNumber && bus <= desc->EndPCIBusNumber) {
+            return desc->getEcamPhys(bus, dev, func) + DIRECT_MAP_OFFSET;
+        }
+    }
+    return 0;
+}
+
+bool ecam_find_std_cap(std::uintptr_t cfg, std::uint8_t target_id, std::uint8_t& out_off) {
+    std::uint16_t status = ecam_read16(cfg, 0x06);
+    if ((status & (1U << 4)) == 0) return false;
+    std::uint8_t ptr = ecam_read8(cfg, 0x34) & 0xFCU;
+    for (int iter = 0; iter < 64 && ptr >= 0x40; ++iter) {
+        if (ecam_read8(cfg, ptr) == target_id) {
+            out_off = ptr;
+            return true;
+        }
+        std::uint8_t next = ecam_read8(cfg, static_cast<std::uint16_t>(ptr + 1)) & 0xFCU;
+        if (next == ptr) break;
+        ptr = next;
+    }
+    return false;
+}
+
 bool set_gcmd_bit(const DrhdUnit& u, std::uint32_t bit, bool enable) {
     std::uint32_t gsts = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
     if (enable) {
@@ -136,6 +195,20 @@ bool trigger_gcmd_oneshot(const DrhdUnit& u, std::uint32_t bit) {
         if ((mmio_read32(u, REG_GSTS) & bit) != 0) return true;
         __asm__ volatile("pause");
     }
+    return false;
+}
+
+bool flush_write_buffer(const DrhdUnit& u) {
+    if (!u.rwbf) return true;
+    std::uint32_t gsts = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
+    mmio_write32(u, REG_GCMD, gsts | GCMD_WBF);
+    for (std::uint32_t spin = 0; spin < 10000000; ++spin) {
+        if ((mmio_read32(u, REG_GSTS) & GCMD_WBF) == 0) {
+            return true;
+        }
+        __asm__ volatile("pause");
+    }
+    dprint("[IOMMU] WARNING: GCMD.WBF timeout!\n\r");
     return false;
 }
 
@@ -201,19 +274,133 @@ bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec) {
         if (*u.qi_wait_virt == seq) {
             return true;
         }
+        if ((mmio_read32(u, REG_FSTS) & (1U << 4)) != 0) {
+            dprint("[IOMMU] ERROR: QI fault detected (FSTS.IQE=1)!\n\r");
+            return false;
+        }
         __asm__ volatile("pause");
     }
     dprint("[IOMMU] WARNING: QI wait timeout!\n\r");
     return false;
 }
 
-DrhdUnit* find_drhd_for_segment(std::uint16_t segment) {
+bool scope_matches_device(const DeviceScopeEntry& s, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
+    if (s.type == 1) {
+        return s.bus == bus && s.dev == dev && s.func == func;
+    }
+    if (s.type == 2) {
+        if (s.bus == bus && s.dev == dev && s.func == func) return true;
+        if (s.sub_bus_start != 0 && bus >= s.sub_bus_start && bus <= s.sub_bus_end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+DrhdUnit* find_drhd_for_device(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
+    // Priority 1: Explicit Device Scope match (Type 1 Endpoint or Type 2 Sub-hierarchy)
     for (std::size_t i = 0; i < g_drhd_count; ++i) {
-        if (g_drhds[i].active && g_drhds[i].segment == segment) {
-            return &g_drhds[i];
+        DrhdUnit& u = g_drhds[i];
+        if (!u.active || u.segment != segment) continue;
+        for (std::size_t s = 0; s < u.scope_count; ++s) {
+            if (scope_matches_device(u.scopes[s], bus, dev, func)) {
+                return &u;
+            }
+        }
+    }
+    // Priority 2: INCLUDE_PCI_ALL unit on the same PCI segment
+    for (std::size_t i = 0; i < g_drhd_count; ++i) {
+        DrhdUnit& u = g_drhds[i];
+        if (!u.active || u.segment != segment) continue;
+        if (u.include_pci_all) {
+            return &u;
         }
     }
     return nullptr;
+}
+
+bool ensure_context_table_for_unit(DrhdUnit& u, std::uint8_t bus, RamObject& boot_ram) {
+    if (!u.root_table_virt) return false;
+    if (u.context_tables_virt[bus] != nullptr) return true;
+
+    std::uintptr_t ctx_phys = 0;
+    void* ctx_virt = boot_ram.alloc_back_pages(1, ctx_phys, true);
+    if (!ctx_virt) return false;
+
+    u.context_tables_phys[bus] = ctx_phys;
+    u.context_tables_virt[bus] = reinterpret_cast<VtdEntry128*>(ctx_virt);
+    clflush_range(u.context_tables_virt[bus], 4096);
+
+    u.root_table_virt[bus].hi = 0;
+    __asm__ volatile("" ::: "memory");
+    u.root_table_virt[bus].lo = (ctx_phys & ~0xFFFULL) | 0x1ULL; // Present
+    clflush_range(&u.root_table_virt[bus], sizeof(VtdEntry128));
+    flush_write_buffer(u);
+    if (g_iommu_caching_mode) {
+        mark_context_cache_flush_pending();
+    }
+    return true;
+}
+
+void parse_drhd_device_scopes(
+    DrhdUnit& unit,
+    const std::uint8_t* drhd_base,
+    std::size_t drhd_len,
+    PCIe::MemorymappedConfigurationSpaceDescriptionTable* mcfg) {
+    std::size_t off = sizeof(ACPI::DmarDrhd);
+    while (off + sizeof(ACPI::DmarDeviceScope) <= drhd_len) {
+        const auto* ds = reinterpret_cast<const ACPI::DmarDeviceScope*>(drhd_base + off);
+        if (ds->Length < sizeof(ACPI::DmarDeviceScope) || off + ds->Length > drhd_len) {
+            break;
+        }
+        std::size_t path_bytes = ds->Length - sizeof(ACPI::DmarDeviceScope);
+        if ((path_bytes & 1U) == 0 && path_bytes >= 2 && (ds->Type == 1 || ds->Type == 2)) {
+            const std::uint8_t* path = drhd_base + off + sizeof(ACPI::DmarDeviceScope);
+            std::size_t hop_count = path_bytes / 2;
+            std::uint8_t cur_bus = ds->StartBusNumber;
+            bool path_ok = true;
+
+            for (std::size_t h = 0; h + 1 < hop_count; ++h) {
+                std::uint8_t h_dev = path[h * 2];
+                std::uint8_t h_func = path[h * 2 + 1];
+                std::uintptr_t cfg = find_ecam_virt(mcfg, unit.segment, cur_bus, h_dev, h_func);
+                if (!cfg) {
+                    path_ok = false;
+                    break;
+                }
+                std::uint16_t vid = ecam_read16(cfg, 0x00);
+                std::uint8_t ht = ecam_read8(cfg, 0x0E) & 0x7FU;
+                if (vid == 0xFFFFU || vid == 0x0000U || ht == 0) {
+                    path_ok = false;
+                    break;
+                }
+                cur_bus = ecam_read8(cfg, 0x19);
+            }
+
+            if (path_ok && unit.scope_count < MAX_DRHD_SCOPES) {
+                std::uint8_t t_dev = path[(hop_count - 1) * 2];
+                std::uint8_t t_func = path[(hop_count - 1) * 2 + 1];
+                DeviceScopeEntry entry{};
+                entry.type = ds->Type;
+                entry.bus = cur_bus;
+                entry.dev = t_dev;
+                entry.func = t_func;
+                if (ds->Type == 2) {
+                    std::uintptr_t cfg = find_ecam_virt(mcfg, unit.segment, cur_bus, t_dev, t_func);
+                    if (cfg) {
+                        std::uint16_t vid = ecam_read16(cfg, 0x00);
+                        std::uint8_t ht = ecam_read8(cfg, 0x0E) & 0x7FU;
+                        if (vid != 0xFFFFU && vid != 0x0000U && ht != 0) {
+                            entry.sub_bus_start = ecam_read8(cfg, 0x19);
+                            entry.sub_bus_end = ecam_read8(cfg, 0x1A);
+                        }
+                    }
+                }
+                unit.scopes[unit.scope_count++] = entry;
+            }
+        }
+        off += ds->Length;
+    }
 }
 
 bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
@@ -221,13 +408,21 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     u.cap = mmio_read64(u, REG_CAP);
     u.ecap = mmio_read64(u, REG_ECAP);
 
+    u.rwbf = (u.cap & (1ULL << 4)) != 0;
     u.has_qi = (u.ecap & (1ULL << 1)) != 0;
-    u.has_ir = (u.ecap & (1ULL << 3)) != 0;
+    u.has_ir = ((u.ecap & (1ULL << 3)) != 0) && u.has_qi;
     u.non_coherent = (u.ecap & (1ULL << 0)) == 0;
     u.caching_mode = (u.cap & (1ULL << 7)) != 0;
     u.iro_offset = static_cast<std::uint16_t>(((u.ecap >> 8) & 0x3FFULL) * 16ULL);
     u.fro_offset = static_cast<std::uint16_t>(((u.cap >> 24) & 0x3FFULL) * 16ULL);
     u.nfr_count  = static_cast<std::uint16_t>(((u.cap >> 40) & 0xFFULL) + 1ULL);
+
+    std::size_t fro_end = (static_cast<std::size_t>(u.fro_offset) + static_cast<std::size_t>(u.nfr_count) * 16ULL + 4095ULL) & ~4095ULL;
+    std::size_t iro_end = (static_cast<std::size_t>(u.iro_offset) + 16ULL + 4095ULL) & ~4095ULL;
+    std::size_t sz = 4096ULL;
+    if (fro_end > sz) sz = fro_end;
+    if (iro_end > sz) sz = iro_end;
+    u.mmio_size = sz;
 
     if (u.caching_mode) g_iommu_caching_mode = true;
     if (u.non_coherent) g_iommu_non_coherent = true;
@@ -260,8 +455,8 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
         clflush_range(u.irte_table_virt, 4096);
     }
 
-    // Pre-allocate Context Table for Bus 0 on this segment
-    ensure_context_table(u.segment, 0, boot_ram);
+    // Pre-allocate Context Table for Bus 0 on this DRHD unit
+    ensure_context_table_for_unit(u, 0, boot_ram);
 
     // Ensure TE/IRE/QIE are off before reconfiguring tables
     std::uint32_t gsts = mmio_read32(u, REG_GSTS);
@@ -284,6 +479,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     mmio_write32(u, REG_FECTL, 0); // Unmask primary fault interrupt
 
     // 2. Set Root Table Address & latch via SRTP
+    flush_write_buffer(u);
     mmio_write64(u, REG_RTADDR, u.root_table_phys);
     if (!trigger_gcmd_oneshot(u, GCMD_SRTP)) {
         dprint("[IOMMU] ERROR: GCMD.SRTP timeout\n\r");
@@ -362,10 +558,11 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
 
     if (!rsdp_virt) return;
     auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(rsdp_virt);
-    if (!rsdp->XsdtAddress) return;
+    if (!ACPIUtils::isValidRsdpV2(rsdp)) return;
     auto* xsdt = reinterpret_cast<ACPI::ExtendedSystemDescriptionTable*>(rsdp->XsdtAddress + DIRECT_MAP_OFFSET);
     ACPIUtils::ExtendedSystemDescriptionTableWrapper xsdt_wrap(xsdt);
 
+    auto* mcfg = xsdt_wrap.getTable<PCIe::MemorymappedConfigurationSpaceDescriptionTable>();
     auto* dmar = xsdt_wrap.getTable<ACPI::DmarTable>();
     if (!dmar) {
         dprint("[IOMMU] ACPI DMAR table not found; IOMMU disabled.\n\r");
@@ -388,8 +585,11 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
                 DrhdUnit& unit = g_drhds[g_drhd_count++];
                 __builtin_memset(&unit, 0, sizeof(unit));
                 unit.flags = drhd->Flags;
+                unit.include_pci_all = (drhd->Flags & 0x1U) != 0;
                 unit.segment = drhd->SegmentNumber;
                 unit.reg_phys = drhd->RegisterBaseAddress;
+                unit.mmio_size = 4096;
+                parse_drhd_device_scopes(unit, base + offset, hdr->Length, mcfg);
             }
         } else if (hdr->Type == 1 && hdr->Length >= sizeof(ACPI::DmarRmrr)) {
             const auto* rmrr = reinterpret_cast<const ACPI::DmarRmrr*>(hdr);
@@ -442,25 +642,40 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
         return;
     }
 
-    // Pre-allocate Context Tables for buses advertised in MCFG
-    if (auto* mcfg = xsdt_wrap.getTable<PCIe::MemorymappedConfigurationSpaceDescriptionTable>()) {
+    // Pre-allocate Context Tables per discovered PCI function (and PCIe-to-PCI bridge alias bus)
+    if (mcfg) {
         std::size_t mcfg_cnt = mcfg->size();
         for (std::size_t i = 0; i < mcfg_cnt; ++i) {
             auto* desc = mcfg->getDescription(i);
+            std::uint16_t seg = desc->PCISegmentGroupNumber;
             for (std::uint32_t b = desc->StartPCIBusNumber; b <= desc->EndPCIBusNumber; ++b) {
-                // Bus 0..max_bus: check if bus 0 or device 0 exists before allocating?
-                // Wait: Q35 MCFG covers 0..255 (256 * 4 KiB = 1 MiB); only allocate buses that have at least one device!
-                bool bus_has_dev = false;
-                for (std::uint8_t dev = 0; dev < 32 && !bus_has_dev; ++dev) {
-                    std::uintptr_t cfg_phys = (desc->getBaseAddress() & ~0xFFFULL) +
-                        ((b - desc->StartPCIBusNumber) << 20) + (static_cast<std::uintptr_t>(dev) << 15);
-                    auto* hdr = reinterpret_cast<const volatile std::uint16_t*>(cfg_phys + DIRECT_MAP_OFFSET);
-                    if (hdr[0] != 0xFFFFU && hdr[0] != 0x0000U) {
-                        bus_has_dev = true;
+                for (std::uint8_t dev = 0; dev < 32; ++dev) {
+                    std::uintptr_t f0_virt = desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, 0) + DIRECT_MAP_OFFSET;
+                    std::uint16_t f0_vid = ecam_read16(f0_virt, 0x00);
+                    if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
+
+                    std::uint8_t max_func = (ecam_read8(f0_virt, 0x0E) & 0x80U) ? 8 : 1;
+                    for (std::uint8_t func = 0; func < max_func; ++func) {
+                        std::uintptr_t cfg_virt = desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, func) + DIRECT_MAP_OFFSET;
+                        std::uint16_t vid = ecam_read16(cfg_virt, 0x00);
+                        if (vid == 0xFFFFU || vid == 0x0000U) continue;
+
+                        ensure_context_table(seg, static_cast<std::uint8_t>(b), dev, func, boot_ram);
+
+                        // Also pre-allocate Context Table for secondary bus of PCIe-to-PCI bridges (aliasing to (sec_bus,0,0))
+                        std::uint8_t ht = ecam_read8(cfg_virt, 0x0E) & 0x7FU;
+                        std::uint8_t pcie_off = 0;
+                        if (ht != 0 && ecam_find_std_cap(cfg_virt, 0x10, pcie_off)) {
+                            std::uint16_t pcie_caps = ecam_read16(cfg_virt, static_cast<std::uint16_t>(pcie_off + 2));
+                            std::uint8_t port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
+                            if (port_type == 7) {
+                                std::uint8_t sec_bus = ecam_read8(cfg_virt, 0x19);
+                                if (sec_bus != 0) {
+                                    ensure_context_table(seg, sec_bus, 0, 0, boot_ram);
+                                }
+                            }
+                        }
                     }
-                }
-                if (bus_has_dev) {
-                    ensure_context_table(desc->PCISegmentGroupNumber, static_cast<std::uint8_t>(b), boot_ram);
                 }
             }
         }
@@ -478,35 +693,15 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     dprint_dec(g_iommu_caching_mode ? 1 : 0);
     dprint(" non_coherent=");
     dprint_dec(g_iommu_non_coherent ? 1 : 0);
-    dprint(" IRE=1 TE=1\n\r");
+    dprint(" IRE=");
+    dprint_dec(g_drhds[0].has_ir ? 1 : 0);
+    dprint(" TE=1\n\r");
 }
 
-bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, RamObject& boot_ram) {
-    DrhdUnit* u = nullptr;
-    for (std::size_t i = 0; i < g_drhd_count; ++i) {
-        if (g_drhds[i].root_table_virt != nullptr && g_drhds[i].segment == segment) {
-            u = &g_drhds[i];
-            break;
-        }
-    }
+bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func, RamObject& boot_ram) {
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u) return false;
-    if (u->context_tables_virt[bus] != nullptr) return true;
-
-    std::uintptr_t ctx_phys = 0;
-    void* ctx_virt = boot_ram.alloc_back_pages(1, ctx_phys, true);
-    if (!ctx_virt) return false;
-
-    u->context_tables_phys[bus] = ctx_phys;
-    u->context_tables_virt[bus] = reinterpret_cast<VtdEntry128*>(ctx_virt);
-    clflush_range(u->context_tables_virt[bus], 4096);
-
-    u->root_table_virt[bus].hi = 0;
-    u->root_table_virt[bus].lo = (ctx_phys & ~0xFFFULL) | 0x1ULL; // Present
-    clflush_range(&u->root_table_virt[bus], sizeof(VtdEntry128));
-    if (g_iommu_caching_mode) {
-        mark_context_cache_flush_pending();
-    }
-    return true;
+    return ensure_context_table_for_unit(*u, bus, boot_ram);
 }
 
 bool is_enabled() { return g_iommu_enabled; }
@@ -528,10 +723,11 @@ void clflush_range(const void* addr, std::size_t bytes) {
 
 bool is_drhd_mmio_overlap(std::uintptr_t base, std::size_t size) {
     if (size == 0) return false;
-    std::uintptr_t end = base + size;
+    std::uintptr_t end = (base > SIZE_MAX - size) ? SIZE_MAX : (base + size);
     for (std::size_t i = 0; i < g_drhd_count; ++i) {
         std::uintptr_t mmio_start = g_drhds[i].reg_phys & ~0xFFFULL;
-        std::uintptr_t mmio_end   = mmio_start + 4096ULL;
+        std::size_t msize = g_drhds[i].mmio_size;
+        std::uintptr_t mmio_end = (mmio_start > SIZE_MAX - msize) ? SIZE_MAX : (mmio_start + msize);
         if (base < mmio_end && end > mmio_start) {
             return true;
         }
@@ -542,6 +738,9 @@ bool is_drhd_mmio_overlap(std::uintptr_t base, std::size_t size) {
 std::size_t drhd_count() { return g_drhd_count; }
 std::uintptr_t drhd_mmio_base(std::size_t idx) {
     return (idx < g_drhd_count) ? g_drhds[idx].reg_phys : 0;
+}
+std::size_t drhd_mmio_size(std::size_t idx) {
+    return (idx < g_drhd_count) ? g_drhds[idx].mmio_size : 0;
 }
 
 std::uint16_t allocate_domain_id() {
@@ -570,19 +769,43 @@ void mark_iotlb_flush_pending()         { g_iotlb_flush_pending = true; }
 void mark_iec_flush_pending()           { g_iec_flush_pending = true; }
 
 void flush_iotlb_if_pending() {
+    bool has_pending_irtes = false;
+    for (std::size_t i = 0; i < g_drhd_count && !has_pending_irtes; ++i) {
+        for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {
+            if (g_drhds[i].pending_free_irte_bitmap[w] != 0) {
+                has_pending_irtes = true;
+                break;
+            }
+        }
+    }
+
     bool need_ctx   = g_context_cache_flush_pending;
     bool need_iotlb = g_iotlb_flush_pending;
-    bool need_iec   = g_iec_flush_pending;
+    bool need_iec   = g_iec_flush_pending || has_pending_irtes;
 
     if (!need_ctx && !need_iotlb && !need_iec && g_pending_free_did_count == 0) {
         return;
     }
 
+    bool all_ok = true;
     if (g_iommu_enabled) {
         for (std::size_t i = 0; i < g_drhd_count; ++i) {
             if (!g_drhds[i].active) continue;
-            qi_flush_sync(g_drhds[i], need_ctx, need_iotlb, need_iec);
+            flush_write_buffer(g_drhds[i]);
+            if (!qi_flush_sync(g_drhds[i], need_ctx, need_iotlb, need_iec)) {
+                all_ok = false;
+                std::uint32_t fsts = mmio_read32(g_drhds[i], REG_FSTS);
+                dprint("[IOMMU] ERROR: qi_flush_sync failed on DRHD ");
+                dprint_dec(i);
+                dprint(" FSTS=0x");
+                dprint_hex(fsts);
+                dprint("\n\r");
+            }
         }
+    }
+
+    if (!all_ok) {
+        return;
     }
 
     g_context_cache_flush_pending = false;
@@ -596,12 +819,22 @@ void flush_iotlb_if_pending() {
         }
     }
     g_pending_free_did_count = 0;
+
+    for (std::size_t i = 0; i < g_drhd_count; ++i) {
+        for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {
+            std::uint64_t mask = g_drhds[i].pending_free_irte_bitmap[w];
+            if (mask != 0) {
+                g_drhds[i].irte_used_bitmap[w] &= ~mask;
+                g_drhds[i].pending_free_irte_bitmap[w] = 0;
+            }
+        }
+    }
 }
 
 bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func,
                        std::uintptr_t slpt_phys, std::uint16_t did) {
     if (!g_iommu_enabled) return true;
-    DrhdUnit* u = find_drhd_for_segment(segment);
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u || !u->active) return false;
     VtdEntry128* ctx_tbl = u->context_tables_virt[bus];
     if (!ctx_tbl) return false;
@@ -612,6 +845,7 @@ bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev
     __asm__ volatile("" ::: "memory");
     ctx_tbl[idx].lo = (slpt_phys & ~0xFFFULL) | 0x1ULL;
     clflush_range(&ctx_tbl[idx], sizeof(VtdEntry128));
+    flush_write_buffer(*u);
 
     if (g_iommu_caching_mode) {
         mark_context_cache_flush_pending();
@@ -622,15 +856,17 @@ bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev
 
 void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
     if (!g_iommu_enabled) return;
-    DrhdUnit* u = find_drhd_for_segment(segment);
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u || !u->active) return;
     VtdEntry128* ctx_tbl = u->context_tables_virt[bus];
     if (!ctx_tbl) return;
 
     std::size_t idx = (static_cast<std::size_t>(dev) << 3) | static_cast<std::size_t>(func);
     ctx_tbl[idx].lo = 0;
+    __asm__ volatile("" ::: "memory");
     ctx_tbl[idx].hi = 0;
     clflush_range(&ctx_tbl[idx], sizeof(VtdEntry128));
+    flush_write_buffer(*u);
     mark_context_cache_flush_pending();
     mark_iotlb_flush_pending();
 }
@@ -638,7 +874,10 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
 int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
                   std::uint8_t vector, std::uint8_t apic_id, bool trigger_level) {
     if (!g_iommu_enabled) return -1;
-    DrhdUnit* u = find_drhd_for_segment(segment);
+    std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
+    std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
+    std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return -1;
 
     for (std::size_t idx = 0; idx < IRTE_COUNT; ++idx) {
@@ -657,6 +896,7 @@ int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
             __asm__ volatile("" ::: "memory");
             u->irte_table_virt[idx].lo = lo;
             clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
+            flush_write_buffer(*u);
             mark_iec_flush_pending();
             return static_cast<int>(idx);
         }
@@ -664,16 +904,22 @@ int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
     return -1;
 }
 
-void free_irte(std::uint16_t segment, int irte_index) {
+void free_irte(std::uint16_t segment, std::uint16_t source_id, int irte_index) {
     if (!g_iommu_enabled || irte_index < 0 || irte_index >= static_cast<int>(IRTE_COUNT)) return;
-    DrhdUnit* u = find_drhd_for_segment(segment);
+    std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
+    std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
+    std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return;
 
     std::size_t idx = static_cast<std::size_t>(irte_index);
     u->irte_table_virt[idx].lo = 0;
+    __asm__ volatile("" ::: "memory");
     u->irte_table_virt[idx].hi = 0;
     clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
-    u->irte_used_bitmap[idx / 64] &= ~(1ULL << (idx % 64));
+    flush_write_buffer(*u);
+    // Defer clearing irte_used_bitmap until qi_flush_sync(..., inv_iec=true) succeeds
+    u->pending_free_irte_bitmap[idx / 64] |= (1ULL << (idx % 64));
     mark_iec_flush_pending();
 }
 
@@ -682,45 +928,55 @@ void set_fault_callback(FaultCallbackFn cb) {
 }
 
 void handle_fault_interrupt() {
+    static std::uint64_t s_fault_log_count = 0;
+    constexpr std::size_t MAX_DRAIN_ITERS = 64;
+
     for (std::size_t u_idx = 0; u_idx < g_drhd_count; ++u_idx) {
         DrhdUnit& u = g_drhds[u_idx];
         if (!u.active) continue;
 
-        std::uint32_t fsts = mmio_read32(u, REG_FSTS);
-        for (std::uint16_t i = 0; i < u.nfr_count; ++i) {
-            std::uintptr_t fr_off = static_cast<std::uintptr_t>(u.fro_offset) + static_cast<std::uintptr_t>(i) * 16ULL;
-            std::uint64_t hi = mmio_read64(u, fr_off + 8);
-            if ((hi & (1ULL << 63)) == 0) continue;
+        std::size_t iter = 0;
+        do {
+            for (std::uint16_t i = 0; i < u.nfr_count; ++i) {
+                std::uintptr_t fr_off = static_cast<std::uintptr_t>(u.fro_offset) + static_cast<std::uintptr_t>(i) * 16ULL;
+                std::uint64_t hi = mmio_read64(u, fr_off + 8);
+                if ((hi & (1ULL << 63)) == 0) continue;
 
-            std::uint64_t lo = mmio_read64(u, fr_off);
-            bool is_read = (hi & (1ULL << 62)) != 0;
-            std::uint8_t reason = static_cast<std::uint8_t>((hi >> 32) & 0xFFULL);
-            std::uint16_t sid = static_cast<std::uint16_t>(hi & 0xFFFFULL);
-            std::uint64_t fi = lo & ~0xFFFULL;
+                std::uint64_t lo = mmio_read64(u, fr_off);
+                bool is_read = (hi & (1ULL << 62)) != 0;
+                std::uint8_t reason = static_cast<std::uint8_t>((hi >> 32) & 0xFFULL);
+                std::uint16_t sid = static_cast<std::uint16_t>(hi & 0xFFFFULL);
+                std::uint64_t fi = lo & ~0xFFFULL;
 
-            dprint("[IOMMU FAULT] seg=");
-            dprint_dec(u.segment);
-            dprint(" sid=0x");
-            dprint_hex(sid);
-            dprint(" reason=0x");
-            dprint_hex(reason);
-            dprint(is_read ? " R" : " W");
-            dprint(" addr=0x");
-            dprint_hex(fi);
-            dprint("\n\r");
+                ++s_fault_log_count;
+                if (s_fault_log_count <= 16 || (s_fault_log_count & 0x3FFULL) == 0) {
+                    dprint("[IOMMU FAULT] seg=");
+                    dprint_dec(u.segment);
+                    dprint(" sid=0x");
+                    dprint_hex(sid);
+                    dprint(" reason=0x");
+                    dprint_hex(reason);
+                    dprint(is_read ? " R" : " W");
+                    dprint(" addr=0x");
+                    dprint_hex(fi);
+                    dprint("\n\r");
+                }
 
-            // Clear F bit (RW1C)
-            mmio_write64(u, fr_off + 8, 1ULL << 63);
+                // Clear F bit (RW1C)
+                mmio_write64(u, fr_off + 8, 1ULL << 63);
 
-            if (g_fault_callback) {
-                g_fault_callback(u.segment, sid, fi, reason, is_read);
+                if (g_fault_callback) {
+                    g_fault_callback(u.segment, sid, fi, reason, is_read);
+                }
             }
-        }
 
-        // Clear FSTS RW1C bits (including PFO) to prevent overflow lockup
-        if (fsts & FSTS_RW1C_MASK) {
-            mmio_write32(u, REG_FSTS, fsts & FSTS_RW1C_MASK);
-        }
+            // Re-read FSTS after clearing fault records and clear RW1C bits (including PFO)
+            std::uint32_t post_fsts = mmio_read32(u, REG_FSTS);
+            if (post_fsts & FSTS_RW1C_MASK) {
+                mmio_write32(u, REG_FSTS, post_fsts & FSTS_RW1C_MASK);
+            }
+            ++iter;
+        } while ((mmio_read32(u, REG_FSTS) & ((1U << 1) | FSTS_RW1C_MASK)) != 0 && iter < MAX_DRAIN_ITERS);
     }
 }
 

@@ -19,6 +19,13 @@ struct MemorymappedConfigurationSpaceDescription {
     std::uint64_t getBaseAddress() const {
         return static_cast<std::uint64_t>(BaseAddressLo) | (static_cast<std::uint64_t>(BaseAddressHi) << 32);
     }
+
+    std::uintptr_t getEcamPhys(std::uint8_t bus, std::uint8_t dev, std::uint8_t func) const {
+        return (static_cast<std::uintptr_t>(getBaseAddress()) & ~0xFFFULL) +
+               (static_cast<std::uintptr_t>(bus) << 20) +
+               (static_cast<std::uintptr_t>(dev) << 15) +
+               (static_cast<std::uintptr_t>(func) << 12);
+    }
 };
 
 struct MemorymappedConfigurationSpaceDescriptionTable {

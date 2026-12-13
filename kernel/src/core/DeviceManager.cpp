@@ -377,7 +377,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
 
     if (!cap_bind_slot(&irq_cslots[msi_idx], irq_slot, BindingSlotKind::DeviceIrq, this)) {
         if (irte_idx >= 0) {
-            iommu::free_irte(segment, irte_idx);
+            iommu::free_irte(segment, source_id(), irte_idx);
             iommu::flush_iotlb_if_pending();
         }
         return SYS_ERR_INVALID;
@@ -447,7 +447,7 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* /*ol
             }
 
             if (dev->irte_indices[i] >= 0) {
-                iommu::free_irte(dev->segment, dev->irte_indices[i]);
+                iommu::free_irte(dev->segment, dev->source_id(), dev->irte_indices[i]);
                 dev->irte_indices[i] = -1;
             }
         }

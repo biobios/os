@@ -169,7 +169,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
             std::uintptr_t next_cut = end;
             for (std::size_t i = 0; i < oz::iommu::drhd_count(); ++i) {
                 std::uintptr_t m_start = oz::iommu::drhd_mmio_base(i) & ~0xFFFULL;
-                std::uintptr_t m_end   = m_start + 4096ULL;
+                std::uintptr_t m_end   = m_start + oz::iommu::drhd_mmio_size(i);
                 if (m_end > cur && m_start < next_cut) {
                     if (m_start <= cur) {
                         cur = m_end;

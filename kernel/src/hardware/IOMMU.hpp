@@ -19,8 +19,8 @@ using FaultCallbackFn = void (*)(std::uint16_t segment, std::uint16_t source_id,
 // Initialize Intel VT-d units from ACPI DMAR table using boot_ram for tables.
 void init(void* rsdp_virt, RamObject& boot_ram);
 
-// Pre-allocate Context Table for an existing PCI (segment, bus) from boot_ram.
-bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, RamObject& boot_ram);
+// Pre-allocate Context Table for a PCI (segment, bus, dev, func) from boot_ram.
+bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func, RamObject& boot_ram);
 
 bool is_enabled();
 std::uint8_t pt_levels();      // 3 (39-bit) or 4 (48-bit)
@@ -36,6 +36,7 @@ void clflush_range(const void* addr, std::size_t bytes);
 bool is_drhd_mmio_overlap(std::uintptr_t base, std::size_t size);
 std::size_t drhd_count();
 std::uintptr_t drhd_mmio_base(std::size_t idx);
+std::size_t drhd_mmio_size(std::size_t idx);
 
 // Domain ID pool & deferred return (freed only after QI Wait completes).
 std::uint16_t allocate_domain_id();
@@ -55,7 +56,7 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
 // Interrupt Remapping Table Entry (IRTE) management.
 int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
                   std::uint8_t vector, std::uint8_t apic_id, bool trigger_level);
-void free_irte(std::uint16_t segment, int irte_index);
+void free_irte(std::uint16_t segment, std::uint16_t source_id, int irte_index);
 
 // Primary Fault interrupt handling (called from vector IOMMU_FAULT_VECTOR).
 void handle_fault_interrupt();
