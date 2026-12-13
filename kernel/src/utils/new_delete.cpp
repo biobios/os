@@ -8,7 +8,7 @@
 [[noreturn]] static void panic_no_heap() {
     dprint("\n\r[Kernel Panic] Kernel heap allocation (operator new) is disabled in capability-based OS!\n\r");
     while (true) {
-        asm volatile("hlt");
+        asm volatile("cli; hlt");
     }
 }
 

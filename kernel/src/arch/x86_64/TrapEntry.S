@@ -45,14 +45,45 @@ syscall_entry:
     hlt
     jmp 1b
 
+.global trap_fatal_ist_entry
+trap_fatal_ist_entry:
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    cld
+    movq %rsp, %rdi                         // arg0 = TrapFrame*
+
+    // Verify GS_BASE (0xC0000101) is canonical higher-half before entering C++
+    movl $0xC0000101, %ecx
+    rdmsr
+    testl %edx, %edx
+    js .L_ist_gs_ok
+    swapgs
+.L_ist_gs_ok:
+    andq $-16, %rsp                         // Keep dedicated IST stack, align 16B
+    xorl %ebp, %ebp
+    call handleTrap                         // [[noreturn]]
+1:  cli
+    hlt
+    jmp 1b
+
 .global trap_common_entry
 trap_common_entry:
     // Entry stack: (%rsp) = trap_num (120), 8(%rsp) = error_code (128),
     //              16(%rsp) = rip (136), 24(%rsp) = cs (144)
-    testb $3, 24(%rsp)
-    jz 1f
-    swapgs                                  // Came from CPL == 3
-1:
     pushq %rax
     pushq %rbx
     pushq %rcx
@@ -73,9 +104,17 @@ trap_common_entry:
     movq %rsp, %rdi                         // arg0 = TrapFrame*
     testb $3, 144(%rdi)                     // cs & 3 == 3?
     jz 2f
+    swapgs                                  // Came from CPL == 3
     movq %gs:8, %rsp                        // User trap: switch to single kernel stack top
     jmp 3f
 2:
+    // Ring 0 trap: ensure GS_BASE points to kernel per-CPU area (defense in depth)
+    movl $0xC0000101, %ecx
+    rdmsr
+    testl %edx, %edx
+    js .L_common_gs_ok
+    swapgs
+.L_common_gs_ok:
     andq $-16, %rsp                         // Ring 0 trap: align current stack to 16 bytes
 3:
     xorl %ebp, %ebp
@@ -135,11 +174,34 @@ trap_stub_\vec:
     jmp trap_common_entry
 .endm
 
+.macro TRAP_STUB_IST_NOERR vec
+.global trap_stub_\vec
+trap_stub_\vec:
+    pushq $0
+    pushq $\vec
+    jmp trap_fatal_ist_entry
+.endm
+
+.macro TRAP_STUB_IST_ERR vec
+.global trap_stub_\vec
+trap_stub_\vec:
+    pushq $\vec
+    jmp trap_fatal_ist_entry
+.endm
+
 .macro GEN_TRAP_STUB vec
-    .if (\vec == 8) || (\vec == 10) || (\vec == 11) || (\vec == 12) || (\vec == 13) || (\vec == 14) || (\vec == 17) || (\vec == 21)
-        TRAP_STUB_ERR \vec
+    .if (\vec == 8)
+        TRAP_STUB_IST_ERR \vec
     .else
-        TRAP_STUB_NOERR \vec
+        .if (\vec == 2) || (\vec == 18)
+            TRAP_STUB_IST_NOERR \vec
+        .else
+            .if (\vec == 10) || (\vec == 11) || (\vec == 12) || (\vec == 13) || (\vec == 14) || (\vec == 17) || (\vec == 21)
+                TRAP_STUB_ERR \vec
+            .else
+                TRAP_STUB_NOERR \vec
+            .endif
+        .endif
     .endif
 .endm
 

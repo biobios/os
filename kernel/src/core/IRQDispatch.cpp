@@ -109,10 +109,12 @@ namespace irq {
 static IRQHandler* dispatch_table[256] = {};
 static void (*unblock_fn)(Thread*) = nullptr;
 
-void registerHandler(std::uint8_t vector, IRQHandler* handler) {
-    if (dispatch_table[vector] == nullptr) {
-        dispatch_table[vector] = handler;
+bool registerHandler(std::uint8_t vector, IRQHandler* handler) {
+    if (vector < 32 || handler == nullptr || dispatch_table[vector] != nullptr) {
+        return false;
     }
+    dispatch_table[vector] = handler;
+    return true;
 }
 
 bool unregisterHandler(std::uint8_t vector, IRQHandler* handler) {

@@ -33,7 +33,7 @@ private:
     std::uint32_t cap_ref_count_{0};           // Number of live IRQHandler capabilities
 
     // Function pointers for interrupt management (set by Kernel.hpp)
-    void (*register_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
+    bool (*register_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
     void (*unregister_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
 
 public:
@@ -115,13 +115,16 @@ public:
     // Register / unregister this handler with the kernel interrupt system
     bool registerHandler() {
         if (is_registered_) return true;
+        bool ok = false;
         if (register_fn_) {
-            register_fn_(vector, this);
+            ok = register_fn_(vector, this);
         } else {
-            oz::irq::registerHandler(vector, this);
+            ok = oz::irq::registerHandler(vector, this);
         }
-        is_registered_ = true;
-        return true;
+        if (ok) {
+            is_registered_ = true;
+        }
+        return ok;
     }
 
     bool unregisterHandler() {

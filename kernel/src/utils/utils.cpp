@@ -68,7 +68,7 @@ void abort() {
     dprint("\nabort\n");
 
     while(true){
-        __asm__ volatile("hlt");
+        __asm__ volatile("cli; hlt");
     }
 }
 

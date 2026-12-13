@@ -7,8 +7,10 @@ namespace oz {
 
 class Thread;
 
-inline constexpr std::size_t KERNEL_STACK_SIZE = 16384; // 16 KiB single per-CPU kernel stack
-inline constexpr std::size_t DF_IST_STACK_SIZE = 4096;  //  4 KiB #DF IST1 stack
+inline constexpr std::size_t KERNEL_STACK_SIZE  = 16384; // 16 KiB single per-CPU kernel stack
+inline constexpr std::size_t DF_IST_STACK_SIZE  = 4096;  //  4 KiB #DF IST1 stack
+inline constexpr std::size_t NMI_IST_STACK_SIZE = 4096;  //  4 KiB NMI IST2 stack
+inline constexpr std::size_t MC_IST_STACK_SIZE  = 4096;  //  4 KiB #MC IST3 stack
 
 struct alignas(64) CpuLocal {
     std::uint64_t scratch_user_rsp{0};       // offset  0: syscall_entry temporary scratch
@@ -37,6 +39,8 @@ extern CpuLocal g_bsp_cpu_local;
 
 void initCpuLocal();
 std::uint64_t getDfIstStackTop();
+std::uint64_t getNmiIstStackTop();
+std::uint64_t getMcIstStackTop();
 
 struct DispatchDecision {
     Thread* next{nullptr}; // nullptr -> enter_idle_loop()

@@ -85,6 +85,8 @@ void initGDTR();
 void setKernelStack(std::uint64_t rsp);
 void setInterruptDescriptor(std::uint8_t index, void* handler, std::uint8_t ist = 0);
 void initIDTR();
+std::uint8_t getIdtEntryIst(std::uint8_t vector);
+std::uint64_t getTssIst(std::uint8_t ist_index);
 __attribute__((no_caller_saved_registers))
 void notifyEndOfInterrupt();
 void setPageMap(const void* map);

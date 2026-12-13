@@ -15,6 +15,8 @@ CpuLocal g_bsp_cpu_local{};
 
 alignas(16) static std::uint8_t s_bsp_kernel_stack[KERNEL_STACK_SIZE];
 alignas(16) static std::uint8_t s_bsp_df_ist_stack[DF_IST_STACK_SIZE];
+alignas(16) static std::uint8_t s_bsp_nmi_ist_stack[NMI_IST_STACK_SIZE];
+alignas(16) static std::uint8_t s_bsp_mc_ist_stack[MC_IST_STACK_SIZE];
 
 static constexpr std::uintptr_t USER_SPACE_LIMIT_ADDR = 0x0000800000000000ULL;
 
@@ -29,6 +31,14 @@ static constexpr std::uintptr_t USER_SPACE_LIMIT_ADDR = 0x0000800000000000ULL;
 
 std::uint64_t getDfIstStackTop() {
     return reinterpret_cast<std::uintptr_t>(s_bsp_df_ist_stack + DF_IST_STACK_SIZE) & ~15ULL;
+}
+
+std::uint64_t getNmiIstStackTop() {
+    return reinterpret_cast<std::uintptr_t>(s_bsp_nmi_ist_stack + NMI_IST_STACK_SIZE) & ~15ULL;
+}
+
+std::uint64_t getMcIstStackTop() {
+    return reinterpret_cast<std::uintptr_t>(s_bsp_mc_ist_stack + MC_IST_STACK_SIZE) & ~15ULL;
 }
 
 void initCpuLocal() {

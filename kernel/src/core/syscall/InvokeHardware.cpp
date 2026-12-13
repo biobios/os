@@ -56,6 +56,9 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
+            if (handler.vector < 32) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             std::uint64_t budget_us = args.payload[0];
 
             if (handler.is_domain_active()) {
@@ -77,6 +80,9 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (out.slot == nullptr) {
                     return InvocationOutcome::tier1Error(SYS_ERR_INVALID_CPTR);
                 }
+                if (!handler.registerHandler()) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                }
 
                 handler.irq_endpoint.add_ref();
                 CapRights parent_r = resolved.slot->rights();
@@ -92,7 +98,6 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 handler.virtual_baton.quantum = budget_us;
                 handler.virtual_baton.remaining = budget_us;
                 handler.virtual_baton.lazy_delta = 0;
-                handler.registerHandler();
                 if (handler.inflight_handler == nullptr) {
                     handler.unmask();
                 }

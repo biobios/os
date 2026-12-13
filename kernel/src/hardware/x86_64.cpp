@@ -43,6 +43,8 @@ void oz::x86_64::initGDTR() {
     gdt[7] = base_upper32;
     tss.iomap_base = sizeof(tss);
     tss.ist[0] = oz::getDfIstStackTop();
+    tss.ist[1] = oz::getNmiIstStackTop();
+    tss.ist[2] = oz::getMcIstStackTop();
 
     // GDTR requires 10 bytes: 2 bytes limit, 8 bytes base
     #pragma pack(push, 1)
@@ -344,13 +346,26 @@ void oz::x86_64::setInterruptDescriptor(std::uint8_t index, void* handler, std::
 
 void oz::x86_64::initIDTR() {
     for (std::size_t i = 0; i < MAX_INTERRUPTS_COUNT; i++) {
-        setInterruptDescriptor(static_cast<std::uint8_t>(i), oz::trap_stub_table[i], (i == 8) ? 1 : 0);
+        std::uint8_t ist = 0;
+        if (i == 2) ist = 2;       // NMI -> IST2
+        else if (i == 8) ist = 1;  // #DF -> IST1
+        else if (i == 18) ist = 3; // #MC -> IST3
+        setInterruptDescriptor(static_cast<std::uint8_t>(i), oz::trap_stub_table[i], ist);
     }
 
     volatile std::uint64_t idtr[2];
     idtr[0] = (reinterpret_cast<std::uint64_t>(&idt) << 16) | (sizeof(idt) - 1);
     idtr[1] = (reinterpret_cast<std::uint64_t>(&idt) >> 48);
     __asm__ volatile("lidt %[idtr]" ::[idtr] "m"(idtr));
+}
+
+std::uint8_t oz::x86_64::getIdtEntryIst(std::uint8_t vector) {
+    return static_cast<std::uint8_t>(idt[vector].flags & 0x7U);
+}
+
+std::uint64_t oz::x86_64::getTssIst(std::uint8_t ist_index) {
+    if (ist_index == 0 || ist_index > 7) return 0;
+    return tss.ist[ist_index - 1];
 }
 
 constexpr std::uint64_t END_OF_INTERRUPT_REGISTER_ADDR = oz::DIRECT_MAP_OFFSET + 0xfee000b0ULL;
