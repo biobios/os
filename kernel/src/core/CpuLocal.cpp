@@ -4,6 +4,7 @@
 #include "core/Thread.hpp"
 #include "core/PageTableObject.hpp"
 #include "hardware/x86_64.hpp"
+#include "hardware/IOMMU.hpp"
 #include "hardware/Serial.hpp"
 
 void dprint(const char*);
@@ -108,6 +109,7 @@ void initCpuLocal() {
         flush_tlb_if_pending();
     }
 
+    oz::iommu::flush_iotlb_if_pending();
     restore_trap_frame_and_iretq(&next->trap_frame);
 }
 
@@ -138,6 +140,7 @@ void initCpuLocal() {
     } else {
         flush_tlb_if_pending();
     }
+    oz::iommu::flush_iotlb_if_pending();
     oz::x86_64::stopLAPICTimer();
 
     reset_kernel_stack_and_jump(cpu.kernel_stack_top, &idle_loop_body);

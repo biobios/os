@@ -17,6 +17,7 @@
 #include "drivers/pci/PCIUtils.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/x86_64.hpp"
+#include "hardware/IOMMU.hpp"
 #include "memory/paging.hpp"
 #include <oz/ELF.hpp>
 #include "utils/new_delete.hpp"
@@ -219,11 +220,11 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     // 2.5 Transfer all remaining physical memory to Init as Ram capabilities (Slots 200..)
     std::uint32_t ram_start_slot = CAP_RESERVED_SYSTEM_START;
     std::uint32_t ram_count = 0;
-    fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
-        if (size < 64 * 1024) return;
+    auto add_ram_region = [&](std::uintptr_t rbase, std::size_t rsize) {
+        if (rsize < 64 * 1024) return;
         if (ram_start_slot + ram_count >= CAP_EXIT_NOTIF) return;
-        std::uintptr_t aligned_base = (base + 4095) & ~0xFFFULL;
-        std::uintptr_t aligned_end  = (base + size) & ~0xFFFULL;
+        std::uintptr_t aligned_base = (rbase + 4095) & ~0xFFFULL;
+        std::uintptr_t aligned_end  = (rbase + rsize) & ~0xFFFULL;
         if (aligned_end <= aligned_base) return;
         std::size_t pages = (aligned_end - aligned_base) / 4096ULL;
         if (pages < 16) return;
@@ -232,6 +233,33 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         auto* region_ram = new (region_meta) RamObject(aligned_base, pages);
         init_ram_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), region_ram);
         ram_count++;
+    };
+    fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
+        if (!oz::iommu::is_drhd_mmio_overlap(base, size)) {
+            add_ram_region(base, size);
+            return;
+        }
+        // Split around any DRHD MMIO page overlapping this region
+        std::uintptr_t cur = base;
+        std::uintptr_t end = base + size;
+        while (cur < end) {
+            std::uintptr_t next_cut = end;
+            for (std::size_t i = 0; i < oz::iommu::drhd_count(); ++i) {
+                std::uintptr_t m_start = oz::iommu::drhd_mmio_base(i) & ~0xFFFULL;
+                std::uintptr_t m_end   = m_start + 4096ULL;
+                if (m_end > cur && m_start < next_cut) {
+                    if (m_start <= cur) {
+                        cur = m_end;
+                    } else {
+                        next_cut = m_start;
+                    }
+                }
+            }
+            if (cur < next_cut) {
+                add_ram_region(cur, next_cut - cur);
+                cur = next_cut;
+            }
+        }
     });
     dprint("[Kernel] Transferred system physical memory to Init as RAM caps.\n\r");
 
@@ -311,7 +339,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         // 11. Setup Root IRQ sub-CNode capability (Slot 249)
         CNode* irq_cnode = boot_ram.retype_cnode(8);
         if (irq_cnode) {
-            for (std::size_t v = 33; v < 255; ++v) {
+            for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
                 g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
                 init_irq_handler_slot(irq_cnode->getSlot(v), static_cast<std::uint8_t>(v), &g_irq_handlers[v]);
             }
@@ -358,6 +386,9 @@ void Kernel::run() {
     PageBlock boot_ut_block = fm.allocateBlock(10); // 1024 pages = 4MB
     std::uintptr_t boot_ut_phys = fm.getPhysicalAddress(boot_ut_block).get();
     RamObject boot_ram(boot_ut_phys, 1024);
+
+    // Phase 1 IOMMU initialization (VT-d DMA translation + IRTE default-deny)
+    oz::iommu::init(platform_info_->RSDP, boot_ram);
 
     const oz_boot::BootModuleInfo* initrd_file = findBootModule("initrd.tar");
     Thread* init_thread = loadRootServerFromInitrd(boot_ram, initrd_file);

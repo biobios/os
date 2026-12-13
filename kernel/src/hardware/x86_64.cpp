@@ -1,4 +1,5 @@
 #include "hardware/x86_64.hpp"
+#include "hardware/IOMMU.hpp"
 
 #include <cstdint>
 #include <cstddef>
@@ -313,7 +314,11 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
     } else if (vec == oz::x86_64::APIC_TIMER_VECTOR) {
         oz::x86_64::notifyEndOfInterrupt();
         dec = Kernel::instance().getScheduler().tick();
-    } else if (vec >= 33 && vec <= 254) {
+    } else if (vec == oz::x86_64::IOMMU_FAULT_VECTOR) {
+        oz::iommu::handle_fault_interrupt();
+        oz::x86_64::notifyEndOfInterrupt();
+        dec = {get_cpu_local().current_thread};
+    } else if (vec >= 33 && vec <= 253) {
         dec = handleIRQTrap(static_cast<std::uint8_t>(vec));
     } else if (vec >= 32) {
         oz::x86_64::notifyEndOfInterrupt();

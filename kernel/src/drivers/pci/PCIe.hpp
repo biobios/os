@@ -31,8 +31,11 @@ struct MemorymappedConfigurationSpaceDescriptionTable {
         return &reinterpret_cast<MemorymappedConfigurationSpaceDescription*>(this + 1)[index];
     }
     std::size_t size() {
+        if (SDTH.Length < sizeof(MemorymappedConfigurationSpaceDescriptionTable)) {
+            return 0;
+        }
         std::size_t length =
-            SDTH.Length - sizeof(ACPI::SystemDescriptionTableHeader);
+            SDTH.Length - sizeof(MemorymappedConfigurationSpaceDescriptionTable);
         return length / sizeof(MemorymappedConfigurationSpaceDescription);
     }
 };

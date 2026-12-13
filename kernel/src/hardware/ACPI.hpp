@@ -73,5 +73,43 @@ struct RootSystemDescriptionPointer {
     [[deprecated("Dummy field for alignment warning, do not use")]]
     std::uint8_t dummy[4];
 };
+
+struct DmarRemappingHeader {
+    std::uint16_t Type;
+    std::uint16_t Length;
+};
+
+struct DmarDrhd {
+    DmarRemappingHeader Header;
+    std::uint8_t Flags;
+    std::uint8_t Reserved;
+    std::uint16_t SegmentNumber;
+    std::uint64_t RegisterBaseAddress;
+};
+
+struct DmarRmrr {
+    DmarRemappingHeader Header;
+    std::uint16_t Reserved;
+    std::uint16_t SegmentNumber;
+    std::uint64_t BaseAddress;
+    std::uint64_t LimitAddress;
+};
+
+struct DmarDeviceScope {
+    std::uint8_t Type;
+    std::uint8_t Length;
+    std::uint16_t Reserved;
+    std::uint8_t EnumerationID;
+    std::uint8_t StartBusNumber;
+};
+
+struct DmarTable {
+    SystemDescriptionTableHeader SDTH;
+    std::uint8_t HostAddressWidth;
+    std::uint8_t Flags;
+    std::uint8_t Reserved[10];
+
+    static constexpr std::uint8_t SIGNATURE[4] = {'D', 'M', 'A', 'R'};
+};
 }  // namespace ACPI
 #pragma GCC diagnostic pop
