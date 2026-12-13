@@ -18,8 +18,8 @@ void flush_tlb_if_pending() {
     }
 }
 
-PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level, bool placement_backed)
-    : KernelObject(level == 4 ? ObjectType::VSpace : ObjectType::PageTable, placement_backed),
+PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
+    : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys & ~0xFFFULL),
       level_(level) {
     PageTable* hw = hw_table();

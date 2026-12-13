@@ -7,7 +7,7 @@ namespace oz {
 class Thread;
 class CNode;
 
-class Notification : public KernelObject {
+class Notification : public ObjectHeader {
 private:
     std::uint64_t value_{0};
     Thread* waiter_head_{nullptr};
@@ -29,10 +29,14 @@ private:
     Capability parent_cslot{};
 
 public:
-    explicit Notification(bool placement_backed = false);
-    ~Notification() override;
+    Notification();
+    ~Notification();
 
-    void destroy() override;
+    void release() {
+        if (release_ref()) {
+            this->~Notification();
+        }
+    }
 
     void signal(std::uint64_t badge);
 
@@ -78,5 +82,8 @@ private:
 };
 
 void remove_thread_from_all_notifications(Thread* t);
+
+static_assert(alignof(Notification) >= 8, "Notification must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(Notification), "Notification must be non-polymorphic");
 
 } // namespace oz

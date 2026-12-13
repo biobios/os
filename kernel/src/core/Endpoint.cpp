@@ -9,8 +9,8 @@ namespace oz {
 
 static Endpoint* s_endpoint_list_head = nullptr;
 
-Endpoint::Endpoint(bool placement_backed)
-    : KernelObject(ObjectType::RecvEndpoint, placement_backed) {
+Endpoint::Endpoint()
+    : ObjectHeader(KernelObjectKind::Endpoint) {
     reg_prev_ = nullptr;
     reg_next_ = s_endpoint_list_head;
     if (s_endpoint_list_head) {

@@ -11,7 +11,7 @@ class Thread;
 class Notification;
 class IRQHandler;
 
-class Endpoint : public KernelObject {
+class Endpoint : public ObjectHeader {
 private:
     // 受信待機スレッド (通常は単一のサーバだが、複数ワーカーのキューイングも可)
     Thread* recv_waiter_head{nullptr};
@@ -35,8 +35,14 @@ private:
     alignas(64) Capability bound_notif_cslot{};
 
 public:
-    explicit Endpoint(bool placement_backed = true);
-    ~Endpoint() override;
+    Endpoint();
+    ~Endpoint();
+
+    void release() {
+        if (release_ref()) {
+            this->~Endpoint();
+        }
+    }
 
     friend void unbind_notification_from_all_endpoints(Notification* notif);
 
@@ -82,5 +88,8 @@ public:
 };
 
 void unbind_notification_from_all_endpoints(Notification* notif);
+
+static_assert(alignof(Endpoint) >= 8, "Endpoint must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(Endpoint), "Endpoint must be non-polymorphic");
 
 } // namespace oz

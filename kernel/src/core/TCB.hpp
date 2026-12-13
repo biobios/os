@@ -34,35 +34,26 @@ inline std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     return 0;
 }
 
-class TCB : public KernelObject, public PhysicalAddressProvider {
+class TCB : public ObjectHeader, public PhysicalAddressProvider {
 private:
     Thread* thread_;
-    bool owned_;  // If true, TCB owns the thread and will destroy it on destruction
 
 public:
-    TCB(Thread* thread, bool owned, bool placement_backed = false)
-        : KernelObject(ObjectType::TCB, placement_backed),
-          thread_(thread), owned_(owned) {}
+    explicit TCB(Thread* thread)
+        : ObjectHeader(KernelObjectKind::TCB),
+          thread_(thread) {}
 
-    ~TCB() override {
+    ~TCB() {
         if (thread_) {
             Thread* t = thread_;
-            if (owned_) {
-                if (!is_placement_backed_) {
-                    delete t;
-                    thread_ = nullptr;
-                    return;
-                } else {
-                    t->~Thread();
-                }
-            } else {
-                t->detach_ipc_wait_state();
-                while (consume_or_release_recv_placeholder(t)) {}
-                cleanup_ipc_send_slot(t);
-                unregister_thread(t);
-            }
-            t->state = ThreadState::Dead;
             thread_ = nullptr;
+            t->~Thread();
+        }
+    }
+
+    void release() {
+        if (release_ref()) {
+            this->~TCB();
         }
     }
 
@@ -99,5 +90,7 @@ public:
         return true;
     }
 };
+static_assert(alignof(TCB) >= 8, "TCB must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(TCB), "TCB must be non-polymorphic");
 
 } // namespace oz

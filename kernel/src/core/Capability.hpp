@@ -20,12 +20,11 @@ class Baton;
 #endif
 struct CdtNode;
 struct Capability;
-class KernelObject;
+struct ObjectHeader;
 [[noreturn]] void kernel_panic(const char* msg);
 void pt_shadow_release(CdtNode* node);
 
-// Node / Slot flags stored in CdtNode::flags bits [15:8] (removed progressively through Phase 3)
-constexpr std::uint8_t SLOT_FLAG_HAS_KERNEL_OBJECT = 1 << 0;
+// Node / Slot flags stored in CdtNode::flags bits [15:8] (removed in Phase 3)
 constexpr std::uint8_t SLOT_FLAG_IN_REVOKE         = 1 << 1;
 constexpr std::uint8_t SLOT_FLAG_PENDING_DELETE    = 1 << 2;
 
@@ -44,44 +43,30 @@ enum class BindingSlotKind : std::uint8_t {
 
 void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* target);
 
-class KernelObject {
-protected:
-    std::uint32_t ref_count_{1};
-    ObjectType    obj_type_{ObjectType::Unknown};
-    bool          is_placement_backed_{true};
-    bool          is_revoked_{false};
-    [[maybe_unused]] bool reserved_pad_{false};
-
-public:
-    explicit KernelObject(ObjectType t = ObjectType::Unknown, bool placement_backed = true)
-        : ref_count_(1), obj_type_(t), is_placement_backed_(placement_backed), is_revoked_(false) {}
-
-    virtual ~KernelObject() = default;
-
-    ObjectType objectType() const { return obj_type_; }
-    bool isPlacementBacked() const { return is_placement_backed_; }
-    void setPlacementBacked(bool placement_backed) { is_placement_backed_ = placement_backed; }
-
-    bool isRevoked() const { return is_revoked_; }
-    void markRevoked() { is_revoked_ = true; }
-
-    void add_ref() { ++ref_count_; }
-    void release() {
-        if (ref_count_ > 0 && --ref_count_ == 0) {
-            destroy();
-        }
-    }
-    std::uint32_t get_ref_count() const { return ref_count_; }
-
-    virtual void destroy() {
-        if (!is_placement_backed_) {
-            delete this;
-        } else {
-            this->~KernelObject();
-        }
-    }
+enum class KernelObjectKind : std::uint8_t {
+    RamObject       = 0,
+    PageTableObject = 1,
+    CNode           = 2,
+    Endpoint        = 3,
+    Notification    = 4,
+    Baton           = 5,
+    TCB             = 6,
 };
-static_assert(sizeof(KernelObject) == 16, "KernelObject must stay 16 bytes");
+
+struct ObjectHeader {
+    ObjectHeader*    next_dead_{nullptr}; // 8B: 破棄キュー次ノード（タグなし純粋ポインタ）
+    std::uint32_t    ref_count_{1};       // 4B: 参照カウント
+    KernelObjectKind kind_{};             // 1B: 生存中・破棄中とも有効なオブジェクト種別
+    [[maybe_unused]] std::uint8_t pad_[3]{0}; // 3B: 明示パディング
+
+    explicit ObjectHeader(KernelObjectKind k) : kind_(k) {}
+
+    KernelObjectKind kind() const { return kind_; }
+    void add_ref() { ++ref_count_; }
+    bool release_ref() { return ref_count_ > 0 && --ref_count_ == 0; }
+    std::uint32_t get_ref_count() const { return ref_count_; }
+};
+static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");
 
 struct alignas(8) CdtNode {
     CdtNode*      cdt_parent{nullptr};       //  8 bytes
@@ -100,7 +85,7 @@ public:
     CdtNode*      cdt_next_sibling{nullptr}; //  8 bytes
     std::uint64_t flags{0};                  //  8 bytes
     //   [7:0]   CapType (including PtShadow = 0xF0, RamRoot = 0xF1)
-    //   [15:8]  node_flags (SLOT_FLAG_{HAS_KERNEL_OBJECT, IN_REVOKE, PENDING_DELETE})
+    //   [15:8]  node_flags (SLOT_FLAG_{IN_REVOKE, PENDING_DELETE})
     //   [23:16] BindingSlotKind (0 = None; non-zero = kernel binding CSlot)
     //   [31:16] pt_entry_index (0..511, when type() == CapType::PtShadow; mutually exclusive with BindingSlotKind)
     //   [31:24] reserved
@@ -207,13 +192,6 @@ struct alignas(64) Capability : public CdtNode {
         return is_valid() && rights().has(SlotRights::DUPLICATE);
     }
 
-    KernelObject* object() const {
-        if (has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-            return *reinterpret_cast<KernelObject* const*>(data);
-        }
-        return nullptr;
-    }
-
     void* binding_owner() const {
         if (is_kernel_binding()) {
             return reinterpret_cast<void* const*>(data)[3];
@@ -227,9 +205,8 @@ struct alignas(64) Capability : public CdtNode {
         clear_cdt_links();
     }
 
-    void init_header(CapType t, std::uint8_t sflags, CapRights r) {
+    void init_header(CapType t, CapRights r) {
         flags = static_cast<std::uint8_t>(t)
-              | (static_cast<std::uint64_t>(sflags) << 8)
               | (static_cast<std::uint64_t>(r.raw()) << 32);
     }
 
@@ -434,7 +411,7 @@ inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uin
         .badge = badge,
         .reserved = {0, 0}
     };
-    slot->init_header(CapType::TCB, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::TCB, rights);
 }
 
 void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights = CapRights::ALL);
@@ -451,7 +428,7 @@ inline void init_notification_slot(Capability* slot, Notification* notif, CapRig
         .badge = badge,
         .reserved = {0, 0}
     };
-    slot->init_header(CapType::Notification, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::Notification, rights);
 }
 
 inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, std::uint64_t badge = 0) {
@@ -462,7 +439,7 @@ inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, st
         .badge = badge,
         .reserved = {0, 0}
     };
-    slot->init_header(CapType::Baton, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::Baton, rights);
 }
 
 inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = CapRights::ALL,
@@ -476,7 +453,7 @@ inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = C
         .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
         .reserved = 0
     };
-    slot->init_header(CapType::CNode, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::CNode, rights);
 }
 
 inline void init_ram_slot(Capability* slot, RamObject* ram,
@@ -487,7 +464,7 @@ inline void init_ram_slot(Capability* slot, RamObject* ram,
         .ram = ram,
         .reserved = {0, 0, 0}
     };
-    slot->init_header(CapType::Ram, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::Ram, rights);
 }
 
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
@@ -500,7 +477,7 @@ inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uin
         .frame_flags = frame_flags,
         .reserved = {0, 0}
     };
-    slot->init_header(CapType::Frame, 0, rights);
+    slot->init_header(CapType::Frame, rights);
 }
 
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level,
@@ -512,7 +489,7 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
         .reserved = {0, 0, 0}
     };
     CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
-    slot->init_header(t, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(t, rights);
 }
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {
@@ -526,7 +503,7 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
     };
     CapRights r = CapRights(SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::ALL,
                             static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
-    slot->init_header(CapType::IOPort, 0, r);
+    slot->init_header(CapType::IOPort, r);
 }
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler);
@@ -540,7 +517,7 @@ inline void init_placeholder_slot(Capability* slot, Thread* owner_thread, CNode*
         .parent_cnode = parent_cnode,
         .reserved = {0, 0}
     };
-    slot->init_header(CapType::Placeholder, 0, CapRights::NONE);
+    slot->init_header(CapType::Placeholder, CapRights::NONE);
 }
 
 } // namespace oz

@@ -13,11 +13,11 @@ namespace oz {
 
 inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // -------------------------------------------------------------------------
-    // Test 1: CdtNode / Capability / KernelObject invariants
+    // Test 1: CdtNode / Capability / ObjectHeader invariants
     // -------------------------------------------------------------------------
     static_assert(sizeof(CdtNode) == 32, "CdtNode must be exactly 32 bytes");
     static_assert(sizeof(Capability) == 64, "Capability must be exactly 64 bytes");
-    static_assert(sizeof(KernelObject) == 16, "KernelObject must be exactly 16 bytes");
+    static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be exactly 16 bytes");
     static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
     static_assert(sizeof(PageTableObject) == 32, "PageTableObject must be exactly 32 bytes");
 

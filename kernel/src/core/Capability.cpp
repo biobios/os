@@ -1,10 +1,14 @@
 #include "core/Capability.hpp"
+#include "core/CapOperations.hpp"
+#include "core/RamObject.hpp"
 #include "core/PageTableObject.hpp"
+#include "core/CNode.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/Thread.hpp"
+#include "core/TCB.hpp"
 
 namespace oz {
 
@@ -16,7 +20,7 @@ void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
         .reserved = {0, 0, 0}
     };
     if (ep) ep->on_recv_cap_created();
-    slot->init_header(CapType::RecvEndpoint, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::RecvEndpoint, rights);
 }
 
 void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, std::uint64_t badge, std::uint64_t mode) {
@@ -29,7 +33,7 @@ void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, s
         .reserved = 0
     };
     if (ep) ep->on_send_cap_created();
-    slot->init_header(CapType::SendEndpoint, SLOT_FLAG_HAS_KERNEL_OBJECT, rights);
+    slot->init_header(CapType::SendEndpoint, rights);
 }
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
@@ -42,7 +46,7 @@ void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* ha
         .reserved = {0, 0}
     };
     h->on_cap_created();
-    slot->init_header(CapType::IRQHandler, 0, CapRights::ALL);
+    slot->init_header(CapType::IRQHandler, CapRights::ALL);
 }
 
 void on_irq_handler_cap_created(Capability* slot) {
@@ -73,10 +77,71 @@ static void release_cdt_node(CdtNode* node) {
     static_cast<Capability*>(node)->release_and_clear();
 }
 
-void Capability::release_and_clear() {
-    if (is_null()) return;
+void acquire_slot_references(Capability* slot) {
+    if (!slot) return;
+    switch (slot->type()) {
+        case CapType::Null:
+        case CapType::IOPort:
+        case CapType::Frame:
+        case CapType::Placeholder:
+            break;
+        case CapType::IRQHandler:
+            on_irq_handler_cap_created(slot);
+            break;
+        case CapType::Ram:
+            if (auto c = TypedCap<RamData>::from(slot); c && c->ram) {
+                c->ram->add_ref();
+            }
+            break;
+        case CapType::PageTable:
+        case CapType::VSpace:
+            if (auto c = TypedCap<PageTableData>::from(slot); c && c->self_pt) {
+                c->self_pt->add_ref();
+            }
+            break;
+        case CapType::RecvEndpoint:
+            if (auto c = TypedCap<RecvEndpointData>::from(slot); c && c->endpoint) {
+                c->endpoint->add_ref();
+                c->endpoint->on_recv_cap_created();
+            }
+            break;
+        case CapType::SendEndpoint:
+            if (auto c = TypedCap<SendEndpointData>::from(slot); c && c->endpoint) {
+                c->endpoint->add_ref();
+                c->endpoint->on_send_cap_created();
+            }
+            break;
+        case CapType::Notification:
+            if (auto c = TypedCap<NotificationData>::from(slot); c && c->notification) {
+                c->notification->add_ref();
+            }
+            break;
+        case CapType::Baton:
+            if (auto c = TypedCap<BatonData>::from(slot); c && c->baton) {
+                c->baton->add_ref();
+            }
+            break;
+        case CapType::TCB:
+            if (auto c = TypedCap<TcbData>::from(slot); c && c->tcb) {
+                c->tcb->add_ref();
+            }
+            break;
+        case CapType::CNode:
+            if (auto c = TypedCap<CNodeData>::from(slot); c && c->cnode) {
+                c->cnode->add_ref();
+            }
+            break;
+        case CapType::PtShadow:
+        case CapType::RamRoot:
+            kernel_panic("acquire_slot_references: internal CDT node reached Capability path");
+    }
+}
 
-    if (type() == CapType::Placeholder) {
+void Capability::release_and_clear() {
+    CapType t = type();
+    if (t == CapType::Null) return;
+
+    if (t == CapType::Placeholder) {
         Thread* owner = nullptr;
         if (auto ph = TypedCap<PlaceholderData>::from(this)) {
             owner = ph->owner_thread;
@@ -91,41 +156,81 @@ void Capability::release_and_clear() {
         return;
     }
 
-    IRQHandler* irq_h = nullptr;
-    if (type() == CapType::IRQHandler) {
-        if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
-            irq_h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
-        }
-    }
-
-    Endpoint* recv_ep = nullptr;
-    Endpoint* send_ep = nullptr;
-    if (type() == CapType::RecvEndpoint) {
-        if (auto recv = TypedCap<RecvEndpointData>::from(this)) {
-            recv_ep = recv->endpoint;
-        }
-    } else if (type() == CapType::SendEndpoint) {
-        if (auto send = TypedCap<SendEndpointData>::from(this)) {
-            send_ep = send->endpoint;
-        }
-    }
-
-    KernelObject* obj = has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT) ? object() : nullptr;
-
     bool is_binding = is_kernel_binding();
     BindingSlotKind bkind = binding_kind();
     void* bowner = is_binding ? binding_owner() : nullptr;
     void* btarget = nullptr;
-    if (is_binding) {
-        if (type() == CapType::PageTable || type() == CapType::VSpace) {
-            if (auto pt = TypedCap<PageTableData>::from(this)) btarget = pt->self_pt;
-        } else if (type() == CapType::SendEndpoint) {
-            if (auto se = TypedCap<SendEndpointData>::from(this)) btarget = se->endpoint;
-        } else if (type() == CapType::Notification) {
-            if (auto n = TypedCap<NotificationData>::from(this)) btarget = n->notification;
-        } else if (type() == CapType::Baton) {
-            if (auto b = TypedCap<BatonData>::from(this)) btarget = b->baton;
-        }
+
+    RamObject* ram_ptr = nullptr;
+    PageTableObject* pt_ptr = nullptr;
+    CNode* cnode_ptr = nullptr;
+    Endpoint* recv_ep = nullptr;
+    Endpoint* send_ep = nullptr;
+    Notification* notif_ptr = nullptr;
+    Baton* baton_ptr = nullptr;
+    TCB* tcb_ptr = nullptr;
+    IRQHandler* irq_h = nullptr;
+
+    switch (t) {
+        case CapType::Null:
+        case CapType::Placeholder:
+            return;
+        case CapType::IOPort:
+        case CapType::Frame:
+            break;
+        case CapType::IRQHandler:
+            if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
+                irq_h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
+            }
+            break;
+        case CapType::Ram:
+            if (auto r = TypedCap<RamData>::from(this)) {
+                ram_ptr = r->ram;
+            }
+            break;
+        case CapType::PageTable:
+        case CapType::VSpace:
+            if (auto pt = TypedCap<PageTableData>::from(this)) {
+                pt_ptr = pt->self_pt;
+                if (is_binding) btarget = pt_ptr;
+            }
+            break;
+        case CapType::RecvEndpoint:
+            if (auto recv = TypedCap<RecvEndpointData>::from(this)) {
+                recv_ep = recv->endpoint;
+            }
+            break;
+        case CapType::SendEndpoint:
+            if (auto send = TypedCap<SendEndpointData>::from(this)) {
+                send_ep = send->endpoint;
+                if (is_binding) btarget = send_ep;
+            }
+            break;
+        case CapType::Notification:
+            if (auto n = TypedCap<NotificationData>::from(this)) {
+                notif_ptr = n->notification;
+                if (is_binding) btarget = notif_ptr;
+            }
+            break;
+        case CapType::Baton:
+            if (auto b = TypedCap<BatonData>::from(this)) {
+                baton_ptr = b->baton;
+                if (is_binding) btarget = baton_ptr;
+            }
+            break;
+        case CapType::TCB:
+            if (auto tc = TypedCap<TcbData>::from(this)) {
+                tcb_ptr = tc->tcb;
+            }
+            break;
+        case CapType::CNode:
+            if (auto cn = TypedCap<CNodeData>::from(this)) {
+                cnode_ptr = cn->cnode;
+            }
+            break;
+        case CapType::PtShadow:
+        case CapType::RamRoot:
+            kernel_panic("Capability::release_and_clear: internal CDT node reached Capability path");
     }
 
     // 先行してスロットを Null 化し、コールバック／デストラクタ内の再入 UAF・WAF を防止
@@ -139,11 +244,22 @@ void Capability::release_and_clear() {
     }
     if (recv_ep) {
         recv_ep->on_recv_cap_destroyed();
+        recv_ep->release();
     } else if (send_ep) {
         send_ep->on_send_cap_destroyed();
-    }
-    if (obj) {
-        obj->release();
+        send_ep->release();
+    } else if (ram_ptr) {
+        ram_ptr->release();
+    } else if (pt_ptr) {
+        pt_ptr->release();
+    } else if (notif_ptr) {
+        notif_ptr->release();
+    } else if (baton_ptr) {
+        baton_ptr->release();
+    } else if (tcb_ptr) {
+        tcb_ptr->release();
+    } else if (cnode_ptr) {
+        cnode_ptr->release();
     }
 }
 

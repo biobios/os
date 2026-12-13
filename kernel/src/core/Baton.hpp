@@ -18,7 +18,7 @@ enum class BatonDispatchState : std::uint8_t {
     Unready
 };
 
-class Baton : public KernelObject {
+class Baton : public ObjectHeader {
 public:
     // --- タイムスライス・仮想時間 ---
     std::uint64_t quantum{0};                    // 直近スイッチ時に明示指定されたクォンタム (us)
@@ -58,8 +58,14 @@ public:
     // CDT-participating bound notification CSlot
     alignas(64) Capability bound_notif_cslot{};
 
-    explicit Baton(bool placement_backed = false);
-    ~Baton() override;
+    Baton();
+    ~Baton();
+
+    void release() {
+        if (release_ref()) {
+            this->~Baton();
+        }
+    }
 
     void detach_from_execution();
 
@@ -147,5 +153,8 @@ inline Baton* resolve_notify_baton(Baton* active_b) {
 }
 void remove_from_frozen_cartesian(Baton* root, Baton* target);
 void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint64_t detail = 0);
+
+static_assert(alignof(Baton) >= 8, "Baton must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(Baton), "Baton must be non-polymorphic");
 
 } // namespace oz

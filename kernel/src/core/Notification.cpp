@@ -10,8 +10,8 @@ namespace oz {
 
 static Notification* s_notification_list_head = nullptr;
 
-Notification::Notification(bool placement_backed)
-    : KernelObject(ObjectType::Notification, placement_backed) {
+Notification::Notification()
+    : ObjectHeader(KernelObjectKind::Notification) {
     reg_prev_ = nullptr;
     reg_next_ = s_notification_list_head;
     if (s_notification_list_head) {
@@ -39,11 +39,6 @@ Notification::~Notification() {
         set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0);
         oz::unblock_thread(t);
     }
-}
-
-void Notification::destroy() {
-    teardown();
-    KernelObject::destroy();
 }
 
 void Notification::on_parent_cslot_released(Notification* child, Notification* old_parent) {

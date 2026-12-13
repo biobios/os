@@ -8,7 +8,7 @@
 
 namespace oz {
 
-class PageTableObject : public KernelObject, public PhysicalAddressProvider {
+class PageTableObject : public ObjectHeader, public PhysicalAddressProvider {
 public:
     static constexpr std::size_t    BODY_PAGES    = 5;         // 20 KiB (5 pages)
     static constexpr std::uintptr_t BODY_SIZE     = 0x5000ULL; // 20 KiB
@@ -20,8 +20,14 @@ private:
     [[maybe_unused]] std::uint8_t pad_[7]{0};
 
 public:
-    explicit PageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1, bool placement_backed = true);
-    ~PageTableObject() override;
+    explicit PageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1);
+    ~PageTableObject();
+
+    void release() {
+        if (release_ref()) {
+            this->~PageTableObject();
+        }
+    }
 
     std::uint8_t level() const { return level_; }
     bool is_bound() const { return true; }
@@ -61,6 +67,8 @@ public:
 };
 
 static_assert(sizeof(PageTableObject) == 32, "PageTableObject header must be 32 bytes");
+static_assert(alignof(PageTableObject) >= 8, "PageTableObject must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(PageTableObject), "PageTableObject must be non-polymorphic");
 static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == PageTableObject::BODY_SIZE,
               "Shadow slots must occupy +0x1000..+0x4FFF");
 

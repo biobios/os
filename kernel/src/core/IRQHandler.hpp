@@ -19,9 +19,9 @@ class IRQHandler {
 public:
     std::uint8_t vector{0};
     CallNode     virtual_root{};               // Virtual root R_IRQ (is_virtual_irq = true, own_baton = &virtual_baton)
-    Baton        virtual_baton{true};          // Embedded virtual IRQ baton
+    Baton        virtual_baton{};              // Embedded virtual IRQ baton
     BatonDomain  domain{};                     // Embedded execution domain for this IRQ
-    Endpoint     irq_endpoint{true};           // Embedded RecvEndpoint (ref_count_ >= 1 always)
+    Endpoint     irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
     Capability   ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
     Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
     bool         is_masked{true};              // Hardware line mask state
@@ -50,8 +50,8 @@ public:
 
     void init(std::uint8_t vec) {
         new (&virtual_root) CallNode{};
-        new (&virtual_baton) Baton(true);
-        new (&irq_endpoint) Endpoint(true);
+        new (&virtual_baton) Baton();
+        new (&irq_endpoint) Endpoint();
         new (&ep_cap_root) Capability{};
         new (&notif_cslot) Capability{};
         vector = vec;

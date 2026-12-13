@@ -383,22 +383,22 @@ inline constexpr bool has_rights(CapRights val, CapRights req) {
 enum class CapType : std::uint8_t {
     Null            = 0,
     Unknown         = 0, // 互換用エイリアス
-    // カテゴリ A: インライン型 / KernelObject 不要型
-    Ram             = 1,
+    // インライン / 静的値型（ObjectHeader 参照なし）
     IOPort          = 2,
-    // 3: reserved (eliminated: ObjectSlab)
     IRQHandler      = 4,
     Frame           = 5,
+    Placeholder     = 14, // カーネル内部専用: IPC 受信スロット予約プレースホルダ
+    // ObjectHeader 参照型
+    Ram             = 1,
+    // 3: reserved (eliminated: ObjectSlab)
     PageTable       = 6,
-    // カテゴリ B: KernelObject 参照型 (エンドポイントの分離)
-    RecvEndpoint    = 7, // 受信エンドポイント (KernelObject 参照型・Invocation対応)
-    SendEndpoint    = 8, // 送信エンドポイント (KernelObject 参照型・IPC専用・バッジ保持)
+    RecvEndpoint    = 7, // 受信エンドポイント (Invocation対応)
+    SendEndpoint    = 8, // 送信エンドポイント (IPC専用・バッジ保持)
     Notification    = 9,
     Baton           = 10,
     TCB             = 11,
     VSpace          = 12,
     CNode           = 13,
-    Placeholder     = 14, // カーネル内部専用: IPC 受信スロット予約プレースホルダ
     PtShadow        = 0xF0, // カーネル内部専用: PageTableObject::shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
 };

@@ -49,7 +49,7 @@ inline TCB* construct_tcb_in_block(void* block_mem) {
         Kernel::instance().getScheduler().allocateThreadId()
     );
 
-    return new (tcb_mem) TCB(thread, true, true);
+    return new (tcb_mem) TCB(thread);
 }
 
 } // namespace detail
@@ -57,9 +57,9 @@ inline TCB* construct_tcb_in_block(void* block_mem) {
 // ===========================================================================
 // RamObject (両端バンプ物理メモリ領域 & CDT コンテナ)
 // ===========================================================================
-class RamObject : public KernelObject {
+class RamObject : public ObjectHeader {
 private:
-    CdtNode        children_root_{};  // 32B: NODE_FLAG_RAM_ROOT
+    CdtNode        children_root_{};  // 32B: CapType::RamRoot
     std::uintptr_t phys_base_{0};     //  8B: 4 KiB アライン済み開始物理アドレス
     std::size_t    total_bytes_{0};   //  8B: 総サイズ（4 KiB 倍数）
     std::size_t    front_offset_{0};  //  8B: 先頭側使用済みバイト数
@@ -74,9 +74,9 @@ private:
     }
 
 public:
-    RamObject() = default;
+    RamObject() : ObjectHeader(KernelObjectKind::RamObject) {}
     RamObject(std::uintptr_t phys_base, std::size_t page_count)
-        : KernelObject(ObjectType::Ram, true),
+        : ObjectHeader(KernelObjectKind::RamObject),
           phys_base_(phys_base & ~0xFFFULL),
           total_bytes_(page_count * 4096ULL),
           front_offset_(0),
@@ -84,9 +84,15 @@ public:
         children_root_.init_internal_node(CapType::RamRoot);
     }
 
-    ~RamObject() override {
+    ~RamObject() {
         if (children_root_.is_ram_root()) {
             cdt_remove_and_reparent(&children_root_);
+        }
+    }
+
+    void release() {
+        if (release_ref()) {
+            this->~RamObject();
         }
     }
 
@@ -151,7 +157,7 @@ public:
         void* body_virt = reinterpret_cast<void*>(body_phys + DIRECT_MAP_OFFSET);
         __builtin_memset(hdr_virt, 0, sizeof(PageTableObject));
         __builtin_memset(body_virt, 0, body_bytes);
-        return new (hdr_virt) PageTableObject(body_phys, level, true);
+        return new (hdr_virt) PageTableObject(body_phys, level);
     }
 
     CNode* retype_cnode(std::uint8_t size_bits) {
@@ -180,19 +186,19 @@ public:
     Endpoint* retype_endpoint() {
         void* mem = alloc_front(sizeof(Endpoint), alignof(Endpoint), true);
         if (!mem) return nullptr;
-        return new (mem) Endpoint(true);
+        return new (mem) Endpoint();
     }
 
     Notification* retype_notification() {
         void* mem = alloc_front(sizeof(Notification), alignof(Notification), true);
         if (!mem) return nullptr;
-        return new (mem) Notification(true);
+        return new (mem) Notification();
     }
 
     Baton* retype_baton() {
         void* mem = alloc_front(sizeof(Baton), alignof(Baton), true);
         if (!mem) return nullptr;
-        return new (mem) Baton(true);
+        return new (mem) Baton();
     }
 
     TCB* retype_tcb() {
@@ -236,5 +242,7 @@ public:
     }
 };
 static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
+static_assert(alignof(RamObject) >= 8, "RamObject must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(RamObject), "RamObject must be non-polymorphic");
 
 } // namespace oz

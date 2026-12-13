@@ -5,27 +5,9 @@
 
 namespace oz {
 
-inline void acquire_slot_references(Capability* slot) {
-    if (!slot || slot->is_null()) return;
-    if (slot->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-        if (KernelObject* obj = slot->object()) {
-            obj->add_ref();
-        }
-    }
-    if (slot->type() == CapType::RecvEndpoint) {
-        if (auto ep_cap = TypedCap<RecvEndpointData>::from(slot)) {
-            if (ep_cap->endpoint) ep_cap->endpoint->on_recv_cap_created();
-        }
-    } else if (slot->type() == CapType::SendEndpoint) {
-        if (auto ep_cap = TypedCap<SendEndpointData>::from(slot)) {
-            if (ep_cap->endpoint) ep_cap->endpoint->on_send_cap_created();
-        }
-    } else if (slot->type() == CapType::IRQHandler) {
-        on_irq_handler_cap_created(slot);
-    }
-}
+void acquire_slot_references(Capability* slot);
 
-// 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、KernelObject ポインタの一致検証）
+// 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、型別ポインタの一致検証）
 inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
     if (!a || !b || a->is_null() || b->is_null()) return false;
     if (a == b) return true; // 同一スロット
@@ -49,13 +31,55 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             auto ib = TypedCap<IRQHandlerData>::from(b);
             return ia && ib && (ia->vector == ib->vector) && (ia->handler == ib->handler);
         }
-        default:
-            // KernelObject 参照型（Ram, TCB, PageTable, Endpoint, Notification, CNode 等）
-            if (a->has_slot_flag(SLOT_FLAG_HAS_KERNEL_OBJECT)) {
-                return a->object() != nullptr && (a->object() == b->object());
-            }
+        case CapType::Ram: {
+            auto ra = TypedCap<RamData>::from(a);
+            auto rb = TypedCap<RamData>::from(b);
+            return ra && rb && ra->ram != nullptr && ra->ram == rb->ram;
+        }
+        case CapType::PageTable:
+        case CapType::VSpace: {
+            auto pa = TypedCap<PageTableData>::from(a);
+            auto pb = TypedCap<PageTableData>::from(b);
+            return pa && pb && pa->self_pt != nullptr && pa->self_pt == pb->self_pt;
+        }
+        case CapType::RecvEndpoint: {
+            auto ea = TypedCap<RecvEndpointData>::from(a);
+            auto eb = TypedCap<RecvEndpointData>::from(b);
+            return ea && eb && ea->endpoint != nullptr && ea->endpoint == eb->endpoint;
+        }
+        case CapType::SendEndpoint: {
+            auto ea = TypedCap<SendEndpointData>::from(a);
+            auto eb = TypedCap<SendEndpointData>::from(b);
+            return ea && eb && ea->endpoint != nullptr && ea->endpoint == eb->endpoint;
+        }
+        case CapType::Notification: {
+            auto na = TypedCap<NotificationData>::from(a);
+            auto nb = TypedCap<NotificationData>::from(b);
+            return na && nb && na->notification != nullptr && na->notification == nb->notification;
+        }
+        case CapType::Baton: {
+            auto ba = TypedCap<BatonData>::from(a);
+            auto bb = TypedCap<BatonData>::from(b);
+            return ba && bb && ba->baton != nullptr && ba->baton == bb->baton;
+        }
+        case CapType::TCB: {
+            auto ta = TypedCap<TcbData>::from(a);
+            auto tb = TypedCap<TcbData>::from(b);
+            return ta && tb && ta->tcb != nullptr && ta->tcb == tb->tcb;
+        }
+        case CapType::CNode: {
+            auto ca = TypedCap<CNodeData>::from(a);
+            auto cb = TypedCap<CNodeData>::from(b);
+            return ca && cb && ca->cnode != nullptr && ca->cnode == cb->cnode;
+        }
+        case CapType::Null:
+        case CapType::Placeholder:
             return false;
+        case CapType::PtShadow:
+        case CapType::RamRoot:
+            kernel_panic("is_same_kernel_object: internal CDT node reached Capability comparison");
     }
+    return false;
 }
 
 inline bool cap_derive_slot(
@@ -134,9 +158,7 @@ inline bool cap_derive_slot(
 
     // 8. 生データおよび基本ヘッダの複製（内部フラグやバインディング種別は引き継がない）
     __builtin_memcpy(dest_slot->data, arg1_cap->data, sizeof(dest_slot->data));
-    dest_slot->init_header(arg1_cap->type(),
-                           arg1_cap->slot_flags() & SLOT_FLAG_HAS_KERNEL_OBJECT,
-                           final_rights);
+    dest_slot->init_header(arg1_cap->type(), final_rights);
 
     // 9. TypedCap を用いた型安全なバッジ設定
     if (badge != 0) {
@@ -147,7 +169,7 @@ inline bool cap_derive_slot(
         }
     }
 
-    // 10. KernelObject 参照カウント加算
+    // 10. カーネルオブジェクト参照カウント加算
     acquire_slot_references(dest_slot);
 
     // 11. CDT 派生ツリーへ挿入（親ノードは arg1_cap）
@@ -181,9 +203,7 @@ inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     if (src_slot->type() == CapType::Placeholder) return false;
 
     __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
-    dest_slot->init_header(src_slot->type(),
-                           src_slot->slot_flags() & SLOT_FLAG_HAS_KERNEL_OBJECT,
-                           src_slot->rights());
+    dest_slot->init_header(src_slot->type(), src_slot->rights());
 
     acquire_slot_references(dest_slot);
 
@@ -219,7 +239,6 @@ inline bool cap_bind_slot(
     }
 
     __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
-    std::uint8_t sflags = src_slot->slot_flags() & SLOT_FLAG_HAS_KERNEL_OBJECT;
 
     if (target_type == CapType::Notification && use_badge_override) {
         auto* n = reinterpret_cast<NotificationData*>(dest_slot->data);
@@ -229,7 +248,7 @@ inline bool cap_bind_slot(
     }
 
     reinterpret_cast<void**>(dest_slot->data)[3] = owner;
-    dest_slot->init_header(target_type, sflags, CapRights::NONE);
+    dest_slot->init_header(target_type, CapRights::NONE);
     dest_slot->set_binding_kind(kind);
 
     acquire_slot_references(dest_slot);

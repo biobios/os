@@ -10,7 +10,7 @@
 
 namespace oz {
 
-class CNode : public KernelObject {
+class CNode : public ObjectHeader {
 private:
     Capability*  slots_{nullptr}; // 8 bytes: 64B アラインで確保されたスロット配列先頭
     std::uint8_t size_bits_{0};   // 1 byte: Radix k (スロット数 = 1 << size_bits_)
@@ -18,7 +18,7 @@ private:
 
 public:
     CNode(std::uint8_t size_bits, Capability* slots_buf)
-        : KernelObject(ObjectType::CNode, true), slots_(slots_buf), size_bits_(size_bits) {
+        : ObjectHeader(KernelObjectKind::CNode), slots_(slots_buf), size_bits_(size_bits) {
         std::size_t count = slot_count();
         if (slots_) {
             for (std::size_t i = 0; i < count; ++i) {
@@ -46,7 +46,7 @@ public:
         return nullptr;
     }
 
-    ~CNode() override {
+    ~CNode() {
         if (!slots_) return;
         std::size_t count = slot_count();
         for (std::size_t i = 0; i < count; ++i) {
@@ -55,8 +55,16 @@ public:
             }
         }
     }
+
+    void release() {
+        if (release_ref()) {
+            this->~CNode();
+        }
+    }
 };
 static_assert(sizeof(CNode) == 32, "CNode header must be exactly 32 bytes");
+static_assert(alignof(CNode) >= 8, "CNode must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(CNode), "CNode must be non-polymorphic");
 
 struct ResolvedSlot {
     CNode*      parent_cnode{nullptr}; // 親 CNode (Root CSlot 指定時は nullptr)
