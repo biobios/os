@@ -2,7 +2,9 @@
 
 #include "core/Capability.hpp"
 #include "core/PageTableObject.hpp"
+#include "core/IOPageTableObject.hpp"
 #include "core/RamObject.hpp"
+#include "core/DeviceManager.hpp"
 #include "core/VSpace.hpp"
 #include "core/Endpoint.hpp"
 #include "core/CapOperations.hpp"
@@ -20,6 +22,11 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be exactly 16 bytes");
     static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
     static_assert(sizeof(PageTableObject) == 32, "PageTableObject must be exactly 32 bytes");
+    static_assert(sizeof(IOPageTableObject) == 32, "IOPageTableObject must be exactly 32 bytes");
+    static_assert(sizeof(IOPageTableData) == 32, "IOPageTableData must be 32 bytes");
+    static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
+    static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
+    static_assert(sizeof(DeviceData) == 32, "DeviceData must be 32 bytes");
 
     // Verify ObjectHeader base offset == 0 for all 7 kernel object types
     {
@@ -34,6 +41,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!check_base(static_cast<Notification*>(nullptr))) return 174;
         if (!check_base(static_cast<Baton*>(nullptr))) return 175;
         if (!check_base(static_cast<TCB*>(nullptr))) return 176;
+        if (!check_base(static_cast<IOPageTableObject*>(nullptr))) return 177;
     }
 
     // Verify CdtNode::flags layout (CapType in [7:0], BindingSlotKind in [15:8], pt_entry_index in [31:16])
@@ -53,6 +61,16 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!null_node.is_null_node() || null_node.is_internal_cdt_node()) return 185;
         if (to_cap_type(static_cast<std::uint32_t>(CapType::PtShadow)) != CapType::Null) return 186;
         if (to_cap_type(static_cast<std::uint32_t>(CapType::RamRoot)) != CapType::Null) return 187;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::IoPtShadow)) != CapType::Null) return 240;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::IOPageTable)) != CapType::IOPageTable) return 241;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::DeviceControl)) != CapType::Null) return 242;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::IommuGroup)) != CapType::Null) return 243;
+        if (to_cap_type(static_cast<std::uint32_t>(CapType::Device)) != CapType::Null) return 244;
+
+        CdtNode iopt_node;
+        iopt_node.init_internal_node(CapType::IoPtShadow, 511);
+        if (!iopt_node.is_io_pt_shadow() || !iopt_node.is_shadow_node() || iopt_node.is_pt_shadow()) return 245;
+        if (iopt_node.pt_shadow_index() != 511 || iopt_node.first_child() != nullptr) return 246;
 
         // cap_bind_slot guard checks: reject None and non-whitelisted types; verify [15:8] placement
         Baton dummy_baton;
@@ -449,6 +467,43 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (sub_ram->front_offset() != 0 || sub_ram->remaining_pages() != 16) return 239;
 
         cdt_remove_and_reparent(&sub_cap);
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 9: IOPageTableObject + IoPtShadow CDT lifecycle & cap_bind_slot
+    // -------------------------------------------------------------------------
+    {
+        test_ram->reset();
+        Capability iopt_root_slot, iopt_l1_slot, dma_frame_slot, bind_iopt_slot;
+        IOPageTableObject* iopt_root = test_ram->retype_io_pagetable(2);
+        IOPageTableObject* iopt_l1   = test_ram->retype_io_pagetable(1);
+        std::uintptr_t dma_phys = 0;
+        if (!iopt_root || !iopt_l1 || !test_ram->alloc_back_pages(1, dma_phys, true)) return 250;
+
+        init_io_pagetable_slot(&iopt_root_slot, iopt_root, 2);
+        init_io_pagetable_slot(&iopt_l1_slot, iopt_l1, 1);
+        init_frame_slot(&dma_frame_slot, dma_phys, 1, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &iopt_root_slot);
+        cdt_insert_child(test_ram->children_root_ptr(), &iopt_l1_slot);
+        cdt_insert_child(test_ram->children_root_ptr(), &dma_frame_slot);
+
+        if (iopt_root->map_child_table(511, &iopt_l1_slot) != 0) return 251;
+        if (iopt_l1->map_frame(511, &dma_frame_slot, 0, IoMapFrameFlags::WRITE) != 0) return 252;
+        if (!(*iopt_root->hw_table())[511].isPresent()) return 253;
+        if (!(*iopt_l1->hw_table())[511].isPresent()) return 254;
+        if (!cap_bind_slot(&bind_iopt_slot, &iopt_root_slot, BindingSlotKind::IommuGroupIoas, iopt_root)) return 255;
+
+        cdt_revoke_subtree(&dma_frame_slot);
+        if ((*iopt_l1->hw_table())[511].isPresent()) return 256;
+        cdt_remove_and_reparent(&dma_frame_slot);
+
+        cdt_remove_and_reparent(&bind_iopt_slot);
+        cdt_revoke_subtree(&iopt_l1_slot);
+        if ((*iopt_root->hw_table())[511].isPresent()) return 257;
+        cdt_remove_and_reparent(&iopt_l1_slot);
+
+        cdt_remove_and_reparent(&iopt_root_slot);
+        test_ram->reset();
     }
 
     // Reclaim test_ram slice cleanly
