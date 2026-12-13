@@ -21,9 +21,11 @@ public:
         : ObjectHeader(KernelObjectKind::CNode), slots_(slots_buf), size_bits_(size_bits) {
         std::size_t count = slot_count();
         if (slots_) {
+            auto* raw = reinterpret_cast<std::uint8_t*>(slots_);
             for (std::size_t i = 0; i < count; ++i) {
-                slots_[i].clear_without_release();
+                oz::construct_at(reinterpret_cast<Capability*>(raw + i * sizeof(Capability)));
             }
+            slots_ = std::launder(reinterpret_cast<Capability*>(raw));
         }
     }
 

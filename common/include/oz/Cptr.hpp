@@ -36,6 +36,16 @@ inline constexpr std::uint64_t encode_cptr(std::uint64_t address, std::uint8_t d
     return (1ULL << depth) | (address & ((1ULL << depth) - 1));
 }
 
+inline constexpr std::uint64_t encode_root_slot(std::uint64_t slot, std::uint8_t root_size_bits = 12) {
+    if (root_size_bits == 0 || root_size_bits > 62) {
+        return CPTR_NULL;
+    }
+    if (slot >= (1ULL << root_size_bits)) {
+        return CPTR_NULL;
+    }
+    return encode_cptr(slot, root_size_bits);
+}
+
 /**
  * @brief Convert a raw root CNode slot index or existing cptr to an encoded root cptr.
  *
@@ -46,6 +56,7 @@ inline constexpr std::uint64_t encode_cptr(std::uint64_t address, std::uint8_t d
  * an optional / null capability, callers should guard it (e.g. cap ? to_root_cptr(cap) : 0).
  */
 inline constexpr std::uint64_t to_root_cptr(std::uint64_t cap_or_cptr, std::uint8_t root_size_bits = 12) {
+    if (root_size_bits == 0 || root_size_bits > 62) return CPTR_NULL;
     if (cap_or_cptr == CPTR_ROOT) return CPTR_ROOT;
     if (cap_or_cptr < (1ULL << root_size_bits)) {
         return encode_cptr(cap_or_cptr, root_size_bits);

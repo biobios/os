@@ -147,24 +147,22 @@ void probe_device_bars(PciDeviceEntry& e) {
 
 void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group, CapRights rights) {
     slot->clear_without_release();
-    auto cap = TypedCap<IommuGroupData>(slot);
-    *cap = IommuGroupData{
+    oz::construct_at(reinterpret_cast<IommuGroupData*>(slot->data), IommuGroupData{
         .group = group,
         .group_id = group ? group->group_id : 0,
         .reserved = {}
-    };
+    });
     if (group) group->add_ref();
     slot->init_header(CapType::IommuGroup, rights);
 }
 
 void init_device_slot(Capability* slot, PciDeviceEntry* dev, CapRights rights) {
     slot->clear_without_release();
-    auto cap = TypedCap<DeviceData>(slot);
-    *cap = DeviceData{
+    oz::construct_at(reinterpret_cast<DeviceData*>(slot->data), DeviceData{
         .device = dev,
         .segment_bdf = dev ? dev->segment_bdf() : 0,
         .reserved = {}
-    };
+    });
     if (dev) dev->add_ref();
     slot->init_header(CapType::Device, rights);
 }

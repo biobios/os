@@ -59,13 +59,15 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         CdtNode null_node;
         if (!null_node.is_null_node() || null_node.is_internal_cdt_node()) return 185;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::PtShadow)) != CapType::Null) return 186;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::RamRoot)) != CapType::Null) return 187;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::IoPtShadow)) != CapType::Null) return 240;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::IOPageTable)) != CapType::IOPageTable) return 241;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::DeviceControl)) != CapType::Null) return 242;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::IommuGroup)) != CapType::Null) return 243;
-        if (to_cap_type(static_cast<std::uint32_t>(CapType::Device)) != CapType::Null) return 244;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::PtShadow)) != CapType::Null) return 186;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::RamRoot)) != CapType::Null) return 187;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::IoPtShadow)) != CapType::Null) return 240;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::IOPageTable)) != CapType::IOPageTable) return 241;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::DeviceControl)) != CapType::Null) return 242;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::IommuGroup)) != CapType::Null) return 243;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::Device)) != CapType::Null) return 244;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::Ram)) != CapType::Null) return 247;
+        if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::SendEndpoint)) != CapType::Null) return 248;
 
         CdtNode iopt_node;
         iopt_node.init_internal_node(CapType::IoPtShadow, 511);

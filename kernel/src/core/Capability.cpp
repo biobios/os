@@ -16,37 +16,47 @@ namespace oz {
 
 void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
     slot->clear_without_release();
-    auto cap = TypedCap<RecvEndpointData>(slot);
-    *cap = RecvEndpointData{
+    oz::construct_at(reinterpret_cast<RecvEndpointData*>(slot->data), RecvEndpointData{
         .endpoint = ep,
         .reserved = {0, 0, 0}
-    };
+    });
     if (ep) ep->on_recv_cap_created();
     slot->init_header(CapType::RecvEndpoint, rights);
 }
 
 void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, std::uint64_t badge, std::uint64_t mode) {
     slot->clear_without_release();
-    auto cap = TypedCap<SendEndpointData>(slot);
-    *cap = SendEndpointData{
+    oz::construct_at(reinterpret_cast<SendEndpointData*>(slot->data), SendEndpointData{
         .endpoint = ep,
         .badge = badge,
         .mode = mode,
-        .reserved = 0
-    };
+        .binding_owner = nullptr
+    });
     if (ep) ep->on_send_cap_created();
     slot->init_header(CapType::SendEndpoint, rights);
+}
+
+void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
+                     CapRights rights, std::uint32_t frame_flags) {
+    slot->clear_without_release();
+    oz::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
+        .phys_base = phys_base,
+        .page_count = page_count,
+        .frame_flags = frame_flags,
+        .reserved = {0, 0}
+    });
+    slot->init_header(CapType::Frame, rights);
 }
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
     slot->clear_without_release();
     IRQHandler* h = handler ? handler : &g_irq_handlers[vector];
-    auto cap = TypedCap<IRQHandlerData>(slot);
-    *cap = IRQHandlerData{
+    oz::construct_at(reinterpret_cast<IRQHandlerData*>(slot->data), IRQHandlerData{
         .vector = vector,
         .handler = h,
-        .reserved = {0, 0}
-    };
+        .reserved = 0,
+        .binding_owner = nullptr
+    });
     h->on_cap_created();
     slot->init_header(CapType::IRQHandler, CapRights::ALL);
 }
@@ -54,7 +64,11 @@ void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* ha
 void on_irq_handler_cap_created(Capability* slot) {
     if (!slot || slot->type() != CapType::IRQHandler) return;
     if (auto irq = TypedCap<IRQHandlerData>::from(slot)) {
-        IRQHandler* h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
+        IRQHandler* h = irq->handler;
+        if (!h) {
+            if (irq->vector >= 256) return;
+            h = &g_irq_handlers[irq->vector];
+        }
         h->on_cap_created();
     }
 }
@@ -260,6 +274,9 @@ void acquire_slot_references(Capability* slot) {
 void Capability::release_and_clear() {
     CapType t = type();
     if (t == CapType::Null) return;
+    if (cdt_parent != nullptr || first_child() != nullptr) {
+        kernel_panic("Capability::release_and_clear: called on linked CDT node");
+    }
 
     if (t == CapType::Placeholder) {
         Thread* owner = nullptr;
@@ -314,7 +331,10 @@ void Capability::release_and_clear() {
             break;
         case CapType::IRQHandler:
             if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
-                irq_h = irq->handler ? irq->handler : &g_irq_handlers[irq->vector];
+                irq_h = irq->handler;
+                if (!irq_h && irq->vector < 256) {
+                    irq_h = &g_irq_handlers[irq->vector];
+                }
                 if (is_binding) btarget = irq_h;
             }
             break;
@@ -456,6 +476,9 @@ void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* tar
 
 void cdt_insert_child(CdtNode* parent, CdtNode* child) {
     if (!parent || !child) return;
+    if (child->cdt_parent != nullptr) {
+        kernel_panic("cdt_insert_child: already linked");
+    }
     child->cdt_parent       = parent;
     if (!child->is_shadow_node()) {
         child->set_first_child(nullptr);
@@ -468,9 +491,14 @@ static void unlink_and_reparent_cdt_node(CdtNode* target) {
     CdtNode* parent = target->cdt_parent;
     CdtNode* first_child = target->first_child();
     CdtNode* last_child = nullptr;
-    for (CdtNode* c = first_child; c != nullptr; c = c->cdt_next_sibling) {
+    for (CdtNode* c = first_child; c != nullptr; ) {
+        CdtNode* next = c->cdt_next_sibling;
         c->cdt_parent = parent;
+        if (!parent) {
+            c->cdt_next_sibling = nullptr;
+        }
         last_child = c;
+        c = next;
     }
 
     if (parent) {

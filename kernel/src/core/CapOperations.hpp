@@ -6,6 +6,7 @@
 namespace oz {
 
 void acquire_slot_references(Capability* slot);
+inline void copy_cap_data(Capability* dest_slot, const Capability* src_slot);
 
 // 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、型別ポインタの一致検証）
 inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
@@ -174,8 +175,8 @@ inline bool cap_derive_slot(
     // フェーズ 2: スロット実体生成・設定（以降は失敗しないことが保証される）
     // =========================================================================
 
-    // 8. 生データおよび基本ヘッダの複製（内部フラグやバインディング種別は引き継がない）
-    __builtin_memcpy(dest_slot->data, arg1_cap->data, sizeof(dest_slot->data));
+    // 8. 型安全データ構築および基本ヘッダの複製（内部フラグやバインディング種別は引き継がない）
+    copy_cap_data(dest_slot, arg1_cap);
     dest_slot->init_header(arg1_cap->type(), final_rights);
 
     // 9. TypedCap を用いた型安全なバッジ設定
@@ -214,13 +215,106 @@ inline bool is_descendant_of(const CdtNode* node, const CdtNode* ancestor) {
     return false;
 }
 
+inline void copy_cap_data(Capability* dest_slot, const Capability* src_slot) {
+    if (!dest_slot || !src_slot) return;
+    switch (src_slot->type()) {
+        case CapType::Frame:
+            if (auto s = TypedCap<FrameData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<FrameData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::PageTable:
+        case CapType::VSpace:
+            if (auto s = TypedCap<PageTableData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<PageTableData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::IOPageTable:
+            if (auto s = TypedCap<IOPageTableData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<IOPageTableData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::Ram:
+            if (auto s = TypedCap<RamData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<RamData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::IOPort:
+            if (auto s = TypedCap<IOPortData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<IOPortData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::IRQHandler:
+            if (auto s = TypedCap<IRQHandlerData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<IRQHandlerData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::CNode:
+            if (auto s = TypedCap<CNodeData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<CNodeData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::TCB:
+            if (auto s = TypedCap<TcbData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<TcbData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::RecvEndpoint:
+            if (auto s = TypedCap<RecvEndpointData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<RecvEndpointData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::SendEndpoint:
+            if (auto s = TypedCap<SendEndpointData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<SendEndpointData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::Notification:
+            if (auto s = TypedCap<NotificationData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<NotificationData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::Baton:
+            if (auto s = TypedCap<BatonData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<BatonData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::Placeholder:
+            if (auto s = TypedCap<PlaceholderData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<PlaceholderData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::DeviceControl:
+            if (auto s = TypedCap<DeviceControlData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<DeviceControlData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::IommuGroup:
+            if (auto s = TypedCap<IommuGroupData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<IommuGroupData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::Device:
+            if (auto s = TypedCap<DeviceData>::from(src_slot)) {
+                oz::construct_at(reinterpret_cast<DeviceData*>(dest_slot->data), *s);
+            }
+            break;
+        case CapType::Null:
+            break;
+        case CapType::PtShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+            kernel_panic("copy_cap_data: internal CDT node reached Capability copy");
+    }
+}
+
 // 事前権限検証済みの IPC 転送用内部派生ヘルパー（receiver チェック不要）
 inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     if (!src_slot || src_slot->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
     if (src_slot->type() == CapType::Placeholder) return false;
 
-    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
+    copy_cap_data(dest_slot, src_slot);
     dest_slot->init_header(src_slot->type(), src_slot->rights());
 
     acquire_slot_references(dest_slot);
@@ -239,12 +333,12 @@ inline bool cap_bind_slot(
     std::uint64_t badge_override = 0,
     bool use_badge_override = false
 ) {
-    static_assert(__builtin_offsetof(PageTableData, reserved) + sizeof(std::uint64_t) * 2 == 24);
+    static_assert(__builtin_offsetof(PageTableData, binding_owner) == 24);
     static_assert(__builtin_offsetof(IOPageTableData, binding_owner) == 24);
-    static_assert(__builtin_offsetof(SendEndpointData, reserved) == 24);
-    static_assert(__builtin_offsetof(NotificationData, reserved) + sizeof(std::uint64_t) == 24);
-    static_assert(__builtin_offsetof(BatonData, reserved) + sizeof(std::uint64_t) == 24);
-    static_assert(__builtin_offsetof(IRQHandlerData, reserved) + sizeof(std::uint64_t) == 24);
+    static_assert(__builtin_offsetof(SendEndpointData, binding_owner) == 24);
+    static_assert(__builtin_offsetof(NotificationData, binding_owner) == 24);
+    static_assert(__builtin_offsetof(BatonData, binding_owner) == 24);
+    static_assert(__builtin_offsetof(IRQHandlerData, binding_owner) == 24);
 
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) return false;
     if (kind == BindingSlotKind::None) return false;
@@ -260,18 +354,48 @@ inline bool cap_bind_slot(
         return false;
     }
 
-    __builtin_memcpy(dest_slot->data, src_slot->data, sizeof(dest_slot->data));
-
-    if (target_type == CapType::Notification && use_badge_override) {
-        auto* n = reinterpret_cast<NotificationData*>(dest_slot->data);
-        if (n->badge == 0) {
-            n->badge = badge_override;
-        }
-    }
-
-    reinterpret_cast<void**>(dest_slot->data)[3] = owner;
+    copy_cap_data(dest_slot, src_slot);
     dest_slot->init_header(target_type, CapRights::NONE);
     dest_slot->set_binding_kind(kind);
+
+    switch (target_type) {
+        case CapType::PageTable:
+        case CapType::VSpace:
+            if (auto p = TypedCap<PageTableData>::from(dest_slot)) {
+                p->binding_owner = owner;
+            }
+            break;
+        case CapType::IOPageTable:
+            if (auto p = TypedCap<IOPageTableData>::from(dest_slot)) {
+                p->binding_owner = owner;
+            }
+            break;
+        case CapType::SendEndpoint:
+            if (auto p = TypedCap<SendEndpointData>::from(dest_slot)) {
+                p->binding_owner = owner;
+            }
+            break;
+        case CapType::Notification:
+            if (auto n = TypedCap<NotificationData>::from(dest_slot)) {
+                if (use_badge_override && n->badge == 0) {
+                    n->badge = badge_override;
+                }
+                n->binding_owner = owner;
+            }
+            break;
+        case CapType::Baton:
+            if (auto p = TypedCap<BatonData>::from(dest_slot)) {
+                p->binding_owner = owner;
+            }
+            break;
+        case CapType::IRQHandler:
+            if (auto p = TypedCap<IRQHandlerData>::from(dest_slot)) {
+                p->binding_owner = owner;
+            }
+            break;
+        default:
+            break;
+    }
 
     acquire_slot_references(dest_slot);
     cdt_insert_child(src_slot, dest_slot);

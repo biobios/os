@@ -183,7 +183,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             if (args.payload[0] > 0xFFFFFFFFULL) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            CapType type = to_cap_type(static_cast<std::uint32_t>(args.payload[0]));
+            CapType type = to_retype_cap_type(static_cast<std::uint32_t>(args.payload[0]));
             std::uint64_t arg = args.payload[1];
 
             CapRights parent_r = resolved.slot->rights();

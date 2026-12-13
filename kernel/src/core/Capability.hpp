@@ -1,8 +1,10 @@
 #pragma once
 
 #include <oz/CapabilityTypes.hpp>
+#include "utils/MemoryUtils.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <new>
 #include <type_traits>
 
 namespace oz {
@@ -192,12 +194,7 @@ struct alignas(64) Capability : public CdtNode {
         return is_valid() && rights().has(SlotRights::DUPLICATE);
     }
 
-    void* binding_owner() const {
-        if (is_kernel_binding()) {
-            return reinterpret_cast<void* const*>(data)[3];
-        }
-        return nullptr;
-    }
+    void* binding_owner() const;
 
     void clear_without_release() {
         __builtin_memset(data, 0, sizeof(data));
@@ -226,8 +223,10 @@ struct FrameData {
 
 struct PageTableData {
     PageTableObject* self_pt;      // 8 bytes: PageTableObject*
-    std::uint64_t    reserved[3];  // 24 bytes
+    std::uint64_t    reserved[2];  // 16 bytes
+    void*            binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
+static_assert(__builtin_offsetof(PageTableData, binding_owner) == 24);
 
 struct IOPageTableData {
     IOPageTableObject* table;         // [0..7]
@@ -253,8 +252,10 @@ struct IOPortData {
 struct IRQHandlerData {
     std::uint64_t vector;
     IRQHandler*   handler;
-    std::uint64_t reserved[2];
+    std::uint64_t reserved;
+    void*         binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
+static_assert(__builtin_offsetof(IRQHandlerData, binding_owner) == 24);
 
 struct CNodeData {
     CNode*        cnode;
@@ -282,23 +283,28 @@ struct SendEndpointData {
     Endpoint*     endpoint;      // カーネルオブジェクトへのポインタ (8 bytes)
     std::uint64_t badge;         // クライアント識別バッジ (8 bytes)
     std::uint64_t mode;          // 動作モード (ChannelMode) (8 bytes)
-    std::uint64_t reserved;      // 将来の拡張用 (8 bytes)
+    void*         binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
 static_assert(sizeof(SendEndpointData) == 32);
+static_assert(__builtin_offsetof(SendEndpointData, binding_owner) == 24);
 
 using EndpointData = SendEndpointData; // 互換用
 
 struct NotificationData {
     Notification* notification;
     std::uint64_t badge;
-    std::uint64_t reserved[2];
+    std::uint64_t reserved;
+    void*         binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
+static_assert(__builtin_offsetof(NotificationData, binding_owner) == 24);
 
 struct BatonData {
     Baton*        baton;
     std::uint64_t badge;
-    std::uint64_t reserved[2];
+    std::uint64_t reserved;
+    void*         binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
+static_assert(__builtin_offsetof(BatonData, binding_owner) == 24);
 
 struct PlaceholderData {
     Thread*       owner_thread;
@@ -418,8 +424,12 @@ public:
     bool is_valid() const { return slot_ != nullptr; }
     explicit operator bool() const { return is_valid(); }
 
-    DataType* operator->() const { return reinterpret_cast<DataType*>(const_cast<std::uint8_t*>(slot_->data)); }
-    DataType& operator*() const  { return *reinterpret_cast<DataType*>(const_cast<std::uint8_t*>(slot_->data)); }
+    DataType* operator->() const {
+        return std::launder(reinterpret_cast<DataType*>(const_cast<std::uint8_t*>(slot_->data)));
+    }
+    DataType& operator*() const {
+        return *std::launder(reinterpret_cast<DataType*>(const_cast<std::uint8_t*>(slot_->data)));
+    }
 
     SlotPtr raw_slot() const { return slot_; }
     CapRights rights() const { return slot_->rights(); }
@@ -429,6 +439,36 @@ public:
 template <typename DataType>
 using ConstTypedCap = TypedCap<const DataType>;
 
+inline void* Capability::binding_owner() const {
+    if (!is_kernel_binding()) {
+        return nullptr;
+    }
+    switch (type()) {
+        case CapType::PageTable:
+        case CapType::VSpace:
+            if (auto p = TypedCap<PageTableData>::from(this)) return p->binding_owner;
+            break;
+        case CapType::IOPageTable:
+            if (auto p = TypedCap<IOPageTableData>::from(this)) return p->binding_owner;
+            break;
+        case CapType::SendEndpoint:
+            if (auto p = TypedCap<SendEndpointData>::from(this)) return p->binding_owner;
+            break;
+        case CapType::Notification:
+            if (auto p = TypedCap<NotificationData>::from(this)) return p->binding_owner;
+            break;
+        case CapType::Baton:
+            if (auto p = TypedCap<BatonData>::from(this)) return p->binding_owner;
+            break;
+        case CapType::IRQHandler:
+            if (auto p = TypedCap<IRQHandlerData>::from(this)) return p->binding_owner;
+            break;
+        default:
+            break;
+    }
+    return nullptr;
+}
+
 void cdt_insert_child(CdtNode* parent, CdtNode* child);
 void cdt_remove_and_reparent(CdtNode* target);
 void cdt_revoke_subtree(CdtNode* root);
@@ -437,12 +477,11 @@ void cdt_revoke_children(CdtNode* root);
 // Helper functions to initialize capability slots
 inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    auto cap = TypedCap<TcbData>(slot);
-    *cap = TcbData{
+    oz::construct_at(reinterpret_cast<TcbData*>(slot->data), TcbData{
         .tcb = tcb,
         .badge = badge,
         .reserved = {0, 0}
-    };
+    });
     slot->init_header(CapType::TCB, rights);
 }
 
@@ -454,72 +493,74 @@ inline void init_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights 
 
 inline void init_notification_slot(Capability* slot, Notification* notif, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    auto cap = TypedCap<NotificationData>(slot);
-    *cap = NotificationData{
+    oz::construct_at(reinterpret_cast<NotificationData*>(slot->data), NotificationData{
         .notification = notif,
         .badge = badge,
-        .reserved = {0, 0}
-    };
+        .reserved = 0,
+        .binding_owner = nullptr
+    });
     slot->init_header(CapType::Notification, rights);
 }
 
 inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    auto cap = TypedCap<BatonData>(slot);
-    *cap = BatonData{
+    oz::construct_at(reinterpret_cast<BatonData*>(slot->data), BatonData{
         .baton = baton,
         .badge = badge,
-        .reserved = {0, 0}
-    };
+        .reserved = 0,
+        .binding_owner = nullptr
+    });
     slot->init_header(CapType::Baton, rights);
 }
 
 inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = CapRights::ALL,
                             std::uint64_t guard_val = 0, std::uint8_t guard_size = 0) {
     slot->clear_without_release();
-    auto cap = TypedCap<CNodeData>(slot);
-    *cap = CNodeData{
+    oz::construct_at(reinterpret_cast<CNodeData*>(slot->data), CNodeData{
         .cnode = cnode,
         .guard_val = guard_val,
         .guard_size = guard_size,
         .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
         .reserved = 0
-    };
+    });
     slot->init_header(CapType::CNode, rights);
 }
 
 inline void init_ram_slot(Capability* slot, RamObject* ram,
                           CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
     slot->clear_without_release();
-    auto cap = TypedCap<RamData>(slot);
-    *cap = RamData{
+    oz::construct_at(reinterpret_cast<RamData*>(slot->data), RamData{
         .ram = ram,
         .reserved = {0, 0, 0}
-    };
+    });
     slot->init_header(CapType::Ram, rights);
 }
 
+#ifdef OZ_TESTING_KERNEL_CNODE
 inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
                             CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0) {
     slot->clear_without_release();
-    auto cap = TypedCap<FrameData>(slot);
-    *cap = FrameData{
+    oz::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
         .phys_base = phys_base,
         .page_count = page_count,
         .frame_flags = frame_flags,
         .reserved = {0, 0}
-    };
+    });
     slot->init_header(CapType::Frame, rights);
 }
+#else
+void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
+                     CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0);
+#endif
 
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level,
                                        CapRights rights = CapRights::for_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::PageTable::ALL)) {
     slot->clear_without_release();
-    auto cap = TypedCap<PageTableData>(slot);
-    *cap = PageTableData{
+    oz::construct_at(reinterpret_cast<PageTableData*>(slot->data), PageTableData{
         .self_pt = pt_obj,
-        .reserved = {0, 0, 0}
-    };
+        .reserved = {0, 0},
+        .binding_owner = nullptr
+    });
     CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
     slot->init_header(t, rights);
 }
@@ -527,25 +568,23 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
 inline void init_io_pagetable_slot(Capability* slot, IOPageTableObject* iopt_obj, std::uint8_t level,
                                    CapRights rights = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL)) {
     slot->clear_without_release();
-    auto cap = TypedCap<IOPageTableData>(slot);
-    *cap = IOPageTableData{
+    oz::construct_at(reinterpret_cast<IOPageTableData*>(slot->data), IOPageTableData{
         .table = iopt_obj,
         .level = level,
         .reserved = {},
         .binding_owner = nullptr
-    };
+    });
     slot->init_header(CapType::IOPageTable, rights);
 }
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {
     slot->clear_without_release();
-    auto cap = TypedCap<IOPortData>(slot);
-    *cap = IOPortData{
+    oz::construct_at(reinterpret_cast<IOPortData*>(slot->data), IOPortData{
         .base_port = base_port,
         .reserved16 = 0,
         .port_count = port_count,
         .reserved64 = {0, 0, 0}
-    };
+    });
     CapRights r = CapRights(SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::ALL,
                             static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
     slot->init_header(CapType::IOPort, r);
@@ -556,17 +595,17 @@ void on_irq_handler_cap_created(Capability* slot);
 
 inline void init_placeholder_slot(Capability* slot, Thread* owner_thread, CNode* parent_cnode) {
     slot->clear_without_release();
-    auto cap = TypedCap<PlaceholderData>(slot);
-    *cap = PlaceholderData{
+    oz::construct_at(reinterpret_cast<PlaceholderData*>(slot->data), PlaceholderData{
         .owner_thread = owner_thread,
         .parent_cnode = parent_cnode,
         .reserved = {0, 0}
-    };
+    });
     slot->init_header(CapType::Placeholder, CapRights::NONE);
 }
 
 inline void init_device_control_slot(Capability* slot, CapRights rights = CapRights::ALL) {
     slot->clear_without_release();
+    oz::construct_at(reinterpret_cast<DeviceControlData*>(slot->data), DeviceControlData{});
     slot->init_header(CapType::DeviceControl, rights);
 }
 

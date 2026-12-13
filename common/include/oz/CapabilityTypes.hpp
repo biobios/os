@@ -481,11 +481,25 @@ inline constexpr CapType to_cap_type(CapType t) {
     return t;
 }
 
-inline constexpr CapType to_cap_type(std::uint32_t val) {
-    if ((val >= 1 && val <= 13 && val != 3) || val == 15) {
-        return static_cast<CapType>(val);
+inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
+    switch (static_cast<CapType>(val)) {
+        case CapType::Frame:
+        case CapType::PageTable:
+        case CapType::RecvEndpoint:
+        case CapType::Notification:
+        case CapType::Baton:
+        case CapType::TCB:
+        case CapType::VSpace:
+        case CapType::CNode:
+        case CapType::IOPageTable:
+            return static_cast<CapType>(val);
+        default:
+            return CapType::Null;
     }
-    return CapType::Null;
+}
+
+inline constexpr CapType to_cap_type(std::uint32_t val) {
+    return to_retype_cap_type(val);
 }
 
 inline constexpr ObjectType to_object_type(CapType t) {
