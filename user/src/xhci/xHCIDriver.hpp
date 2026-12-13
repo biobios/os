@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <cstddef>
 
+namespace oz {
+class IoasMapper;
+}
+
 namespace xHCIDriver {
 
 class Ring {
@@ -77,7 +81,7 @@ using ReportCallback = void (*)(const std::uint8_t*);
 
 class Controller {
 public:
-    Controller(std::uint64_t mmio_virt);
+    Controller(std::uint64_t mmio_virt, oz::IoasMapper* ioas = nullptr);
     
     bool initialize();
     void processEvents();
@@ -88,6 +92,7 @@ public:
 
 private:
     std::uint64_t mmio_virt_;
+    oz::IoasMapper* ioas_{nullptr};
     xHCI::CapabilityRegisters volatile* cap_regs_;
     xHCI::OperationalRegisters volatile* op_regs_;
     xHCI::RuntimeRegisters volatile* rt_regs_;

@@ -29,17 +29,11 @@ public:
     Scheduler& getScheduler() { return scheduler; }
 
 private:
-    struct BootDevices {
-        std::uint64_t ahci_abar_phys{0};
-        std::uint64_t xhci_bar_phys{0};
-    };
-
     void initSyscallAndStubs();
-    BootDevices probeBootDevices();
     const oz_boot::BootModuleInfo* findBootModule(const char* name);
     Thread* loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
     Thread* loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size);
-    void setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file);
+    void setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
 
     x86_64::FrameManager fm;
     PageTableManager pt_manager;

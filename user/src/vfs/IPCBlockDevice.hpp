@@ -107,7 +107,7 @@ public:
                 if (!shared_buf && resp.has_cap && resp.transferred_cap != oz::INVALID_CAP_ID) {
                     if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, resp.transferred_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
                         shared_buf = reinterpret_cast<void*>(SHARED_BUF_VIRT);
-                        shared_buf_phys = sys_frame_phys_addr(resp.transferred_cap);
+                        shared_buf_phys = 0;
                     }
                 }
             }

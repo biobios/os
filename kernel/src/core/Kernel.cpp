@@ -14,7 +14,7 @@
 #include "core/TCB.hpp"
 #include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
-#include "drivers/pci/PCIUtils.hpp"
+#include "core/DeviceManager.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/x86_64.hpp"
 #include "hardware/IOMMU.hpp"
@@ -51,81 +51,6 @@ void Kernel::initSyscallAndStubs() {
     oz::irq::setUnblockFn(oz::unblock_thread);
 
     dprint("[Kernel] Finish init\n\r[Kernel] Start Kernel in Higher-Half!\n\r");
-}
-
-Kernel::BootDevices Kernel::probeBootDevices() {
-    BootDevices devices;
-    if (!platform_info_->RSDP) return devices;
-
-    auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(platform_info_->RSDP);
-    auto* xsdt = oz::phys_to_virt(createPhysicalAddress<ACPI::ExtendedSystemDescriptionTable>(rsdp->XsdtAddress));
-    ACPIUtils::ExtendedSystemDescriptionTableWrapper xsdtWrapper(xsdt);
-    
-    auto* mcfg = xsdtWrapper.getTable<PCIe::MemorymappedConfigurationSpaceDescriptionTable>();
-    if (!mcfg) return devices;
-
-    PCIUtils::MemorymappedConfigurationSpaceWrapper mcfgWrapper(mcfg);
-
-    // 1. Probe AHCI Controller
-    PCIUtils::PCIFunction ahci_func = mcfgWrapper.findFunction(0x01, 0x06, 0x01);
-    if (ahci_func) {
-        auto* ahci_header = reinterpret_cast<volatile PCI::PCIConfigurationHeaderType0*>(ahci_func.header);
-        devices.ahci_abar_phys = ahci_header->BaseAddressRegister[5] & 0xFFFFFFFFFFFFFFF0;
-        
-        char hex_buf[19] = "0x";
-        const char hex_chars[] = "0123456789ABCDEF";
-        for (int h = 0; h < 16; h++) {
-            hex_buf[2 + h] = hex_chars[(devices.ahci_abar_phys >> (60 - h * 4)) & 0xF];
-        }
-        hex_buf[18] = '\0';
-        dprint("[Kernel] AHCI ABAR phys: ");
-        dprint(hex_buf);
-        dprint("\n\r");
-
-        // Enable PCI bus master and memory space access
-        ahci_func.header->Command |= 0b110;
-    }
-    
-    // 2. Probe xHCI Controller
-    PCIUtils::PCIFunction xhci_func = mcfgWrapper.findFunction(0x0C, 0x03, 0x30);
-    if (xhci_func) {
-        dprint("[Kernel] Found xHCI Controller! Setting up for user space...\n\r");
-        std::uint32_t bar0 = xhci_func.header->BaseAddressRegister[0];
-        std::uint32_t bar1 = xhci_func.header->BaseAddressRegister[1];
-        devices.xhci_bar_phys = bar0 & ~0xFULL;
-        if ((bar0 & 0b110) == 0b100) {
-            devices.xhci_bar_phys |= static_cast<std::uint64_t>(bar1) << 32;
-        }
-        
-        char hex_buf[19] = "0x";
-        const char hex_chars[] = "0123456789ABCDEF";
-        for (int h = 0; h < 16; h++) {
-            hex_buf[2 + h] = hex_chars[(devices.xhci_bar_phys >> (60 - h * 4)) & 0xF];
-        }
-        hex_buf[18] = '\0';
-        dprint("[Kernel] xHCI BAR phys: ");
-        dprint(hex_buf);
-        dprint("\n\r");
-        
-        // Enable PCI bus master and memory space access, disable INTx
-        xhci_func.header->Command |= (1 << 10) | 0b110;
-        
-        std::uint8_t msi_offset;
-        if (xhci_func.findCapability(PCI::CapabilityID_MSI, &msi_offset)) {
-            PCIUtils::MSICapabilityWrapper msi(xhci_func, msi_offset);
-            msi.setMessageAddress(PCI::x86_64::makeMSIMessageAddress(oz::x86_64::getLocalAPICID()));
-            msi.setMessageData(PCI::x86_64::makeMSIMessageData(0x40));
-            msi.enable();
-        } else if (xhci_func.findCapability(PCI::CapabilityID_MSIX, &msi_offset)) {
-            PCIUtils::MSIXCapabilityWrapper msix(xhci_func, msi_offset);
-            msix.setEntry(0, 0, PCI::x86_64::makeMSIMessageData(0x40), PCI::x86_64::makeMSIMessageAddress(oz::x86_64::getLocalAPICID()));
-            msix.enable();
-        }
-    } else {
-        dprint("[Kernel] xHCI Controller NOT FOUND!\n\r");
-    }
-
-    return devices;
 }
 
 const oz_boot::BootModuleInfo* Kernel::findBootModule(const char* name) {
@@ -181,7 +106,7 @@ Thread* Kernel::loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::Boo
     return nullptr;
 }
 
-void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const BootDevices& devices, const oz_boot::BootModuleInfo* initrd_file) {
+void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file) {
     auto root_cap = TypedCap<CNodeData>::from(&init_thread->root_cslot);
     if (!root_cap || !root_cap->cnode) return;
     CNode* init_root_cnode = root_cap->cnode;
@@ -207,8 +132,6 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     oz::BootInfo* bootinfo_virt = nullptr;
     if (bootinfo_phys) {
         bootinfo_virt = reinterpret_cast<oz::BootInfo*>(phys_to_virt(createPhysicalAddress<void>(bootinfo_phys)));
-        bootinfo_virt->ahci_abar_phys = devices.ahci_abar_phys;
-        bootinfo_virt->xhci_bar_phys = devices.xhci_bar_phys;
         bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
         bootinfo_virt->initrd_offset = initrd_offset;
         bootinfo_virt->fb_phys_addr = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
@@ -271,16 +194,9 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         dprint("[Kernel] BootInfo capability created.\n\r");
     }
 
-    // 3. AHCI MMIO Device Frame (Slot 241)
-    if (devices.ahci_abar_phys != 0) {
-        init_frame_slot(init_root_cnode->getSlot(CAP_AHCI_MMIO), devices.ahci_abar_phys, 1, CapRights::ALL, FRAME_FLAG_IS_DEVICE);
-    }
-
-    // 4. xHCI MMIO Multi-page Device Frame (Slot 242, 64KB = 16 pages)
-    if (devices.xhci_bar_phys != 0) {
-        init_frame_slot(init_root_cnode->getSlot(CAP_XHCI_MMIO), devices.xhci_bar_phys, 16, CapRights::ALL, FRAME_FLAG_IS_DEVICE);
-        dprint("[Kernel] xHCI MMIO Device Frame capability created (Slot 242).\n\r");
-    }
+    // 3. DeviceControl root capability (Slot 241)
+    init_device_control_slot(init_root_cnode->getSlot(CAP_DEVICE_CONTROL));
+    dprint("[Kernel] DeviceControl root capability created (Slot 241).\n\r");
 
     // 6. Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
     if (initrd_file && initrd_file->base_address) {
@@ -311,9 +227,10 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         dprint("[Kernel] FrameBuffer Device Frame capability created (Slot 246).\n\r");
     }
 
-    // 9. Setup Root IOPort capability (Slot 247)
-    init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT), 0x0000, 0x10000);
-    dprint("[Kernel] Root IOPort capability created (Slot 247).\n\r");
+    // 9. Setup Root IOPort capabilities (Slots 247 & 242), excluding PCI config ports 0xCF8..0xCFF
+    init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT), 0x0000, 0x0CF8);
+    init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH), 0x0D00, 0xF300);
+    dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
 
     // 10. Setup Root Baton capability (Slot 248)
     auto* root_baton = boot_ram.retype_baton();
@@ -379,7 +296,8 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
 void Kernel::run() {
     initSyscallAndStubs();
 
-    BootDevices devices = probeBootDevices();
+    // Probe PCI topology (ACS enable, ATS disable, BAR/MSI-X cache, BME=0) before enabling IOMMU
+    DeviceManager::instance().init(platform_info_->RSDP);
 
     // Bootstrap RamObject (4MB) for creating root server kernel objects
     dprint("[Kernel] Loading init process from initrd...\n\r");
@@ -394,7 +312,7 @@ void Kernel::run() {
     Thread* init_thread = loadRootServerFromInitrd(boot_ram, initrd_file);
 
     if (init_thread) {
-        setupRootServerCaps(init_thread, boot_ram, devices, initrd_file);
+        setupRootServerCaps(init_thread, boot_ram, initrd_file);
         dprint("[Kernel] Init process loaded successfully (Root Scheduler).\n\r");
     } else {
         kernel_panic("Failed to load init process");

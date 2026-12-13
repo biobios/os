@@ -48,40 +48,6 @@ static inline std::uint64_t get_tsc() {
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
 }
 
-// ===== PCI I/O Port Configuration Space Helpers =====
-static inline std::uint32_t pci_config_read32(std::uint8_t bus, std::uint8_t dev, std::uint8_t func, std::uint8_t offset) {
-    std::uint32_t address = (1U << 31)
-                          | (static_cast<std::uint32_t>(bus) << 16)
-                          | (static_cast<std::uint32_t>(dev) << 11)
-                          | (static_cast<std::uint32_t>(func) << 8)
-                          | (offset & 0xFC);
-    oz::sys_ioport_write(oz::CAP_ROOT_IOPORT, 0xCF8, address, 4);
-    return static_cast<std::uint32_t>(oz::sys_ioport_read(oz::CAP_ROOT_IOPORT, 0xCFC, 4));
-}
-
-static inline void pci_config_write32(std::uint8_t bus, std::uint8_t dev, std::uint8_t func, std::uint8_t offset, std::uint32_t val) {
-    std::uint32_t address = (1U << 31)
-                          | (static_cast<std::uint32_t>(bus) << 16)
-                          | (static_cast<std::uint32_t>(dev) << 11)
-                          | (static_cast<std::uint32_t>(func) << 8)
-                          | (offset & 0xFC);
-    oz::sys_ioport_write(oz::CAP_ROOT_IOPORT, 0xCF8, address, 4);
-    oz::sys_ioport_write(oz::CAP_ROOT_IOPORT, 0xCFC, val, 4);
-}
-
-static inline std::uint16_t pci_config_read16(std::uint8_t bus, std::uint8_t dev, std::uint8_t func, std::uint8_t offset) {
-    std::uint32_t val32 = pci_config_read32(bus, dev, func, offset);
-    return static_cast<std::uint16_t>((val32 >> ((offset & 2) * 8)) & 0xFFFF);
-}
-
-static inline void pci_config_write16(std::uint8_t bus, std::uint8_t dev, std::uint8_t func, std::uint8_t offset, std::uint16_t val) {
-    std::uint32_t current = pci_config_read32(bus, dev, func, offset);
-    std::uint32_t shift = (offset & 2) * 8;
-    std::uint32_t mask = 0xFFFF << shift;
-    std::uint32_t new_val = (current & ~mask) | (static_cast<std::uint32_t>(val) << shift);
-    pci_config_write32(bus, dev, func, offset, new_val);
-}
-
 // ===== Device Supervisor State & Radix-64 Notification Tree =====
 enum class DeviceState : std::uint8_t {
     FREE = 0,
@@ -118,6 +84,10 @@ struct DeviceEntry {
     const char*   driver_binary{nullptr};
 
     std::uint32_t pid{0};
+    std::uint32_t iommu_group_cap{oz::INVALID_CAP_ID};
+    std::uint32_t device_cap{oz::INVALID_CAP_ID};
+    std::uint32_t segment_bdf{0};
+    std::uint32_t group_id{0};
     std::uint32_t exit_notif_cap{oz::INVALID_CAP_ID};
     std::uint32_t irq_handler_cap{oz::INVALID_CAP_ID};
     std::uint64_t reconnect_token{0};
@@ -176,107 +146,116 @@ static const char* match_driver_rule(std::uint8_t c, std::uint8_t sc, std::uint8
 }
 
 static void scan_pci_bus(const volatile oz::BootInfo* boot_info) {
-    oz::sys_write("[DrivMan] Scanning PCI bus for devices...\n\r");
+    oz::sys_write("[DrivMan] Enumerating PCI groups via DeviceControl capability...\n\r");
 
-    for (std::uint32_t bus = 0; bus < 256; ++bus) {
-        for (std::uint32_t dev = 0; dev < 32; ++dev) {
-            for (std::uint32_t func = 0; func < 8; ++func) {
-                std::uint32_t id_reg = pci_config_read32(bus, dev, func, 0x00);
-                std::uint16_t vendor_id = static_cast<std::uint16_t>(id_reg & 0xFFFF);
-                std::uint16_t device_id = static_cast<std::uint16_t>(id_reg >> 16);
+    std::uint32_t group_count = 0;
+    if (oz::sys_device_control_get_group_count(oz::CAP_DEVICE_CONTROL, &group_count) != 0) {
+        oz::sys_write("[DrivMan] WARNING: DeviceControl enumeration failed!\n\r");
+        group_count = 0;
+    }
 
-                if (vendor_id == 0xFFFF || vendor_id == 0x0000) {
-                    if (func == 0) break;
-                    continue;
-                }
+    for (std::uint32_t gid = 0; gid < group_count; ++gid) {
+        std::uint32_t dev_count = 0;
+        if (oz::sys_device_control_get_group_device_count(oz::CAP_DEVICE_CONTROL, gid, &dev_count) != 0) {
+            continue;
+        }
+        for (std::uint32_t idx = 0; idx < dev_count; ++idx) {
+            std::uint32_t sbdf = 0, vid_did = 0, cls = 0;
+            if (oz::sys_device_control_get_group_device_info(oz::CAP_DEVICE_CONTROL, gid, idx,
+                                                             &sbdf, &vid_did, &cls) != 0) {
+                continue;
+            }
+            std::uint16_t vendor_id = static_cast<std::uint16_t>(vid_did & 0xFFFFU);
+            std::uint16_t device_id = static_cast<std::uint16_t>((vid_did >> 16) & 0xFFFFU);
+            std::uint8_t class_code = static_cast<std::uint8_t>((cls >> 16) & 0xFFU);
+            std::uint8_t subclass   = static_cast<std::uint8_t>((cls >> 8) & 0xFFU);
+            std::uint8_t prog_if    = static_cast<std::uint8_t>(cls & 0xFFU);
 
-                std::uint32_t class_reg = pci_config_read32(bus, dev, func, 0x08);
-                std::uint8_t prog_if = static_cast<std::uint8_t>((class_reg >> 8) & 0xFF);
-                std::uint8_t subclass = static_cast<std::uint8_t>((class_reg >> 16) & 0xFF);
-                std::uint8_t class_code = static_cast<std::uint8_t>((class_reg >> 24) & 0xFF);
+            const char* binary = match_driver_rule(class_code, subclass, prog_if, vendor_id, device_id);
+            if (!binary || g_num_devices >= MAX_DEVICES) continue;
 
-                const char* binary = match_driver_rule(class_code, subclass, prog_if, vendor_id, device_id);
-                if (binary && g_num_devices < MAX_DEVICES) {
-                    std::uint32_t dev_id = static_cast<std::uint32_t>(g_num_devices + 1);
-                    std::size_t entry_idx = g_num_devices++;
-                    DeviceEntry& entry = g_devices[entry_idx];
-                    entry.dev_id = dev_id;
-                    entry.state = DeviceState::DETECTED;
-                    entry.bus = static_cast<std::uint8_t>(bus);
-                    entry.dev = static_cast<std::uint8_t>(dev);
-                    entry.func = static_cast<std::uint8_t>(func);
-                    entry.vendor_id = vendor_id;
-                    entry.device_id = device_id;
-                    entry.class_code = class_code;
-                    entry.subclass = subclass;
-                    entry.prog_if = prog_if;
-                    entry.driver_binary = binary;
+            std::uint32_t grp_slot = oz::g_slot_allocator.allocate_one();
+            std::uint32_t dev_slot = oz::g_slot_allocator.allocate_one();
+            if (grp_slot == oz::INVALID_CAP_ID || dev_slot == oz::INVALID_CAP_ID) {
+                if (grp_slot != oz::INVALID_CAP_ID) oz::g_slot_allocator.free(grp_slot);
+                if (dev_slot != oz::INVALID_CAP_ID) oz::g_slot_allocator.free(dev_slot);
+                continue;
+            }
+            if (oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, gid, oz::CAP_SELF_CSPACE, grp_slot) != 0 ||
+                oz::sys_iommu_group_create_device(grp_slot, sbdf, oz::CAP_SELF_CSPACE, dev_slot) != 0) {
+                oz::sys_cap_delete(dev_slot);
+                oz::sys_cap_delete(grp_slot);
+                oz::g_slot_allocator.free(dev_slot);
+                oz::g_slot_allocator.free(grp_slot);
+                continue;
+            }
 
-                    std::uint16_t inst = 0;
-                    for (std::size_t k = 0; k < entry_idx; ++k) {
-                        if (g_devices[k].driver_binary && match_name(g_devices[k].driver_binary, binary)) {
-                            inst++;
-                        }
-                    }
-                    entry.instance_id = inst;
+            std::uint32_t dev_id = static_cast<std::uint32_t>(g_num_devices + 1);
+            std::size_t entry_idx = g_num_devices++;
+            DeviceEntry& entry = g_devices[entry_idx];
+            entry.dev_id = dev_id;
+            entry.state = DeviceState::DETECTED;
+            entry.bus = static_cast<std::uint8_t>((sbdf >> 8) & 0xFFU);
+            entry.dev = static_cast<std::uint8_t>((sbdf >> 3) & 0x1FU);
+            entry.func = static_cast<std::uint8_t>(sbdf & 0x7U);
+            entry.vendor_id = vendor_id;
+            entry.device_id = device_id;
+            entry.class_code = class_code;
+            entry.subclass = subclass;
+            entry.prog_if = prog_if;
+            entry.driver_binary = binary;
+            entry.iommu_group_cap = grp_slot;
+            entry.device_cap = dev_slot;
+            entry.segment_bdf = sbdf;
+            entry.group_id = gid;
 
-                    std::uint8_t bar_count = 0;
-                    for (std::uint8_t b = 0; b < 6; ++b) {
-                        std::uint32_t bar_val = pci_config_read32(bus, dev, func, 0x10 + b * 4);
-                        if (bar_val != 0 && bar_val != 0xFFFFFFFF) {
-                            if ((bar_val & 0x01) == 0) {
-                                std::uint64_t phys = bar_val & ~0xFULL;
-                                bool is_64 = ((bar_val & 0x06) == 0x04);
-                                if (is_64 && b + 1 < 6) {
-                                    std::uint32_t bar_high = pci_config_read32(bus, dev, func, 0x10 + (b + 1) * 4);
-                                    phys |= (static_cast<std::uint64_t>(bar_high) << 32);
-                                    b++;
-                                }
-                                entry.mmio_phys[bar_count] = phys;
-                                entry.mmio_size[bar_count] = 4096;
-                                bar_count++;
-                            }
-                        }
-                    }
-                    entry.num_bars = bar_count;
-
-                    if (match_name(binary, "/ahci")) {
-                        entry.mmio_caps[0] = oz::CAP_AHCI_MMIO;
-                        if (boot_info && boot_info->ahci_abar_phys != 0) {
-                            entry.mmio_phys[0] = boot_info->ahci_abar_phys;
-                        }
-                    } else if (match_name(binary, "/xhci")) {
-                        entry.mmio_caps[0] = oz::CAP_XHCI_MMIO;
-                        if (boot_info && boot_info->xhci_bar_phys != 0) {
-                            entry.mmio_phys[0] = boot_info->xhci_bar_phys;
-                        }
-                    } else if (match_name(binary, "/display")) {
-                        entry.mmio_caps[0] = oz::CAP_FRAMEBUFFER;
-                        if (boot_info && boot_info->fb_phys_addr != 0) {
-                            entry.mmio_phys[0] = boot_info->fb_phys_addr;
-                            entry.mmio_size[0] = boot_info->fb_size;
-                        }
-                    }
-
-                    oz::sys_write("[DrivMan] Detected device: ");
-                    oz::sys_write(binary);
-                    oz::sys_write(" (dev_id=");
-                    char num[16];
-                    to_hex_str(dev_id, num);
-                    oz::sys_write(&num[14]);
-                    oz::sys_write(", inst=");
-                    to_hex_str(inst, num);
-                    oz::sys_write(&num[14]);
-                    oz::sys_write(")\n\r");
-                }
-
-                if (func == 0) {
-                    std::uint32_t hdr_reg = pci_config_read32(bus, dev, func, 0x0C);
-                    if (((hdr_reg >> 16) & 0x80) == 0) {
-                        break;
-                    }
+            std::uint16_t inst = 0;
+            for (std::size_t k = 0; k < entry_idx; ++k) {
+                if (g_devices[k].driver_binary && match_name(g_devices[k].driver_binary, binary)) {
+                    inst++;
                 }
             }
+            entry.instance_id = inst;
+
+            if (match_name(binary, "/ahci")) {
+                std::uint32_t bar_slot = oz::g_slot_allocator.allocate_one();
+                if (bar_slot != oz::INVALID_CAP_ID &&
+                    oz::sys_device_derive_bar_frame(dev_slot, 5, oz::CAP_SELF_CSPACE, bar_slot) == 0) {
+                    entry.mmio_caps[0] = bar_slot;
+                    entry.mmio_size[0] = oz::sys_frame_size(bar_slot);
+                    entry.num_bars = 1;
+                } else if (bar_slot != oz::INVALID_CAP_ID) {
+                    oz::g_slot_allocator.free(bar_slot);
+                }
+            } else if (match_name(binary, "/xhci")) {
+                std::uint32_t bar_slot = oz::g_slot_allocator.allocate_one();
+                if (bar_slot != oz::INVALID_CAP_ID &&
+                    oz::sys_device_derive_bar_frame(dev_slot, 0, oz::CAP_SELF_CSPACE, bar_slot) == 0) {
+                    entry.mmio_caps[0] = bar_slot;
+                    entry.mmio_size[0] = oz::sys_frame_size(bar_slot);
+                    entry.num_bars = 1;
+                } else if (bar_slot != oz::INVALID_CAP_ID) {
+                    oz::g_slot_allocator.free(bar_slot);
+                }
+            } else if (match_name(binary, "/display")) {
+                entry.mmio_caps[0] = oz::CAP_FRAMEBUFFER;
+                if (boot_info && boot_info->fb_phys_addr != 0) {
+                    entry.mmio_phys[0] = boot_info->fb_phys_addr;
+                    entry.mmio_size[0] = boot_info->fb_size;
+                    entry.num_bars = 1;
+                }
+            }
+
+            oz::sys_write("[DrivMan] Detected device: ");
+            oz::sys_write(binary);
+            oz::sys_write(" (dev_id=");
+            char num[16];
+            to_hex_str(dev_id, num);
+            oz::sys_write(&num[14]);
+            oz::sys_write(", inst=");
+            to_hex_str(inst, num);
+            oz::sys_write(&num[14]);
+            oz::sys_write(")\n\r");
         }
     }
 
@@ -378,17 +357,35 @@ static void handle_driver_crash(std::uint32_t dev_id) {
 
     dev.state = DeviceState::FAULTED;
 
-    // 1. PCI FLR / Bus Master Disable (Hardware DMA halt to protect physical memory)
-    if (dev.vendor_id != 0 && dev.vendor_id != 0xFFFF) {
-        std::uint16_t cmd = pci_config_read16(dev.bus, dev.dev, dev.func, 0x04);
-        pci_config_write16(dev.bus, dev.dev, dev.func, 0x04, cmd & ~0x04);
-        oz::sys_write("[DrivMan] PCI Bus Master disabled.\n\r");
+    // 1. Disable Bus Master + Revoke Device/BAR Caps + Unbind IOAS + Best-effort FLR
+    if (dev.device_cap != oz::INVALID_CAP_ID) {
+        oz::sys_device_set_bus_master(dev.device_cap, false);
+        oz::sys_cap_revoke(dev.device_cap);
+        oz::sys_write("[DrivMan] Bus Master disabled & Device/BAR capabilities revoked.\n\r");
     }
-
-    // 2. Revoke MMIO Cap
-    if (dev.mmio_caps[0] != 0 && dev.mmio_caps[0] != oz::INVALID_CAP_ID) {
-        oz::sys_cap_revoke(dev.mmio_caps[0]);
-        oz::sys_write("[DrivMan] Revoked MMIO capabilities.\n\r");
+    if (dev.iommu_group_cap != oz::INVALID_CAP_ID) {
+        oz::sys_iommu_group_unbind_ioas(dev.iommu_group_cap);
+        oz::sys_cap_revoke(dev.iommu_group_cap);
+    }
+    if (dev.device_cap != oz::INVALID_CAP_ID) {
+        oz::sys_device_reset(dev.device_cap, 0);
+    }
+    if (dev.mmio_caps[0] != 0 && dev.mmio_caps[0] != oz::CAP_FRAMEBUFFER && dev.mmio_caps[0] != oz::INVALID_CAP_ID) {
+        oz::sys_cap_delete(dev.mmio_caps[0]);
+        oz::g_slot_allocator.free(dev.mmio_caps[0]);
+        dev.mmio_caps[0] = 0;
+        // Re-derive clean BAR frame on parent device_cap for driver restart
+        if (dev.device_cap != oz::INVALID_CAP_ID) {
+            std::uint32_t bar_idx = match_name(dev.driver_binary, "/ahci") ? 5U : 0U;
+            std::uint32_t new_bar = oz::g_slot_allocator.allocate_one();
+            if (new_bar != oz::INVALID_CAP_ID &&
+                oz::sys_device_derive_bar_frame(dev.device_cap, bar_idx, oz::CAP_SELF_CSPACE, new_bar) == 0) {
+                dev.mmio_caps[0] = new_bar;
+                dev.mmio_size[0] = oz::sys_frame_size(new_bar);
+            } else if (new_bar != oz::INVALID_CAP_ID) {
+                oz::g_slot_allocator.free(new_bar);
+            }
+        }
     }
 
     // 3. ProcMan REAP_DRIVER(pid)
@@ -503,6 +500,34 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                 } else {
                     resp.data[0] = 1; // Invalid BAR index
                 }
+            } else if (res_type == 4) { // IOMMU_GROUP
+                if (dev->iommu_group_cap != oz::INVALID_CAP_ID) {
+                    oz::CapRights child_r(oz::SlotRights::DUPLICATE, oz::CommRights::ALL,
+                                          static_cast<std::uint16_t>(oz::ObjectRights::IommuGroup::ALL));
+                    if (oz::sys_cap_copy(TEMP_XFER_SLOT, dev->iommu_group_cap, child_r.raw()) == 0) {
+                        resp.data[0] = 0;
+                        resp.has_cap = true;
+                        resp.transferred_cap = TEMP_XFER_SLOT;
+                    } else {
+                        resp.data[0] = 2;
+                    }
+                } else {
+                    resp.data[0] = 1;
+                }
+            } else if (res_type == 5) { // DEVICE
+                if (dev->device_cap != oz::INVALID_CAP_ID) {
+                    oz::CapRights child_r(oz::SlotRights::DUPLICATE, oz::CommRights::ALL,
+                                          static_cast<std::uint16_t>(oz::ObjectRights::Device::ALL));
+                    if (oz::sys_cap_copy(TEMP_XFER_SLOT, dev->device_cap, child_r.raw()) == 0) {
+                        resp.data[0] = 0;
+                        resp.has_cap = true;
+                        resp.transferred_cap = TEMP_XFER_SLOT;
+                    } else {
+                        resp.data[0] = 2;
+                    }
+                } else {
+                    resp.data[0] = 1;
+                }
             } else if (res_type == 3) { // FRAMEBUFFER
                 if (oz::sys_cap_copy(TEMP_XFER_SLOT, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL)) == 0) {
                     resp.data[0] = 0;
@@ -568,26 +593,8 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
             dev_name[i] = src[i];
         }
 
-        if (match_name(dev_name, "ahci")) {
-            if (oz::sys_cap_copy(TEMP_XFER_SLOT, oz::CAP_AHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL)) == 0) {
-                resp.data[0] = 0;
-                resp.data[1] = boot_info ? boot_info->ahci_abar_phys : 0;
-                resp.has_cap = true;
-                resp.transferred_cap = TEMP_XFER_SLOT;
-                oz::sys_write("[DrivMan] Brokered AHCI MMIO capability to driver.\n\r");
-            } else {
-                resp.data[0] = 1;
-            }
-        } else if (match_name(dev_name, "xhci")) {
-            if (oz::sys_cap_copy(TEMP_XFER_SLOT, oz::CAP_XHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL)) == 0) {
-                resp.data[0] = 0;
-                resp.data[1] = boot_info ? boot_info->xhci_bar_phys : 0;
-                resp.has_cap = true;
-                resp.transferred_cap = TEMP_XFER_SLOT;
-                oz::sys_write("[DrivMan] Brokered xHCI MMIO capability to driver.\n\r");
-            } else {
-                resp.data[0] = 1;
-            }
+        if (match_name(dev_name, "ahci") || match_name(dev_name, "xhci")) {
+            resp.data[0] = 1; // Legacy hardcoded MMIO slots abolished; use GET_DEVICE_RESOURCE
         } else if (match_name(dev_name, "xhci_irq")) {
             DeviceEntry* xhci_dev = nullptr;
             for (std::size_t i = 0; i < g_num_devices; ++i) {

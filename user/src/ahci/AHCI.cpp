@@ -1,4 +1,5 @@
 #include "syscall.hpp"
+#include "ioas_manager.hpp"
 #include "AHCI.hpp"
 #include "../common/utils/utils.hpp"
 #include <cstddef>
@@ -12,25 +13,30 @@ struct DmaBuffer {
     std::uint64_t phys;
 };
 
+static IoasMapper* g_ahci_ioas_mapper = nullptr;
+
 static DmaBuffer allocDmaPages(std::size_t num_pages) {
     static std::uint64_t bump_virt = 0x300000000000;
     std::uint32_t cap = sys_frame_alloc(CAP_RAM, num_pages);
-    if (!cap) return {nullptr, 0};
+    if (cap == INVALID_CAP_ID) return {nullptr, 0};
     if (sys_vspace_map_with_pagetables(CAP_SELF_VSPACE, CAP_RAM, cap, bump_virt, 0x01, num_pages * 4096) != 0) {
         return {nullptr, 0};
     }
-    std::uint64_t phys = sys_frame_phys_addr(cap);
+    std::uint64_t dma_addr = g_ahci_ioas_mapper
+        ? g_ahci_ioas_mapper->map_frame(cap, num_pages)
+        : sys_frame_phys_addr(cap);
+    if (dma_addr == 0) return {nullptr, 0};
     void* virt = reinterpret_cast<void*>(bump_virt);
     oz::utils::memset(virt, 0, num_pages * 4096);
     bump_virt += num_pages * 4096;
-    return {virt, phys};
+    return {virt, dma_addr};
 }
 
 // --- Controller ---
 
-Controller::Controller(std::uint64_t abar_phys)
+Controller::Controller(std::uint64_t abar_phys, IoasMapper* ioas)
     : abar_phys_(abar_phys), abar(nullptr), implemented_ports(0) {
-
+    g_ahci_ioas_mapper = ioas;
 }
 
 bool Controller::initialize() {

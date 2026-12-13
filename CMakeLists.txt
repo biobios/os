@@ -65,6 +65,7 @@ if(QEMU_EXECUTABLE)
         COMMAND ${QEMU_EXECUTABLE}
             -m ${QEMU_MEMORY}
             -M q35
+            -device intel-iommu,intremap=on,aw-bits=48
             -device qemu-xhci,id=xhci
             -device usb-kbd,bus=xhci.0
             -bios "${OVMF_PATH}"
@@ -80,6 +81,7 @@ if(QEMU_EXECUTABLE)
             -s -S
             -m ${QEMU_MEMORY}
             -M q35
+            -device intel-iommu,intremap=on,aw-bits=48
             -device qemu-xhci,id=xhci
             -device usb-kbd,bus=xhci.0
             -bios "${OVMF_PATH}"
@@ -119,6 +121,7 @@ function(add_os_test_target NAME INITRD_TARGET)
                 ${QEMU_EXECUTABLE}
                 -m ${QEMU_MEMORY}
                 -M q35
+                -device intel-iommu,intremap=on,aw-bits=48
                 -bios "${OVMF_PATH}"
                 -hda "${TEST_IMG}"
                 -display none

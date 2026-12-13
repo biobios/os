@@ -505,29 +505,29 @@ inline bool is_reserved_system_slot(CapID slot) {
 }
 
 enum class WellKnownSlot : CapID {
-    SelfVSpace   = 0,
-    ExitNotif    = 238, // プロセス終了通知用 Notification (WRITE 権限のみ)
-    SelfTCB      = 239,
-    Ram          = 240,
-    AhciMmio     = 241,
-    XhciMmio     = 242,
-    BootInfo     = 243,
-    InitRd       = 244,
-    SelfCNode    = 245,
-    SelfCSpace   = SelfCNode,
-    FrameBuffer  = 246,
-    RootIOPort   = 247,
-    RootBaton    = 248,
-    IrqCNode     = 249,
+    SelfVSpace     = 0,
+    ExitNotif      = 238, // プロセス終了通知用 Notification (WRITE 権限のみ)
+    SelfTCB        = 239,
+    Ram            = 240,
+    DeviceControl  = 241,
+    RootIOPortHigh = 242, // I/O ポート [0x0D00..0xFFFF] (0x0CF8..0x0CFF を除外)
+    BootInfo       = 243,
+    InitRd         = 244,
+    SelfCNode      = 245,
+    SelfCSpace     = SelfCNode,
+    FrameBuffer    = 246,
+    RootIOPort     = 247, // I/O ポート [0x0000..0x0CF7] (0x0CF8..0x0CFF を除外)
+    RootBaton      = 248,
+    IrqCNode       = 249,
 };
 
-inline constexpr CapID CAP_SELF_VSPACE  = static_cast<CapID>(WellKnownSlot::SelfVSpace);
-inline constexpr CapID CAP_EXIT_NOTIF   = static_cast<CapID>(WellKnownSlot::ExitNotif);
-inline constexpr CapID CAP_SELF_TCB     = static_cast<CapID>(WellKnownSlot::SelfTCB);
-inline constexpr CapID CAP_RAM          = static_cast<CapID>(WellKnownSlot::Ram);
-inline constexpr CapID CAP_AHCI_MMIO    = static_cast<CapID>(WellKnownSlot::AhciMmio);
-inline constexpr CapID CAP_XHCI_MMIO    = static_cast<CapID>(WellKnownSlot::XhciMmio);
-inline constexpr CapID CAP_BOOTINFO     = static_cast<CapID>(WellKnownSlot::BootInfo);
+inline constexpr CapID CAP_SELF_VSPACE      = static_cast<CapID>(WellKnownSlot::SelfVSpace);
+inline constexpr CapID CAP_EXIT_NOTIF       = static_cast<CapID>(WellKnownSlot::ExitNotif);
+inline constexpr CapID CAP_SELF_TCB         = static_cast<CapID>(WellKnownSlot::SelfTCB);
+inline constexpr CapID CAP_RAM              = static_cast<CapID>(WellKnownSlot::Ram);
+inline constexpr CapID CAP_DEVICE_CONTROL   = static_cast<CapID>(WellKnownSlot::DeviceControl);
+inline constexpr CapID CAP_ROOT_IOPORT_HIGH = static_cast<CapID>(WellKnownSlot::RootIOPortHigh);
+inline constexpr CapID CAP_BOOTINFO         = static_cast<CapID>(WellKnownSlot::BootInfo);
 inline constexpr CapID CAP_INITRD       = static_cast<CapID>(WellKnownSlot::InitRd);
 inline constexpr CapID CAP_SELF_CNODE   = static_cast<CapID>(WellKnownSlot::SelfCNode);
 inline constexpr CapID CAP_SELF_CSPACE  = CAP_SELF_CNODE;

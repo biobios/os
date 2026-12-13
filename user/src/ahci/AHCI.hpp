@@ -5,6 +5,7 @@
 
 
 namespace oz {
+class IoasMapper;
 namespace AHCI {
 
 class Controller;
@@ -44,7 +45,7 @@ public:
 
 class Controller {
 public:
-    Controller(std::uint64_t abar_phys);
+    Controller(std::uint64_t abar_phys, IoasMapper* ioas = nullptr);
     ~Controller() = default;
 
     bool initialize();

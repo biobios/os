@@ -1,4 +1,5 @@
 #include "syscall.hpp"
+#include "ioas_manager.hpp"
 #include "xHCIDriver.hpp"
 #include "HIDKeyboard.hpp"
 #include "ring_buffer.hpp"
@@ -113,6 +114,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     }
 
     std::uint32_t mmio_cap = oz::INVALID_CAP_ID;
+    std::uint32_t iommu_group_cap = oz::INVALID_CAP_ID;
+    std::uint32_t device_cap = oz::INVALID_CAP_ID;
     std::uint32_t drivman_cap = oz::LocalNamespace::get_cap(oz::CapRole::DRIVMAN);
 
     if (drivman_cap != 0) {
@@ -149,6 +152,22 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 oz::sys_debug_print("[xHCI] Failed to obtain IRQ Handler cap from DrivMan!\n\r");
                 oz::sys_exit(1);
             }
+
+            // 3. Request IommuGroup (res_type = 4) and Device (res_type = 5)
+            oz::IPCMessage grp_req{};
+            grp_req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::GET_DEVICE_RESOURCE);
+            grp_req.data[1] = 4; // IOMMU_GROUP
+            oz::IPCMessage grp_resp{};
+            if (oz::sys_call_recv_cap(drivman_cap, &grp_req, &grp_resp) && grp_resp.data[0] == 0 && grp_resp.has_cap) {
+                iommu_group_cap = grp_resp.transferred_cap;
+            }
+            oz::IPCMessage dev_req{};
+            dev_req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::GET_DEVICE_RESOURCE);
+            dev_req.data[1] = 5; // DEVICE
+            oz::IPCMessage dev_resp{};
+            if (oz::sys_call_recv_cap(drivman_cap, &dev_req, &dev_resp) && dev_resp.data[0] == 0 && dev_resp.has_cap) {
+                device_cap = dev_resp.transferred_cap;
+            }
         } else {
             oz::sys_debug_print("[xHCI] Failed to initialize device session with DrivMan!\n\r");
             oz::sys_exit(1);
@@ -157,18 +176,46 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         // Fallback for standalone test harness (xhcitest)
         mmio_cap = 241;
         g_irq_handler_cap = CAP_IRQ_HANDLER; // slot 3
-        oz::sys_debug_print("[xHCI] Using legacy/standalone pre-wired caps (slot 241 & 3).\n\r");
+        oz::CapInfo info{};
+        if (oz::sys_cap_identify(246, &info) == 0 && info.type == static_cast<std::uint8_t>(oz::CapType::IommuGroup)) {
+            iommu_group_cap = 246;
+        }
+        if (oz::sys_cap_identify(247, &info) == 0 && info.type == static_cast<std::uint8_t>(oz::CapType::Device)) {
+            device_cap = 247;
+        }
+        oz::sys_debug_print("[xHCI] Using standalone pre-wired caps (slot 241, 3, 246, 247).\n\r");
     }
 
-    // Map xHCI MMIO
+    static oz::IoasMapper g_xhci_ioas;
+    oz::IoasMapper* ioas_ptr = nullptr;
+    if (iommu_group_cap != oz::INVALID_CAP_ID) {
+        if (!g_xhci_ioas.init(oz::CAP_RAM, iommu_group_cap)) {
+            oz::sys_debug_print("[xHCI] Failed to initialize & bind IOAS!\n\r");
+            oz::sys_exit(1);
+        }
+        ioas_ptr = &g_xhci_ioas;
+    }
+    if (device_cap != oz::INVALID_CAP_ID) {
+        if (oz::sys_device_configure_msi(device_cap, 0, g_irq_handler_cap) != 0) {
+            oz::sys_debug_print("[xHCI] WARNING: ConfigureMsi failed!\n\r");
+        }
+        if (oz::sys_device_set_bus_master(device_cap, true) != 0) {
+            oz::sys_debug_print("[xHCI] Failed to enable PCI Bus Master!\n\r");
+            oz::sys_exit(1);
+        }
+    }
+
+    // Map xHCI MMIO (using actual BAR frame size, e.g. 3 pages with MSI-X page excluded)
     static constexpr std::uint64_t MMIO_VIRT = 0x200000000000;
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, MMIO_VIRT, 0x10 | 0x01, 16 * 4096) != 0) {
+    std::uint64_t mmio_size = oz::sys_frame_size(mmio_cap);
+    if (mmio_size == 0) mmio_size = 16 * 4096;
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, MMIO_VIRT, 0x10 | 0x01, mmio_size) != 0) {
         oz::sys_debug_print("Failed to map xHCI MMIO!\n\r");
         oz::sys_exit(1);
     }
 
     // Heap allocation to avoid stack overflow
-    g_xhci = new xHCIDriver::Controller(MMIO_VIRT);
+    g_xhci = new xHCIDriver::Controller(MMIO_VIRT, ioas_ptr);
     g_xhci->setReportCallback(onHIDReport);
 
     if (!g_xhci->initialize()) {

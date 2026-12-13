@@ -1,5 +1,6 @@
 #include "xHCIDriver.hpp"
 #include "syscall.hpp"
+#include "ioas_manager.hpp"
 
 namespace xHCIDriver {
 
@@ -66,15 +67,17 @@ xHCI::TRB::Any EventRing::pop() {
 }
 
 // --- Controller Implementation ---
-Controller::Controller(std::uint64_t mmio_virt) 
-    : mmio_virt_(mmio_virt), cap_regs_(nullptr), op_regs_(nullptr), rt_regs_(nullptr), doorbell_regs_(nullptr), dcbaa_(nullptr) {}
+Controller::Controller(std::uint64_t mmio_virt, oz::IoasMapper* ioas) 
+    : mmio_virt_(mmio_virt), ioas_(ioas), cap_regs_(nullptr), op_regs_(nullptr), rt_regs_(nullptr), doorbell_regs_(nullptr), dcbaa_(nullptr) {}
 
 DmaPage Controller::allocPage() {
     static std::uint64_t bump_virt = 0x300000000000;
-    auto cap = oz::sys_frame_alloc(240, 1);
-    auto phys = oz::sys_frame_phys_addr(cap);
-    oz::sys_vspace_map_with_pagetables(0, 240, cap, bump_virt, oz::MapFrameFlags::WRITABLE, 4096); // Read/write
-    DmaPage p{(void*)bump_virt, phys};
+    auto cap = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+    if (cap == oz::INVALID_CAP_ID) return {nullptr, 0};
+    auto dma_addr = ioas_ ? ioas_->map_frame(cap, 1) : oz::sys_frame_phys_addr(cap);
+    if (dma_addr == 0) return {nullptr, 0};
+    oz::sys_vspace_map_with_pagetables(0, oz::CAP_RAM, cap, bump_virt, oz::MapFrameFlags::WRITABLE, 4096); // Read/write
+    DmaPage p{(void*)bump_virt, dma_addr};
     bump_virt += 4096;
     return p;
 }

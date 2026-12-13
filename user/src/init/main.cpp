@@ -7,15 +7,16 @@
 // Cap slot assignments for init:
 //   0: CAP_SELF_VSPACE
 //   1: write to console / COM1 (sys_write / sys_debug_print)
-//   240: CAP_UNTYPED
-//   241: CAP_AHCI_MMIO
-//   242: CAP_XHCI_MMIO
+//   240: CAP_RAM
+//   241: CAP_DEVICE_CONTROL
+//   242: CAP_ROOT_IOPORT_HIGH
 //   243: CAP_BOOTINFO
 //   244: CAP_INITRD
 //   245: CAP_SELF_CSPACE
 //   246: CAP_FRAMEBUFFER
 //   247: CAP_ROOT_IOPORT
 //   248: CAP_ROOT_BATON
+//   249: CAP_IRQ_CNODE
 
 static constexpr std::uint64_t BOOTINFO_VADDR = 0x600000000000ULL;
 static constexpr std::uint64_t INITRD_VADDR   = 0x500000000000ULL;
@@ -30,8 +31,6 @@ extern "C" void _start() {
     }
     const volatile auto* boot_info = reinterpret_cast<const volatile oz::BootInfo*>(BOOTINFO_VADDR);
     std::uint64_t initrd_size = boot_info->initrd_size;
-    std::uint64_t ahci_abar_phys = boot_info->ahci_abar_phys;
-    std::uint64_t xhci_bar_phys = boot_info->xhci_bar_phys;
 
     // 2. Map InitRD Frame (slot 244)
     if (initrd_size > 0) {
@@ -143,16 +142,11 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 3, drivman_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_RAM, drivman_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(drivman_ram);
-    if (ahci_abar_phys != 0) {
-        oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 241, oz::CAP_AHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    }
-    if (xhci_bar_phys != 0) {
-        oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 242, oz::CAP_XHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    }
+    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_DEVICE_CONTROL, oz::CAP_DEVICE_CONTROL, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cap_delete(oz::CAP_DEVICE_CONTROL);
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_BOOTINFO, oz::CAP_BOOTINFO, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_FRAMEBUFFER, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_ROOT_IOPORT, oz::CAP_ROOT_IOPORT, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
-    oz::sys_cap_delete(oz::CAP_ROOT_IOPORT);
+    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] DrivMan configured.\n\r");
 
     // =========================================================================

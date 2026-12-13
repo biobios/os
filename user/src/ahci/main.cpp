@@ -1,5 +1,6 @@
 #include "AHCI.hpp"
 #include "syscall.hpp"
+#include "ioas_manager.hpp"
 #include "ring_buffer.hpp"
 #include "../common/ipc/Protocol.hpp"
 #include "../common/ipc/StartupInfo.hpp"
@@ -31,6 +32,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t drivman_cap = oz::LocalNamespace::get_cap(oz::CapRole::DRIVMAN);
     std::uint32_t vfs_cap = oz::LocalNamespace::get_cap(oz::CapRole::ROOT_DIR);
     std::uint32_t mmio_cap = 241;
+    std::uint32_t iommu_group_cap = oz::INVALID_CAP_ID;
+    std::uint32_t device_cap = oz::INVALID_CAP_ID;
 
     bool has_init_reply = false;
     oz::IPCMessage init_ack{};
@@ -61,20 +64,25 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 oz::sys_write("[AHCI] Failed to obtain ABAR MMIO from DrivMan!\n\r");
                 oz::sys_exit(1);
             }
-        } else {
-            // Fallback to legacy GET_DEVICE_CAP
-            oz::IPCMessage req{};
-            req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::GET_DEVICE_CAP);
-            const char* dname = "ahci";
-            for (int i = 0; i < 4; ++i) reinterpret_cast<char*>(&req.data[1])[i] = dname[i];
-            oz::IPCMessage resp{};
-            if (oz::sys_call_recv_cap(drivman_cap, &req, &resp) && resp.data[0] == 0 && resp.has_cap) {
-                mmio_cap = resp.transferred_cap;
-                oz::sys_write("[AHCI] Obtained MMIO frame from DrivMan (legacy).\n\r");
-            } else {
-                oz::sys_write("[AHCI] Failed to obtain MMIO from DrivMan!\n\r");
-                oz::sys_exit(1);
+
+            // Request IommuGroup (res_type = 4) and Device (res_type = 5)
+            oz::IPCMessage grp_req{};
+            grp_req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::GET_DEVICE_RESOURCE);
+            grp_req.data[1] = 4; // IOMMU_GROUP
+            oz::IPCMessage grp_resp{};
+            if (oz::sys_call_recv_cap(drivman_cap, &grp_req, &grp_resp) && grp_resp.data[0] == 0 && grp_resp.has_cap) {
+                iommu_group_cap = grp_resp.transferred_cap;
             }
+            oz::IPCMessage dev_req{};
+            dev_req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::GET_DEVICE_RESOURCE);
+            dev_req.data[1] = 5; // DEVICE
+            oz::IPCMessage dev_resp{};
+            if (oz::sys_call_recv_cap(drivman_cap, &dev_req, &dev_resp) && dev_resp.data[0] == 0 && dev_resp.has_cap) {
+                device_cap = dev_resp.transferred_cap;
+            }
+        } else {
+            oz::sys_write("[AHCI] Failed to initialize device session with DrivMan!\n\r");
+            oz::sys_exit(1);
         }
     } else {
         // Standalone test fallback: wait for start signal from init
@@ -86,17 +94,42 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         }
         has_init_reply = true;
         oz::sys_write("Received start signal!\n\r");
+        oz::CapInfo info{};
+        if (oz::sys_cap_identify(246, &info) == 0 && info.type == static_cast<std::uint8_t>(oz::CapType::IommuGroup)) {
+            iommu_group_cap = 246;
+        }
+        if (oz::sys_cap_identify(247, &info) == 0 && info.type == static_cast<std::uint8_t>(oz::CapType::Device)) {
+            device_cap = 247;
+        }
+    }
+
+    static oz::IoasMapper g_ahci_ioas;
+    oz::IoasMapper* ioas_ptr = nullptr;
+    if (iommu_group_cap != oz::INVALID_CAP_ID) {
+        if (!g_ahci_ioas.init(oz::CAP_RAM, iommu_group_cap)) {
+            oz::sys_write("[AHCI] Failed to initialize & bind IOAS!\n\r");
+            oz::sys_exit(1);
+        }
+        ioas_ptr = &g_ahci_ioas;
+    }
+    if (device_cap != oz::INVALID_CAP_ID) {
+        if (oz::sys_device_set_bus_master(device_cap, true) != 0) {
+            oz::sys_write("[AHCI] Failed to enable PCI Bus Master!\n\r");
+            oz::sys_exit(1);
+        }
     }
     
     // Map ABAR MMIO from device Frame cap
     static constexpr std::uint64_t ABAR_VIRT = 0x200000000000; // Fixed virtual address for MMIO
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, ABAR_VIRT, 0x10 | 0x01, 4096) != 0) {
+    std::uint64_t mmio_size = oz::sys_frame_size(mmio_cap);
+    if (mmio_size == 0) mmio_size = 4096;
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, ABAR_VIRT, 0x10 | 0x01, mmio_size) != 0) {
         // 0x10 = cache disable, 0x01 = writable
         oz::sys_write("Failed to map AHCI ABAR!\n\r");
         oz::sys_exit(1);
     }
     
-    oz::AHCI::Controller ahci(ABAR_VIRT); // Pass virtual address, not physical
+    oz::AHCI::Controller ahci(ABAR_VIRT, ioas_ptr); // Pass virtual address and IOAS mapper
     if (!ahci.initialize()) {
         oz::sys_write("AHCI initialization failed!\n\r");
         oz::sys_exit(1);

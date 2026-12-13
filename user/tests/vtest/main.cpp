@@ -135,7 +135,34 @@ extern "C" void _start() {
     }
     const volatile auto* boot_info = reinterpret_cast<const volatile oz::BootInfo*>(oz::vtest::BOOTINFO_VADDR);
     std::uint64_t initrd_size = boot_info->initrd_size;
-    std::uint64_t ahci_abar_phys = boot_info->ahci_abar_phys;
+
+    // Locate AHCI (01:06:01) via DeviceControl capability
+    std::uint32_t ahci_grp = oz::INVALID_CAP_ID;
+    std::uint32_t ahci_dev = oz::INVALID_CAP_ID;
+    std::uint32_t ahci_mmio = oz::INVALID_CAP_ID;
+    {
+        std::uint32_t gcnt = 0;
+        oz::sys_device_control_get_group_count(oz::CAP_DEVICE_CONTROL, &gcnt);
+        for (std::uint32_t g = 0; g < gcnt && ahci_mmio == oz::INVALID_CAP_ID; ++g) {
+            std::uint32_t dcnt = 0;
+            if (oz::sys_device_control_get_group_device_count(oz::CAP_DEVICE_CONTROL, g, &dcnt) != 0) continue;
+            for (std::uint32_t i = 0; i < dcnt; ++i) {
+                std::uint32_t sbdf = 0, vid_did = 0, cls = 0;
+                if (oz::sys_device_control_get_group_device_info(oz::CAP_DEVICE_CONTROL, g, i, &sbdf, &vid_did, &cls) == 0 &&
+                    cls == 0x010601U) {
+                    ahci_grp = oz::g_slot_allocator.allocate_one();
+                    ahci_dev = oz::g_slot_allocator.allocate_one();
+                    ahci_mmio = oz::g_slot_allocator.allocate_one();
+                    if (oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, g, oz::CAP_SELF_CSPACE, ahci_grp) != 0 ||
+                        oz::sys_iommu_group_create_device(ahci_grp, sbdf, oz::CAP_SELF_CSPACE, ahci_dev) != 0 ||
+                        oz::sys_device_derive_bar_frame(ahci_dev, 5, oz::CAP_SELF_CSPACE, ahci_mmio) != 0) {
+                        ahci_mmio = oz::INVALID_CAP_ID;
+                    }
+                    break;
+                }
+            }
+        }
+    }
 
     if (initrd_size > 0) {
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, oz::CAP_INITRD, oz::vtest::INITRD_VADDR, 0x00, initrd_size);
@@ -190,16 +217,21 @@ extern "C" void _start() {
     std::uint32_t ahci_ut = oz::sys_ram_slice(oz::CAP_RAM, (4 * 1024 * 1024) / 4096);
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, oz::CAP_RAM, ahci_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(ahci_ut);
-    if (ahci_abar_phys != 0) {
-        oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 241, oz::CAP_AHCI_MMIO, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    if (ahci_mmio != oz::INVALID_CAP_ID) {
+        oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 241, ahci_mmio, static_cast<std::uint32_t>(oz::CapRights::ALL));
+        oz::sys_cap_delete(ahci_mmio);
+        oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 246, ahci_grp, static_cast<std::uint32_t>(oz::CapRights::ALL));
+        oz::sys_cap_delete(ahci_grp);
+        oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 247, ahci_dev, static_cast<std::uint32_t>(oz::CapRights::ALL));
+        oz::sys_cap_delete(ahci_dev);
     }
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 242, shared_buf_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
     init_coroutine(ahci_proc.tcb_cap);
 
-    // Send AHCI MMIO address
+    // Send AHCI start signal
     oz::IPCMessage ahci_mmio_msg{};
-    ahci_mmio_msg.data[0] = ahci_abar_phys;
+    ahci_mmio_msg.data[0] = 1;
     oz::IPCMessage ahci_resp{};
     oz::sys_call(oz::vtest::CAP_AHCI_SEND, &ahci_mmio_msg, &ahci_resp);
 
