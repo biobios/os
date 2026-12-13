@@ -117,11 +117,15 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             }
 
             CapRights req_rights = CapRights::from_raw(static_cast<std::uint32_t>(args.payload[0]));
+            req_rights.object = 0; // SendEndpoint defines no ObjectRights bits
             if (!req_rights.is_subset_of(resolved.slot->rights())) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = args.payload[2];
+            if (mode > static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
 
             init_send_endpoint_slot(out.slot, ep, req_rights, badge, mode);
             ep->add_ref();
@@ -148,6 +152,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             }
 
             CapRights req_rights = CapRights::from_raw(static_cast<std::uint32_t>(args.payload[0]));
+            req_rights.object = 0; // SendEndpoint defines no ObjectRights bits
             if (!req_rights.is_subset_of(in.slot->rights())) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }

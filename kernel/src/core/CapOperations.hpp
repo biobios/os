@@ -127,6 +127,9 @@ inline bool cap_derive_slot(
     }
 
     // 5. 基本安全性検証および認可検証
+    if (arg1_cap->type() == CapType::SendEndpoint) {
+        requested_rights.object = 0;
+    }
     CapRights final_rights = requested_rights;
 
     if (is_same_kernel_object(receiver, arg1_cap)) {

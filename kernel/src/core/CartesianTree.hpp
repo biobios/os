@@ -29,6 +29,9 @@ inline void cartesianPushDownPathTo(Baton* node) {
         ancestors[count++] = curr;
         curr = curr->cartesian_parent;
     }
+    if (curr != nullptr) {
+        kernel_panic("cartesianPushDownPathTo: depth exceeded 64");
+    }
     for (int i = count - 1; i >= 0; --i) {
         cartesianPushDown(ancestors[i]);
     }

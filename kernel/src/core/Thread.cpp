@@ -133,10 +133,11 @@ Thread::Thread(std::uint64_t id, PhysicalAddress<PageTable> pml4_phys)
 
 void promote_call_subchain(CallNode* new_root) {
     if (!new_root) return;
+    BatonNotifyTx tx(new_root->own_baton);
+    new_root->call_prev = nullptr;
     if (new_root->call_next == nullptr) {
         new_root->call_root = nullptr;
         if (new_root->own_baton) {
-            BatonNotifyTx tx(new_root->own_baton);
             new_root->own_baton->thread = as_thread(new_root);
         }
         return;
@@ -148,7 +149,6 @@ void promote_call_subchain(CallNode* new_root) {
         leaf = p;
     }
     if (new_root->own_baton) {
-        BatonNotifyTx tx(new_root->own_baton);
         new_root->own_baton->thread = as_thread(leaf);
     }
 }
@@ -168,7 +168,6 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
     if (s->is_virtual_irq) {
         CallNode* child = s->call_next;
         s->call_next = nullptr;
-        child->call_prev = nullptr;
         s->call_root = nullptr;
         if (b) {
             b->thread = nullptr;
@@ -192,7 +191,6 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
 
     CallNode* child = s->call_next;
     s->call_next = nullptr;
-    child->call_prev = nullptr;
     if (s->call_prev == nullptr) {
         s->call_root = nullptr;
     }
@@ -230,7 +228,6 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         Baton* call_b = get_call_chain_baton(t);
         Thread* leaf = as_thread(find_call_leaf(t));
         t->call_next = nullptr;
-        child->call_prev = nullptr;
 
         if (t->call_prev == nullptr) {
             // t was root of the call chain
@@ -624,12 +621,15 @@ void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
 void Thread::on_own_baton_cslot_released(Thread* t, Baton* old_baton) {
     if (!t || !old_baton) return;
     if (t->own_baton != old_baton) return;
-    t->own_baton = nullptr;
     if (old_baton->state != BatonState::IDLE) {
         old_baton->detach_from_execution();
-    } else if (old_baton->thread == t) {
-        BatonNotifyTx tx(old_baton);
-        old_baton->thread = nullptr;
+        t->own_baton = nullptr;
+    } else {
+        t->own_baton = nullptr;
+        if (old_baton->thread == t) {
+            BatonNotifyTx tx(old_baton);
+            old_baton->thread = nullptr;
+        }
     }
 }
 

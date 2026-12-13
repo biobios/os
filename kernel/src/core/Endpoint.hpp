@@ -44,8 +44,6 @@ public:
         }
     }
 
-    friend void unbind_notification_from_all_endpoints(Notification* notif);
-
     // キャパビリティライフサイクル通知
     void on_recv_cap_created() { recv_cap_count_++; }
     void on_send_cap_created() { send_cap_count_++; }
@@ -86,8 +84,6 @@ public:
     void set_owner_irq_handler(IRQHandler* handler) { owner_irq_handler_ = handler; }
     IRQHandler* owner_irq_handler() const { return owner_irq_handler_; }
 };
-
-void unbind_notification_from_all_endpoints(Notification* notif);
 
 static_assert(alignof(Endpoint) >= 8, "Endpoint must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(Endpoint), "Endpoint must be non-polymorphic");

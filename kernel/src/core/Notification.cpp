@@ -158,6 +158,9 @@ int Notification::bind_parent(Capability* parent_slot, std::uint64_t badge, CNod
     } else {
         parent->add_child_internal(this);
         update_depths(parent->depth_ + 1);
+        if (has_signals() && !has_waiters()) {
+            parent->signal(badge);
+        }
     }
 
     if (parent_cnode) parent_cnode->release();

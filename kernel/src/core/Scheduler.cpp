@@ -239,6 +239,15 @@ Thread* Scheduler::finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std:
         irq->mask();
         cdt_revoke_children(&irq->ep_cap_root);
         irq->notifyBudgetExhausted();
+    } else if (irq->isRegistered() &&
+               irq->inflight_handler == nullptr &&
+               irq->ep_cap_root.first_child() != nullptr &&
+               irq->irq_endpoint.is_server_alive()) {
+        irq->unmask();
+        if (irq->hasPending() && irq->irq_endpoint.has_recv_waiters()) {
+            irq->clearPending();
+            oz::x86_64::sendLAPICIPI(irq->vector);
+        }
     }
 
     return resumeCurrentDomain(now ? now : oz::x86_64::rdtsc());
@@ -544,16 +553,7 @@ Baton* Scheduler::spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root) {
     frozen_root->tail_baton = nullptr;
 
     if (true_target != frozen_root) {
-        Baton* ancestors[32];
-        int anc_count = 0;
-        Baton* curr = true_target;
-        while (curr && anc_count < 32) {
-            ancestors[anc_count++] = curr;
-            curr = curr->cartesian_parent;
-        }
-        for (int i = anc_count - 1; i >= 0; --i) {
-            cartesianPushDown(ancestors[i]);
-        }
+        cartesianPushDownPathTo(true_target);
     }
 
     dom->running_baton = true_target;

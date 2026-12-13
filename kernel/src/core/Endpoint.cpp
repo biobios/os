@@ -204,13 +204,4 @@ bool Endpoint::remove_send_waiter(Thread* thread) {
     return remove_waiter_node(send_waiter_head, send_waiter_tail, thread);
 }
 
-void unbind_notification_from_all_endpoints(Notification* notif) {
-    if (!notif) return;
-    for (Endpoint* ep = s_endpoint_list_head; ep != nullptr; ep = ep->reg_next_) {
-        if (ep->get_bound_notification() == notif) {
-            ep->unbind_notification();
-        }
-    }
-}
-
 } // namespace oz

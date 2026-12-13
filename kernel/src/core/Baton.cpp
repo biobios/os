@@ -158,13 +158,23 @@ void Baton::detach_from_execution() {
             while (sp > 0) {
                 Baton* cur_sub = stack[--sp];
                 cartesianPushDown(cur_sub);
-                if (cur_sub->cartesian_right && sp < 64) stack[sp++] = cur_sub->cartesian_right;
-                if (cur_sub->cartesian_left && sp < 64) stack[sp++] = cur_sub->cartesian_left;
+                if (cur_sub->cartesian_right) {
+                    if (sp >= 64) kernel_panic("Baton::detach_from_execution: cartesian stack overflow");
+                    stack[sp++] = cur_sub->cartesian_right;
+                }
+                if (cur_sub->cartesian_left) {
+                    if (sp >= 64) kernel_panic("Baton::detach_from_execution: cartesian stack overflow");
+                    stack[sp++] = cur_sub->cartesian_left;
+                }
             }
         }
         Baton* node = callee_baton;
         while (node != nullptr) {
             Baton* next_node = node->callee_baton;
+            if (node->state == BatonState::WAIT_RETURN && node->thread &&
+                node->thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                set_baton_switch_result(node->thread, SchedReason::ORPHANED, 0);
+            }
             node->resetCartesian();
             node->owner_domain = nullptr;
             node->caller_baton = nullptr;
@@ -259,9 +269,8 @@ void Baton::detach_from_execution() {
                 }
                 if (is_current_dom) {
                     Thread* next = sched.unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
-                    if (is_active_on_current) {
-                        sched.pending_destruction_decision = {next};
-                    }
+                    (void)is_active_on_current;
+                    sched.pending_destruction_decision = {next};
                 } else {
                     sched.unwindPausedDomain(d, caller_b, SchedReason::ORPHANED, 0);
                 }
@@ -336,15 +345,6 @@ void Baton::signal_bound_notif() {
     std::uint64_t b = get_bound_badge();
     if (n && b != 0) {
         n->signal(b);
-    }
-}
-
-void unbind_notification_from_all_batons(Notification* notif) {
-    if (!notif) return;
-    for (Baton* b = s_baton_list_head; b != nullptr; b = b->reg_next_) {
-        if (b->get_bound_notification() == notif && !b->bound_notif_cslot.is_null()) {
-            cdt_remove_and_reparent(&b->bound_notif_cslot);
-        }
     }
 }
 

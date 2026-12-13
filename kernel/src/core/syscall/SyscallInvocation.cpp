@@ -6,6 +6,9 @@
 namespace oz {
 
 InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if ((args.raw_rsi >> 16) != 0) {
+        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    }
     switch (resolved.slot->type()) {
         case CapType::RecvEndpoint:
             return dispatch_recv_endpoint_invocation(cur, resolved, args);

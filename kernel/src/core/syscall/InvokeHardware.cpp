@@ -164,6 +164,9 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
             std::uint16_t parent_base = base_port;
             std::uint32_t parent_count = port_count;
 
+            if (args.payload[0] > 0xFFFFULL || args.payload[1] > 0x10000ULL) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             std::uint16_t new_base_port = static_cast<std::uint16_t>(args.payload[0]);
             std::uint32_t new_port_count = static_cast<std::uint32_t>(args.payload[1]);
 
@@ -182,6 +185,9 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
         case IOPortOp::In: {
             if (!resolved.slot->has_rights(CapRights::IN)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
+            if (args.payload[0] > 0xFFFFULL) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             std::uint16_t port = static_cast<std::uint16_t>(args.payload[0]);
             std::uint64_t size = args.payload[1];
 
@@ -202,6 +208,9 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
         case IOPortOp::Out: {
             if (!resolved.slot->has_rights(CapRights::OUT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
+            if (args.payload[0] > 0xFFFFULL) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             std::uint16_t port = static_cast<std::uint16_t>(args.payload[0]);
             std::uint64_t size = args.payload[1];
             std::uint64_t value = args.payload[2];

@@ -48,6 +48,10 @@ target_compile_options(kernel PRIVATE
     -fno-use-cxa-atexit
 )
 
+target_compile_definitions(kernel PRIVATE
+    $<$<OR:$<CONFIG:Debug>,$<CONFIG:>>:OZ_DEBUG>
+)
+
 target_link_libraries(kernel PRIVATE
     ozstd
     commonstd

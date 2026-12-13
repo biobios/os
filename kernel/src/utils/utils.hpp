@@ -58,11 +58,7 @@ namespace oz{
             return i;
         }
         constexpr bool isPowerOf2(std::uint64_t num){
-            std::uint64_t setBitCount = 0;
-            for(std::size_t i = 0; i < 64; i++){
-                setBitCount += 0b1 & num >> i;
-            }
-            return setBitCount = 1;
+            return num != 0 && (num & (num - 1)) == 0;
         }
     }
 }

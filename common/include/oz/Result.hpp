@@ -21,6 +21,7 @@ enum class OzError : std::int32_t {
     InvalidCptr,
     Deadlock,
     WouldBlock,
+    NotSupported,
     SystemError,
 };
 
@@ -58,6 +59,7 @@ inline constexpr OzError to_oz_error(std::int64_t sys_ret) noexcept {
         case -11: return OzError::InvalidCptr;       // SYS_ERR_LOOKUP_GUARD_MISMATCH
         case -12: return OzError::InvalidCptr;       // SYS_ERR_LOOKUP_NOT_CNODE
         case -13: return OzError::OutOfSlots;        // SYS_ERR_NO_SLOTS
+        case -14: return OzError::NotSupported;      // SYS_ERR_NOT_SUPPORTED
         default:  return OzError::SystemError;
     }
 }

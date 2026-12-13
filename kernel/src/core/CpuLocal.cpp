@@ -54,6 +54,24 @@ void initCpuLocal() {
 }
 
 [[noreturn]] void dispatch_to_user(Thread* next) {
+    CpuLocal& cpu = get_cpu_local();
+    Thread* prev = cpu.current_thread;
+    std::uint64_t now = 0;
+
+    auto charge_prev_if_needed = [&]() {
+        if (prev && prev->last_switched_in != 0) {
+            if (now == 0) now = oz::x86_64::rdtsc();
+            std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
+            Kernel::instance().getScheduler().chargeActiveChain(prev, now);
+            prev->last_consumed_tsc = slice;
+            prev->last_switched_in = 0;
+        }
+    };
+
+    if (prev && prev != next) {
+        charge_prev_if_needed();
+    }
+
     while (true) {
         if (!next || next->state != ThreadState::Runnable) {
             kernel_panic("dispatch_to_user: thread/vspace invariant violation");
@@ -62,6 +80,9 @@ void initCpuLocal() {
         if (next->trap_frame.rip >= USER_SPACE_LIMIT_ADDR ||
             next->trap_frame.cs != USER_CS_SELECTOR ||
             next->trap_frame.ss != USER_DS_SELECTOR) {
+            if (next == prev) {
+                charge_prev_if_needed();
+            }
             next->trap_frame.trap_num = 13;
             next->trap_frame.error_code = 0;
             next->fault_addr = 0;
@@ -77,17 +98,12 @@ void initCpuLocal() {
 
     next->trap_frame.rflags = (next->trap_frame.rflags & USER_RFLAGS_MASK) | USER_RFLAGS_FIXED;
 
-    CpuLocal& cpu = get_cpu_local();
-    Thread* prev = cpu.current_thread;
-    std::uint64_t now = oz::x86_64::rdtsc();
+    if (now == 0) {
+        now = oz::x86_64::rdtsc();
+    }
 
     if (prev && prev != next) {
-        if (prev->last_switched_in != 0) {
-            std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
-            Kernel::instance().getScheduler().chargeActiveChain(prev, now);
-            prev->last_consumed_tsc = slice;
-            prev->last_switched_in = 0;
-        }
+        charge_prev_if_needed();
         prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);
         prev->user_gs_base = oz::x86_64::readMSR(oz::x86_64::MSR_KERNEL_GS_BASE);
         oz::x86_64::fxsave64(&prev->fpu_state);

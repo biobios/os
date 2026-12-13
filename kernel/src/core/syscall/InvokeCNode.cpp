@@ -134,10 +134,16 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (!res.slot || res.slot->type() != CapType::CNode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (args.payload[2] >= 64) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            std::uint64_t guard_val = args.payload[1];
+            std::uint8_t guard_size = static_cast<std::uint8_t>(args.payload[2] & 0xFF);
+            if ((guard_size == 0 && guard_val != 0) ||
+                (guard_size > 0 && (guard_val >> guard_size) != 0)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
 
             if (auto target_cn = TypedCap<CNodeData>::from(res.slot)) {
-                target_cn->guard_val  = args.payload[1];
-                target_cn->guard_size = static_cast<std::uint8_t>(args.payload[2] & 0xFF);
+                target_cn->guard_val  = guard_val;
+                target_cn->guard_size = guard_size;
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
@@ -192,6 +198,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
         }
 
         case CNodeOp::Write: {
+#ifdef OZ_DEBUG
             // payload[0] = len (0..32), payload[1..4] = bytes[0..31] (r10, r8, r9, r12)
             std::uint64_t len = args.payload[0];
             if (len > 32) {
@@ -216,6 +223,9 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 dprint(buf);
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
+#else
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NOT_SUPPORTED));
+#endif
         }
 
         default:

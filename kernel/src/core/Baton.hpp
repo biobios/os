@@ -133,7 +133,6 @@ public:
     void cancel() { baton_ = nullptr; }
 };
 
-void unbind_notification_from_all_batons(Notification* notif);
 void unbind_thread_from_all_batons(Thread* ctx);
 
 struct BatonChainLocation {

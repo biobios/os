@@ -10815,7 +10815,8 @@ static void fhr_irq_handler_worker() {
             if (g_fhr_irq_count >= 3) {
                 break;
             }
-            rr = oz::sys_reply_and_recv(g_fhr_irq_ep, nullptr, &msg);
+            oz::IPCMessage rep{};
+            rr = oz::sys_reply_and_recv(g_fhr_irq_ep, &rep, &msg);
         }
     }
     worker_exit();

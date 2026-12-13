@@ -378,19 +378,6 @@ DispatchDecision handle_recv_phase(
                 irq->unmask();
             }
         }
-        if (!p1.replied_to_irq && irq->hasPending() &&
-            irq->inflight_handler == nullptr && !irq->is_domain_active() &&
-            irq->virtual_baton.remaining > 0) {
-            irq->clearPending();
-            irq->mask();
-            irq->inflight_handler = cur;
-            set_ipc_message_result(cur, 0, irq->vector, IpcPayload(irq->vector));
-            if (p1.relinquished) {
-                own_guard.commit_if_alive();
-                return p1.next_dec;
-            }
-            return {cur};
-        }
     }
 
     DispatchDecision rendezvous_dec{};
@@ -410,14 +397,12 @@ DispatchDecision handle_recv_phase(
     cur->state = ThreadState::BlockedOnRecv;
     cur->blocking_ep = ep;
     ep->add_recv_waiter(cur);
-    if (p1.replied_to_irq) {
-        if (IRQHandler* irq = ep->owner_irq_handler()) {
-            if (irq->hasPending() && irq->inflight_handler == nullptr &&
-                !irq->is_domain_active() && irq->virtual_baton.remaining > 0) {
-                irq->clearPending();
-                irq->unmask();
-                oz::x86_64::sendLAPICIPI(irq->vector);
-            }
+    if (IRQHandler* irq = ep->owner_irq_handler()) {
+        if (irq->isRegistered() && irq->hasPending() && irq->inflight_handler == nullptr &&
+            !irq->is_domain_active() && irq->virtual_baton.remaining > 0) {
+            irq->clearPending();
+            irq->unmask();
+            oz::x86_64::sendLAPICIPI(irq->vector);
         }
     }
     if (p1.relinquished) {
