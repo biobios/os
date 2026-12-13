@@ -55,9 +55,9 @@ void on_irq_handler_cap_created(Capability* slot) {
 
 static void clear_internal_node(CdtNode* node) {
     node->cdt_parent       = nullptr;
-    node->cdt_next_child   = nullptr;
     node->cdt_next_sibling = nullptr;
     node->flags            = 0;
+    node->set_first_child(nullptr);
 }
 
 static void release_cdt_node(CdtNode* node) {
@@ -182,9 +182,11 @@ void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* tar
 void cdt_insert_child(CdtNode* parent, CdtNode* child) {
     if (!parent || !child) return;
     child->cdt_parent       = parent;
-    child->cdt_next_child   = nullptr;
-    child->cdt_next_sibling = parent->cdt_next_child;
-    parent->cdt_next_child  = child;
+    if (!child->is_pt_shadow()) {
+        child->set_first_child(nullptr);
+    }
+    child->cdt_next_sibling = parent->first_child();
+    parent->set_first_child(child);
 }
 
 void cdt_remove_and_reparent(CdtNode* target) {
@@ -196,7 +198,7 @@ void cdt_remove_and_reparent(CdtNode* target) {
     }
 
     CdtNode* parent = target->cdt_parent;
-    CdtNode* first_child = target->cdt_next_child;
+    CdtNode* first_child = target->first_child();
     CdtNode* last_child = nullptr;
     for (CdtNode* c = first_child; c != nullptr; c = c->cdt_next_sibling) {
         c->cdt_parent = parent;
@@ -204,15 +206,15 @@ void cdt_remove_and_reparent(CdtNode* target) {
     }
 
     if (parent) {
-        if (parent->cdt_next_child == target) {
+        if (parent->first_child() == target) {
             if (last_child) {
                 last_child->cdt_next_sibling = target->cdt_next_sibling;
-                parent->cdt_next_child = first_child;
+                parent->set_first_child(first_child);
             } else {
-                parent->cdt_next_child = target->cdt_next_sibling;
+                parent->set_first_child(target->cdt_next_sibling);
             }
         } else {
-            CdtNode* prev = parent->cdt_next_child;
+            CdtNode* prev = parent->first_child();
             while (prev && prev->cdt_next_sibling != target) {
                 prev = prev->cdt_next_sibling;
             }
@@ -228,7 +230,9 @@ void cdt_remove_and_reparent(CdtNode* target) {
     }
 
     target->cdt_parent       = nullptr;
-    target->cdt_next_child   = nullptr;
+    if (!target->is_pt_shadow()) {
+        target->set_first_child(nullptr);
+    }
     target->cdt_next_sibling = nullptr;
     release_cdt_node(target);
 }
@@ -244,12 +248,12 @@ void cdt_revoke_children(CdtNode* root) {
     bool was_in_revoke = root->has_node_flag(SLOT_FLAG_IN_REVOKE);
     root->set_node_flag(SLOT_FLAG_IN_REVOKE);
 
-    while (CdtNode* curr = root->cdt_next_child) {
-        while (curr->cdt_next_child != nullptr) {
-            curr = curr->cdt_next_child;
+    while (CdtNode* curr = root->first_child()) {
+        while (curr->first_child() != nullptr) {
+            curr = curr->first_child();
         }
         CdtNode* p = curr->cdt_parent;
-        p->cdt_next_child = curr->cdt_next_sibling;
+        p->set_first_child(curr->cdt_next_sibling);
 
         curr->cdt_parent       = nullptr;
         curr->cdt_next_sibling = nullptr;

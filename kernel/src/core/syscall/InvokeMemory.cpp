@@ -123,7 +123,6 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             } else if (type == ObjectType::PageTable || type == ObjectType::VSpace) {
                 std::uint64_t level = (type == ObjectType::VSpace && arg == 0) ? 4 : arg;
                 if (level < 1 || level > 4) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                if (!ram->can_alloc_pages(8, 8)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 PageTableObject* pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
                 if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 init_pagetable_object_slot(out.slot, pt, static_cast<std::uint8_t>(level), child_rights);

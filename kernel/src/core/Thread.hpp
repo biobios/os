@@ -246,7 +246,7 @@ static_assert((__builtin_offsetof(Thread, fpu_state) % 16) == 0,
 
 inline Capability* consume_or_release_recv_placeholder(Thread* tcb) {
     if (!tcb) return nullptr;
-    CdtNode* node = tcb->recv_placeholder_root.cdt_next_child;
+    CdtNode* node = tcb->recv_placeholder_root.first_child();
     if (!node) return nullptr;
     Capability* ph = static_cast<Capability*>(node);
     if (auto ph_data = TypedCap<PlaceholderData>::from(ph)) {

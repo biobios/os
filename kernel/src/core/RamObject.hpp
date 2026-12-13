@@ -252,10 +252,15 @@ public:
 
     // カーネル内部 / ブート用ヘルパ
     PageTableObject* retype_pagetable(std::uint8_t level) {
-        std::uintptr_t phys = 0;
-        void* mem = alloc_pages(8, 8, phys, true);
-        if (!mem) return nullptr;
-        return new (mem) PageTableObject(level, true);
+        if (level < 1 || level > 4) return nullptr;
+        if (!can_alloc_with_meta(PageTableObject::BODY_PAGES, 1, sizeof(PageTableObject), alignof(PageTableObject))) {
+            return nullptr;
+        }
+        void* meta = alloc_meta(sizeof(PageTableObject), alignof(PageTableObject));
+        if (!meta) return nullptr;
+        std::uintptr_t body_phys = 0;
+        if (!alloc_pages(PageTableObject::BODY_PAGES, 1, body_phys, true)) return nullptr;
+        return new (meta) PageTableObject(body_phys, level, true);
     }
 
     CNode* retype_cnode(std::uint8_t size_bits) {

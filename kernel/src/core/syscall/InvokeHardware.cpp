@@ -71,7 +71,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             }
 
             bool created_ep = false;
-            if (handler.ep_cap_root.cdt_next_child == nullptr) {
+            if (handler.ep_cap_root.first_child() == nullptr) {
                 if (out.slot == nullptr) {
                     return InvocationOutcome::tier1Error(SYS_ERR_INVALID_CPTR);
                 }

@@ -10,30 +10,30 @@ namespace oz {
 
 class PageTableObject : public KernelObject, public PhysicalAddressProvider {
 public:
-    static constexpr std::uintptr_t BLOCK_SIZE    = 0x8000ULL; // 32KB (8 pages)
-    static constexpr std::uintptr_t BLOCK_MASK    = BLOCK_SIZE - 1;
-    static constexpr std::uintptr_t HW_OFFSET     = 0x1000ULL; // +4KB
-    static constexpr std::uintptr_t SHADOW_OFFSET = 0x4000ULL; // +16KB
+    static constexpr std::size_t    BODY_PAGES    = 5;         // 20 KiB (5 pages)
+    static constexpr std::uintptr_t BODY_SIZE     = 0x5000ULL; // 20 KiB
+    static constexpr std::uintptr_t SHADOW_OFFSET = 0x1000ULL; // +4 KiB
 
 private:
-    std::uint8_t level_{1};
+    std::uintptr_t hw_phys_{0};
+    std::uint8_t   level_{1};
     [[maybe_unused]] std::uint8_t pad_[7]{0};
 
 public:
-    explicit PageTableObject(std::uint8_t level = 1, bool placement_backed = true);
+    explicit PageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1, bool placement_backed = true);
     ~PageTableObject() override;
 
     std::uint8_t level() const { return level_; }
     bool is_bound() const { return true; }
 
     PageTable* hw_table() const {
-        return reinterpret_cast<PageTable*>(reinterpret_cast<std::uintptr_t>(this) + HW_OFFSET);
+        return reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET);
     }
     std::uintptr_t phys_addr() const {
-        return reinterpret_cast<std::uintptr_t>(this) - DIRECT_MAP_OFFSET + HW_OFFSET;
+        return hw_phys_;
     }
     CdtNode* shadow_slots() const {
-        return reinterpret_cast<CdtNode*>(reinterpret_cast<std::uintptr_t>(this) + SHADOW_OFFSET);
+        return reinterpret_cast<CdtNode*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET);
     }
 
     int map_child_table(std::uint64_t idx, Capability* child_slot);
@@ -60,9 +60,9 @@ public:
     }
 };
 
-static_assert(sizeof(PageTableObject) <= PageTableObject::HW_OFFSET, "PageTableObject header must fit in first 4KB page");
-static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == PageTableObject::BLOCK_SIZE,
-              "Shadow slots must occupy +0x4000..+0x7FFF");
+static_assert(sizeof(PageTableObject) == 32, "PageTableObject header must be 32 bytes");
+static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == PageTableObject::BODY_SIZE,
+              "Shadow slots must occupy +0x1000..+0x4FFF");
 
 using VSpace = PageTableObject;
 

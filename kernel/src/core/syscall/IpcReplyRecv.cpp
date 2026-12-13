@@ -82,7 +82,7 @@ ReplyPhaseResult handle_irq_reply_phase(
         cdt_revoke_children(&irq->ep_cap_root);
         irq->notifyBudgetExhausted();
     } else if (irq) {
-        if (irq->ep_cap_root.cdt_next_child != nullptr && irq->irq_endpoint.is_server_alive()) {
+        if (irq->ep_cap_root.first_child() != nullptr && irq->irq_endpoint.is_server_alive()) {
             irq->unmask();
         } else {
             irq->mask();
@@ -169,7 +169,7 @@ ReplyPhaseResult handle_normal_reply_phase(
         if (client_autorevoke && is_descendant_of(src_slot, &client->ipc_send_slot)) {
             consume_or_release_recv_placeholder(client);
             cap_transferred = false;
-        } else if (CdtNode* ph_node = client->recv_placeholder_root.cdt_next_child) {
+        } else if (CdtNode* ph_node = client->recv_placeholder_root.first_child()) {
             if (auto ph_data = TypedCap<PlaceholderData>::from(static_cast<Capability*>(ph_node))) {
                 if (client_has_send_cap && ph_data->parent_cnode) {
                     pinned_parent_cnode = ph_data->parent_cnode;

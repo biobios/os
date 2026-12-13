@@ -18,8 +18,9 @@ void flush_tlb_if_pending() {
     }
 }
 
-PageTableObject::PageTableObject(std::uint8_t level, bool placement_backed)
+PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level, bool placement_backed)
     : KernelObject(level == 4 ? ObjectType::VSpace : ObjectType::PageTable, placement_backed),
+      hw_phys_(hw_phys & ~0xFFFULL),
       level_(level) {
     PageTable* hw = hw_table();
     hw->clear();
@@ -83,8 +84,9 @@ int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) 
     child_pt->add_ref();
     (*hw)[idx].set(child_pt->phys_addr(), pflags);
 
-    shadow->init_internal_node(NODE_FLAG_PT_SHADOW);
+    shadow->init_internal_node(NODE_FLAG_PT_SHADOW, static_cast<std::uint16_t>(idx));
     cdt_insert_child(child_slot, shadow);
+    shadow->set_shadow_child_pt(child_pt);
 
     return 0;
 }
@@ -127,8 +129,9 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     std::uintptr_t target_phys = frame->phys_base + page_offset * 4096ULL;
     (*hw)[pt_idx].set(target_phys, pflags);
 
-    shadow->init_internal_node(NODE_FLAG_PT_SHADOW);
+    shadow->init_internal_node(NODE_FLAG_PT_SHADOW, static_cast<std::uint16_t>(pt_idx));
     cdt_insert_child(frame_slot, shadow);
+    shadow->set_shadow_child_pt(nullptr);
 
     return 0;
 }
@@ -146,28 +149,23 @@ int PageTableObject::unmap_entry(std::size_t idx) {
 void pt_shadow_release(CdtNode* node) {
     if (!node || !node->is_pt_shadow()) return;
 
-    std::uintptr_t node_addr = reinterpret_cast<std::uintptr_t>(node);
-    auto* parent_pt = reinterpret_cast<PageTableObject*>(node_addr & ~PageTableObject::BLOCK_MASK);
-    std::size_t idx = static_cast<std::size_t>(node - parent_pt->shadow_slots());
+    std::size_t idx = node->pt_shadow_index();
+    PageTableObject* child_pt = node->take_shadow_child_pt();
 
-    PageTable* hw = parent_pt->hw_table();
-    PageTableObject* child_pt = nullptr;
-    if (idx < 512 && (*hw)[idx].isPresent()) {
-        if (parent_pt->level() > 1) {
-            std::uintptr_t child_hw_phys = (*hw)[idx].getAddress();
-            if (child_hw_phys != 0) {
-                child_pt = reinterpret_cast<PageTableObject*>(
-                    child_hw_phys + DIRECT_MAP_OFFSET - PageTableObject::HW_OFFSET);
-            }
+    if (idx < 512) {
+        CdtNode* shadow_base = node - idx;
+        auto* hw = reinterpret_cast<PageTable*>(
+            reinterpret_cast<std::uintptr_t>(shadow_base) - PageTableObject::SHADOW_OFFSET);
+        if ((*hw)[idx].isPresent()) {
+            (*hw)[idx].clear();
+            mark_tlb_flush_pending();
         }
-        (*hw)[idx].clear();
-        mark_tlb_flush_pending();
     }
 
     node->cdt_parent       = nullptr;
-    node->cdt_next_child   = nullptr;
     node->cdt_next_sibling = nullptr;
     node->flags            = 0;
+    node->set_first_child(nullptr);
 
     if (child_pt) {
         child_pt->release();

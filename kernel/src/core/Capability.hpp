@@ -22,6 +22,7 @@ class Baton;
 struct CdtNode;
 struct Capability;
 class KernelObject;
+[[noreturn]] void kernel_panic(const char* msg);
 void release_slab_backed_object(KernelObject* obj);
 void pt_shadow_release(CdtNode* node);
 
@@ -96,14 +97,49 @@ static_assert(sizeof(KernelObject) == 16, "KernelObject must stay 16 bytes");
 
 struct alignas(8) CdtNode {
     CdtNode*      cdt_parent{nullptr};       //  8 bytes
-    CdtNode*      cdt_next_child{nullptr};   //  8 bytes
+private:
+    union {
+        CdtNode*         next_child_{nullptr};    //  8 bytes
+        PageTableObject* shadow_child_pt_;        //  8 bytes (NODE_FLAG_PT_SHADOW 専用)
+    };
+protected:
+    void clear_cdt_links() {
+        cdt_parent = nullptr;
+        next_child_ = nullptr;
+        cdt_next_sibling = nullptr;
+    }
+public:
     CdtNode*      cdt_next_sibling{nullptr}; //  8 bytes
     std::uint64_t flags{0};                  //  8 bytes
     //   [7:0]   CapType
     //   [15:8]  node_flags (SLOT_FLAG_* / NODE_FLAG_*)
     //   [23:16] BindingSlotKind (when SLOT_FLAG_KERNEL_BINDING is set)
+    //   [31:16] pt_entry_index (0..511, when NODE_FLAG_PT_SHADOW is set; mutually exclusive with BindingSlotKind)
     //   [31:24] reserved
     //   [63:32] CapRights (Capability slots only)
+
+    CdtNode* first_child() const {
+        return is_pt_shadow() ? nullptr : next_child_;
+    }
+    void set_first_child(CdtNode* c) {
+        if (is_pt_shadow()) kernel_panic("CdtNode: PT_SHADOW cannot have CDT children");
+        next_child_ = c;
+    }
+
+    void set_shadow_child_pt(PageTableObject* child_pt) {
+        if (!is_pt_shadow()) kernel_panic("CdtNode: set_shadow_child_pt on non-PT_SHADOW");
+        shadow_child_pt_ = child_pt;
+    }
+    PageTableObject* take_shadow_child_pt() {
+        if (!is_pt_shadow()) kernel_panic("CdtNode: take_shadow_child_pt on non-PT_SHADOW");
+        PageTableObject* pt = shadow_child_pt_;
+        shadow_child_pt_ = nullptr;
+        return pt;
+    }
+
+    std::uint16_t pt_shadow_index() const {
+        return static_cast<std::uint16_t>((flags >> 16) & 0xFFFFU);
+    }
 
     BindingSlotKind binding_kind() const {
         return static_cast<BindingSlotKind>((flags >> 16) & 0xFF);
@@ -134,11 +170,12 @@ struct alignas(8) CdtNode {
     bool is_null_node() const {
         return !is_internal_cdt_node() && static_cast<CapType>(flags & 0xFF) == CapType::Null;
     }
-    void init_internal_node(std::uint8_t type_flag) {
+    void init_internal_node(std::uint8_t type_flag, std::uint16_t aux = 0) {
         cdt_parent = nullptr;
-        cdt_next_child = nullptr;
+        next_child_ = nullptr;
         cdt_next_sibling = nullptr;
-        flags = static_cast<std::uint64_t>(type_flag) << 8;
+        flags = (static_cast<std::uint64_t>(type_flag) << 8)
+              | (static_cast<std::uint64_t>(aux) << 16);
     }
 };
 static_assert(sizeof(CdtNode) == 32, "CdtNode must be exactly 32 bytes");
@@ -196,9 +233,7 @@ struct alignas(64) Capability : public CdtNode {
     void clear_without_release() {
         __builtin_memset(data, 0, sizeof(data));
         flags = 0;
-        cdt_parent = nullptr;
-        cdt_next_child = nullptr;
-        cdt_next_sibling = nullptr;
+        clear_cdt_links();
     }
 
     void init_header(CapType t, std::uint8_t sflags, CapRights r) {

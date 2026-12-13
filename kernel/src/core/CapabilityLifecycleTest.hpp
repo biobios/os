@@ -44,7 +44,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     cdt_insert_child(&childA, &grandA1);
     cdt_insert_child(&childA, &grandA2);
 
-    if (root_slot.cdt_next_child != &childB) return 10;
+    if (root_slot.first_child() != &childB) return 10;
     if (childB.cdt_next_sibling != &childA) return 11;
     if (childA.cdt_parent != &root_slot) return 12;
 
@@ -53,7 +53,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     if (grandA1.cdt_parent != &root_slot || grandA2.cdt_parent != &root_slot) return 18;
 
     cdt_revoke_subtree(&root_slot);
-    if (root_slot.cdt_next_child != nullptr) return 21;
+    if (root_slot.first_child() != nullptr) return 21;
     if (!childB.is_null() || !grandA1.is_null() || !grandA2.is_null()) return 22;
 
     // -------------------------------------------------------------------------
@@ -94,8 +94,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         PageTableObject* pd = test_ram->retype_pagetable(2);
         PageTableObject* pt = test_ram->retype_pagetable(1);
         if (!pd || !pt) return 50;
-        if ((reinterpret_cast<std::uintptr_t>(pd) & PageTableObject::BLOCK_MASK) != 0) return 51;
-        if ((reinterpret_cast<std::uintptr_t>(pt) & PageTableObject::BLOCK_MASK) != 0) return 52;
+        if ((pd->phys_addr() & 0xFFFULL) != 0) return 51;
+        if ((pt->phys_addr() & 0xFFFULL) != 0) return 52;
 
         Capability pt_cap, pt_cap_copy;
         init_pagetable_object_slot(&pt_cap, pt, 1, CapRights::ALL);
