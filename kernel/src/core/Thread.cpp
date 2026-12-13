@@ -67,13 +67,13 @@ void unregister_thread(Thread* t) {
 }
 
 void unblock_thread_raw(Thread* t) {
-    if (!t || t->is_dead()) return;
+    if (!t) return;
     if (!t->is_ipc_blocked() && t->state != ThreadState::Blocked) return;
     t->state = ThreadState::Runnable;
 }
 
 void unblock_thread(Thread* t) {
-    if (!t || t->is_dead()) return;
+    if (!t) return;
     BatonNotifyTx tx(resolve_notify_baton(t->get_active_baton()));
     unblock_thread_raw(t);
 }
@@ -85,7 +85,7 @@ Thread* get_current_context() {
 Thread* get_thread_by_id(std::uint64_t id) {
     if (id == 0) return nullptr;
     for (Thread* t = s_thread_list_head; t != nullptr; t = t->reg_next_) {
-        if (t->id == id && !t->is_dead()) {
+        if (t->id == id) {
             return t;
         }
     }
@@ -95,7 +95,7 @@ Thread* get_thread_by_id(std::uint64_t id) {
 void dump_threads() {
     dprint("[Sched Dump] Registered threads:\n\r");
     for (Thread* t = s_thread_list_head; t != nullptr; t = t->reg_next_) {
-        if (t->id != 0 && !t->is_dead()) {
+        if (t->id != 0) {
             dprint("  [TID ");
             char buf[16];
             int pos = 0;
@@ -116,7 +116,6 @@ void dump_threads() {
                 case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
                 case ThreadState::Blocked: dprint("Blocked"); break;
                 case ThreadState::BlockedOnFault: dprint("BlockedOnFault"); break;
-                case ThreadState::Dead: dprint("Dead"); break;
                 default: dprint("Unknown"); break;
             }
             dprint(" is_blocked=");
@@ -298,7 +297,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             }
             if (call_b && call_b->state == BatonState::WAIT_RETURN) {
                 if (call_b->thread != nullptr && call_b->thread != t &&
-                    !call_b->thread->is_dead() && call_b->thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                    call_b->thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                     set_baton_switch_result(call_b->thread, SchedReason::ORPHANED, 0);
                 }
                 caller_node->call_next = nullptr;
@@ -468,8 +467,6 @@ Thread::~Thread() {
     while (consume_or_release_recv_placeholder(this)) {}
     cleanup_ipc_send_slot(this);
 
-    this->state = ThreadState::Dead;
-
     remove_thread_from_all_notifications(this);
 
     for (std::size_t i = 0; i < 256; ++i) {
@@ -615,7 +612,7 @@ void Thread::notify_or_log_fault() {
 void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
     if (!t) return;
     t->fault_ep_mask = 0;
-    if (!old_ep || t->is_dead()) return;
+    if (!old_ep) return;
     if (t->state == ThreadState::BlockedOnCall && t->blocking_ep == old_ep &&
         t->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
         old_ep->remove_send_waiter(t);

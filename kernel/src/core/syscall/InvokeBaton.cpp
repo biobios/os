@@ -77,16 +77,15 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
             return {next};
         };
 
-        if (!actual_target || actual_target->is_dead()) {
+        if (!actual_target) {
             return unwind_frozen_invalid(SchedReason::ORPHANED, 0, true, true);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
             return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
         }
     } else {
-        // 4. IDLE: thread == nullptr or Dead
-        if (!target || target->is_dead()) {
-            baton->thread = nullptr;
+        // 4. IDLE: thread == nullptr
+        if (!target) {
             return fail_self(static_cast<std::uint64_t>(SchedReason::ORPHANED));
         }
         // 5. IDLE: reject self switch

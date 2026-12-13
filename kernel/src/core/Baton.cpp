@@ -98,10 +98,12 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         Thread* pt = prev->thread;
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
-        if (pt && !pt->is_dead() && pt->is_blocked()) {
+        if (!pt) {
+            next_reason = SchedReason::ORPHANED;
+        } else if (pt->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
-            prev->thread = nullptr;
+            kernel_panic("Baton: non-dispatchable thread is not blocked");
         }
         remove_from_frozen_cartesian(root, prev);
         Baton* next_prev = prev->caller_baton;
@@ -123,7 +125,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         root->state = BatonState::IDLE;
         if (root->thread) {
             Thread* rt = root->thread;
-            if (!rt->is_dead() && rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_baton_switch_result(rt, reason, detail);
             }
         }
@@ -133,7 +135,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         root->tail_baton = prev;
         if (prev->thread) {
             Thread* pt = prev->thread;
-            if (!pt->is_dead() && pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
                 set_baton_switch_result(pt, reason, detail);
             }
         }

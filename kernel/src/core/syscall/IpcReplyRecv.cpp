@@ -24,7 +24,7 @@ struct OwnBatonNotifyGuard {
 
     void commit_if_alive() const {
         Thread* now_cur = get_cpu_local().current_thread;
-        if (now_cur == cur && !cur->is_dead() &&
+        if (now_cur == cur &&
             cur->own_baton == saved_own && saved_own != nullptr &&
             own_before == BatonDispatchState::Unready &&
             saved_own->dispatch_state() == BatonDispatchState::Ready) {
@@ -239,12 +239,12 @@ ReplyPhaseResult handle_normal_reply_phase(
         if (!client_on_active_baton) {
             res.next_dec = sched.resolvePostDestructionDecision(pending_dec);
         } else if (!client->is_dispatchable()) {
-            Thread* charge_t = (get_cpu_local().current_thread == cur && !cur->is_dead()) ? cur : nullptr;
+            Thread* charge_t = (get_cpu_local().current_thread == cur) ? cur : nullptr;
             res.next_dec = {sched.popBatonAndReturnToCaller(charge_t, b_baton, SchedReason::BLOCKED, now)};
         }
 
         Thread* now_cur = get_cpu_local().current_thread;
-        if (now_cur != cur || cur->is_dead()) {
+        if (now_cur != cur) {
             res.early_return = true;
             res.decision = res.next_dec;
             return res;

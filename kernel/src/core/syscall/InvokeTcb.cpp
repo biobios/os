@@ -67,7 +67,7 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, TCB* target_tcb, Thread* target_
 }
 
 std::int64_t validate_rebind_switch_target(Thread* attach_target, Thread* cur_t, Thread* target_thread) {
-    if (!attach_target || attach_target == cur_t || attach_target->is_dead()) {
+    if (!attach_target || attach_target == cur_t) {
         return SYS_ERR_INVALID_STATE;
     }
     if (attach_target->call_prev != nullptr && attach_target->call_root != target_thread) {
@@ -140,10 +140,10 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, TCB* target_tcb, Thread* target_th
     }
     target_thread->detach_own_baton_cslot();
 
-    bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+    bool target_alive = target_tcb->get_ref_count() > 1;
     bool src_alive = (baton_parent_cnode != nullptr)
         ? (!baton_slot->is_null())
-        : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !baton_slot->is_null());
+        : (get_cpu_local().current_thread == ctx && !baton_slot->is_null());
 
     bool bound = false;
     if (target_alive && src_alive) {
@@ -216,10 +216,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!target_thread->root_cslot.is_null()) {
                 cdt_remove_and_reparent(&target_thread->root_cslot);
             }
-            bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+            bool target_alive = target_tcb->get_ref_count() > 1;
             bool src_alive = (in.parent_cnode != nullptr)
                 ? (!in.slot->is_null())
-                : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                : (get_cpu_local().current_thread == ctx && !in.slot->is_null());
             bool copied = false;
             if (target_alive && src_alive) {
                 target_thread->root_cslot.clear_without_release();
@@ -265,10 +265,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cdt_remove_and_reparent(&target_thread->vspace_cslot);
             }
 
-            bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+            bool target_alive = target_tcb->get_ref_count() > 1;
             bool src_alive = (in.parent_cnode != nullptr)
                 ? (!in.slot->is_null())
-                : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                : (get_cpu_local().current_thread == ctx && !in.slot->is_null());
             bool bound = false;
             if (target_alive && src_alive) {
                 bound = cap_bind_slot(&target_thread->vspace_cslot, in.slot,
@@ -342,10 +342,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             bool ok = true;
             if (in.slot) {
-                bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+                bool target_alive = target_tcb->get_ref_count() > 1;
                 bool src_alive = (in.parent_cnode != nullptr)
                     ? (!in.slot->is_null())
-                    : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                    : (get_cpu_local().current_thread == ctx && !in.slot->is_null());
                 ok = target_alive && src_alive &&
                      cap_bind_slot(&target_thread->fault_ep_cslot, in.slot,
                                    BindingSlotKind::ThreadFaultEp, target_thread);
@@ -392,14 +392,14 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             bool ok = true;
             if (in.slot) {
-                bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+                bool target_alive = target_tcb->get_ref_count() > 1;
                 bool src_alive = (in.parent_cnode != nullptr)
                     ? (!in.slot->is_null())
-                    : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                    : (get_cpu_local().current_thread == ctx && !in.slot->is_null());
                 ok = target_alive && src_alive &&
                      cap_bind_slot(&target_thread->fault_notif_cslot, in.slot,
                                    BindingSlotKind::ThreadFaultNotif, target_thread, effective_badge, true);
-                if (ok && target_thread->state == ThreadState::BlockedOnFault && !target_thread->is_dead()) {
+                if (ok && target_thread->state == ThreadState::BlockedOnFault) {
                     target_thread->signal_fault_notif();
                 }
             }
@@ -416,7 +416,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         case TCBOp::ResumeFault: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::SET_CONTEXT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (target_thread->is_dead()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             if (target_thread == ctx) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             if (target_thread->state != ThreadState::BlockedOnFault || target_thread->call_next != nullptr) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
@@ -453,10 +452,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             bool ok = true;
             if (in.slot) {
-                bool target_alive = !target_thread->is_dead() && target_tcb->get_ref_count() > 1;
+                bool target_alive = target_tcb->get_ref_count() > 1;
                 bool src_alive = (in.parent_cnode != nullptr)
                     ? (!in.slot->is_null())
-                    : (get_cpu_local().current_thread == ctx && !ctx->is_dead() && !in.slot->is_null());
+                    : (get_cpu_local().current_thread == ctx && !in.slot->is_null());
                 ok = target_alive && src_alive &&
                      cap_bind_slot(&target_thread->sched_notif_cslot, in.slot,
                                    BindingSlotKind::ThreadSchedNotif, target_thread, effective_badge, true);
@@ -506,7 +505,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                         return InvocationOutcome::dispatch(target_thread);
                     }
                     std::uint64_t now = oz::x86_64::rdtsc();
-                    Thread* charge_t = (get_cpu_local().current_thread == cur_t && !cur_t->is_dead()) ? cur_t : nullptr;
+                    Thread* charge_t = (get_cpu_local().current_thread == cur_t) ? cur_t : nullptr;
                     Thread* next = sched.popBatonAndReturnToCaller(
                         charge_t, chain_b, SchedReason::BLOCKED, now);
                     return InvocationOutcome::dispatch(next);
@@ -534,7 +533,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::BIND_BATON)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (target_thread->is_dead()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             Thread* cur_t = ctx;
             if (!in.slot) {
                 return tcb_unbind_baton(ctx, target_tcb, target_thread, cur_t);

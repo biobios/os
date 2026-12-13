@@ -63,11 +63,6 @@ DispatchDecision handle_send_endpoint_call(
     }
 
     Thread* receiver = ep->pop_recv_waiter();
-    while (receiver && receiver->is_dead()) {
-        receiver->blocking_ep = nullptr;
-        consume_or_release_recv_placeholder(receiver);
-        receiver = ep->pop_recv_waiter();
-    }
 
     bool nonblock = is_nonblock(raw_rax) || (ep_cap->mode == static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK));
     if (nonblock && !receiver) {
@@ -163,7 +158,7 @@ DispatchDecision finalize_kernel_invocation(
     }
 
     // 1. Check self-TCB destruction BEFORE writing TrapFrame
-    if (cpu.current_thread == nullptr || cur->is_dead()) {
+    if (cpu.current_thread == nullptr) {
         return sched.resolvePostDestructionDecision(pending);
     }
 

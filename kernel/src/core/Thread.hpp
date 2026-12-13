@@ -30,8 +30,7 @@ enum class ThreadState : std::uint8_t {
     BlockedOnRecv,
     BlockedOnCall,
     Blocked,
-    BlockedOnFault,
-    Dead
+    BlockedOnFault
 };
 
 inline constexpr std::uint8_t IPC_SEND_FLAG_AUTOREVOKE = (1u << 0);
@@ -81,10 +80,6 @@ public:
 
     Thread* next{nullptr};              // Optional linked list pointer
     Thread* next_waiter{nullptr};       // For Notification wait queue / Endpoint wait queue
-
-    bool is_dead() const {
-        return state == ThreadState::Dead;
-    }
 
     bool is_blocked() const {
         return state == ThreadState::Blocked ||
@@ -173,7 +168,7 @@ public:
     }
 
     inline bool is_dispatchable() const {
-        return !is_dead() && state == ThreadState::Runnable;
+        return state == ThreadState::Runnable;
     }
 
     inline void init_user_context(std::uint64_t rip, std::uint64_t user_rsp) {
@@ -331,7 +326,7 @@ inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
 }
 
 inline void enter_blocked_on_fault_from_ipc_cancel(Thread* t) {
-    if (!t || t->is_dead()) return;
+    if (!t) return;
     t->state = ThreadState::BlockedOnFault;
     t->notify_or_log_fault();
 }

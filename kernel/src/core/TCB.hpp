@@ -14,9 +14,6 @@ namespace oz {
 
 inline std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     if (!t) return SYS_ERR_INVALID;
-    if (t->is_dead()) {
-        return SYS_ERR_INVALID_STATE;
-    }
     if (t == oz::get_current_context()) {
         return SYS_ERR_BUSY;
     }

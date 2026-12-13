@@ -147,7 +147,7 @@ void Scheduler::detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std:
 
     // 3. Deliver switch result to V_IRQ's current handler thread if waiting in BatonOp::Switch
     Thread* h_t = v_irq->thread;
-    if (h_t && !h_t->is_dead() && h_t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+    if (h_t && h_t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
         set_baton_switch_result(h_t, reason, detail_rdx);
     }
 
@@ -157,12 +157,7 @@ void Scheduler::detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std:
     }
     v_irq->callee_baton = nullptr;
 
-    // 5. Ensure tail thread is marked Runnable before dispatch_state() checks
-    if (tail && tail->thread && !tail->thread->is_dead() && !tail->thread->is_blocked()) {
-        tail->thread->state = ThreadState::Runnable;
-    }
-
-    // 6. Detach child (single IDLE baton or multi-node WAIT_START frozen subchain)
+    // 5. Detach child (single IDLE baton or multi-node WAIT_START frozen subchain)
     if (child) {
         if (child == tail) {
             cartesianPushDownPathTo(child);
@@ -201,7 +196,7 @@ void Scheduler::detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std:
         }
     }
 
-    // 7. Reset V_IRQ and clear domain running_baton
+    // 6. Reset V_IRQ and clear domain running_baton
     if (reason == SchedReason::TIMEOUT) {
         v_irq->remaining = 0;
     }
@@ -276,10 +271,12 @@ Thread* Scheduler::resumeCurrentDomain(std::uint64_t now) {
     rb->state = BatonState::IDLE;
 
     SchedReason reason = SchedReason::ORPHANED;
-    if (rb_t && !rb_t->is_dead() && rb_t->is_blocked()) {
+    if (!rb_t) {
+        reason = SchedReason::ORPHANED;
+    } else if (rb_t->is_blocked()) {
         reason = SchedReason::BLOCKED;
     } else {
-        rb->thread = nullptr;
+        kernel_panic("Scheduler: non-dispatchable thread is not blocked");
     }
     return unwindToValidCaller(caller_b, reason, 0, now);
 }
@@ -323,10 +320,12 @@ Thread* Scheduler::unwindToValidCaller(
         // Unwind past invalid parent baton
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
-        if (c && !c->is_dead() && c->is_blocked()) {
+        if (!c) {
+            next_reason = SchedReason::ORPHANED;
+        } else if (c->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
-            caller_b->thread = nullptr;
+            kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
 
         Baton* next_parent = caller_b->caller_baton;
@@ -431,10 +430,12 @@ void Scheduler::unwindPausedDomain(
         }
 
         SchedReason next_reason = SchedReason::ORPHANED;
-        if (c && !c->is_dead() && c->is_blocked()) {
+        if (!c) {
+            next_reason = SchedReason::ORPHANED;
+        } else if (c->is_blocked()) {
             next_reason = SchedReason::BLOCKED;
         } else {
-            caller_b->thread = nullptr;
+            kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
 
         Baton* next_parent = caller_b->caller_baton;
@@ -504,10 +505,12 @@ DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pend
         rb->caller_baton = nullptr;
         rb->state = BatonState::IDLE;
         SchedReason reason = SchedReason::ORPHANED;
-        if (rb_t && !rb_t->is_dead() && rb_t->is_blocked()) {
+        if (!rb_t) {
+            reason = SchedReason::ORPHANED;
+        } else if (rb_t->is_blocked()) {
             reason = SchedReason::BLOCKED;
         } else {
-            rb->thread = nullptr;
+            kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
         return {unwindToValidCaller(caller_b, reason, 0, oz::x86_64::rdtsc())};
     }
@@ -570,7 +573,7 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
         true_target = spliceFrozenSubchain(nullptr, rb);
         actual_target = true_target->thread;
 
-        if (!actual_target || actual_target->is_dead()) {
+        if (!actual_target) {
             return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::ORPHANED, now, 0, true, true);
         }
         if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
@@ -582,7 +585,7 @@ Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
     }
 
     if (!rb->is_dispatch_ready()) return nullptr;
-    if (!actual_target || actual_target->is_dead()) return nullptr;
+    if (!actual_target) return nullptr;
 
     BatonDomain* dom = current_domain;
     rb->caller_baton = nullptr;

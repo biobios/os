@@ -44,7 +44,7 @@ void initCpuLocal() {
 
 [[noreturn]] void dispatch_to_user(Thread* next) {
     while (true) {
-        if (!next || next->is_dead() || next->state != ThreadState::Runnable) {
+        if (!next || next->state != ThreadState::Runnable) {
             kernel_panic("dispatch_to_user: thread/vspace invariant violation");
         }
 
@@ -70,7 +70,7 @@ void initCpuLocal() {
     Thread* prev = cpu.current_thread;
     std::uint64_t now = oz::x86_64::rdtsc();
 
-    if (prev && prev != next && !prev->is_dead()) {
+    if (prev && prev != next) {
         if (prev->last_switched_in != 0) {
             std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
             Kernel::instance().getScheduler().chargeActiveChain(prev, now);
@@ -114,7 +114,7 @@ void initCpuLocal() {
 [[noreturn]] void enter_idle_loop() {
     CpuLocal& cpu = get_cpu_local();
     Thread* prev = cpu.current_thread;
-    if (prev && !prev->is_dead()) {
+    if (prev) {
         if (prev->last_switched_in != 0) {
             std::uint64_t now = oz::x86_64::rdtsc();
             std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;

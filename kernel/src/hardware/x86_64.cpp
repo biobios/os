@@ -194,11 +194,6 @@ namespace {
             current->ipc_send_flags = 0;
 
             Thread* pager = ep->pop_recv_waiter();
-            while (pager && pager->is_dead()) {
-                pager->blocking_ep = nullptr;
-                consume_or_release_recv_placeholder(pager);
-                pager = ep->pop_recv_waiter();
-            }
 
             if (pager) {
                 pager->blocking_ep = nullptr;
@@ -273,11 +268,6 @@ namespace {
         }
 
         oz::Thread* handler_thread = handler->irq_endpoint.pop_recv_waiter();
-        while (handler_thread && handler_thread->is_dead()) {
-            handler_thread->blocking_ep = nullptr;
-            consume_or_release_recv_placeholder(handler_thread);
-            handler_thread = handler->irq_endpoint.pop_recv_waiter();
-        }
         if (!handler_thread) {
             handler->setPending(true);
             return {current};
