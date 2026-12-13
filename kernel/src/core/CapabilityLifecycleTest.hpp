@@ -8,6 +8,8 @@
 #include "core/VSpace.hpp"
 #include "core/Endpoint.hpp"
 #include "core/CapOperations.hpp"
+#include "core/IRQDispatch.hpp"
+#include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 #include <cstdint>
 
@@ -506,6 +508,43 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         cdt_remove_and_reparent(&iopt_root_slot);
         test_ram->reset();
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 10: IDT/TSS IST vectors, irq::registerHandler checks, isPowerOf2, Cptr
+    // -------------------------------------------------------------------------
+    {
+        if (oz::x86_64::getIdtEntryIst(2) != 2) return 260;  // NMI -> IST2
+        if (oz::x86_64::getIdtEntryIst(8) != 1) return 261;  // #DF -> IST1
+        if (oz::x86_64::getIdtEntryIst(18) != 3) return 262; // #MC -> IST3
+
+        std::uint64_t df_ist = oz::x86_64::getTssIst(1);
+        std::uint64_t nmi_ist = oz::x86_64::getTssIst(2);
+        std::uint64_t mc_ist = oz::x86_64::getTssIst(3);
+        if (df_ist == 0 || nmi_ist == 0 || mc_ist == 0) return 263;
+        if ((df_ist & 0xFULL) != 0 || (nmi_ist & 0xFULL) != 0 || (mc_ist & 0xFULL) != 0) return 264;
+        if (df_ist == nmi_ist || df_ist == mc_ist || nmi_ist == mc_ist) return 265;
+
+        IRQHandler dummy1, dummy2;
+        if (oz::irq::registerHandler(0, &dummy1)) return 266;
+        if (oz::irq::registerHandler(31, &dummy1)) return 267;
+        if (oz::irq::registerHandler(250, nullptr)) return 268;
+        if (!oz::irq::registerHandler(250, &dummy1)) return 269;
+        if (oz::irq::registerHandler(250, &dummy2)) return 270;
+        if (oz::irq::getHandler(250) != &dummy1) return 271;
+        if (!oz::irq::unregisterHandler(250, &dummy1)) return 272;
+        if (oz::irq::getHandler(250) != nullptr) return 273;
+
+        if (oz::utils::isPowerOf2(0) || !oz::utils::isPowerOf2(1) || !oz::utils::isPowerOf2(2) ||
+            oz::utils::isPowerOf2(3) || !oz::utils::isPowerOf2(4) ||
+            !oz::utils::isPowerOf2(1ULL << 63) || oz::utils::isPowerOf2(~0ULL)) {
+            return 274;
+        }
+
+        std::uint64_t enc = encode_root_slot(5, 12);
+        if (enc == CPTR_NULL || encode_root_slot(5, 64) != CPTR_NULL) return 275;
+        if (to_root_cptr(5, 0) != CPTR_NULL || to_root_cptr(5, 63) != CPTR_NULL) return 276;
+        if (to_root_cptr(5, 12) != enc || to_root_cptr(enc, 12) != enc) return 277;
     }
 
     // Reclaim test_ram slice cleanly

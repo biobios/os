@@ -13129,6 +13129,451 @@ void run_iommu_and_device_capability_tests() {
     }
 }
 
+// =============================================================================
+// 36. Hardening Design Regression Tests
+// =============================================================================
+static volatile bool g_hard_promo_spin = false;
+static volatile bool g_hard_promo_entered = false;
+static std::uint32_t g_hard_promo_srv_ep = 0;
+static std::uint32_t g_hard_promo_cli_ep = 0;
+
+static void hard_promo_srv_worker() {
+    oz::IPCMessage rep{}, req{};
+    if (oz::sys_reply_and_recv(g_hard_promo_srv_ep, nullptr, &req) == 0) {
+        g_hard_promo_entered = true;
+        while (g_hard_promo_spin) {
+            __asm__ volatile("pause");
+        }
+        oz::sys_reply_and_recv(0, &rep, nullptr);
+    }
+    worker_exit();
+}
+
+static void hard_promo_cli_worker() {
+    oz::IPCMessage req{}, rep{};
+    req.data[0] = 0x1234;
+    oz::sys_call(g_hard_promo_cli_ep, &req, &rep);
+    worker_exit();
+}
+
+static std::uint32_t g_hard_irq_ep = 0;
+static std::uint32_t g_hard_irq_h1_tcb = 0;
+static std::uint32_t g_hard_irq_killer_baton = 0;
+static volatile int g_hard_irq_kill_count = 0;
+
+static void hard_irq_killer_worker() {
+    oz::sys_cap_delete(g_hard_irq_h1_tcb);
+    worker_exit();
+}
+
+static void hard_irq_victim_worker() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_hard_irq_ep, &msg) == 0) {
+        oz::sys_baton_switch(g_hard_irq_killer_baton, 10000);
+    }
+    worker_exit();
+}
+
+static void hard_irq_survivor_worker() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_hard_irq_ep, &msg) == 0) {
+        g_hard_irq_kill_count = g_hard_irq_kill_count + 1;
+        oz::IPCMessage rep{};
+        oz::sys_reply_and_recv(g_hard_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_hard_pend_ep = 0;
+static volatile int g_hard_pend_step = 0;
+static volatile int g_hard_pend_reply_res = -999;
+
+static void hard_pending_irq_reply_worker() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_hard_pend_ep, &msg) == 0) {
+        g_hard_pend_step = 1;
+        oz::IPCMessage rep{};
+        g_hard_pend_reply_res = oz::sys_reply_and_recv(0, &rep, nullptr);
+        g_hard_pend_step = 2;
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_hard_zero_ran = 0;
+static void hard_zero_budget_worker() {
+    g_hard_zero_ran = g_hard_zero_ran + 1;
+    worker_exit();
+}
+
+static constexpr std::size_t HARD_CHAIN_LEN = 31;
+static std::uint32_t g_hard_chain_batons[HARD_CHAIN_LEN]{};
+static std::uint32_t g_hard_chain_extra_baton = 0;
+static volatile std::size_t g_hard_chain_idx = 0;
+static volatile std::int64_t g_hard_chain_deadlk_res = 0;
+
+static void hard_chain_worker() {
+    std::size_t idx = g_hard_chain_idx;
+    if (idx + 1 < HARD_CHAIN_LEN) {
+        g_hard_chain_idx = idx + 1;
+        oz::sys_baton_switch(g_hard_chain_batons[idx + 1], 50000);
+    } else {
+        oz::SchedResult over = oz::sys_baton_switch(g_hard_chain_extra_baton, 12345);
+        g_hard_chain_deadlk_res = static_cast<std::int64_t>(over.reason);
+    }
+    worker_exit();
+}
+
+void run_hardening_regression_tests() {
+    oz::sys_debug_print("\n\r--- 36. Hardening Design Regression Tests ---\n\r");
+
+    // 1. PageTable::MapFrame req_flags / READ check & index-only MapTable/Unmap validation
+    {
+        std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 64);
+        std::uint32_t pt2 = oz::sys_pagetable_alloc(ram, 2);
+        std::uint32_t pt = oz::sys_pagetable_alloc(ram, 1);
+        std::uint32_t pt_child = oz::sys_pagetable_alloc(ram, 1);
+        std::uint32_t iopt2 = oz::sys_io_pagetable_alloc(ram, 2);
+        std::uint32_t iopt_child = oz::sys_io_pagetable_alloc(ram, 1);
+        std::uint32_t fr = oz::sys_frame_alloc(ram, 1);
+        std::uint32_t fr_wo = oz::sys_cap_mint(
+            fr, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::WRITE).raw());
+
+        int unk1 = oz::sys_pagetable_map_frame(pt, 0, fr, 0x07ULL);
+        int unk2 = oz::sys_pagetable_map_frame(pt, 0, fr, (1ULL << 8));
+        int no_rd = oz::sys_pagetable_map_frame(pt, 1, fr_wo, oz::MapFrameFlags::WRITABLE);
+        int ok_rd = oz::sys_pagetable_map_frame(pt, 2, fr, oz::MapFrameFlags::WRITABLE);
+
+        int pt_unmap_va = oz::sys_pt_unmap(pt, 0x400000ULL);
+        auto pt_mt_va = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(pt2),
+            static_cast<std::uint64_t>(oz::PTOp::MapTable),
+            0x400000ULL, 0, 0, 0,
+            oz::to_root_cptr(pt_child), 0);
+        int iopt_unmap_va = oz::sys_iopt_unmap(iopt2, 0x400000ULL);
+        int iopt_mt_va = oz::sys_iopt_map_table(iopt2, 512, iopt_child);
+
+        TEST_REPORT("KTEST", "Hardening [1/8] PageTable req_flags / READ & index-only ABI guards",
+                    unk1 == oz::SYS_ERR_INVALID && unk2 == oz::SYS_ERR_INVALID &&
+                    no_rd == oz::SYS_ERR_PERM && ok_rd == 0 &&
+                    pt_unmap_va == oz::SYS_ERR_INVALID &&
+                    static_cast<std::int64_t>(pt_mt_va.rsi) == oz::SYS_ERR_INVALID &&
+                    iopt_unmap_va == oz::SYS_ERR_INVALID && iopt_mt_va == oz::SYS_ERR_INVALID);
+
+        oz::sys_cap_delete(fr_wo);
+        oz::sys_cap_delete(fr);
+        oz::sys_cap_delete(iopt_child);
+        oz::sys_cap_delete(iopt2);
+        oz::sys_cap_delete(pt_child);
+        oz::sys_cap_delete(pt);
+        oz::sys_cap_delete(pt2);
+        oz::sys_cap_delete(ram);
+    }
+
+    // 2. IRQHandler ObjectRights separation (CONFIGURE_BUDGET vs TRIGGER vs BIND_MSI)
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x80);
+        std::uint32_t irq_cfg = oz::sys_cap_mint(
+            irq, oz::CapRights::for_irq_handler(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::IRQHandler::CONFIGURE_BUDGET).raw());
+        std::uint32_t irq_trg = oz::sys_cap_mint(
+            irq, oz::CapRights::for_irq_handler(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::IRQHandler::TRIGGER).raw());
+        std::uint32_t irq_nobind = oz::sys_cap_mint(
+            irq, oz::CapRights::for_irq_handler(
+                oz::SlotRights::ALL, oz::CommRights::NONE,
+                oz::ObjectRights::IRQHandler::CONFIGURE_BUDGET | oz::ObjectRights::IRQHandler::TRIGGER | oz::ObjectRights::IRQHandler::SET_NOTIFICATION).raw());
+
+        int trg_denied = oz::sys_irq_trigger(irq_cfg);
+        int cfg_denied = oz::sys_irq_configure_budget(irq_trg, 1000, 0);
+
+        std::uint32_t ahci_gid = 0xFFFFFFFFU, ahci_sbdf = 0;
+        std::uint32_t gcnt = 0;
+        if (oz::sys_device_control_get_group_count(oz::CAP_DEVICE_CONTROL, &gcnt) == 0) {
+            for (std::uint32_t g = 0; g < gcnt && ahci_gid == 0xFFFFFFFFU; ++g) {
+                std::uint32_t dcnt = 0;
+                if (oz::sys_device_control_get_group_device_count(oz::CAP_DEVICE_CONTROL, g, &dcnt) != 0) continue;
+                for (std::uint32_t i = 0; i < dcnt; ++i) {
+                    std::uint32_t sbdf = 0, vd = 0, cls = 0;
+                    if (oz::sys_device_control_get_group_device_info(oz::CAP_DEVICE_CONTROL, g, i, &sbdf, &vd, &cls) == 0 && cls == 0x010601U) {
+                        ahci_gid = g;
+                        ahci_sbdf = sbdf;
+                        break;
+                    }
+                }
+            }
+        }
+        int msi_denied = oz::SYS_ERR_PERM;
+        if (ahci_gid != 0xFFFFFFFFU) {
+            std::uint32_t grp = oz::g_slot_allocator.allocate_one();
+            std::uint32_t dev = oz::g_slot_allocator.allocate_one();
+            if (oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, ahci_gid, oz::CAP_SELF_CSPACE, grp) == 0 &&
+                oz::sys_iommu_group_create_device(grp, ahci_sbdf, oz::CAP_SELF_CSPACE, dev) == 0) {
+                msi_denied = oz::sys_device_configure_msi(dev, 0, irq_nobind);
+                oz::sys_cap_delete(dev);
+            }
+            oz::sys_cap_delete(grp);
+            oz::g_slot_allocator.free(dev);
+            oz::g_slot_allocator.free(grp);
+        }
+
+        TEST_REPORT("KTEST", "Hardening [2/8] IRQHandler CONFIGURE_BUDGET/TRIGGER/BIND_MSI separation",
+                    trg_denied == oz::SYS_ERR_PERM && cfg_denied == oz::SYS_ERR_PERM &&
+                    msi_denied == oz::SYS_ERR_PERM);
+
+        oz::sys_cap_delete(irq_nobind);
+        oz::sys_cap_delete(irq_trg);
+        oz::sys_cap_delete(irq_cfg);
+        oz::sys_cap_delete(irq);
+    }
+
+    // 3. promote_call_subchain BatonNotifyTx ordering (wakeup notification on client destruction)
+    {
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_hard_promo_cli_ep, &g_hard_promo_srv_ep);
+        g_hard_promo_spin = true;
+        g_hard_promo_entered = false;
+
+        std::uint32_t srv_tcb = ktest_make_worker(hard_promo_srv_worker, 0x700D00000000ULL);
+        std::uint32_t srv_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(srv_baton, srv_notif, 0x5A01ULL);
+        oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
+        oz::sys_baton_switch(srv_baton, 50000); // srv enters Recv(g_hard_promo_srv_ep)
+        std::uint64_t drain_bdg = 0;
+        oz::sys_notification_poll(srv_notif, &drain_bdg); // clear initial bind readiness edge
+
+        std::uint32_t cli_tcb = ktest_make_worker(hard_promo_cli_worker, 0x700D01000000ULL);
+        std::uint32_t cli_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(cli_tcb, cli_baton);
+        oz::SchedResult cr = oz::sys_baton_switch(cli_baton, 2000); // cli calls srv, srv spins until TIMEOUT
+
+        std::uint64_t bdg_before = 0;
+        bool not_ready_before = (oz::sys_notification_poll(srv_notif, &bdg_before) == oz::SYS_ERR_WOULDBLOCK);
+
+        oz::sys_cap_delete(cli_tcb); // destroys caller while srv is Runnable in Call -> promotes srv
+        std::uint64_t bdg_after = 0;
+        bool notif_fired = (oz::sys_notification_poll(srv_notif, &bdg_after) == 0 && bdg_after == 0x5A01ULL);
+
+        g_hard_promo_spin = false;
+        oz::SchedResult sr = oz::sys_baton_switch(srv_baton, 50000);
+
+        TEST_REPORT("KTEST", "Hardening [3/8] promote_call_subchain wakeup notif on client death",
+                    g_hard_promo_entered && cr.reason == oz::SchedReason::TIMEOUT &&
+                    not_ready_before && notif_fired && sr.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(cli_baton);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(srv_baton);
+        oz::sys_cap_delete(srv_notif);
+        oz::sys_cap_delete(g_hard_promo_srv_ep);
+        oz::sys_cap_delete(g_hard_promo_cli_ep);
+    }
+
+    // 4. IRQ handler death while budget > 0 unmasks IRQ for next waiter
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x81);
+        g_hard_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        g_hard_irq_kill_count = 0;
+
+        std::uint32_t killer_tcb = ktest_make_worker(hard_irq_killer_worker, 0x700D02000000ULL);
+        g_hard_irq_killer_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(killer_tcb, g_hard_irq_killer_baton);
+
+        g_hard_irq_h1_tcb = ktest_make_worker(hard_irq_victim_worker, 0x700D03000000ULL);
+        std::uint32_t h1_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(g_hard_irq_h1_tcb, h1_baton);
+        oz::sys_baton_switch(h1_baton, 50000); // H1 enters Recv
+
+        oz::sys_irq_trigger(irq); // H1 gets IRQ -> switches to killer_tcb -> deletes H1 while inside V_IRQ
+
+        std::uint32_t h2_tcb = ktest_make_worker(hard_irq_survivor_worker, 0x700D04000000ULL);
+        std::uint32_t h2_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(h2_tcb, h2_baton);
+        oz::sys_baton_switch(h2_baton, 50000); // H2 enters Recv
+
+        oz::sys_irq_trigger(irq); // Must be delivered (IRQ unmasked after H1 death!)
+
+        TEST_REPORT("KTEST", "Hardening [4/8] IRQ handler death w/ remaining budget unmasks for next waiter",
+                    g_hard_irq_kill_count == 1);
+
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_cap_delete(h2_baton);
+        oz::sys_cap_delete(h2_tcb);
+        oz::sys_cap_delete(h1_baton);
+        oz::sys_cap_delete(g_hard_irq_killer_baton);
+        oz::sys_cap_delete(killer_tcb);
+        oz::sys_cap_delete(g_hard_irq_ep);
+        oz::sys_cap_delete(irq);
+    }
+
+    // 5. Pending IRQ delivered on initial blocking Syscall::Recv + Syscall::Reply completion
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x82);
+        g_hard_pend_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        g_hard_pend_step = 0;
+        g_hard_pend_reply_res = -999;
+
+        // Trigger IRQ before any waiter enters Recv -> sets pending + masks
+        oz::sys_irq_trigger(irq);
+
+        std::uint32_t w_tcb = ktest_make_worker(hard_pending_irq_reply_worker, 0x700D05000000ULL);
+        std::uint32_t w_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(w_baton, w_notif, 0x8201ULL);
+        oz::sys_tcb_bind_baton(w_tcb, w_baton);
+
+        oz::SchedResult r1 = oz::sys_baton_switch(w_baton, 50000);
+        std::uint64_t w_bdg = 0;
+        bool notif_ok = (oz::sys_notification_poll(w_notif, &w_bdg) == 0 && w_bdg == 0x8201ULL);
+        oz::SchedResult r2 = oz::sys_baton_switch(w_baton, 50000);
+
+        TEST_REPORT("KTEST", "Hardening [5/8] Pending IRQ on initial Recv & Syscall::Reply domain pop",
+                    r1.reason == oz::SchedReason::BLOCKED && notif_ok &&
+                    r2.reason == oz::SchedReason::ORPHANED &&
+                    g_hard_pend_step == 2 && g_hard_pend_reply_res == 0);
+
+        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_cap_delete(w_notif);
+        oz::sys_cap_delete(w_baton);
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(g_hard_pend_ep);
+        oz::sys_cap_delete(irq);
+    }
+
+    // 6. Notification::bind_parent immediate unread signal propagation
+    {
+        std::uint32_t n_parent = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n_child = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_notification_signal(n_child, 0x10ULL);
+
+        int bp_res = oz::sys_notification_bind_parent(n_child, n_parent, (1ULL << 5));
+        std::uint64_t p_val = 0;
+        int poll_res = oz::sys_notification_poll(n_parent, &p_val);
+
+        TEST_REPORT("KTEST", "Hardening [6/8] Notification::bind_parent propagates pre-existing signals",
+                    bp_res == 0 && poll_res == 0 && p_val == (1ULL << 5));
+
+        oz::sys_cap_delete(n_child);
+        oz::sys_cap_delete(n_parent);
+    }
+
+    // 7. BatonOp::Switch depth overflow preserves 0 budget & Switch(quantum>0) replenishes
+    {
+        g_hard_chain_idx = 0;
+        g_hard_chain_deadlk_res = 0;
+        std::uint32_t tcbs[HARD_CHAIN_LEN]{};
+        for (std::size_t i = 0; i < HARD_CHAIN_LEN; ++i) {
+            tcbs[i] = ktest_make_worker(hard_chain_worker, 0x700D10000000ULL + (i * 0x1000000ULL));
+            g_hard_chain_batons[i] = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(tcbs[i], g_hard_chain_batons[i]);
+        }
+
+        g_hard_zero_ran = 0;
+        std::uint32_t z_tcb = ktest_make_worker(hard_zero_budget_worker, 0x700D30000000ULL);
+        g_hard_chain_extra_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(z_tcb, g_hard_chain_extra_baton);
+
+        oz::SchedResult chain_res = oz::sys_baton_switch(g_hard_chain_batons[0], 50000);
+        // After DEADLK, g_hard_chain_extra_baton must still have remaining == 0 (TIMEOUT)
+        oz::SchedResult after_deadlk = oz::sys_baton_switch(g_hard_chain_extra_baton, 0);
+        bool zero_before = (g_hard_zero_ran == 0);
+        // Now replenish & switch via BatonOp::Switch(quantum_us > 0)
+        oz::SchedResult after_rep = oz::sys_baton_switch(g_hard_chain_extra_baton, 50000);
+
+        TEST_REPORT("KTEST", "Hardening [7/8] BatonOp::Switch DEADLK no-mutation & zero-budget replenishment",
+                    chain_res.reason == oz::SchedReason::ORPHANED &&
+                    g_hard_chain_deadlk_res == oz::SYS_ERR_DEADLK &&
+                    after_deadlk.reason == oz::SchedReason::TIMEOUT && zero_before &&
+                    after_rep.reason == oz::SchedReason::ORPHANED && g_hard_zero_ran == 1);
+
+        oz::sys_cap_delete(g_hard_chain_extra_baton);
+        oz::sys_cap_delete(z_tcb);
+        for (std::size_t i = 0; i < HARD_CHAIN_LEN; ++i) {
+            oz::sys_cap_delete(g_hard_chain_batons[i]);
+            oz::sys_cap_delete(tcbs[i]);
+        }
+    }
+
+    // 8. Syscall boundary validation (rsi upper bits, IOPort 0x10000, ChannelMode, SetGuard, OzError::NotSupported)
+    {
+        std::int64_t rsi_hi = oz::sys_invoke(
+            oz::to_root_cptr(oz::CAP_SELF_CSPACE),
+            (1ULL << 16) | static_cast<std::uint64_t>(oz::CNodeOp::Identify),
+            oz::to_root_cptr(oz::CAP_SELF_CSPACE));
+
+        std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
+        std::int64_t iop_in_hi = oz::sys_invoke(
+            oz::to_root_cptr(oz::CAP_ROOT_IOPORT),
+            static_cast<std::uint64_t>(oz::IOPortOp::In),
+            0x10000ULL, 1);
+        std::int64_t iop_out_hi = oz::sys_invoke(
+            oz::to_root_cptr(oz::CAP_ROOT_IOPORT),
+            static_cast<std::uint64_t>(oz::IOPortOp::Out),
+            0x10000ULL, 1, 0);
+        auto iop_cr_base = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(oz::CAP_ROOT_IOPORT),
+            static_cast<std::uint64_t>(oz::IOPortOp::Create),
+            0x10000ULL, 1, 0, 0, 0, oz::to_root_cptr(tmp_slot));
+        auto iop_cr_cnt = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(oz::CAP_ROOT_IOPORT),
+            static_cast<std::uint64_t>(oz::IOPortOp::Create),
+            0, 0x10001ULL, 0, 0, 0, oz::to_root_cptr(tmp_slot));
+
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+        auto bad_mode = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            oz::CapRights::ALL.raw(), 0, 99, 0, 0, oz::to_root_cptr(tmp_slot));
+
+        std::uint32_t send_ok = 0;
+        oz::CapInfo send_info{};
+        auto norm_send = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            oz::CapRights::ALL.raw(), 0x42, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING),
+            0, 0, oz::to_root_cptr(tmp_slot));
+        if (norm_send.code == 0 && norm_send.has_cap) {
+            send_ok = tmp_slot;
+            oz::sys_cap_identify(send_ok, &send_info);
+        }
+
+        std::uint32_t sub_cn = oz::sys_cspace_create(oz::CAP_RAM);
+        std::int64_t guard_zero_bad = oz::sys_invoke(
+            oz::to_root_cptr(oz::CAP_SELF_CSPACE),
+            static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+            oz::to_root_cptr(sub_cn), 1, 0);
+        std::int64_t guard_over_bad = oz::sys_invoke(
+            oz::to_root_cptr(oz::CAP_SELF_CSPACE),
+            static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+            oz::to_root_cptr(sub_cn), 0x10ULL, 4);
+        std::int64_t guard_ok = oz::sys_invoke(
+            oz::to_root_cptr(oz::CAP_SELF_CSPACE),
+            static_cast<std::uint64_t>(oz::CNodeOp::SetGuard),
+            oz::to_root_cptr(sub_cn), 0x5ULL, 4);
+
+        bool err_map_ok = (oz::to_oz_error(oz::SYS_ERR_NOT_SUPPORTED) == oz::OzError::NotSupported);
+
+        TEST_REPORT("KTEST", "Hardening [8/8] Syscall boundary validation & OzError::NotSupported",
+                    rsi_hi == oz::SYS_ERR_INVALID &&
+                    iop_in_hi == oz::SYS_ERR_INVALID && iop_out_hi == oz::SYS_ERR_INVALID &&
+                    static_cast<std::int64_t>(iop_cr_base.rsi) == oz::SYS_ERR_INVALID &&
+                    static_cast<std::int64_t>(iop_cr_cnt.rsi) == oz::SYS_ERR_INVALID &&
+                    static_cast<std::int64_t>(bad_mode.rsi) == oz::SYS_ERR_INVALID &&
+                    send_ok != 0 && oz::CapRights::from_raw(send_info.rights).object == 0 &&
+                    guard_zero_bad == oz::SYS_ERR_INVALID && guard_over_bad == oz::SYS_ERR_INVALID &&
+                    guard_ok == 0 && err_map_ok);
+
+        if (send_ok != 0) oz::sys_cap_delete(send_ok);
+        oz::g_slot_allocator.free(tmp_slot);
+        oz::sys_cap_delete(sub_cn);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(ep_c);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -13173,6 +13618,7 @@ extern "C" void _start() {
     oz::ktest::run_irq_baton_domain_unification_tests();
     oz::ktest::run_o1_revoke_and_deep_cnode_tests();
     oz::ktest::run_iommu_and_device_capability_tests();
+    oz::ktest::run_hardening_regression_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
