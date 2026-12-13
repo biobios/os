@@ -18,6 +18,8 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
         case CapType::PageTable:
         case CapType::VSpace:
             return dispatch_pt_invocation(cur, resolved, args);
+        case CapType::IOPageTable:
+            return dispatch_iopt_invocation(cur, resolved, args);
         case CapType::Ram:
             return dispatch_ram_invocation(cur, resolved, args);
         case CapType::Baton:
@@ -34,6 +36,7 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
         case CapType::PtShadow:
         case CapType::RamRoot:
+        case CapType::IoPtShadow:
             kernel_panic("dispatch_kernel_invocation: internal CDT node reached invocation");
     }
     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));

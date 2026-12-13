@@ -133,6 +133,11 @@ int sys_cap_identify(std::uint32_t cap_id, CapInfo* info);
 
 // Helper functions for hierarchical page table management
 std::uint32_t sys_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level);
+std::uint32_t sys_io_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level = 0);
+int sys_iopt_map_table(std::uint32_t parent_iopt_cap, std::uint64_t idx_or_iova, std::uint32_t child_iopt_cap);
+int sys_iopt_map_frame(std::uint32_t iopt_cap, std::uint64_t idx_or_iova, std::uint64_t frame_cap,
+                       std::uint64_t io_flags, std::uint64_t page_offset = 0);
+int sys_iopt_unmap(std::uint32_t iopt_cap, std::uint64_t idx_or_iova);
 std::uint32_t sys_alloc_shared_pt(std::uint32_t ram_cap, std::size_t num_pages, std::uint64_t flags);
 std::uint32_t sys_ensure_intermediate_pt(std::uint32_t vspace_cap, std::uint32_t ram_cap, std::uint64_t virt_addr, std::uint32_t target_level);
 

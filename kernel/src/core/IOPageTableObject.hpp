@@ -1,0 +1,110 @@
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+#include "core/Capability.hpp"
+#include "memory/Address.hpp"
+
+namespace oz {
+
+struct IoPageTableEntry {
+    std::uint64_t value{0};
+
+    static constexpr std::uint64_t READ      = 1ULL << 0;
+    static constexpr std::uint64_t WRITE     = 1ULL << 1;
+    static constexpr std::uint64_t PHYS_MASK = 0x000F'FFFF'FFFF'F000ULL;
+
+    constexpr bool isPresent() const { return (value & (READ | WRITE)) != 0; }
+    constexpr bool isPresent() const volatile { return (value & (READ | WRITE)) != 0; }
+
+    constexpr std::uintptr_t getAddress() const { return value & PHYS_MASK; }
+
+    constexpr void set(std::uintptr_t phys_addr, std::uint64_t flags) {
+        value = (phys_addr & PHYS_MASK) | (flags & (READ | WRITE));
+    }
+    constexpr void clear() { value = 0; }
+};
+static_assert(sizeof(IoPageTableEntry) == 8, "IoPageTableEntry must be 8 bytes");
+
+struct alignas(4096) IoPageTable {
+    static constexpr std::size_t ENTRY_COUNT = 512;
+    IoPageTableEntry entries[ENTRY_COUNT];
+
+    constexpr IoPageTableEntry& operator[](std::size_t index) { return entries[index]; }
+    constexpr const IoPageTableEntry& operator[](std::size_t index) const { return entries[index]; }
+
+    void clear() {
+        for (std::size_t i = 0; i < ENTRY_COUNT; ++i) {
+            entries[i].clear();
+        }
+    }
+};
+static_assert(sizeof(IoPageTable) == 4096, "IoPageTable must be 4096 bytes");
+static_assert(alignof(IoPageTable) == 4096, "IoPageTable must be 4096-byte aligned");
+
+class IOPageTableObject : public ObjectHeader {
+public:
+    static constexpr std::size_t    BODY_PAGES    = 5;         // 20 KiB (5 pages)
+    static constexpr std::uintptr_t BODY_SIZE     = 0x5000ULL; // 20 KiB
+    static constexpr std::uintptr_t SHADOW_OFFSET = 0x1000ULL; // +4 KiB
+
+private:
+    std::uintptr_t hw_phys_{0};
+    std::uint32_t  bound_group_count_{0};
+    std::uint16_t  domain_id_{0};
+    std::uint8_t   level_{1};
+    [[maybe_unused]] std::uint8_t pad_{0};
+
+public:
+    explicit IOPageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1);
+    ~IOPageTableObject();
+
+    void release() {
+        if (release_ref()) {
+            release_dead_object(this);
+        }
+    }
+
+    std::uint8_t level() const { return level_; }
+    std::uint16_t domain_id() const { return domain_id_; }
+    std::uint32_t bound_group_count() const { return bound_group_count_; }
+
+    IoPageTable* hw_table() const {
+        return reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET);
+    }
+    std::uintptr_t phys_addr() const {
+        return hw_phys_;
+    }
+    CdtNode* shadow_slots() const {
+        return reinterpret_cast<CdtNode*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET);
+    }
+
+    bool resolve_index(std::uint64_t iova_or_index, std::size_t& out_index) const {
+        std::size_t idx = static_cast<std::size_t>(iova_or_index);
+        if (iova_or_index >= 512) {
+            idx = static_cast<std::size_t>((iova_or_index >> (12 + (level_ - 1) * 9)) & 0x1FFULL);
+        }
+        if (idx >= 512) {
+            return false;
+        }
+        out_index = idx;
+        return true;
+    }
+
+    int map_child_table(std::size_t idx, Capability* child_slot);
+    int map_frame(std::size_t idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags);
+    int unmap_entry(std::size_t idx);
+
+    bool acquire_domain_id_for_bind();
+    void release_domain_id_for_unbind();
+};
+
+static_assert(sizeof(IOPageTableObject) == 32, "IOPageTableObject header must be 32 bytes");
+static_assert(alignof(IOPageTableObject) >= 8, "IOPageTableObject must be at least 8-byte aligned");
+static_assert(!__is_polymorphic(IOPageTableObject), "IOPageTableObject must be non-polymorphic");
+static_assert(IOPageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == IOPageTableObject::BODY_SIZE,
+              "IO shadow slots must occupy +0x1000..+0x4FFF");
+
+void io_pt_shadow_release(CdtNode* node);
+
+} // namespace oz

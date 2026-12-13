@@ -420,6 +420,39 @@ std::uint32_t sys_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level) {
     return sys_ram_retype(ram_cap, t, level);
 }
 
+std::uint32_t sys_io_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level) {
+    return sys_ram_retype(ram_cap, ObjectType::IOPageTable, level);
+}
+
+int sys_iopt_map_table(std::uint32_t parent_iopt_cap, std::uint64_t idx_or_iova, std::uint32_t child_iopt_cap) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                              root_slot_cptr(parent_iopt_cap),
+                              static_cast<std::uint64_t>(IOPTOp::MapTable),
+                              idx_or_iova,
+                              0, 0, 0,
+                              root_slot_cptr(child_iopt_cap),
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_iopt_map_frame(std::uint32_t iopt_cap, std::uint64_t idx_or_iova, std::uint64_t frame_cap,
+                       std::uint64_t io_flags, std::uint64_t page_offset) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                              root_slot_cptr(iopt_cap),
+                              static_cast<std::uint64_t>(IOPTOp::MapFrame),
+                              idx_or_iova,
+                              page_offset,
+                              io_flags,
+                              0,
+                              frame_cap_to_cptr(frame_cap),
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_iopt_unmap(std::uint32_t iopt_cap, std::uint64_t idx_or_iova) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(iopt_cap), static_cast<std::uint64_t>(IOPTOp::Unmap), idx_or_iova));
+}
+
 std::uint32_t sys_alloc_shared_pt(std::uint32_t ram_cap, std::size_t num_pages, std::uint64_t flags) {
     (void)flags;
     if (num_pages == 0) return INVALID_CAP_ID;

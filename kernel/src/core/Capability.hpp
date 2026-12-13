@@ -8,6 +8,7 @@
 namespace oz {
 
 class PageTableObject;
+class IOPageTableObject;
 class RamObject;
 class CNode;
 class IRQHandler;
@@ -23,6 +24,7 @@ struct Capability;
 struct ObjectHeader;
 [[noreturn]] void kernel_panic(const char* msg);
 void pt_shadow_release(CdtNode* node);
+void io_pt_shadow_release(CdtNode* node);
 void release_dead_object(ObjectHeader* obj);
 bool is_in_destruction_drain();
 
@@ -47,8 +49,9 @@ enum class KernelObjectKind : std::uint8_t {
     CNode           = 2,
     Endpoint        = 3,
     Notification    = 4,
-    Baton           = 5,
-    TCB             = 6,
+    Baton             = 5,
+    TCB               = 6,
+    IOPageTableObject = 7,
 };
 
 struct ObjectHeader {
@@ -70,8 +73,9 @@ struct alignas(8) CdtNode {
     CdtNode*      cdt_parent{nullptr};       //  8 bytes
 private:
     union {
-        CdtNode*         next_child_{nullptr};    //  8 bytes
-        PageTableObject* shadow_child_pt_;        //  8 bytes (CapType::PtShadow 専用)
+        CdtNode*           next_child_{nullptr};    //  8 bytes
+        PageTableObject*   shadow_child_pt_;        //  8 bytes (CapType::PtShadow 専用)
+        IOPageTableObject* shadow_child_iopt_;      //  8 bytes (CapType::IoPtShadow 専用)
     };
 protected:
     void clear_cdt_links() {
@@ -90,10 +94,10 @@ public:
     CapType type() const { return static_cast<CapType>(flags & 0xFF); }
 
     CdtNode* first_child() const {
-        return is_pt_shadow() ? nullptr : next_child_;
+        return is_shadow_node() ? nullptr : next_child_;
     }
     void set_first_child(CdtNode* c) {
-        if (is_pt_shadow()) kernel_panic("CdtNode: PT_SHADOW cannot have CDT children");
+        if (is_shadow_node()) kernel_panic("CdtNode: shadow node cannot have CDT children");
         next_child_ = c;
     }
 
@@ -105,6 +109,17 @@ public:
         if (!is_pt_shadow()) kernel_panic("CdtNode: take_shadow_child_pt on non-PT_SHADOW");
         PageTableObject* pt = shadow_child_pt_;
         shadow_child_pt_ = nullptr;
+        return pt;
+    }
+
+    void set_shadow_child_iopt(IOPageTableObject* child_iopt) {
+        if (!is_io_pt_shadow()) kernel_panic("CdtNode: set_shadow_child_iopt on non-IO_PT_SHADOW");
+        shadow_child_iopt_ = child_iopt;
+    }
+    IOPageTableObject* take_shadow_child_iopt() {
+        if (!is_io_pt_shadow()) kernel_panic("CdtNode: take_shadow_child_iopt on non-IO_PT_SHADOW");
+        IOPageTableObject* pt = shadow_child_iopt_;
+        shadow_child_iopt_ = nullptr;
         return pt;
     }
 
@@ -122,8 +137,10 @@ public:
         return binding_kind() != BindingSlotKind::None;
     }
 
-    bool is_pt_shadow() const { return type() == CapType::PtShadow; }
-    bool is_ram_root()  const { return type() == CapType::RamRoot; }
+    bool is_pt_shadow()    const { return type() == CapType::PtShadow; }
+    bool is_io_pt_shadow() const { return type() == CapType::IoPtShadow; }
+    bool is_shadow_node()  const { return is_pt_shadow() || is_io_pt_shadow(); }
+    bool is_ram_root()     const { return type() == CapType::RamRoot; }
     bool is_internal_cdt_node() const {
         return static_cast<std::uint8_t>(flags & 0xFF) >= 0xF0;
     }
@@ -206,6 +223,15 @@ struct PageTableData {
     PageTableObject* self_pt;      // 8 bytes: PageTableObject*
     std::uint64_t    reserved[3];  // 24 bytes
 };
+
+struct IOPageTableData {
+    IOPageTableObject* table;         // [0..7]
+    std::uint8_t       level;         // [8] (1..4)
+    std::uint8_t       reserved[15];  // [9..23]
+    void*              binding_owner; // [24..31] cap_bind_slot() 予約領域
+};
+static_assert(sizeof(IOPageTableData) == 32);
+static_assert(__builtin_offsetof(IOPageTableData, binding_owner) == 24);
 
 struct RamData {
     RamObject*    ram;          // 8 bytes: RamObject*
@@ -313,6 +339,7 @@ template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendE
 template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification> {};
 template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton> {};
 template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder> {};
+template <> struct CapTraits<IOPageTableData>     : CapTraitsBase<CapType::IOPageTable> {};
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致
 template <>
@@ -468,6 +495,19 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
     };
     CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
     slot->init_header(t, rights);
+}
+
+inline void init_io_pagetable_slot(Capability* slot, IOPageTableObject* iopt_obj, std::uint8_t level,
+                                   CapRights rights = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL)) {
+    slot->clear_without_release();
+    auto cap = TypedCap<IOPageTableData>(slot);
+    *cap = IOPageTableData{
+        .table = iopt_obj,
+        .level = level,
+        .reserved = {},
+        .binding_owner = nullptr
+    };
+    slot->init_header(CapType::IOPageTable, rights);
 }
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {

@@ -3,6 +3,8 @@
 #include "core/Capability.hpp"
 #include "core/CNode.hpp"
 #include "core/PageTableObject.hpp"
+#include "core/IOPageTableObject.hpp"
+#include "hardware/IOMMU.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
@@ -158,6 +160,28 @@ public:
         __builtin_memset(hdr_virt, 0, sizeof(PageTableObject));
         __builtin_memset(body_virt, 0, body_bytes);
         return new (hdr_virt) PageTableObject(body_phys, level);
+    }
+
+    IOPageTableObject* retype_io_pagetable(std::uint8_t level) {
+        if (level < 1 || level > iommu::pt_levels()) return nullptr;
+        std::size_t hdr_off = 0;
+        if (!align_up_checked(front_offset_, alignof(IOPageTableObject), hdr_off)) return nullptr;
+        if (hdr_off > tail_offset_ || sizeof(IOPageTableObject) > tail_offset_ - hdr_off) return nullptr;
+
+        std::size_t new_front = hdr_off + sizeof(IOPageTableObject);
+        std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
+        if (IOPageTableObject::BODY_PAGES > max_pages) return nullptr;
+
+        front_offset_ = new_front;
+        std::size_t body_bytes = IOPageTableObject::BODY_PAGES * 4096ULL;
+        tail_offset_ -= body_bytes;
+
+        std::uintptr_t body_phys = phys_base_ + tail_offset_;
+        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
+        void* body_virt = reinterpret_cast<void*>(body_phys + DIRECT_MAP_OFFSET);
+        __builtin_memset(hdr_virt, 0, sizeof(IOPageTableObject));
+        __builtin_memset(body_virt, 0, body_bytes);
+        return new (hdr_virt) IOPageTableObject(body_phys, level);
     }
 
     CNode* retype_cnode(std::uint8_t size_bits) {

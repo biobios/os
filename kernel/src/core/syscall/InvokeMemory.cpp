@@ -1,6 +1,8 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/PageTableObject.hpp"
+#include "core/IOPageTableObject.hpp"
 #include "core/RamObject.hpp"
+#include "hardware/IOMMU.hpp"
 
 namespace oz {
 
@@ -80,6 +82,79 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
     }
 }
 
+InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (!resolved.slot || resolved.slot->type() != CapType::IOPageTable) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    auto iopt_cap = TypedCap<IOPageTableData>::from(resolved.slot);
+    if (!iopt_cap || !iopt_cap->table) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto* iopt_obj = iopt_cap->table;
+
+    auto op = static_cast<IOPTOp>(args.op);
+    if (args.op == GENERIC_OP_DERIVE) op = IOPTOp::Derive;
+    switch (op) {
+        case IOPTOp::Derive:
+            return handle_object_derive(ctx, resolved.slot, args);
+
+        case IOPTOp::MapFrame: {
+            auto in = resolve_invocation_input_cap(ctx, args, true);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+
+            if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (in.slot->type() != CapType::Frame) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            }
+            std::size_t index = 0;
+            if (!iopt_obj->resolve_index(args.payload[0], index)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            std::uint64_t page_offset  = args.payload[1];
+            std::uint64_t io_map_flags = args.payload[2];
+            int res = iopt_obj->map_frame(index, in.slot, page_offset, io_map_flags);
+            return InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        case IOPTOp::MapTable: {
+            auto in = resolve_invocation_input_cap(ctx, args, true);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+
+            if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (in.slot->type() != CapType::IOPageTable) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            }
+            if (!in.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            std::size_t index = 0;
+            if (!iopt_obj->resolve_index(args.payload[0], index)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            int res = iopt_obj->map_child_table(index, in.slot);
+            return InvocationOutcome::payloadOnly(IpcPayload(res));
+        }
+
+        case IOPTOp::Unmap: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::UNMAP)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            std::size_t index = 0;
+            if (!iopt_obj->resolve_index(args.payload[0], index)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            return InvocationOutcome::payloadOnly(IpcPayload(iopt_obj->unmap_entry(index)));
+        }
+
+        default:
+            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+}
+
 InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if (!resolved.slot || resolved.slot->type() != CapType::Ram) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
@@ -130,6 +205,16 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 PageTableObject* pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
                 if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 init_pagetable_object_slot(out.slot, pt, static_cast<std::uint8_t>(level), child_rights);
+                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                return InvocationOutcome::capAttached();
+            } else if (type == ObjectType::IOPageTable) {
+                std::uint64_t level = (arg == 0) ? iommu::pt_levels() : arg;
+                if (level < 1 || level > iommu::pt_levels()) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
+                IOPageTableObject* iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
+                if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                init_io_pagetable_slot(out.slot, iopt, static_cast<std::uint8_t>(level), child_rights);
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::CNode) {

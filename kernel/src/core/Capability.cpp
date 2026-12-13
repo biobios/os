@@ -2,6 +2,7 @@
 #include "core/CapOperations.hpp"
 #include "core/RamObject.hpp"
 #include "core/PageTableObject.hpp"
+#include "core/IOPageTableObject.hpp"
 #include "core/CNode.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Endpoint.hpp"
@@ -97,6 +98,9 @@ static void destroy_dead_object(ObjectHeader* obj) {
         case KernelObjectKind::PageTableObject:
             static_cast<PageTableObject*>(obj)->~PageTableObject();
             break;
+        case KernelObjectKind::IOPageTableObject:
+            static_cast<IOPageTableObject*>(obj)->~IOPageTableObject();
+            break;
         case KernelObjectKind::CNode:
             static_cast<CNode*>(obj)->~CNode();
             break;
@@ -126,6 +130,10 @@ static void release_cdt_node_nonrecursive(CdtNode* node) {
     if (!node) return;
     if (node->is_pt_shadow()) {
         pt_shadow_release(node);
+        return;
+    }
+    if (node->is_io_pt_shadow()) {
+        io_pt_shadow_release(node);
         return;
     }
     if (node->is_ram_root()) {
@@ -193,6 +201,11 @@ void acquire_slot_references(Capability* slot) {
                 c->self_pt->add_ref();
             }
             break;
+        case CapType::IOPageTable:
+            if (auto c = TypedCap<IOPageTableData>::from(slot); c && c->table) {
+                c->table->add_ref();
+            }
+            break;
         case CapType::RecvEndpoint:
             if (auto c = TypedCap<RecvEndpointData>::from(slot); c && c->endpoint) {
                 c->endpoint->add_ref();
@@ -227,6 +240,7 @@ void acquire_slot_references(Capability* slot) {
             break;
         case CapType::PtShadow:
         case CapType::RamRoot:
+        case CapType::IoPtShadow:
             kernel_panic("acquire_slot_references: internal CDT node reached Capability path");
     }
 }
@@ -257,6 +271,7 @@ void Capability::release_and_clear() {
 
     RamObject* ram_ptr = nullptr;
     PageTableObject* pt_ptr = nullptr;
+    IOPageTableObject* iopt_ptr = nullptr;
     CNode* cnode_ptr = nullptr;
     Endpoint* recv_ep = nullptr;
     Endpoint* send_ep = nullptr;
@@ -287,6 +302,12 @@ void Capability::release_and_clear() {
             if (auto pt = TypedCap<PageTableData>::from(this)) {
                 pt_ptr = pt->self_pt;
                 if (is_binding) btarget = pt_ptr;
+            }
+            break;
+        case CapType::IOPageTable:
+            if (auto iopt = TypedCap<IOPageTableData>::from(this)) {
+                iopt_ptr = iopt->table;
+                if (is_binding) btarget = iopt_ptr;
             }
             break;
         case CapType::RecvEndpoint:
@@ -324,6 +345,7 @@ void Capability::release_and_clear() {
             break;
         case CapType::PtShadow:
         case CapType::RamRoot:
+        case CapType::IoPtShadow:
             kernel_panic("Capability::release_and_clear: internal CDT node reached Capability path");
     }
 
@@ -346,6 +368,8 @@ void Capability::release_and_clear() {
         ram_ptr->release();
     } else if (pt_ptr) {
         pt_ptr->release();
+    } else if (iopt_ptr) {
+        iopt_ptr->release();
     } else if (notif_ptr) {
         notif_ptr->release();
     } else if (baton_ptr) {
@@ -392,7 +416,7 @@ void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* tar
 void cdt_insert_child(CdtNode* parent, CdtNode* child) {
     if (!parent || !child) return;
     child->cdt_parent       = parent;
-    if (!child->is_pt_shadow()) {
+    if (!child->is_shadow_node()) {
         child->set_first_child(nullptr);
     }
     child->cdt_next_sibling = parent->first_child();
@@ -433,7 +457,7 @@ static void unlink_and_reparent_cdt_node(CdtNode* target) {
     }
 
     target->cdt_parent = nullptr;
-    if (!target->is_pt_shadow()) {
+    if (!target->is_shadow_node()) {
         target->set_first_child(nullptr);
     }
     target->cdt_next_sibling = nullptr;

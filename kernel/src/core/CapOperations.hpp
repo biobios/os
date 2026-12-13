@@ -42,6 +42,11 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             auto pb = TypedCap<PageTableData>::from(b);
             return pa && pb && pa->self_pt != nullptr && pa->self_pt == pb->self_pt;
         }
+        case CapType::IOPageTable: {
+            auto ia = TypedCap<IOPageTableData>::from(a);
+            auto ib = TypedCap<IOPageTableData>::from(b);
+            return ia && ib && ia->table != nullptr && ia->table == ib->table;
+        }
         case CapType::RecvEndpoint: {
             auto ea = TypedCap<RecvEndpointData>::from(a);
             auto eb = TypedCap<RecvEndpointData>::from(b);
@@ -77,6 +82,7 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             return false;
         case CapType::PtShadow:
         case CapType::RamRoot:
+        case CapType::IoPtShadow:
             kernel_panic("is_same_kernel_object: internal CDT node reached Capability comparison");
     }
     return false;
@@ -222,6 +228,7 @@ inline bool cap_bind_slot(
     bool use_badge_override = false
 ) {
     static_assert(__builtin_offsetof(PageTableData, reserved) + sizeof(std::uint64_t) * 2 == 24);
+    static_assert(__builtin_offsetof(IOPageTableData, binding_owner) == 24);
     static_assert(__builtin_offsetof(SendEndpointData, reserved) == 24);
     static_assert(__builtin_offsetof(NotificationData, reserved) + sizeof(std::uint64_t) == 24);
     static_assert(__builtin_offsetof(BatonData, reserved) + sizeof(std::uint64_t) == 24);
@@ -232,6 +239,7 @@ inline bool cap_bind_slot(
     CapType target_type = src_slot->type();
     if (target_type != CapType::PageTable &&
         target_type != CapType::VSpace &&
+        target_type != CapType::IOPageTable &&
         target_type != CapType::SendEndpoint &&
         target_type != CapType::Notification &&
         target_type != CapType::Baton) {

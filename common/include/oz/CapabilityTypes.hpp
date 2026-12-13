@@ -65,6 +65,14 @@ namespace ObjectRights {
         BIND_VSPACE = 1 << 2, // TCBOp::SetVSpace (L4 VSpace としてのバインド許可)
         ALL         = 0xFFFF,
     };
+    // IOPageTable
+    enum class IOPageTable : std::uint16_t {
+        NONE       = 0,
+        MAP        = 1 << 0, // MapFrame / MapTable 許可
+        UNMAP      = 1 << 1, // Unmap 許可
+        BIND_GROUP = 1 << 2, // IommuGroupOp::BindIOAS でのルート IOAS バインド許可
+        ALL        = 0xFFFF,
+    };
     // TCB
     enum class Tcb : std::uint16_t {
         NONE        = 0,
@@ -143,6 +151,12 @@ namespace ObjectRights {
     }
     inline constexpr PageTable operator&(PageTable a, PageTable b) {
         return static_cast<PageTable>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+    }
+    inline constexpr IOPageTable operator|(IOPageTable a, IOPageTable b) {
+        return static_cast<IOPageTable>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+    }
+    inline constexpr IOPageTable operator&(IOPageTable a, IOPageTable b) {
+        return static_cast<IOPageTable>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
     }
     inline constexpr Tcb operator|(Tcb a, Tcb b) {
         return static_cast<Tcb>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
@@ -247,6 +261,9 @@ struct CapRights {
     constexpr bool has_object(ObjectRights::PageTable pt) const {
         return (object & static_cast<std::uint16_t>(pt)) == static_cast<std::uint16_t>(pt);
     }
+    constexpr bool has_object(ObjectRights::IOPageTable iopt) const {
+        return (object & static_cast<std::uint16_t>(iopt)) == static_cast<std::uint16_t>(iopt);
+    }
     constexpr bool has_object(ObjectRights::RecvEndpoint r) const {
         return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
     }
@@ -293,6 +310,9 @@ struct CapRights {
     }
     static constexpr CapRights for_pagetable(SlotRights s, CommRights c, ObjectRights::PageTable pt) {
         return CapRights(s, c, static_cast<std::uint16_t>(pt));
+    }
+    static constexpr CapRights for_io_pagetable(SlotRights s, CommRights c, ObjectRights::IOPageTable iopt) {
+        return CapRights(s, c, static_cast<std::uint16_t>(iopt));
     }
     static constexpr CapRights for_tcb(SlotRights s, CommRights c, ObjectRights::Tcb t) {
         return CapRights(s, c, static_cast<std::uint16_t>(t));
@@ -399,8 +419,10 @@ enum class CapType : std::uint8_t {
     TCB             = 11,
     VSpace          = 12,
     CNode           = 13,
+    IOPageTable     = 15,
     PtShadow        = 0xF0, // カーネル内部専用: PageTableObject::shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
+    IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()
 };
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;
@@ -414,7 +436,7 @@ inline constexpr CapType to_cap_type(CapType t) {
 }
 
 inline constexpr CapType to_cap_type(std::uint32_t val) {
-    if (val >= 1 && val <= 13 && val != 3) {
+    if ((val >= 1 && val <= 13 && val != 3) || val == 15) {
         return static_cast<CapType>(val);
     }
     return CapType::Null;

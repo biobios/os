@@ -651,6 +651,60 @@ static_assert(sizeof(PageTableHandle) == sizeof(CapHandle), "Derived handle must
 using PageTable = PageTableHandle;
 
 // ============================================================================
+// IOPageTableHandle / IOPageTable
+// ============================================================================
+
+class IOPageTableHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit IOPageTableHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static IOPageTableHandle borrow(std::uint64_t cptr) noexcept { return IOPageTableHandle(cptr, false); }
+    static IOPageTableHandle own(std::uint64_t cptr) noexcept { return IOPageTableHandle(cptr, true); }
+
+    static IOPageTableHandle borrow_root_slot(std::uint32_t slot) noexcept {
+        return IOPageTableHandle(encode_cptr(slot, 12), false);
+    }
+    static IOPageTableHandle own_root_slot(std::uint32_t slot) noexcept {
+        return IOPageTableHandle(encode_cptr(slot, 12), true);
+    }
+
+    static IOPageTableHandle from(std::uint64_t cptr) { return IOPageTableHandle(cptr, false); }
+
+    std::int64_t map_frame(std::uint64_t iova_or_index, std::uint64_t frame_cptr, std::uint64_t io_flags, std::uint64_t page_offset = 0) const {
+        if (frame_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IOPTOp::MapFrame),
+                                  iova_or_index,
+                                  page_offset,
+                                  io_flags,
+                                  0,
+                                  to_root_cptr(frame_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t map_child(std::uint64_t iova_or_index, std::uint64_t child_iopt_cptr) const {
+        if (child_iopt_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IOPTOp::MapTable),
+                                  iova_or_index,
+                                  0, 0, 0,
+                                  to_root_cptr(child_iopt_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t unmap(std::uint64_t iova_or_index) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IOPTOp::Unmap), iova_or_index);
+    }
+};
+static_assert(sizeof(IOPageTableHandle) == sizeof(CapHandle), "Derived handle must not add members");
+
+using IOPageTable = IOPageTableHandle;
+
+// ============================================================================
 // VSpaceHandle
 // ============================================================================
 

@@ -163,6 +163,11 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                     if (pt->self_pt) level = pt->self_pt->level();
                 }
                 size = 4096;
+            } else if (res.slot->type() == CapType::IOPageTable) {
+                if (auto iopt = TypedCap<IOPageTableData>::from(res.slot)) {
+                    level = iopt->level;
+                }
+                size = 4096;
             } else if (res.slot->type() == CapType::Ram) {
                 if (auto r = TypedCap<RamData>::from(res.slot)) {
                     if (r->ram) size = r->ram->total_bytes();
