@@ -9,8 +9,10 @@
 #include "core/Endpoint.hpp"
 #include "core/CapOperations.hpp"
 #include "core/IRQDispatch.hpp"
+#include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
+#include <oz/Result.hpp>
 #include <cstdint>
 
 namespace oz {
@@ -530,12 +532,22 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         IRQHandler dummy1, dummy2;
         if (oz::irq::registerHandler(0, &dummy1)) return 266;
         if (oz::irq::registerHandler(31, &dummy1)) return 267;
+        if (oz::irq::isValidUserVector(32) || oz::irq::isValidUserVector(254) || oz::irq::isValidUserVector(255)) return 278;
+        if (!oz::irq::isValidUserVector(33) || !oz::irq::isValidUserVector(253)) return 279;
+        if (oz::irq::registerHandler(32, &dummy1)) return 280;
+        if (oz::irq::registerHandler(254, &dummy1)) return 281;
+        if (oz::irq::registerHandler(255, &dummy1)) return 282;
         if (oz::irq::registerHandler(250, nullptr)) return 268;
         if (!oz::irq::registerHandler(250, &dummy1)) return 269;
         if (oz::irq::registerHandler(250, &dummy2)) return 270;
         if (oz::irq::getHandler(250) != &dummy1) return 271;
         if (!oz::irq::unregisterHandler(250, &dummy1)) return 272;
         if (oz::irq::getHandler(250) != nullptr) return 273;
+
+        // Re-initializing an inactive IRQHandler via init() must preserve clean state without panicking
+        dummy1.init(250);
+        dummy1.init(251);
+        if (dummy1.get_vector() != 251 || !dummy1.isMasked() || dummy1.isRegistered()) return 283;
 
         if (oz::utils::isPowerOf2(0) || !oz::utils::isPowerOf2(1) || !oz::utils::isPowerOf2(2) ||
             oz::utils::isPowerOf2(3) || !oz::utils::isPowerOf2(4) ||
@@ -547,6 +559,210 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (enc == CPTR_NULL || encode_root_slot(5, 64) != CPTR_NULL) return 275;
         if (to_root_cptr(5, 0) != CPTR_NULL || to_root_cptr(5, 63) != CPTR_NULL) return 276;
         if (to_root_cptr(5, 12) != enc || to_root_cptr(enc, 12) != enc) return 277;
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 11: C++20 Result assignment, BAR shadow release & IOMMU/Switch invariants
+    // -------------------------------------------------------------------------
+    {
+        // 11a. BAR Frame PtShadow release (PT_SHADOW_FLAG_DEVICE_OWNER)
+        test_ram->reset();
+        PageTableObject* pt_bar = test_ram->retype_pagetable(1);
+        if (!pt_bar) return 290;
+        PciDeviceEntry dummy_dev{};
+        dummy_dev.add_ref(); // ref_count = 1
+        Capability pt_bar_cap, bar_frame_cap;
+        init_pagetable_object_slot(&pt_bar_cap, pt_bar, 1, CapRights::ALL);
+        init_frame_slot(&bar_frame_cap, 0xE0000000ULL, 1, CapRights::ALL, FRAME_FLAG_IS_DEVICE, &dummy_dev); // ref = 2
+        cdt_insert_child(test_ram->children_root_ptr(), &pt_bar_cap);
+        cdt_insert_child(test_ram->children_root_ptr(), &bar_frame_cap);
+        if (pt_bar->map_frame(7, &bar_frame_cap, 0, MapFrameFlags::WRITABLE) != 0) return 291; // ref = 3
+        if (!pt_bar->shadow_slots()[7].has_shadow_owner_device()) return 292;
+        if (dummy_dev.ref_count != 3) return 293;
+        if (pt_bar->unmap_entry(7) != 0) return 294; // ref = 2
+        if (dummy_dev.ref_count != 2 || pt_bar->shadow_slots()[7].has_shadow_owner_device()) return 295;
+        cdt_remove_and_reparent(&bar_frame_cap); // ref = 1
+        cdt_remove_and_reparent(&pt_bar_cap);
+        if (dummy_dev.ref_count != 1) return 296;
+        test_ram->reset();
+
+        // 11b. Result<NonTrivial, OzError> 4 assignment combinations + self-assignment
+        struct NonTrivialCounter {
+            int val{0};
+            int* alive_cnt{nullptr};
+            NonTrivialCounter(int v, int* c) : val(v), alive_cnt(c) { ++(*alive_cnt); }
+            NonTrivialCounter(const NonTrivialCounter& o) : val(o.val), alive_cnt(o.alive_cnt) { ++(*alive_cnt); }
+            NonTrivialCounter(NonTrivialCounter&& o) noexcept : val(o.val), alive_cnt(o.alive_cnt) { ++(*alive_cnt); }
+            ~NonTrivialCounter() { --(*alive_cnt); }
+        };
+        int live = 0;
+        {
+            using R = Result<NonTrivialCounter, OzError>;
+            R r_ok1(NonTrivialCounter(10, &live));
+            R r_ok2(NonTrivialCounter(20, &live));
+            R r_err1(OzError::InvalidArgument);
+            R r_err2(OzError::PermissionDenied);
+            if (live != 2) return 297;
+
+            r_ok1 = r_ok2;   // Ok <- Ok
+            if (!r_ok1.is_ok() || r_ok1.value().val != 20 || live != 2) return 298;
+            r_ok1 = r_err1;  // Ok <- Err
+            if (!r_ok1.is_err() || r_ok1.error() != OzError::InvalidArgument || live != 1) return 299;
+            r_err2 = r_err1; // Err <- Err
+            if (!r_err2.is_err() || r_err2.error() != OzError::InvalidArgument || live != 1) return 300;
+            r_err2 = r_ok2;  // Err <- Ok
+            if (!r_err2.is_ok() || r_err2.value().val != 20 || live != 2) return 301;
+
+            // Self-assignment (copy and move)
+            R& self_ref = r_err2;
+            r_err2 = self_ref;
+            if (!r_err2.is_ok() || r_err2.value().val != 20 || live != 2) return 302;
+            r_err2 = static_cast<R&&>(self_ref);
+            if (!r_err2.is_ok() || r_err2.value().val != 20 || live != 2) return 303;
+
+            // Move assignments across Ok/Err
+            r_err2 = R(OzError::Timeout);
+            if (!r_err2.is_err() || r_err2.error() != OzError::Timeout || live != 1) return 304;
+            r_err2 = R(NonTrivialCounter(30, &live));
+            if (!r_err2.is_ok() || r_err2.value().val != 30 || live != 2) return 305;
+        }
+        if (live != 0) return 306;
+
+        // 11c. PCIe Switch Union-Find isolation (single-level & multi-level)
+        {
+            PciDeviceEntry devs[11]{};
+            // 0: Root Switch Upstream Port (bus 1 -> sec 2..8)
+            devs[0].is_bridge = true; devs[0].is_pcie = true; devs[0].device_port_type = 5;
+            devs[0].bus = 1; devs[0].secondary_bus = 2; devs[0].subordinate_bus = 8;
+            // 1: Non-ACS Downstream Port D1 (bus 2 -> sec 3..3), 2: Endpoint E1 (bus 3)
+            devs[1].is_bridge = true; devs[1].is_pcie = true; devs[1].device_port_type = 6;
+            devs[1].bus = 2; devs[1].dev = 0; devs[1].secondary_bus = 3; devs[1].subordinate_bus = 3; devs[1].acs_isolated = false;
+            devs[2].is_bridge = false; devs[2].bus = 3;
+            // 3: Non-ACS Downstream Port D2 (bus 2 -> sec 4..4), 4: Endpoint E2 (bus 4)
+            devs[3].is_bridge = true; devs[3].is_pcie = true; devs[3].device_port_type = 6;
+            devs[3].bus = 2; devs[3].dev = 1; devs[3].secondary_bus = 4; devs[3].subordinate_bus = 4; devs[3].acs_isolated = false;
+            devs[4].is_bridge = false; devs[4].bus = 4;
+            // 5: ACS-isolated Downstream Port D3 (bus 2 -> sec 5..7)
+            devs[5].is_bridge = true; devs[5].is_pcie = true; devs[5].device_port_type = 6;
+            devs[5].bus = 2; devs[5].dev = 2; devs[5].secondary_bus = 5; devs[5].subordinate_bus = 7; devs[5].acs_isolated = true;
+            // 6: Nested Switch Upstream Port U1 (bus 5 -> sec 6..7)
+            devs[6].is_bridge = true; devs[6].is_pcie = true; devs[6].device_port_type = 5;
+            devs[6].bus = 5; devs[6].secondary_bus = 6; devs[6].subordinate_bus = 7;
+            // 7: Nested non-ACS Downstream Port D4 (bus 6 -> sec 7..7), 8: Endpoint E3 (bus 7)
+            devs[7].is_bridge = true; devs[7].is_pcie = true; devs[7].device_port_type = 6;
+            devs[7].bus = 6; devs[7].secondary_bus = 7; devs[7].subordinate_bus = 7; devs[7].acs_isolated = false;
+            devs[8].is_bridge = false; devs[8].bus = 7;
+            // 9: ACS-isolated Downstream Port D5 (bus 2 -> sec 8..8), 10: Endpoint E4 (bus 8)
+            devs[9].is_bridge = true; devs[9].is_pcie = true; devs[9].device_port_type = 6;
+            devs[9].bus = 2; devs[9].dev = 3; devs[9].secondary_bus = 8; devs[9].subordinate_bus = 8; devs[9].acs_isolated = true;
+            devs[10].is_bridge = false; devs[10].bus = 8;
+
+            std::size_t uf[11]{};
+            build_iommu_groups_uf(devs, 11, uf);
+            auto find_root = [&](std::size_t x) {
+                while (uf[x] != x) x = uf[x];
+                return x;
+            };
+            // E1 and E2 share group with U0; E3 (nested switch) and E4 (ACS port) stay isolated
+            if (find_root(2) != find_root(4)) return 307;
+            if (find_root(2) != find_root(0)) return 308;
+            if (find_root(8) == find_root(2)) return 309;
+            if (find_root(8) != find_root(6)) return 310;
+            if (find_root(10) == find_root(2) || find_root(10) == find_root(8)) return 311;
+        }
+
+        // 11d. Multi-DRHD no-fallback & QI ring full invariants
+        if (oz::iommu::test_iommu_internal_invariants() != 0) return 312;
+
+        // 11e. derive_bar_frame LAPIC / DRHD MMIO overlap rejection
+        {
+            PciDeviceEntry overlap_dev{};
+            overlap_dev.add_ref();
+            overlap_dev.bars[0].valid = true;
+            overlap_dev.bars[0].phys_base = 0xFEE00000ULL;
+            overlap_dev.bars[0].size = 4096ULL;
+            Capability odev_cap, odest_cap;
+            init_device_slot(&odev_cap, &overlap_dev, CapRights::ALL);
+            if (overlap_dev.derive_bar_frame(0, &odev_cap, &odest_cap) != SYS_ERR_PERM) return 313;
+            if (oz::iommu::drhd_count() > 0) {
+                overlap_dev.bars[0].phys_base = oz::iommu::drhd_mmio_base(0) & ~0xFFFULL;
+                if (overlap_dev.derive_bar_frame(0, &odev_cap, &odest_cap) != SYS_ERR_PERM) return 314;
+            }
+            cdt_remove_and_reparent(&odev_cap);
+        }
+
+        // 11f. PciDeviceEntry FLR state machine, ACS re-enable, ATS disable & IRQHandler exclusive MSI bind
+        {
+            test_ram->reset();
+            std::uintptr_t cfg_phys = 0;
+            void* cfg_ptr = test_ram->alloc_back_pages(1, cfg_phys, true);
+            if (!cfg_ptr) return 315;
+            auto cfg_virt = reinterpret_cast<std::uintptr_t>(cfg_ptr);
+
+            auto w16 = [&](std::uint16_t off, std::uint16_t v) {
+                *reinterpret_cast<volatile std::uint16_t*>(cfg_virt + off) = v;
+            };
+            auto w32 = [&](std::uint16_t off, std::uint32_t v) {
+                *reinterpret_cast<volatile std::uint32_t*>(cfg_virt + off) = v;
+            };
+            auto r16 = [&](std::uint16_t off) -> std::uint16_t {
+                return *reinterpret_cast<const volatile std::uint16_t*>(cfg_virt + off);
+            };
+
+            w16(0x06, 1U << 4);        // Status: Capabilities List
+            *reinterpret_cast<volatile std::uint8_t*>(cfg_virt + 0x34) = 0x40;
+            w16(0x40, 0x0010U);        // PCIe Cap ID=0x10, Next=0
+            w32(0x44, 1U << 28);       // DevCap: FLR supported
+            w32(0x100, 0x000DU | (0x120U << 20)); // ExtCap ACS(0x000D) -> next 0x120
+            w16(0x104, 0x001FU);       // ACS Cap: SV|TB|RR|CR|UF
+            w16(0x106, 0x0000U);       // ACS Ctrl: cleared (simulating post-FLR reset)
+            w32(0x120, 0x000FU);       // ExtCap ATS(0x000F) -> next 0
+            w16(0x126, 1U << 15);      // ATS Ctrl: Enable=1 (must be cleared after FLR)
+
+            PciDeviceEntry flr_dev{};
+            flr_dev.is_pcie = true;
+            flr_dev.has_flr = true;
+            flr_dev.is_multifunction = true;
+            flr_dev.pcie_cap_offset = 0x40;
+            flr_dev.acs_isolated = true; // Was isolated prior to FLR
+            flr_dev.config_virt = cfg_virt;
+            flr_dev.msi.present = true;
+            flr_dev.msi.cap_offset = 0x80;
+
+            if (flr_dev.reset_flr(1) != SYS_ERR_INVALID_STATE) return 316;
+            if (flr_dev.reset_flr(0) != 0 || !flr_dev.flr_in_progress) return 317;
+            if (flr_dev.reset_flr(0) != SYS_ERR_BUSY) return 318;
+
+            std::uint32_t tmp_cfg = 0;
+            if (flr_dev.read_config(0x00, 2, tmp_cfg) != SYS_ERR_BUSY) return 319;
+            if (flr_dev.write_config(0x0C, 1, 0) != SYS_ERR_BUSY) return 320;
+            Capability dummy_irq_slot;
+            if (flr_dev.configure_msi(0, &dummy_irq_slot) != SYS_ERR_BUSY) return 321;
+
+            // Before 100ms elapsed: phase=1 must return SYS_ERR_BUSY
+            flr_dev.flr_start_tsc = oz::x86_64::rdtsc();
+            if (flr_dev.reset_flr(1) != SYS_ERR_BUSY) return 322;
+
+            // Simulate >100ms elapsed
+            flr_dev.flr_start_tsc = 0;
+            if (flr_dev.reset_flr(1) != 0 || flr_dev.flr_in_progress) return 323;
+            if (!flr_dev.acs_isolated || (r16(0x106) & 0x001DU) != 0x001DU) return 324;
+            if ((r16(0x126) & (1U << 15)) != 0) return 325;
+
+            // Exclusive IRQHandler ownership check in configure_msi (checked before IRTE allocation)
+            IRQHandler excl_irq;
+            excl_irq.init(120);
+            excl_irq.setHwMaskOwner(&flr_dev, 0, nullptr);
+            PciDeviceEntry other_dev{};
+            other_dev.config_virt = cfg_virt;
+            other_dev.msi.present = true;
+            Capability irq_cap;
+            init_irq_handler_slot(&irq_cap, 120, &excl_irq);
+            if (other_dev.configure_msi(0, &irq_cap) != SYS_ERR_BUSY) return 326;
+            excl_irq.clearHwMaskOwner(&flr_dev, 0);
+            cdt_remove_and_reparent(&irq_cap);
+            test_ram->reset();
+        }
     }
 
     // Reclaim test_ram slice cleanly

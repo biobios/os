@@ -13574,6 +13574,618 @@ void run_hardening_regression_tests() {
     }
 }
 
+// =============================================================================
+// 37. Hardening Suite 2 Regression Tests (4 Design Docs)
+// =============================================================================
+static std::uint32_t g_h2_cancel_ep_c = 0;
+static std::uint32_t g_h2_cancel_ep_s = 0;
+static std::uint32_t g_h2_cancel_cap  = 0;
+static volatile int  g_h2_cancel_res  = -999;
+
+static void h2_cancel_copy_revoke_worker() {
+    oz::IPCMessage msg{}, rep{};
+    auto res = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+        oz::to_root_cptr(g_h2_cancel_ep_c),
+        0, 0, 0, 0, 0,
+        oz::to_root_cptr(g_h2_cancel_cap),
+        oz::CPTR_NULL);
+    g_h2_cancel_res = static_cast<int>(res.code);
+    (void)msg;
+    (void)rep;
+    worker_exit();
+}
+
+static volatile int g_h2_frozen_spin = 0;
+static void h2_frozen_spin_worker() {
+    while (g_h2_frozen_spin) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_h2_frozen_root_b = 0;
+static std::uint32_t g_h2_frozen_tail_b = 0;
+static void h2_frozen_root_worker() {
+    oz::sys_baton_switch(g_h2_frozen_tail_b, 50000);
+    worker_exit();
+}
+
+static constexpr std::size_t H2_CHAIN_LEN = 30;
+static std::uint32_t g_h2_chain_batons[H2_CHAIN_LEN]{};
+static volatile std::size_t g_h2_chain_idx = 0;
+static volatile std::int64_t g_h2_bypass_res = 0;
+static void h2_chain_bypass_worker() {
+    std::size_t idx = g_h2_chain_idx;
+    if (idx + 1 < H2_CHAIN_LEN) {
+        g_h2_chain_idx = idx + 1;
+        oz::sys_baton_switch(g_h2_chain_batons[idx + 1], 50000);
+    } else {
+        oz::SchedResult r = oz::sys_baton_switch(g_h2_frozen_root_b, 50000);
+        g_h2_bypass_res = static_cast<std::int64_t>(r.reason);
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_h2_wr_mid_next_b = 0;
+static std::uint32_t g_h2_wr_mid_b_to_revoke = 0;
+static volatile std::int64_t g_h2_wr_reason = -1;
+static void h2_wait_return_mid_worker() {
+    oz::SchedResult r = oz::sys_baton_switch(g_h2_wr_mid_next_b, 50000);
+    g_h2_wr_reason = static_cast<std::int64_t>(r.reason);
+    worker_exit();
+}
+static void h2_wait_return_tail_worker() {
+    oz::sys_cap_revoke(g_h2_wr_mid_b_to_revoke);
+    worker_exit();
+}
+
+static std::uint32_t g_h2_idle_cli_ep = 0;
+static std::uint32_t g_h2_idle_srv_ep = 0;
+static std::uint32_t g_h2_idle_blk_ep_c = 0;
+static void h2_idle_cli_worker() {
+    oz::IPCMessage req{}, rep{};
+    oz::sys_call(g_h2_idle_cli_ep, &req, &rep);
+    worker_exit();
+}
+static void h2_idle_srv_worker() {
+    oz::IPCMessage req{}, rep{}, blk{};
+    if (oz::sys_recv(g_h2_idle_srv_ep, &req) == 0) {
+        oz::sys_call(g_h2_idle_blk_ep_c, &req, &blk);
+        oz::sys_reply_and_recv(0, &rep, nullptr);
+    }
+    worker_exit();
+}
+
+static std::uint32_t g_h2_irq_lo = 0;
+static std::uint32_t g_h2_irq_hi = 0;
+static std::uint32_t g_h2_irq_lo_ep = 0;
+static std::uint32_t g_h2_irq_hi_ep = 0;
+static std::uint32_t g_h2_lo_tcb = 0;
+static std::uint32_t g_h2_hi_action = 0; // 1 = kill lo + retrigger lo, 2 = kill srv_b + trigger lo
+static std::uint32_t g_h2_srv_b_tcb = 0;
+static std::uint32_t g_h2_call_cli_ep = 0;
+static std::uint32_t g_h2_call_srv_ep = 0;
+static volatile int  g_h2_lo_next_got = 0;
+static volatile int  g_h2_bystander_got = 0;
+
+static void h2_irq_lo_victim_worker() {
+    oz::IPCMessage msg{};
+    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+        oz::sys_irq_trigger(g_h2_irq_hi);
+    }
+    worker_exit();
+}
+static void h2_irq_hi_worker() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_h2_irq_hi_ep, &msg) == 0) {
+        if (g_h2_hi_action == 1) {
+            oz::sys_irq_trigger(g_h2_irq_lo); // set pending on paused irq_lo
+            oz::sys_cap_delete(g_h2_lo_tcb);  // kill H_lo while irq_lo domain is paused
+        } else if (g_h2_hi_action == 2) {
+            oz::sys_cap_delete(g_h2_srv_b_tcb); // unwind paused irq_lo while H_lo2 stays BlockedOnCall
+        }
+        oz::sys_reply_and_recv(0, &rep, nullptr);
+    }
+    worker_exit();
+}
+static void h2_irq_lo_next_worker() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+        g_h2_lo_next_got = 1;
+        oz::sys_reply_and_recv(0, &rep, nullptr);
+    }
+    worker_exit();
+}
+static void h2_irq_lo_blocked_caller() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+        // Trigger user #PF delivered to g_h2_call_cli_ep so caller enters BlockedOnFault
+        // (and remains BlockedOnFault even if callee_srv is killed).
+        *reinterpret_cast<volatile std::uint64_t*>(0x1000ULL) = 0xDEADBEEFULL;
+        oz::sys_reply_and_recv(0, &rep, nullptr);
+    }
+    worker_exit();
+}
+static void h2_irq_lo_callee_srv() {
+    oz::IPCMessage req{};
+    if (oz::sys_recv(g_h2_call_srv_ep, &req) == 0) {
+        oz::sys_irq_trigger(g_h2_irq_hi);
+    }
+    worker_exit();
+}
+static void h2_irq_lo_bystander_worker() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+        g_h2_bystander_got = 1;
+        oz::sys_reply_and_recv(0, &rep, nullptr);
+    }
+    worker_exit();
+}
+
+void run_hardening_suite2_regression_tests() {
+    oz::sys_debug_print("\n\r--- 37. Hardening Suite 2 Regression Tests ---\n\r");
+
+    // [1/6] CapRights upper-32bit non-zero rejection (all 7 paths) & VSpace level validation
+    {
+        std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
+        std::uint32_t fr  = oz::sys_frame_alloc(ram, 2);
+        std::uint32_t nt  = oz::sys_notification_create(ram);
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(ram, &ep_c, &ep_s);
+
+        std::uint32_t tmp = oz::g_slot_allocator.allocate_one();
+        const std::uint64_t hi_rights = (1ULL << 32) | oz::CapRights::ALL.raw();
+
+        auto r_cnode_drv = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Derive),
+            oz::to_root_cptr(nt), hi_rights, 0, 0, 0, oz::to_root_cptr(tmp));
+        std::int64_t r_cnode_cpy = oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
+            oz::to_root_cptr(tmp), oz::to_root_cptr(nt), hi_rights);
+        std::int64_t r_cnode_mnt = oz::sys_invoke(
+            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Mint),
+            oz::to_root_cptr(tmp), oz::to_root_cptr(nt), hi_rights, 0x11);
+        auto r_gen_drv = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(nt), oz::GENERIC_OP_DERIVE,
+            hi_rights, 0, 0, 0, 0, oz::to_root_cptr(tmp));
+        auto r_sub_hi = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(fr), static_cast<std::uint64_t>(oz::FrameOp::DeriveSubFrame),
+            0, 1, hi_rights, 0, 0, oz::to_root_cptr(tmp));
+        auto r_sub_all1 = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(fr), static_cast<std::uint64_t>(oz::FrameOp::DeriveSubFrame),
+            0, 1, ~0ULL, 0, 0, oz::to_root_cptr(tmp));
+        auto r_ep_create = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(ep_s), static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            hi_rights, 0, 0, 0, 0, oz::to_root_cptr(tmp));
+        auto r_ep_drv = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_s), static_cast<std::uint64_t>(oz::RecvEndpointOp::DeriveSendEndpoint),
+            hi_rights, 0, 0, 0, oz::to_root_cptr(ep_c), oz::to_root_cptr(tmp));
+
+        // RamOp::Retype(ObjectType::VSpace): 0 and 4 allowed; 1, 3, 5 rejected
+        auto vs_retype = [&](std::uint64_t lvl) -> std::int64_t {
+            auto res = oz::sys_invoke_ipc(
+                oz::pack_ipc_ctrl(oz::Syscall::Call),
+                oz::to_root_cptr(ram), static_cast<std::uint64_t>(oz::RamOp::Retype),
+                static_cast<std::uint64_t>(oz::ObjectType::VSpace), lvl, 0, 0, 0, oz::to_root_cptr(tmp));
+            if (res.code == 0 && res.has_cap) oz::sys_cap_delete(tmp);
+            return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+        };
+        std::int64_t vs0 = vs_retype(0);
+        std::int64_t vs4 = vs_retype(4);
+        std::int64_t vs1 = vs_retype(1);
+        std::int64_t vs3 = vs_retype(3);
+        std::int64_t vs5 = vs_retype(5);
+
+        oz::g_slot_allocator.free(tmp);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(nt);
+        oz::sys_cap_delete(fr);
+        oz::sys_cap_delete(ram);
+
+        bool ok = (static_cast<std::int64_t>(r_cnode_drv.rsi) == oz::SYS_ERR_INVALID) &&
+                  (r_cnode_cpy == oz::SYS_ERR_INVALID) &&
+                  (r_cnode_mnt == oz::SYS_ERR_INVALID) &&
+                  (static_cast<std::int64_t>(r_gen_drv.rsi) == oz::SYS_ERR_INVALID) &&
+                  (static_cast<std::int64_t>(r_sub_hi.rsi) == oz::SYS_ERR_INVALID) &&
+                  (static_cast<std::int64_t>(r_sub_all1.rsi) == oz::SYS_ERR_INVALID) &&
+                  (static_cast<std::int64_t>(r_ep_create.rsi) == oz::SYS_ERR_INVALID) &&
+                  (static_cast<std::int64_t>(r_ep_drv.rsi) == oz::SYS_ERR_INVALID) &&
+                  (vs0 == 0 && vs4 == 0 &&
+                   vs1 == oz::SYS_ERR_INVALID && vs3 == oz::SYS_ERR_INVALID && vs5 == oz::SYS_ERR_INVALID);
+        TEST_REPORT("KTEST", "Hardening2 [1/6] CapRights upper-32bit rejection (7 paths) & VSpace level", ok);
+    }
+
+    // [2/6] CancelIPC + COPY_REVOKE self-TCB & ~Thread() ipc_send_slot cleanup
+    {
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_cancel_ep_c, &g_h2_cancel_ep_s);
+        std::uint32_t w1_tcb = ktest_make_worker(h2_cancel_copy_revoke_worker, 0x700E00000000ULL);
+        std::uint32_t w1_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w1_tcb, w1_baton);
+        std::uint32_t w1_copy = oz::g_slot_allocator.allocate_one();
+        oz::sys_cap_copy(w1_copy, w1_tcb, oz::CapRights::ALL.raw());
+        g_h2_cancel_cap = w1_copy;
+        g_h2_cancel_res = -999;
+
+        oz::sys_baton_switch(w1_baton, 50000); // w1 blocks on Call sending w1_copy with COPY_REVOKE
+        int cancel_ok = oz::sys_tcb_cancel_ipc(w1_tcb);
+        oz::SchedResult sr1 = oz::sys_baton_switch(w1_baton, 50000);
+
+        // ~Thread() cleanup of ipc_send_slot while BlockedOnCall with COPY_REVOKE
+        std::uint32_t fr_orig = oz::sys_frame_alloc(oz::CAP_RAM, 1);
+        std::uint32_t fr_copy = oz::g_slot_allocator.allocate_one();
+        oz::sys_cap_copy(fr_copy, fr_orig, oz::CapRights::ALL.raw());
+        g_h2_cancel_cap = fr_copy;
+        std::uint32_t w2_tcb = ktest_make_worker(h2_cancel_copy_revoke_worker, 0x700E01000000ULL);
+        std::uint32_t w2_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(w2_tcb, w2_baton);
+        oz::sys_baton_switch(w2_baton, 50000);
+        oz::sys_cap_delete(w2_tcb); // destroys Thread while ipc_send_slot holds COPY_REVOKE child of fr_copy
+        std::uint64_t fr_sz = oz::sys_frame_size(fr_orig);
+
+        oz::sys_cap_delete(w2_baton);
+        oz::sys_cap_delete(fr_copy);
+        oz::g_slot_allocator.free(fr_copy);
+        oz::sys_cap_delete(fr_orig);
+        oz::sys_cap_delete(w1_copy);
+        oz::g_slot_allocator.free(w1_copy);
+        oz::sys_cap_delete(w1_baton);
+        oz::sys_cap_delete(w1_tcb);
+        oz::sys_cap_delete(g_h2_cancel_ep_s);
+        oz::sys_cap_delete(g_h2_cancel_ep_c);
+
+        TEST_REPORT("KTEST", "Hardening2 [2/6] CancelIPC COPY_REVOKE safety & ~Thread() ipc_send_slot cleanup",
+                    cancel_ok == 0 && g_h2_cancel_res == oz::SYS_ERR_CANCELLED &&
+                    sr1.reason == oz::SchedReason::ORPHANED && fr_sz == 4096);
+    }
+
+    // [3/6] BatonOp::Switch depth bypass guard, IDLE own_baton Revoke & WAIT_RETURN ORPHANED
+    {
+        // 3a. Depth bypass attempt on WAIT_START frozen subchain (depth 31 + 2 > 32)
+        g_h2_frozen_spin = 1;
+        std::uint32_t ft_tcb = ktest_make_worker(h2_frozen_spin_worker, 0x700E02000000ULL);
+        g_h2_frozen_tail_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(ft_tcb, g_h2_frozen_tail_b);
+
+        std::uint32_t fr_tcb = ktest_make_worker(h2_frozen_root_worker, 0x700E03000000ULL);
+        g_h2_frozen_root_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(fr_tcb, g_h2_frozen_root_b);
+        oz::SchedResult fr_r = oz::sys_baton_switch(g_h2_frozen_root_b, 2000); // times out & freezes root_b -> tail_b (sub_depth=2)
+
+        g_h2_chain_idx = 0;
+        g_h2_bypass_res = 0;
+        std::uint32_t c_tcbs[H2_CHAIN_LEN]{};
+        for (std::size_t i = 0; i < H2_CHAIN_LEN; ++i) {
+            c_tcbs[i] = ktest_make_worker(h2_chain_bypass_worker, 0x700E10000000ULL + (i * 0x1000000ULL));
+            g_h2_chain_batons[i] = oz::sys_baton_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_baton(c_tcbs[i], g_h2_chain_batons[i]);
+        }
+        oz::sys_baton_switch(g_h2_chain_batons[0], 50000);
+        bool depth_rejected = (fr_r.reason == oz::SchedReason::TIMEOUT) &&
+                              (g_h2_bypass_res == oz::SYS_ERR_DEADLK);
+
+        g_h2_frozen_spin = 0;
+        for (std::size_t i = 0; i < H2_CHAIN_LEN; ++i) {
+            oz::sys_cap_delete(g_h2_chain_batons[i]);
+            oz::sys_cap_delete(c_tcbs[i]);
+        }
+        oz::sys_cap_delete(g_h2_frozen_root_b);
+        oz::sys_cap_delete(g_h2_frozen_tail_b);
+        oz::sys_cap_delete(fr_tcb);
+        oz::sys_cap_delete(ft_tcb);
+
+        // 3b. IDLE own_baton Revoke while in Call chain clears Baton::thread (leaf)
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_idle_cli_ep, &g_h2_idle_srv_ep);
+        std::uint32_t blk_ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_idle_blk_ep_c, &blk_ep_s);
+        std::uint32_t isrv_tcb = ktest_make_worker(h2_idle_srv_worker, 0x700E30000000ULL);
+        std::uint32_t isrv_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(isrv_tcb, isrv_baton);
+        oz::sys_baton_switch(isrv_baton, 50000);
+
+        std::uint32_t icli_tcb = ktest_make_worker(h2_idle_cli_worker, 0x700E31000000ULL);
+        std::uint32_t icli_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t icli_baton_child = oz::g_slot_allocator.allocate_one();
+        oz::sys_cap_copy(icli_baton_child, icli_baton, oz::CapRights::ALL.raw());
+        oz::sys_tcb_bind_baton(icli_tcb, icli_baton_child);
+
+        // cli calls srv -> srv blocks on Call to g_h2_idle_blk_ep_c -> returns to main with icli_baton IDLE & thread==isrv_tcb!
+        oz::SchedResult ic_r = oz::sys_baton_switch(icli_baton, 50000);
+        // Revoking icli_baton destroys icli_baton_child and icli_tcb->own_baton_cslot while icli_baton is IDLE & thread==leaf!
+        oz::sys_cap_revoke(icli_baton);
+        oz::g_slot_allocator.free(icli_baton_child);
+        oz::SchedResult ic_after = oz::sys_baton_switch(icli_baton, 50000); // old_baton->thread must be null (ORPHANED)
+        bool idle_revoke_ok = (ic_r.reason == oz::SchedReason::BLOCKED && ic_after.reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(icli_baton);
+        oz::sys_cap_delete(icli_tcb);
+        oz::sys_cap_delete(isrv_baton);
+        oz::sys_cap_delete(isrv_tcb);
+        oz::sys_cap_delete(blk_ep_s);
+        oz::sys_cap_delete(g_h2_idle_blk_ep_c);
+        oz::sys_cap_delete(g_h2_idle_srv_ep);
+        oz::sys_cap_delete(g_h2_idle_cli_ep);
+
+        // 3c. WAIT_RETURN baton detach sets SchedReason::ORPHANED
+        std::uint32_t wr_mid_tcb = ktest_make_worker(h2_wait_return_mid_worker, 0x700E32000000ULL);
+        std::uint32_t wr_mid_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t wr_mid_b_child = oz::g_slot_allocator.allocate_one();
+        oz::sys_cap_copy(wr_mid_b_child, wr_mid_b, oz::CapRights::ALL.raw());
+        oz::sys_tcb_bind_baton(wr_mid_tcb, wr_mid_b_child);
+
+        g_h2_wr_reason = -1;
+        std::uint32_t wr_tail_tcb = ktest_make_worker(h2_wait_return_tail_worker, 0x700E34000000ULL);
+        std::uint32_t wr_tail_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(wr_tail_tcb, wr_tail_b);
+        g_h2_wr_mid_next_b = wr_tail_b;
+        g_h2_wr_mid_b_to_revoke = wr_mid_b;
+        // wr_mid switches to wr_tail (putting wr_mid_b in WAIT_RETURN); wr_tail revokes wr_mid_b -> orphan_baton_waiter(wr_mid_tcb)!
+        oz::sys_baton_switch(wr_mid_b, 50000);
+        oz::g_slot_allocator.free(wr_mid_b_child);
+        oz::sys_cap_delete(wr_mid_b);
+        std::uint32_t wr_rebind_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(wr_mid_tcb, wr_rebind_b);
+        oz::sys_baton_switch(wr_rebind_b, 50000);
+        bool wr_orphaned_ok = (g_h2_wr_reason == static_cast<std::int64_t>(oz::SchedReason::ORPHANED));
+
+        oz::sys_cap_delete(wr_rebind_b);
+        oz::sys_cap_delete(wr_tail_b);
+        oz::sys_cap_delete(wr_tail_tcb);
+        oz::sys_cap_delete(wr_mid_tcb);
+
+        TEST_REPORT("KTEST", "Hardening2 [3/6] Switch depth bypass, IDLE Revoke & WAIT_RETURN ORPHANED",
+                    depth_rejected && idle_revoke_ok && wr_orphaned_ok);
+    }
+
+    // [4/6] Paused IRQ domain unwind: dead handler unmasks/re-delivers, blocked handler stays masked
+    {
+        g_h2_irq_lo = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x85);
+        g_h2_irq_hi = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x86);
+        g_h2_irq_lo_ep = oz::sys_irq_configure_budget_ep(g_h2_irq_lo, 50000);
+        g_h2_irq_hi_ep = oz::sys_irq_configure_budget_ep(g_h2_irq_hi, 50000);
+
+        std::uint32_t hi_tcb = ktest_make_worker(h2_irq_hi_worker, 0x700E40000000ULL);
+        std::uint32_t hi_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(hi_tcb, hi_baton);
+        oz::sys_baton_switch(hi_baton, 50000); // hi_tcb waits on irq_hi_ep
+
+        g_h2_lo_next_got = 0;
+        g_h2_lo_tcb = ktest_make_worker(h2_irq_lo_victim_worker, 0x700E42000000ULL);
+        std::uint32_t lo_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(g_h2_lo_tcb, lo_b);
+        oz::sys_baton_switch(lo_b, 50000); // 1st in FIFO on irq_lo_ep
+
+        std::uint32_t lo_next_tcb = ktest_make_worker(h2_irq_lo_next_worker, 0x700E41000000ULL);
+        std::uint32_t lo_next_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(lo_next_tcb, lo_next_b);
+        oz::sys_baton_switch(lo_next_b, 50000); // 2nd in FIFO on irq_lo_ep
+
+        g_h2_hi_action = 1;
+        oz::sys_irq_trigger(g_h2_irq_lo); // lo_victim runs inside V_IRQ -> triggers irq_hi -> pauses irq_lo -> hi kills lo_tcb & triggers irq_lo -> unwindPausedDomain -> re-delivers to lo_next!
+        bool dead_redelivered = (g_h2_lo_next_got == 1);
+
+        oz::sys_cap_delete(lo_next_b);
+        oz::sys_cap_delete(lo_next_tcb);
+        oz::sys_cap_delete(lo_b);
+
+        // 4b. Blocked handler alive (inflight_handler != nullptr) in paused IRQ domain -> stays masked
+        g_h2_bystander_got = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_call_cli_ep, &g_h2_call_srv_ep);
+        std::uint32_t lo2_tcb = ktest_make_worker(h2_irq_lo_blocked_caller, 0x700E44000000ULL);
+        oz::sys_tcb_set_fault_endpoint(lo2_tcb, g_h2_call_cli_ep);
+        std::uint32_t lo2_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(lo2_tcb, lo2_b);
+        oz::sys_baton_switch(lo2_b, 50000); // 1st in FIFO on irq_lo_ep
+
+        std::uint32_t bys_tcb = ktest_make_worker(h2_irq_lo_bystander_worker, 0x700E45000000ULL);
+        std::uint32_t bys_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(bys_tcb, bys_b);
+        oz::sys_baton_switch(bys_b, 50000); // 2nd in FIFO on irq_lo_ep
+
+        g_h2_srv_b_tcb = ktest_make_worker(h2_irq_lo_callee_srv, 0x700E46000000ULL);
+        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(g_h2_srv_b_tcb, srv_b);
+        oz::sys_baton_switch(srv_b, 50000); // waits on g_h2_call_srv_ep
+
+        // Re-arm hi_tcb
+        oz::sys_cap_delete(hi_baton);
+        oz::sys_cap_delete(hi_tcb);
+        hi_tcb = ktest_make_worker(h2_irq_hi_worker, 0x700E40000000ULL);
+        hi_baton = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(hi_tcb, hi_baton);
+        oz::sys_baton_switch(hi_baton, 50000);
+
+        g_h2_hi_action = 2;
+        oz::sys_irq_trigger(g_h2_irq_lo); // lo2 runs -> faults to srv -> srv triggers irq_hi -> hi kills srv_b -> lo2 stays BlockedOnFault -> irq_lo unwinds with inflight_handler == lo2 != nullptr!
+        oz::sys_irq_trigger(g_h2_irq_lo); // must remain masked -> bystander does NOT receive
+        bool stays_masked = (g_h2_bystander_got == 0);
+
+        oz::sys_irq_configure_budget(g_h2_irq_lo, 0, 0);
+        oz::sys_irq_configure_budget(g_h2_irq_hi, 0, 0);
+        oz::sys_cap_delete(srv_b);
+        oz::sys_cap_delete(bys_b);
+        oz::sys_cap_delete(bys_tcb);
+        oz::sys_cap_delete(lo2_b);
+        oz::sys_cap_delete(lo2_tcb);
+        oz::sys_cap_delete(hi_baton);
+        oz::sys_cap_delete(hi_tcb);
+        oz::sys_cap_delete(g_h2_call_srv_ep);
+        oz::sys_cap_delete(g_h2_call_cli_ep);
+        oz::sys_cap_delete(g_h2_irq_hi_ep);
+        oz::sys_cap_delete(g_h2_irq_lo_ep);
+        oz::sys_cap_delete(g_h2_irq_hi);
+        oz::sys_cap_delete(g_h2_irq_lo);
+
+        TEST_REPORT("KTEST", "Hardening2 [4/6] Paused IRQ unwind: dead unmasks/re-delivers, live stays masked",
+                    dead_redelivered && stays_masked);
+    }
+
+    // [5/6] Notification bind 5 handlers: badge==0 rejected & CapMode::NONE unbind + ChannelMode(1) rejected
+    {
+        std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
+        std::uint32_t nt  = oz::sys_notification_create(ram);
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(ram, &ep_c, &ep_s);
+        std::uint32_t btn = oz::sys_baton_create(ram);
+        std::uint32_t tcb = oz::sys_tcb_create(ram);
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x87);
+
+        int e_zero  = oz::sys_endpoint_bind_notification(ep_s, nt, 0);
+        int e_ok    = oz::sys_endpoint_bind_notification(ep_s, nt, 0x11);
+        int e_unb   = oz::sys_endpoint_bind_notification(ep_s, 0, 0);
+
+        int b_zero  = oz::sys_baton_bind_notification(btn, nt, 0);
+        int b_ok    = oz::sys_baton_bind_notification(btn, nt, 0x22);
+        int b_unb   = oz::sys_baton_bind_notification(btn, 0, 0);
+
+        int t_zero  = oz::sys_tcb_bind_sched_notification(tcb, nt, 0);
+        int t_ok    = oz::sys_tcb_bind_sched_notification(tcb, nt, 0x33);
+        int t_unb   = oz::sys_tcb_bind_sched_notification(tcb, 0, 0);
+
+        int i_zero  = oz::sys_irq_set_notification(irq, nt, 0);
+        int i_ok    = oz::sys_irq_set_notification(irq, nt, 0x44);
+        int i_unb   = oz::sys_irq_set_notification(irq, 0, 0);
+
+        int g_zero = oz::SYS_ERR_INVALID, g_ok = 0, g_unb = 0;
+        std::uint32_t gcnt = 0;
+        std::uint8_t ptl = 0;
+        bool iommu_on = false;
+        if (oz::sys_device_control_get_group_count(oz::CAP_DEVICE_CONTROL, &gcnt, &ptl, &iommu_on) == 0 && gcnt > 0) {
+            std::uint32_t grp = oz::g_slot_allocator.allocate_one();
+            if (oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, 0, oz::CAP_SELF_CSPACE, grp) == 0) {
+                g_zero = oz::sys_iommu_group_set_fault_notification(grp, nt, 0);
+                g_ok   = oz::sys_iommu_group_set_fault_notification(grp, nt, 0x55);
+                g_unb  = oz::sys_iommu_group_set_fault_notification(grp, 0, 0);
+                oz::sys_cap_delete(grp);
+            }
+            oz::g_slot_allocator.free(grp);
+        }
+
+        std::uint32_t tmp = oz::g_slot_allocator.allocate_one();
+        auto bad_mode1 = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            oz::CapRights::ALL.raw(), 0, 1 /* deprecated RECV_NONBLOCK */, 0, 0, oz::to_root_cptr(tmp));
+        oz::g_slot_allocator.free(tmp);
+
+        oz::sys_cap_delete(irq);
+        oz::sys_cap_delete(tcb);
+        oz::sys_cap_delete(btn);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(nt);
+        oz::sys_cap_delete(ram);
+
+        bool ok = (e_zero == oz::SYS_ERR_INVALID && e_ok == 0 && e_unb == 0) &&
+                  (b_zero == oz::SYS_ERR_INVALID && b_ok == 0 && b_unb == 0) &&
+                  (t_zero == oz::SYS_ERR_INVALID && t_ok == 0 && t_unb == 0) &&
+                  (i_zero == oz::SYS_ERR_INVALID && i_ok == 0 && i_unb == 0) &&
+                  (g_zero == oz::SYS_ERR_INVALID && g_ok == 0 && g_unb == 0) &&
+                  (static_cast<std::int64_t>(bad_mode1.rsi) == oz::SYS_ERR_INVALID);
+        TEST_REPORT("KTEST", "Hardening2 [5/6] Notif bind badge==0 & unbind (5 handlers) + ChannelMode(1) rejected", ok);
+    }
+
+    // [6/6] Device FLR state machine / exclusive ConfigureMsi guard on real PCI devices
+    {
+        std::uint32_t gcnt = 0;
+        std::uint8_t ptl = 0;
+        bool iommu_on = false;
+        oz::sys_device_control_get_group_count(oz::CAP_DEVICE_CONTROL, &gcnt, &ptl, &iommu_on);
+
+        std::uint32_t msi_devs[2]{};
+        std::uint32_t msi_grps[2]{};
+        std::size_t msi_found = 0;
+        bool flr_tested = false;
+        bool flr_ok = true;
+
+        for (std::uint32_t g = 0; g < gcnt; ++g) {
+            std::uint32_t dcnt = 0;
+            if (oz::sys_device_control_get_group_device_count(oz::CAP_DEVICE_CONTROL, g, &dcnt) != 0) continue;
+            for (std::uint32_t i = 0; i < dcnt; ++i) {
+                std::uint32_t sbdf = 0, vd = 0, cls = 0;
+                if (oz::sys_device_control_get_group_device_info(oz::CAP_DEVICE_CONTROL, g, i, &sbdf, &vd, &cls) != 0) continue;
+
+                std::uint32_t grp = oz::g_slot_allocator.allocate_one();
+                std::uint32_t dev = oz::g_slot_allocator.allocate_one();
+                if (oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, g, oz::CAP_SELF_CSPACE, grp) == 0 &&
+                    oz::sys_iommu_group_create_device(grp, sbdf, oz::CAP_SELF_CSPACE, dev) == 0) {
+                    int p1_init = oz::sys_device_reset(dev, 1);
+                    if (!flr_tested && p1_init == oz::SYS_ERR_INVALID_STATE) {
+                        flr_tested = true;
+                        int p0_ok = oz::sys_device_reset(dev, 0);
+                        int p0_re = oz::sys_device_reset(dev, 0);
+                        std::uint32_t tmpv = 0;
+                        int rc_busy = oz::sys_device_read_config(dev, 0, 2, &tmpv);
+                        int wc_busy = oz::sys_device_write_config(dev, 0x0C, 1, 0);
+                        int bm_busy = oz::sys_device_set_bus_master(dev, false);
+                        int p1_done = oz::SYS_ERR_BUSY;
+                        for (int spin = 0; spin < 20000000; ++spin) {
+                            p1_done = oz::sys_device_reset(dev, 1);
+                            if (p1_done != oz::SYS_ERR_BUSY) break;
+                            __asm__ volatile("pause");
+                        }
+                        flr_ok = (p0_ok == 0 && p0_re == oz::SYS_ERR_BUSY &&
+                                  rc_busy == oz::SYS_ERR_BUSY && wc_busy == oz::SYS_ERR_BUSY &&
+                                  bm_busy == oz::SYS_ERR_BUSY && p1_done == 0);
+                    }
+                    if (msi_found < 2) {
+                        std::uint32_t test_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, static_cast<std::uint8_t>(0x90 + msi_found));
+                        if (oz::sys_device_configure_msi(dev, 0, test_irq) == 0) {
+                            oz::sys_device_configure_msi(dev, 0, 0);
+                            msi_devs[msi_found] = dev;
+                            msi_grps[msi_found] = grp;
+                            ++msi_found;
+                            oz::sys_cap_delete(test_irq);
+                            continue;
+                        }
+                        oz::sys_cap_delete(test_irq);
+                    }
+                }
+                oz::sys_cap_delete(dev);
+                oz::sys_cap_delete(grp);
+                oz::g_slot_allocator.free(dev);
+                oz::g_slot_allocator.free(grp);
+            }
+        }
+
+        bool excl_ok = true;
+        if (msi_found >= 2) {
+            std::uint32_t shared_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x92);
+            int b0 = oz::sys_device_configure_msi(msi_devs[0], 0, shared_irq);
+            int b1 = oz::sys_device_configure_msi(msi_devs[1], 0, shared_irq);
+            oz::sys_device_configure_msi(msi_devs[0], 0, 0);
+            oz::sys_cap_delete(shared_irq);
+            excl_ok = (b0 == 0 && b1 == oz::SYS_ERR_BUSY);
+        } else if (msi_found == 1) {
+            // Even with 1 MSI device, test invalid vector rejection or reconfig
+            std::uint32_t shared_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x92);
+            int b0 = oz::sys_device_configure_msi(msi_devs[0], 0, shared_irq);
+            int b_re = oz::sys_device_configure_msi(msi_devs[0], 0, shared_irq);
+            oz::sys_device_configure_msi(msi_devs[0], 0, 0);
+            oz::sys_cap_delete(shared_irq);
+            excl_ok = (b0 == 0 && b_re == 0);
+        }
+        for (std::size_t i = 0; i < msi_found; ++i) {
+            oz::sys_cap_delete(msi_devs[i]);
+            oz::sys_cap_delete(msi_grps[i]);
+            oz::g_slot_allocator.free(msi_devs[i]);
+            oz::g_slot_allocator.free(msi_grps[i]);
+        }
+
+        // Also test FLR NOT_SUPPORTED on non-FLR device (e.g. AHCI on Q35) if no FLR device in Q35
+        TEST_REPORT("KTEST", "Hardening2 [6/6] Device FLR / ConfigureMsi exclusive guards",
+                    flr_ok && excl_ok && msi_found >= 1);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -13619,6 +14231,7 @@ extern "C" void _start() {
     oz::ktest::run_o1_revoke_and_deep_cnode_tests();
     oz::ktest::run_iommu_and_device_capability_tests();
     oz::ktest::run_hardening_regression_tests();
+    oz::ktest::run_hardening_suite2_regression_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
