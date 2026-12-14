@@ -81,6 +81,9 @@ inline void cartesianPush(Baton*& root, Baton* running, Baton* target) {
  */
 inline void cartesianPopLeaf(Baton*& root, Baton* leaf) {
     if (!leaf) return;
+    if (leaf->cartesian_right != nullptr) {
+        kernel_panic("cartesianPopLeaf: leaf has right child");
+    }
     cartesianPushDownPathTo(leaf);
     Baton* child = leaf->cartesian_left;
     Baton* p = leaf->cartesian_parent;
@@ -103,6 +106,9 @@ inline void cartesianPopLeaf(Baton*& root, Baton* leaf) {
  */
 inline Baton* cartesianSplitAt(Baton*& root, Baton* expired, std::uint64_t elapsed) {
     if (!expired) return nullptr;
+    if (expired->cartesian_parent != nullptr) {
+        kernel_panic("cartesianSplitAt: expired node is not root");
+    }
     cartesianPushDown(expired);
     Baton* caller_root = expired->cartesian_left;
     Baton* sub_root = expired->cartesian_right;

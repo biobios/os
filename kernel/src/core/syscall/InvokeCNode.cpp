@@ -41,7 +41,10 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (!res_src.slot || res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
 
-            CapRights requested_rights = CapRights::from_raw(static_cast<std::uint32_t>(args.payload[1]));
+            CapRights requested_rights{};
+            if (!parse_cap_rights_arg(args.payload[1], requested_rights)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
 
             if (!cap_derive_slot(resolved.slot, res_src.slot, out.slot, requested_rights, 0)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -62,7 +65,10 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            CapRights new_rights = static_cast<CapRights>(args.payload[2]);
+            CapRights new_rights{};
+            if (!parse_cap_rights_arg(args.payload[2], new_rights)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             if (!cap_copy_slot(res_dest.slot, res_src.slot, new_rights, 0, false)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
@@ -82,7 +88,10 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            CapRights new_rights = static_cast<CapRights>(args.payload[2]);
+            CapRights new_rights{};
+            if (!parse_cap_rights_arg(args.payload[2], new_rights)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             std::uint64_t badge = args.payload[3];
 
             if (badge != 0) {

@@ -7,6 +7,7 @@
 #include "memory/Address.hpp"
 #include "utils/FlagClass.hpp"
 #include "utils/MemoryUtils.hpp"
+#include "utils/utils.hpp"
 
 namespace oz {
 
@@ -95,9 +96,11 @@ public:
     }
 
     MetadataType& operator[](std::size_t index) {
+        if (!pfd || index != 0) oz::kernel_panic("PageBlock: index out of bounds");
         return *std::launder(reinterpret_cast<MetadataType*>(&(pfd + index)->ownerData));
     }
     const MetadataType& operator[](std::size_t index) const {
+        if (!pfd || index != 0) oz::kernel_panic("PageBlock: index out of bounds");
         return *std::launder(reinterpret_cast<const MetadataType*>(&(pfd + index)->ownerData));
     }
 
@@ -118,7 +121,9 @@ public:
         return pfd ? pfd->level : 0;
     }
     std::size_t size() const {
-        return pfd ? (static_cast<std::size_t>(1) << pfd->level) : 0;
+        if (!pfd) return 0;
+        if (pfd->level >= 64) oz::kernel_panic("PageBlock: level overflow");
+        return static_cast<std::size_t>(1) << pfd->level;
     }
     std::size_t pageCount() const {
         return size();
@@ -135,23 +140,6 @@ public:
 
     void setOwner(PageOwnerType ownerType) {
         if (pfd) pfd->ownerType = ownerType;
-    }
-
-    void constructAt(std::size_t index) {
-        oz::construct_at(reinterpret_cast<MetadataType*>(&(pfd + index)->ownerData));
-    }
-    void constructAll() {
-        for (std::size_t i = 0; i < size(); i++) {
-            constructAt(i);
-        }
-    }
-    void destructAt(std::size_t index) {
-        (*this)[index].~MetadataType();
-    }
-    void destructAll() {
-        for (std::size_t i = 0; i < size(); i++) {
-            destructAt(i);
-        }
     }
 };
 

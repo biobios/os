@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <new>
 #include "core/Capability.hpp"
 #include "memory/Address.hpp"
+#include "utils/MemoryUtils.hpp"
 
 namespace oz {
 
@@ -70,13 +72,13 @@ public:
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 
     IoPageTable* hw_table() const {
-        return reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET);
+        return std::launder(reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
     }
     std::uintptr_t phys_addr() const {
         return hw_phys_;
     }
     CdtNode* shadow_slots() const {
-        return reinterpret_cast<CdtNode*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET);
+        return std::launder(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET))->slots;
     }
 
     bool validate_index(std::uint64_t idx, std::size_t& out_index) const {

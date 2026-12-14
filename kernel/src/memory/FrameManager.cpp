@@ -15,22 +15,28 @@ bool FrameManager::advanceToNextRegion() {
     current_phys_ = 0;
     end_phys_ = 0;
 
-    if (!memmap_ || memmap_->descriptor_size == 0) return false;
-    std::uint8_t* buf = reinterpret_cast<std::uint8_t*>(memmap_->buffer);
+    if (!memmap_ || !memmap_->buffer ||
+        memmap_->descriptor_size < sizeof(oz_boot::EFI_MEMORY_DESCRIPTOR) ||
+        memmap_->map_size > memmap_->buffer_size) {
+        return false;
+    }
+    const auto* buf = reinterpret_cast<const std::uint8_t*>(memmap_->buffer);
     std::size_t num_desc = memmap_->map_size / memmap_->descriptor_size;
+    const std::uintptr_t mask = FRAME_SIZE - 1;
 
     while (desc_index_ < num_desc) {
-        auto* desc = reinterpret_cast<oz_boot::EFI_MEMORY_DESCRIPTOR*>(buf + desc_index_ * memmap_->descriptor_size);
+        oz_boot::EFI_MEMORY_DESCRIPTOR desc{};
+        __builtin_memcpy(&desc, buf + desc_index_ * memmap_->descriptor_size, sizeof(desc));
         desc_index_++;
-        if (oz_boot::isAvailable(desc->Type)) {
-            std::uintptr_t start = desc->PhysicalStart;
-            if (desc->NumberOfPages > (SIZE_MAX - start) / paging::uefi_page_size) {
+        if (oz_boot::isAvailable(desc.Type)) {
+            std::uintptr_t start = desc.PhysicalStart;
+            if (desc.NumberOfPages > (SIZE_MAX - start) / paging::uefi_page_size) {
                 continue;
             }
-            std::uintptr_t end = start + desc->NumberOfPages * paging::uefi_page_size;
-            if (start == 0) start = 4096; // Reserve page 0
-            if (start < end && start <= SIZE_MAX - 4095ULL) {
-                std::uintptr_t aligned_start = (start + 4095ULL) & ~4095ULL;
+            std::uintptr_t end = start + desc.NumberOfPages * paging::uefi_page_size;
+            if (start == 0) start = paging::uefi_page_size; // Reserve page 0
+            if (start < end && start <= SIZE_MAX - mask) {
+                std::uintptr_t aligned_start = (start + mask) & ~mask;
                 if (aligned_start < end) {
                     current_phys_ = aligned_start;
                     end_phys_ = end;
@@ -52,21 +58,27 @@ FrameManager::FrameManager(oz_boot::BootMemoryMap* memmap, std::size_t frame_siz
     , desc_alloc_count_{0}
 {
     utils::memset(boot_descriptors_, 0, sizeof(boot_descriptors_));
-    if (frame_size == 0 || !memmap || memmap->descriptor_size == 0) {
-        return;
+    if (!utils::isPowerOf2(frame_size)) {
+        oz::kernel_panic("FrameManager: frame_size must be a power of 2");
+    }
+    if (!memmap || !memmap->buffer ||
+        memmap->descriptor_size < sizeof(oz_boot::EFI_MEMORY_DESCRIPTOR) ||
+        memmap->map_size > memmap->buffer_size) {
+        oz::kernel_panic("FrameManager: invalid BootMemoryMap");
     }
 
     // Calculate total pages for information
-    std::uint8_t* itr = reinterpret_cast<std::uint8_t*>(memmap->buffer);
-    std::uint8_t* itr_end = itr + memmap->map_size;
+    const auto* buf = reinterpret_cast<const std::uint8_t*>(memmap->buffer);
+    std::size_t num_desc = memmap->map_size / memmap->descriptor_size;
 
-    for (; itr < itr_end; itr += memmap->descriptor_size) {
-        auto* desc = reinterpret_cast<oz_boot::EFI_MEMORY_DESCRIPTOR*>(itr);
-        if (!oz_boot::isAvailable(desc->Type)) continue;
-        if (desc->NumberOfPages > (SIZE_MAX - desc->PhysicalStart) / paging::uefi_page_size) continue;
+    for (std::size_t i = 0; i < num_desc; ++i) {
+        oz_boot::EFI_MEMORY_DESCRIPTOR desc{};
+        __builtin_memcpy(&desc, buf + i * memmap->descriptor_size, sizeof(desc));
+        if (!oz_boot::isAvailable(desc.Type)) continue;
+        if (desc.NumberOfPages > (SIZE_MAX - desc.PhysicalStart) / paging::uefi_page_size) continue;
 
         std::uint64_t end_page =
-            (desc->PhysicalStart + desc->NumberOfPages * paging::uefi_page_size) / frame_size;
+            (desc.PhysicalStart + desc.NumberOfPages * paging::uefi_page_size) / frame_size;
         if (total_page_count_ < end_page) {
             total_page_count_ = end_page;
         }
@@ -76,6 +88,7 @@ FrameManager::FrameManager(oz_boot::BootMemoryMap* memmap, std::size_t frame_siz
 }
 
 PageFrameDescriptor* FrameManager::allocatePages(std::size_t frame_length) {
+    if (sealed_) oz::kernel_panic("FrameManager: allocation after seal");
     if (frame_length == 0 || FRAME_SIZE == 0) return nullptr;
     if (frame_length > SIZE_MAX / FRAME_SIZE) return nullptr;
     if (desc_alloc_count_ >= MAX_BOOT_DESCRIPTORS) return nullptr;
@@ -110,6 +123,7 @@ PageFrameDescriptor* FrameManager::allocatePages(std::size_t frame_length) {
 }
 
 PageBlock<> FrameManager::allocateBlock(std::uint8_t level) {
+    if (sealed_) oz::kernel_panic("FrameManager: allocation after seal");
     if (level > MAX_LEVEL || FRAME_SIZE == 0) return PageBlock<>{nullptr};
     if (desc_alloc_count_ >= MAX_BOOT_DESCRIPTORS) return PageBlock<>{nullptr};
 

@@ -88,6 +88,10 @@ public:
         if ((phys_base & 0xFFFULL) != 0 || page_count > SIZE_MAX / 4096ULL) {
             kernel_panic("RamObject: invalid phys_base alignment or page_count overflow");
         }
+        constexpr std::size_t MAX_SPAN = DIRECT_MAP_END - DIRECT_MAP_OFFSET;
+        if (total_bytes_ > MAX_SPAN || phys_base_ > MAX_SPAN - total_bytes_) {
+            kernel_panic("RamObject: physical span exceeds direct map");
+        }
         children_root_.init_internal_node(CapType::RamRoot);
     }
 

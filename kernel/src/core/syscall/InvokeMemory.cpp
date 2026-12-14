@@ -200,6 +200,9 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::PageTable || type == ObjectType::VSpace) {
+                if (type == ObjectType::VSpace && arg != 0 && arg != 4) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
                 std::uint64_t level = (type == ObjectType::VSpace && arg == 0) ? 4 : arg;
                 if (level < 1 || level > 4) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 PageTableObject* pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
@@ -323,10 +326,13 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
             }
             std::uint64_t offset_pages = args.payload[0];
             std::uint64_t count_pages  = args.payload[1];
-            CapRights req_rights = (args.payload[2] == static_cast<std::uint64_t>(CapRights::ALL.raw()) ||
-                                    args.payload[2] == ~0ULL)
-                ? resolved.slot->rights()
-                : CapRights::from_raw(static_cast<std::uint32_t>(args.payload[2]));
+            CapRights req_rights{};
+            if (!parse_cap_rights_arg(args.payload[2], req_rights)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            if (req_rights.raw() == CapRights::ALL.raw()) {
+                req_rights = resolved.slot->rights();
+            }
 
             if (count_pages == 0 || offset_pages >= frame->page_count ||
                 count_pages > frame->page_count - offset_pages ||

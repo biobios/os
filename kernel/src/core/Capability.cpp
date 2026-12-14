@@ -524,13 +524,14 @@ static void unlink_and_reparent_cdt_node(CdtNode* target) {
             while (prev && prev->cdt_next_sibling != target) {
                 prev = prev->cdt_next_sibling;
             }
-            if (prev) {
-                if (last_child) {
-                    last_child->cdt_next_sibling = target->cdt_next_sibling;
-                    prev->cdt_next_sibling = first_child;
-                } else {
-                    prev->cdt_next_sibling = target->cdt_next_sibling;
-                }
+            if (!prev) {
+                kernel_panic("unlink_and_reparent_cdt_node: target not found in parent child list");
+            }
+            if (last_child) {
+                last_child->cdt_next_sibling = target->cdt_next_sibling;
+                prev->cdt_next_sibling = first_child;
+            } else {
+                prev->cdt_next_sibling = target->cdt_next_sibling;
             }
         }
     }

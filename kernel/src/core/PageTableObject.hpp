@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <new>
 #include "core/Capability.hpp"
 #include "memory/PageTable.hpp"
 #include "memory/Address.hpp"
+#include "utils/MemoryUtils.hpp"
 
 namespace oz {
 
@@ -33,13 +35,13 @@ public:
     bool is_bound() const { return true; }
 
     PageTable* hw_table() const {
-        return reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET);
+        return std::launder(reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
     }
     std::uintptr_t phys_addr() const {
         return hw_phys_;
     }
     CdtNode* shadow_slots() const {
-        return reinterpret_cast<CdtNode*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET);
+        return std::launder(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET))->slots;
     }
 
     int map_child_table(std::uint64_t idx, Capability* child_slot);

@@ -77,6 +77,12 @@ inline OutputSlotResult resolve_invocation_output_slot(
     return {res.slot, res.parent_cnode, 0};
 }
 
+inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
+    if ((raw >> 32) != 0) return false;
+    out = CapRights::from_raw(static_cast<std::uint32_t>(raw));
+    return true;
+}
+
 inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_slot, const InvocationArgs& args) {
     // CapMode=00: self-derive from receiver_slot; CapMode=10/01: explicit parent in r12
     // payload[0] = requested_rights, payload[1] = badge, recv_cptr (r13) = dest_cptr
@@ -94,7 +100,10 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_
     }
 
     Capability* parent_slot = in.slot ? in.slot : receiver_slot;
-    CapRights requested_rights = CapRights::from_raw(static_cast<std::uint32_t>(args.payload[0]));
+    CapRights requested_rights{};
+    if (!parse_cap_rights_arg(args.payload[0], requested_rights)) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
     std::uint64_t badge = args.payload[1];
 
     if (!cap_derive_slot(receiver_slot, parent_slot, out.slot, requested_rights, badge)) {

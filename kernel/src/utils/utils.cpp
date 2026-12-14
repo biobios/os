@@ -72,11 +72,21 @@ void abort() {
     }
 }
 
-extern "C" void* memset(void* s, int c, std::size_t n) {
+#if defined(__clang__)
+extern "C" __attribute__((no_builtin("memset"))) void* memset(void* s, int c, std::size_t n) {
     unsigned char* p = static_cast<unsigned char*>(s);
     while (n--) {
         *p++ = static_cast<unsigned char>(c);
     }
     return s;
 }
+#else
+extern "C" void* memset(void* s, int c, std::size_t n) {
+    volatile unsigned char* p = static_cast<volatile unsigned char*>(s);
+    while (n--) {
+        *p++ = static_cast<unsigned char>(c);
+    }
+    return s;
+}
+#endif
 

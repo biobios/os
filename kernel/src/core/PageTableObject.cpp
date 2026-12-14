@@ -23,7 +23,7 @@ PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys & ~0xFFFULL),
       level_(level) {
-    PageTable* hw = hw_table();
+    PageTable* hw = oz::construct_at(reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
     hw->clear();
     if (level_ == 4) {
         PageTable* master = getMasterPML4();
@@ -33,7 +33,7 @@ PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
             }
         }
     }
-    __builtin_memset(shadow_slots(), 0, 512 * sizeof(CdtNode));
+    oz::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
 }
 
 PageTableObject::~PageTableObject() {
@@ -162,13 +162,18 @@ void pt_shadow_release(CdtNode* node) {
     if (!node || !node->is_pt_shadow()) return;
 
     std::size_t idx = node->pt_shadow_index();
-    PciDeviceEntry* owner_dev = node->take_shadow_owner_device();
-    PageTableObject* child_pt = node->take_shadow_child_pt();
+    PciDeviceEntry* owner_dev = nullptr;
+    PageTableObject* child_pt = nullptr;
+    if (node->has_shadow_owner_device()) {
+        owner_dev = node->take_shadow_owner_device();
+    } else {
+        child_pt = node->take_shadow_child_pt();
+    }
 
     if (idx < 512) {
         CdtNode* shadow_base = node - idx;
-        auto* hw = reinterpret_cast<PageTable*>(
-            reinterpret_cast<std::uintptr_t>(shadow_base) - PageTableObject::SHADOW_OFFSET);
+        auto* hw = std::launder(reinterpret_cast<PageTable*>(
+            reinterpret_cast<std::uintptr_t>(shadow_base) - PageTableObject::SHADOW_OFFSET));
         if ((*hw)[idx].isPresent()) {
             (*hw)[idx].clear();
             mark_tlb_flush_pending();

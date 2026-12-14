@@ -11,10 +11,10 @@ IOPageTableObject::IOPageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
       bound_group_count_(0),
       domain_id_(0),
       level_(level) {
-    IoPageTable* hw = hw_table();
+    IoPageTable* hw = oz::construct_at(reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
     hw->clear();
     iommu::clflush_range(hw, sizeof(IoPageTable));
-    __builtin_memset(shadow_slots(), 0, 512 * sizeof(CdtNode));
+    oz::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
 }
 
 IOPageTableObject::~IOPageTableObject() {
@@ -153,8 +153,8 @@ void io_pt_shadow_release(CdtNode* node) {
 
     if (idx < 512) {
         CdtNode* shadow_base = node - idx;
-        auto* hw = reinterpret_cast<IoPageTable*>(
-            reinterpret_cast<std::uintptr_t>(shadow_base) - IOPageTableObject::SHADOW_OFFSET);
+        auto* hw = std::launder(reinterpret_cast<IoPageTable*>(
+            reinterpret_cast<std::uintptr_t>(shadow_base) - IOPageTableObject::SHADOW_OFFSET));
         if ((*hw)[idx].isPresent()) {
             (*hw)[idx].clear();
             iommu::clflush_range(&(*hw)[idx], sizeof(IoPageTableEntry));

@@ -70,8 +70,14 @@ struct ObjectHeader {
     explicit ObjectHeader(KernelObjectKind k) : kind_(k) {}
 
     KernelObjectKind kind() const { return kind_; }
-    void add_ref() { ++ref_count_; }
-    bool release_ref() { return ref_count_ > 0 && --ref_count_ == 0; }
+    void add_ref() {
+        if (ref_count_ == 0xFFFFFFFFu) kernel_panic("ObjectHeader: ref_count overflow");
+        ++ref_count_;
+    }
+    bool release_ref() {
+        if (ref_count_ == 0) kernel_panic("ObjectHeader: ref_count underflow");
+        return --ref_count_ == 0;
+    }
     std::uint32_t get_ref_count() const { return ref_count_; }
 };
 static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");
@@ -186,6 +192,12 @@ public:
     }
 };
 static_assert(sizeof(CdtNode) == 32, "CdtNode must be exactly 32 bytes");
+
+struct ShadowSlotArray {
+    CdtNode slots[512];
+};
+static_assert(sizeof(ShadowSlotArray) == 512 * sizeof(CdtNode), "ShadowSlotArray must be 16 KiB");
+static_assert(__is_trivially_destructible(ShadowSlotArray), "ShadowSlotArray must be trivially destructible");
 
 struct alignas(64) Capability : public CdtNode {
     alignas(8) std::uint8_t data[32]{};       // 32 bytes

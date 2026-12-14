@@ -86,6 +86,14 @@ private:
     };
     bool is_ok_{true};
 
+    void destroy_active() {
+        if (is_ok_) {
+            value_.~T();
+        } else {
+            error_.~E();
+        }
+    }
+
 public:
     constexpr Result() requires detail::DefaultConstructible<T>
         : value_{}, is_ok_(true) {}
@@ -95,14 +103,10 @@ public:
     constexpr Result(E err) : error_(err), is_ok_(false) {}
 
     ~Result() {
-        if (is_ok_) {
-            value_.~T();
-        } else {
-            error_.~E();
-        }
+        destroy_active();
     }
 
-    constexpr Result(const Result& other) : is_ok_(other.is_ok_) {
+    Result(const Result& other) : is_ok_(other.is_ok_) {
         if (is_ok_) {
             new (&value_) T(other.value_);
         } else {
@@ -110,7 +114,7 @@ public:
         }
     }
 
-    constexpr Result(Result&& other) noexcept : is_ok_(other.is_ok_) {
+    Result(Result&& other) noexcept : is_ok_(other.is_ok_) {
         if (is_ok_) {
             new (&value_) T(std::move(other.value_));
         } else {
@@ -118,9 +122,9 @@ public:
         }
     }
 
-    constexpr Result& operator=(const Result& other) {
+    Result& operator=(const Result& other) {
         if (this != &other) {
-            this->~Result();
+            destroy_active();
             is_ok_ = other.is_ok_;
             if (is_ok_) {
                 new (&value_) T(other.value_);
@@ -131,9 +135,9 @@ public:
         return *this;
     }
 
-    constexpr Result& operator=(Result&& other) noexcept {
+    Result& operator=(Result&& other) noexcept {
         if (this != &other) {
-            this->~Result();
+            destroy_active();
             is_ok_ = other.is_ok_;
             if (is_ok_) {
                 new (&value_) T(std::move(other.value_));

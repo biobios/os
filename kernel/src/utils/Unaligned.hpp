@@ -16,7 +16,9 @@ struct Aligned4 {
 };
 
 template <typename T, typename Aligned>
-    requires (sizeof(T) >= sizeof(typename Aligned::data_t))
+    requires (std::is_unsigned_v<T> &&
+              sizeof(T) >= sizeof(typename Aligned::data_t) &&
+              (sizeof(T) % sizeof(typename Aligned::data_t) == 0))
 struct Unaligned {
     using data_t = typename Aligned::data_t;
     static constexpr std::size_t alignment = sizeof(data_t);

@@ -315,6 +315,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         Capability send_slot1;
         init_send_endpoint_slot(&send_slot1, &ep, CapRights::ALL, 100);
+        ep.add_ref();
         cdt_insert_child(&recv_slot, &send_slot1);
         if (ep.send_cap_count() != 1) return 95;
 
@@ -324,6 +325,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         Capability send_from_replica;
         init_send_endpoint_slot(&send_from_replica, &ep, CapRights::ALL, 200);
+        ep.add_ref();
         cdt_insert_child(&recv_replica, &send_from_replica);
         if (ep.send_cap_count() != 3) return 98;
 
