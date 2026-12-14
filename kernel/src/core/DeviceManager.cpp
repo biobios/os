@@ -381,6 +381,14 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNo
     auto irq_cap = TypedCap<IRQHandlerData>::from(irq_slot);
     if (!irq_cap) return SYS_ERR_INVALID;
     std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
+    if (!oz::irq::isValidUserVector(vec)) {
+        return SYS_ERR_INVALID;
+    }
+    IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vec];
+
+    if (handler.hasHwMaskOwner() && !handler.isHwMaskOwnedBy(this, msi_idx)) {
+        return SYS_ERR_BUSY;
+    }
 
     bool use_msix = is_msix_table_valid() && (msi_idx < msix.num_vectors);
     bool use_msi = !use_msix && msi.present && (msi_idx == 0);
@@ -453,24 +461,42 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNo
         tbl[msi_idx].MessageAddressUpper32Bits = static_cast<std::uint32_t>(msg_addr >> 32);
         tbl[msi_idx].MessageData = msg_data;
         __asm__ volatile("" ::: "memory");
-        tbl[msi_idx].Vector_Control = 0; // Unmask vector
+        auto msix_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
+            auto* d = static_cast<PciDeviceEntry*>(ctx);
+            if (!d || !d->config_virt || !d->is_msix_table_valid() || idx >= d->msix.num_vectors) return;
+            if ((cfg_read16(d->config_virt, 0x04) & 0x0002U) == 0) return;
+            std::uintptr_t t_virt = d->bars[d->msix.table_bar].phys_base +
+                                    d->msix.table_offset + DIRECT_MAP_OFFSET;
+            auto* t = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(t_virt);
+            t[idx].Vector_Control = masked ? 1U : 0U;
+        };
+        handler.setHwMaskOwner(this, msi_idx, msix_hw_mask);
+        tbl[msi_idx].Vector_Control = handler.isMasked() ? 1U : 0U;
 
         std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2));
         mc = static_cast<std::uint16_t>((mc & ~(1U << 14)) | (1U << 15)); // Enable=1, FunctionMask=0
         cfg_write16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2), mc);
     } else {
         // Classic MSI
+        auto msi_pvm_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
+            auto* d = static_cast<PciDeviceEntry*>(ctx);
+            if (!d || !d->config_virt || !d->msi.present || !d->msi.per_vector_mask || idx != 0) return;
+            std::uint16_t mask_off = static_cast<std::uint16_t>(d->msi.cap_offset + (d->msi.is_64bit ? 16U : 12U));
+            cfg_write32(d->config_virt, mask_off, masked ? 1U : 0U);
+        };
+        handler.setHwMaskOwner(this, msi_idx, msi.per_vector_mask ? msi_pvm_hw_mask : nullptr);
+        std::uint32_t init_pvm = handler.isMasked() ? 1U : 0U;
         cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 4), static_cast<std::uint32_t>(msg_addr));
         if (msi.is_64bit) {
             cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint32_t>(msg_addr >> 32));
             cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), static_cast<std::uint16_t>(msg_data));
             if (msi.per_vector_mask) {
-                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 16), 0);
+                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 16), init_pvm);
             }
         } else {
             cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint16_t>(msg_data));
             if (msi.per_vector_mask) {
-                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), 0);
+                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), init_pvm);
             }
         }
         std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2));
@@ -482,11 +508,14 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNo
     return 0;
 }
 
-void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* /*old_irq*/) {
+void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq) {
     if (!dev) return;
     for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
         if (dev->irq_active[i] && dev->irq_cslots[i].is_null()) {
             dev->irq_active[i] = false;
+            if (old_irq) {
+                old_irq->clearHwMaskOwner(dev, i);
+            }
 
             if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && dev->config_virt) {
                 std::uint16_t cmd = cfg_read16(dev->config_virt, 0x04);

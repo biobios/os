@@ -35,7 +35,7 @@ void IRQHandler::unregisterAndReset() {
     if (!notif_cslot.is_null()) {
         cdt_remove_and_reparent(&notif_cslot);
     }
-    is_masked = true;
+    mask();
     pending = false;
     cap_ref_count_ = 0;
 
@@ -113,7 +113,7 @@ static IRQHandler* dispatch_table[256] = {};
 static void (*unblock_fn)(Thread*) = nullptr;
 
 bool registerHandler(std::uint8_t vector, IRQHandler* handler) {
-    if (vector < 32 || handler == nullptr || dispatch_table[vector] != nullptr) {
+    if (!isValidUserVector(vector) || handler == nullptr || dispatch_table[vector] != nullptr) {
         return false;
     }
     dispatch_table[vector] = handler;

@@ -36,6 +36,12 @@ public:
         bool padding[7];
     };
 
+    struct PageLookupResult {
+        std::uintptr_t phys_addr{0};
+        PageFlags      flags{PageFlags::None};
+        bool           present{false};
+    };
+
 private:
     PageTable* pml4_table; // Direct-mapped virtual pointer to PML4
 
@@ -227,6 +233,25 @@ public:
         if (!res.success) return false;
         *out_phys = res.address.get();
         return true;
+    }
+
+    PageLookupResult lookupPage(std::uintptr_t virt_addr) const {
+        if (!pml4_table) return {};
+
+        std::size_t pml4_idx = paging::pml4Index(virt_addr);
+        std::size_t pdpt_idx = paging::pdptIndex(virt_addr);
+        std::size_t pd_idx   = paging::pdIndex(virt_addr);
+        std::size_t pt_idx   = paging::ptIndex(virt_addr);
+
+        if (!(*pml4_table)[pml4_idx].isPresent()) return {};
+        PageTable* pdpt = phys_to_virt(createPhysicalAddress<PageTable>((*pml4_table)[pml4_idx].getAddress()));
+        if (!(*pdpt)[pdpt_idx].isPresent() || (*pdpt)[pdpt_idx].isHuge()) return {};
+        PageTable* pd = phys_to_virt(createPhysicalAddress<PageTable>((*pdpt)[pdpt_idx].getAddress()));
+        if (!(*pd)[pd_idx].isPresent() || (*pd)[pd_idx].isHuge()) return {};
+        PageTable* pt = phys_to_virt(createPhysicalAddress<PageTable>((*pd)[pd_idx].getAddress()));
+        if (!(*pt)[pt_idx].isPresent()) return {};
+
+        return {(*pt)[pt_idx].getAddress(), (*pt)[pt_idx].getFlags(), true};
     }
 
     PageTable* getPML4() const { return pml4_table; }

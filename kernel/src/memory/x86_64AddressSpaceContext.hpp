@@ -89,6 +89,11 @@ public:
         return pt_manager.unmapPage(virt_addr);
     }
 
+    PageTableManager::PageLookupResult lookupUserPage(std::uintptr_t virt_addr) const {
+        if (virt_addr >= 0x0000800000000000ULL) return {};
+        return pt_manager.lookupPage(virt_addr);
+    }
+
     void activate() const {
         x86_64::setPageMap(reinterpret_cast<const void*>(pml4_phys.get()));
     }

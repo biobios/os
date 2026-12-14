@@ -71,6 +71,10 @@ public:
         return arch_ctx.unmapUser(virt_addr);
     }
 
+    PageTableManager::PageLookupResult lookupUserPage(std::uintptr_t virt_addr) const {
+        return arch_ctx.lookupUserPage(virt_addr);
+    }
+
     void activate() const {
         arch_ctx.activate();
     }

@@ -17,14 +17,18 @@ void Serial::init() {
 }
 
 void Serial::writeChar(char c) {
-    // Wait until the transmit buffer is empty
-    while ((oz::x86_64::readIO8(COM1_PORT + 5) & 0x20) == 0) {
-        // wait
+    // Wait until the transmit buffer is empty (bounded timeout)
+    for (std::uint32_t i = 0; i < 1000000U; ++i) {
+        if ((oz::x86_64::readIO8(COM1_PORT + 5) & 0x20) != 0) {
+            break;
+        }
+        __asm__ volatile("pause");
     }
     oz::x86_64::writeIO8(COM1_PORT, c);
 }
 
 void Serial::writeString(const char* str) {
+    if (!str) return;
     while (*str) {
         writeChar(*str);
         str++;

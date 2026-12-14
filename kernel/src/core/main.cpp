@@ -33,6 +33,28 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfo);
 
 extern "C" [[gnu::section(".boot")]] void init(oz_boot::PlatformInfo* platformInfo) {
     __asm__ volatile("cli");
+
+    // Verify NX (No-Execute) capability and enable IA32_EFER.NXE before loading CR3.
+    std::uint32_t ext_max = 0, ext_ebx = 0, ext_ecx = 0, ext_edx = 0;
+    __asm__ volatile("cpuid" : "=a"(ext_max), "=b"(ext_ebx), "=c"(ext_ecx), "=d"(ext_edx) : "a"(0x80000000U));
+    bool nx_supported = false;
+    if (ext_max >= 0x80000001U) {
+        std::uint32_t eax1 = 0, ebx1 = 0, ecx1 = 0, edx1 = 0;
+        __asm__ volatile("cpuid" : "=a"(eax1), "=b"(ebx1), "=c"(ecx1), "=d"(edx1) : "a"(0x80000001U));
+        nx_supported = (edx1 & (1U << 20)) != 0;
+    }
+    if (!nx_supported) {
+        for (;;) {
+            __asm__ volatile("cli; hlt");
+        }
+    }
+    {
+        std::uint32_t efer_lo = 0, efer_hi = 0;
+        __asm__ volatile("rdmsr" : "=a"(efer_lo), "=d"(efer_hi) : "c"(oz::x86_64::MSR_EFER));
+        efer_lo |= (1U << 11); // NXE
+        __asm__ volatile("wrmsr" :: "c"(oz::x86_64::MSR_EFER), "a"(efer_lo), "d"(efer_hi));
+    }
+
     volatile oz::PageTable* pml4;
     volatile oz::PageTable* pdpt_low;
     volatile oz::PageTable* pdpt_direct;
@@ -57,16 +79,18 @@ extern "C" [[gnu::section(".boot")]] void init(oz_boot::PlatformInfo* platformIn
         (*pdpt_low)[i].set(i * 0x40000000ULL, oz::PageFlags::Present | oz::PageFlags::Writable | oz::PageFlags::HugePage);
     }
 
-    // 2. Direct Map (PML4[272] = 0xFFFF880000000000) - 512GB with 1GB huge pages
+    // 2. Direct Map (PML4[272] = 0xFFFF880000000000) - 512GB with 1GB huge pages (RW + NX)
     (*pml4)[272].set(reinterpret_cast<std::uintptr_t>(pdpt_direct), oz::PageFlags::Present | oz::PageFlags::Writable);
     for (std::uint64_t i = 0; i < 512; ++i) {
-        (*pdpt_direct)[i].set(i * 0x40000000ULL, oz::PageFlags::Present | oz::PageFlags::Writable | oz::PageFlags::HugePage);
+        (*pdpt_direct)[i].set(i * 0x40000000ULL,
+                              oz::PageFlags::Present | oz::PageFlags::Writable | oz::PageFlags::HugePage | oz::PageFlags::NoExecute);
     }
     
-    // 2.5. Direct Map part 2 (PML4[273] = 0xFFFF888000000000) - 512GB with 1GB huge pages
+    // 2.5. Direct Map part 2 (PML4[273] = 0xFFFF888000000000) - 512GB with 1GB huge pages (RW + NX)
     (*pml4)[273].set(reinterpret_cast<std::uintptr_t>(pdpt_direct_2), oz::PageFlags::Present | oz::PageFlags::Writable);
     for (std::uint64_t i = 0; i < 512; ++i) {
-        (*pdpt_direct_2)[i].set((i + 512) * 0x40000000ULL, oz::PageFlags::Present | oz::PageFlags::Writable | oz::PageFlags::HugePage);
+        (*pdpt_direct_2)[i].set((i + 512) * 0x40000000ULL,
+                                oz::PageFlags::Present | oz::PageFlags::Writable | oz::PageFlags::HugePage | oz::PageFlags::NoExecute);
     }
 
     // 3. Higher-Half Kernel Map (PML4[511] = 0xFFFFFFFF80000000) - 1GB with 2MB huge pages
@@ -92,11 +116,11 @@ extern "C" [[gnu::section(".boot")]] void init(oz_boot::PlatformInfo* platformIn
 
     __asm__ volatile(
         "movq %0, %%rsp\n"
-        "movq %1, %%rdi\n"
         "jmp *%2\n"
-        :: "r"(stackBase), "r"(platformInfo), "r"(entry)
+        :: "r"(stackBase), "D"(platformInfo), "r"(entry)
         : "memory"
     );
+    __builtin_unreachable();
 }
 
 class BootInfoProvider : public oz::PhysicalAddressProvider {
@@ -109,6 +133,12 @@ public:
 
 extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     __asm__ volatile("cli");
+    oz::hardware::Serial::init();
+
+    if (platformInfoPhys == nullptr) {
+        oz::kernel_panic("kernel_main: null PlatformInfo");
+    }
+
     // 6. Convert PlatformInfo pointer to direct map virtual address
     oz_boot::PlatformInfo* platformInfo = oz::phys_to_virt(BootInfoProvider::getPhys(platformInfoPhys));
 
@@ -116,6 +146,10 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     boot_pml4[0].clear();
     std::uint64_t cr3;
     __asm__ volatile("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) :: "memory");
+
+    if (platformInfo->num_modules > 16) {
+        oz::kernel_panic("kernel_main: invalid num_modules");
+    }
 
     // 8. Convert PlatformInfo member physical pointers to direct map virtual addresses
     platformInfo->frame_buffer_base = oz::phys_to_virt(BootInfoProvider::getPhys(static_cast<std::uint8_t*>(platformInfo->frame_buffer_base)));
@@ -131,11 +165,11 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     }
 
     // 9. Initialize architecture specifics (cli must remain active until initial dispatch_to_user)
-    oz::hardware::Serial::init();
     oz::x86_64::enableSSE();
     oz::x86_64::initGDTR();
     oz::initCpuLocal();
     oz::x86_64::initIDTR();
+    oz::x86_64::initLAPIC();
     oz::initSyscall();
 
     // 10. Initialize and run Kernel

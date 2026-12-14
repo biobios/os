@@ -11,6 +11,7 @@
 #include "core/IRQDispatch.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Syscall.hpp"
+#include "core/syscall/SyscallCommon.hpp"
 #include "core/TCB.hpp"
 #include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
@@ -20,12 +21,31 @@
 #include "hardware/IOMMU.hpp"
 #include "memory/paging.hpp"
 #include <oz/ELF.hpp>
+#include "utils/MemoryUtils.hpp"
 #include "utils/new_delete.hpp"
 #include "utils/utils.hpp"
 #include "core/Baton.hpp"
+#ifdef OZ_DEBUG
 #include "core/CartesianTreeTest.hpp"
 #include "core/CapabilityLifecycleTest.hpp"
 #include "core/CNodeTest.hpp"
+#endif
+
+extern "C" {
+extern volatile oz::PageTable boot_pd_kernel;
+extern char __kernel_virt_start[];
+extern char __boot_start[];
+extern char __boot_end[];
+extern char __text_start[];
+extern char __text_end[];
+extern char __rodata_start[];
+extern char __rodata_end[];
+extern char __data_start[];
+extern char __data_end[];
+extern char __bss_start[];
+extern char __bss_end[];
+extern char __kernel_virt_end[];
+}
 
 namespace oz {
 
@@ -54,15 +74,19 @@ void Kernel::initSyscallAndStubs() {
 }
 
 const oz_boot::BootModuleInfo* Kernel::findBootModule(const char* name) {
-    for (std::uint64_t i = 0; i < platform_info_->num_modules; ++i) {
+    if (!name) return nullptr;
+    std::uint64_t count = platform_info_->num_modules;
+    if (count > 16) count = 16;
+    for (std::uint64_t i = 0; i < count; ++i) {
         bool match = true;
-        for (int j = 0; name[j] != '\0'; ++j) {
+        int j = 0;
+        for (; j < 32 && name[j] != '\0'; ++j) {
             if (platform_info_->modules[i].name[j] != name[j]) {
                 match = false;
                 break;
             }
         }
-        if (match) {
+        if (match && j < 32 && name[j] == '\0' && platform_info_->modules[i].name[j] == '\0') {
             return &platform_info_->modules[i];
         }
     }
@@ -79,28 +103,29 @@ Thread* Kernel::loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::Boo
     while (offset + 512 <= tar_size) {
         const char* name = reinterpret_cast<const char*>(tar_ptr + offset);
         if (name[0] == '\0') break; // end of tar archive
-        
+
         const char* size_str = reinterpret_cast<const char*>(tar_ptr + offset + 124);
         std::uint64_t file_size = 0;
         for (int i = 0; i < 11; ++i) {
             if (size_str[i] >= '0' && size_str[i] <= '7') {
-                file_size = (file_size * 8) + (size_str[i] - '0');
+                file_size = (file_size * 8) + static_cast<std::uint64_t>(size_str[i] - '0');
             }
         }
-        
+
+        std::uint64_t avail = tar_size - (offset + 512);
+        if (file_size > avail) break;
+        if (file_size > (~0ULL - 511ULL)) break;
+        std::uint64_t aligned_size = (file_size + 511ULL) & ~511ULL;
+        if (aligned_size > avail) break;
+
         const std::uint8_t* file_data = tar_ptr + offset + 512;
-        
-        bool is_init = true;
-        const char* init_name = "init";
-        for (int j = 0; j < 4; ++j) {
-            if (name[j] != init_name[j]) is_init = false;
-        }
-        
+
+        bool is_init = (name[0] == 'i' && name[1] == 'n' && name[2] == 'i' && name[3] == 't' && name[4] == '\0');
         if (is_init) {
-            return loadProcessFromElfBuffer(boot_ram, file_data, file_size);
+            return loadProcessFromElfBuffer(boot_ram, file_data, static_cast<std::size_t>(file_size));
         }
-        
-        offset += 512 + ((file_size + 511) & ~511ULL);
+
+        offset += 512 + aligned_size;
     }
 
     return nullptr;
@@ -113,12 +138,16 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
 
     // 2. Setup 64MB RAM for Init (Slot 240 CAP_RAM)
     auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
+    if (!ut_block) {
+        kernel_panic("Kernel: failed to allocate init 64MB RAM block");
+    }
     std::uintptr_t ut_phys = fm.getPhysicalAddress(ut_block).get();
     void* ram_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
-    if (ram_meta) {
-        auto* init_ram = new (ram_meta) RamObject(ut_phys, 16384);
-        init_ram_slot(init_root_cnode->getSlot(CAP_RAM), init_ram);
+    if (!ram_meta) {
+        kernel_panic("Kernel: failed to allocate init RamObject metadata");
     }
+    auto* init_ram = new (ram_meta) RamObject(ut_phys, 16384);
+    init_ram_slot(init_root_cnode->getSlot(CAP_RAM), init_ram);
 
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
@@ -128,17 +157,22 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     }
 
     auto* pfd = fm.allocatePages(1);
-    std::uint64_t bootinfo_phys = pfd ? fm.getPhysicalAddress(pfd).get() : 0;
-    oz::BootInfo* bootinfo_virt = nullptr;
-    if (bootinfo_phys) {
-        bootinfo_virt = reinterpret_cast<oz::BootInfo*>(phys_to_virt(createPhysicalAddress<void>(bootinfo_phys)));
-        bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
-        bootinfo_virt->initrd_offset = initrd_offset;
-        bootinfo_virt->fb_phys_addr = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
-        bootinfo_virt->fb_size = platform_info_->frame_buffer_size;
-        bootinfo_virt->fb_width = platform_info_->frame_buffer_horizontal;
-        bootinfo_virt->fb_height = platform_info_->frame_buffer_vertical;
+    if (!pfd) {
+        kernel_panic("Kernel: failed to allocate BootInfo frame");
     }
+    std::uint64_t bootinfo_phys = fm.getPhysicalAddress(pfd).get();
+    if (!bootinfo_phys) {
+        kernel_panic("Kernel: invalid BootInfo physical address");
+    }
+    void* bootinfo_raw = phys_to_virt(createPhysicalAddress<void>(bootinfo_phys));
+    __builtin_memset(bootinfo_raw, 0, 4096);
+    oz::BootInfo* bootinfo_virt = oz::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
+    bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
+    bootinfo_virt->initrd_offset = initrd_offset;
+    bootinfo_virt->fb_phys_addr = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
+    bootinfo_virt->fb_size = platform_info_->frame_buffer_size;
+    bootinfo_virt->fb_width = platform_info_->frame_buffer_horizontal;
+    bootinfo_virt->fb_height = platform_info_->frame_buffer_vertical;
 
     // 2.5 Transfer all remaining physical memory to Init as Ram capabilities (Slots 200..)
     std::uint32_t ram_start_slot = CAP_RESERVED_SYSTEM_START;
@@ -152,7 +186,9 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         std::size_t pages = (aligned_end - aligned_base) / 4096ULL;
         if (pages < 16) return;
         void* region_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
-        if (!region_meta) return;
+        if (!region_meta) {
+            kernel_panic("Kernel: failed to allocate RamObject metadata");
+        }
         auto* region_ram = new (region_meta) RamObject(aligned_base, pages);
         init_ram_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), region_ram);
         ram_count++;
@@ -234,67 +270,133 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
 
     // 10. Setup Root Baton capability (Slot 248)
     auto* root_baton = boot_ram.retype_baton();
-    if (root_baton) {
-        root_baton->is_infinite = true;
-        root_baton->remaining = ~0ULL;
-        root_baton->quantum = ~0ULL;
-        root_baton->thread = init_thread;
-        root_baton->state = BatonState::RUNNING;
-        init_thread->own_baton = root_baton;
-        Scheduler& sched = Kernel::instance().getScheduler();
-        sched.base_domain = BatonDomain{};
-        sched.base_domain.root_baton = root_baton;
-        sched.base_domain.cartesian_root = root_baton;
-        sched.base_domain.running_baton = root_baton;
-        sched.current_domain = &sched.base_domain;
-        root_baton->owner_domain = &sched.base_domain;
-        init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
-        cap_bind_slot(&init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON),
-                      BindingSlotKind::ThreadOwnBaton, init_thread);
-        dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
-
-        // 11. Setup Root IRQ sub-CNode capability (Slot 249)
-        CNode* irq_cnode = boot_ram.retype_cnode(8);
-        if (irq_cnode) {
-            for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
-                g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
-                init_irq_handler_slot(irq_cnode->getSlot(v), static_cast<std::uint8_t>(v), &g_irq_handlers[v]);
-            }
-            init_cnode_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), irq_cnode, CapRights::ALL);
-            dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
-        }
-
-        int test_res = test_cartesian_tree_algorithms();
-        if (test_res == 0) {
-            dprint("[Kernel] Cartesian Tree self-tests PASSED!\n\r");
-        } else {
-            dprint("[Kernel] Cartesian Tree self-tests FAILED at step ");
-            dprint_dec(test_res);
-            dprint("\n\r");
-        }
-
-        int cap_test_res = test_capability_lifecycle_algorithms(boot_ram);
-        if (cap_test_res == 0) {
-            dprint("[Kernel] Capability Lifecycle self-tests PASSED!\n\r");
-        } else {
-            dprint("[Kernel] Capability Lifecycle self-tests FAILED at step ");
-            dprint_dec(cap_test_res);
-            dprint("\n\r");
-        }
-
-        int cnode_test_res = test_cnode_and_slotref_algorithms();
-        if (cnode_test_res == 0) {
-            dprint("[Kernel] CNode & cptr addressing self-tests PASSED!\n\r");
-        } else {
-            dprint("[Kernel] CNode & cptr addressing self-tests FAILED at step ");
-            dprint_dec(cnode_test_res);
-            dprint("\n\r");
-        }
+    if (!root_baton) {
+        kernel_panic("Kernel: failed to allocate root baton");
     }
+    root_baton->is_infinite = true;
+    root_baton->remaining = ~0ULL;
+    root_baton->quantum = ~0ULL;
+    root_baton->thread = init_thread;
+    root_baton->state = BatonState::RUNNING;
+    init_thread->own_baton = root_baton;
+    Scheduler& sched = Kernel::instance().getScheduler();
+    sched.base_domain = BatonDomain{};
+    sched.base_domain.root_baton = root_baton;
+    sched.base_domain.cartesian_root = root_baton;
+    sched.base_domain.running_baton = root_baton;
+    sched.current_domain = &sched.base_domain;
+    root_baton->owner_domain = &sched.base_domain;
+    init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
+    cap_bind_slot(&init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON),
+                  BindingSlotKind::ThreadOwnBaton, init_thread);
+    dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
+
+    // 11. Setup Root IRQ sub-CNode capability (Slot 249)
+    CNode* irq_cnode = boot_ram.retype_cnode(8);
+    if (!irq_cnode) {
+        kernel_panic("Kernel: failed to allocate root IRQ CNode");
+    }
+    for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
+        g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
+        init_irq_handler_slot(irq_cnode->getSlot(v), static_cast<std::uint8_t>(v), &g_irq_handlers[v]);
+    }
+    init_cnode_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), irq_cnode, CapRights::ALL);
+    dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
+
+#ifdef OZ_DEBUG
+    int test_res = test_cartesian_tree_algorithms();
+    if (test_res == 0) {
+        dprint("[Kernel] Cartesian Tree self-tests PASSED!\n\r");
+    } else {
+        dprint("[Kernel] Cartesian Tree self-tests FAILED at step ");
+        dprint_dec(test_res);
+        dprint("\n\r");
+        kernel_panic("Kernel: Cartesian Tree self-tests failed");
+    }
+
+    int cap_test_res = test_capability_lifecycle_algorithms(boot_ram);
+    if (cap_test_res == 0) {
+        dprint("[Kernel] Capability Lifecycle self-tests PASSED!\n\r");
+    } else {
+        dprint("[Kernel] Capability Lifecycle self-tests FAILED at step ");
+        dprint_dec(cap_test_res);
+        dprint("\n\r");
+        kernel_panic("Kernel: Capability Lifecycle self-tests failed");
+    }
+
+    int cnode_test_res = test_cnode_and_slotref_algorithms();
+    if (cnode_test_res == 0) {
+        dprint("[Kernel] CNode & cptr addressing self-tests PASSED!\n\r");
+    } else {
+        dprint("[Kernel] CNode & cptr addressing self-tests FAILED at step ");
+        dprint_dec(cnode_test_res);
+        dprint("\n\r");
+        kernel_panic("Kernel: CNode & cptr addressing self-tests failed");
+    }
+#endif
+}
+
+void Kernel::remapKernelWX() {
+    const std::uintptr_t kernel_base_virt = 0xFFFFFFFF80000000ULL;
+    const std::uintptr_t k_start = reinterpret_cast<std::uintptr_t>(__kernel_virt_start);
+    const std::uintptr_t k_end   = (reinterpret_cast<std::uintptr_t>(__kernel_virt_end) + 0xFFFULL) & ~0xFFFULL;
+    const std::uintptr_t boot_start   = reinterpret_cast<std::uintptr_t>(__boot_start);
+    const std::uintptr_t text_end     = reinterpret_cast<std::uintptr_t>(__text_end);
+    const std::uintptr_t rodata_start = reinterpret_cast<std::uintptr_t>(__rodata_start);
+    const std::uintptr_t rodata_end   = reinterpret_cast<std::uintptr_t>(__rodata_end);
+    const std::uintptr_t data_start   = reinterpret_cast<std::uintptr_t>(__data_start);
+
+    if (k_start < kernel_base_virt || k_end <= k_start) {
+        kernel_panic("Kernel::remapKernelWX: invalid kernel virtual range");
+    }
+
+    const std::size_t pd_end_excl = ((k_end - kernel_base_virt) + 0x1FFFFFULL) / 0x200000ULL;
+    if (pd_end_excl == 0 || pd_end_excl > 512) {
+        kernel_panic("Kernel::remapKernelWX: kernel exceeds 1 GiB PD");
+    }
+
+    for (std::size_t pd_idx = 0; pd_idx < pd_end_excl; ++pd_idx) {
+        PageFrameDescriptor* pt_pfd = fm.allocatePages(1);
+        if (!pt_pfd) {
+            kernel_panic("Kernel::remapKernelWX: failed to allocate 4 KiB PT");
+        }
+        std::uintptr_t pt_phys = fm.getPhysicalAddress(pt_pfd).get();
+        void* pt_virt_raw = phys_to_virt(createPhysicalAddress<void>(pt_phys));
+        __builtin_memset(pt_virt_raw, 0, 4096);
+        PageTable* pt = oz::construct_at(reinterpret_cast<PageTable*>(pt_virt_raw));
+
+        for (std::size_t pt_idx = 0; pt_idx < 512; ++pt_idx) {
+            std::uintptr_t v = kernel_base_virt + pd_idx * 0x200000ULL + pt_idx * 4096ULL;
+            if (v < k_start || v >= k_end) {
+                continue;
+            }
+            PageFlags flags = PageFlags::None;
+            if (v >= boot_start && v < text_end) {
+                flags = PageFlags::Present; // RX
+            } else if (v >= rodata_start && v < rodata_end) {
+                flags = PageFlags::Present | PageFlags::NoExecute; // R
+            } else if (v >= data_start && v < k_end) {
+                flags = PageFlags::Present | PageFlags::Writable | PageFlags::NoExecute; // RW+NX
+            } else {
+                kernel_panic("Kernel::remapKernelWX: uncategorized kernel page");
+            }
+            (*pt)[pt_idx].set(v - oz::KERNEL_VIRT_OFFSET, flags);
+        }
+
+        boot_pd_kernel[pd_idx].set(pt_phys, PageFlags::Present | PageFlags::Writable);
+    }
+
+    for (std::size_t pd_idx = pd_end_excl; pd_idx < 512; ++pd_idx) {
+        boot_pd_kernel[pd_idx].clear();
+    }
+
+    oz::x86_64::writeCR3(oz::x86_64::readCR3());
 }
 
 void Kernel::run() {
     initSyscallAndStubs();
+    remapKernelWX();
+    oz::x86_64::enableCpuProtections();
 
     // Probe PCI topology (ACS enable, ATS disable, BAR/MSI-X cache, BME=0) before enabling IOMMU
     DeviceManager::instance().init(platform_info_->RSDP);
@@ -302,6 +404,9 @@ void Kernel::run() {
     // Bootstrap RamObject (4MB) for creating root server kernel objects
     dprint("[Kernel] Loading init process from initrd...\n\r");
     PageBlock boot_ut_block = fm.allocateBlock(10); // 1024 pages = 4MB
+    if (!boot_ut_block) {
+        kernel_panic("Kernel: failed to allocate boot_ram block");
+    }
     std::uintptr_t boot_ut_phys = fm.getPhysicalAddress(boot_ut_block).get();
     RamObject boot_ram(boot_ut_phys, 1024);
 
@@ -319,14 +424,35 @@ void Kernel::run() {
     }
 
     // Start APIC Timer for preemption
-    oz::x86_64::initAPICTimer(oz::x86_64::APIC_TIMER_VECTOR);
+    oz::x86_64::initAPICTimer();
 
     // Initial dispatch to Root Scheduler (Init) via single-exit iretq path
     dispatch_to_user(init_thread);
 }
 
 Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size) {
-    (void)file_size;
+    if (!file_buf || file_size < sizeof(elf::Elf64_Ehdr)) {
+        return nullptr;
+    }
+
+    elf::Elf64_Ehdr ehdr{};
+    __builtin_memcpy(&ehdr, file_buf, sizeof(ehdr));
+    if (!elf::isValidElf(&ehdr)) {
+        return nullptr;
+    }
+    if (ehdr.e_entry >= USER_SPACE_LIMIT) {
+        return nullptr;
+    }
+    if (ehdr.e_phentsize != sizeof(elf::Elf64_Phdr)) {
+        return nullptr;
+    }
+    if (ehdr.e_phoff > file_size) {
+        return nullptr;
+    }
+    std::size_t max_phnum = (file_size - ehdr.e_phoff) / sizeof(elf::Elf64_Phdr);
+    if (ehdr.e_phnum > max_phnum) {
+        return nullptr;
+    }
 
     VSpace* vspace = boot_ram.retype_pagetable(4);
     if (!vspace) return nullptr;
@@ -353,51 +479,74 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
         return true;
     };
 
-    auto* elf_header = reinterpret_cast<const elf::Elf64_Ehdr*>(file_buf);
-    if (!elf::isValidElf(elf_header)) {
-        return nullptr;
-    }
+    std::uintptr_t entry_point = ehdr.e_entry;
 
-    std::uintptr_t entry_point = elf_header->e_entry;
-    auto* phdr_table = reinterpret_cast<const elf::Elf64_Phdr*>(file_buf + elf_header->e_phoff);
-    
-    for (int i = 0; i < elf_header->e_phnum; ++i) {
-        if (phdr_table[i].p_type == elf::PT_LOAD) {
-            std::uintptr_t vaddr = phdr_table[i].p_vaddr;
-            std::uint64_t memsz = phdr_table[i].p_memsz;
-            std::uint64_t filesz = phdr_table[i].p_filesz;
-            std::uint64_t offset = phdr_table[i].p_offset;
-            
-            std::uintptr_t vaddr_aligned = vaddr & ~0xFFFULL;
-            std::uintptr_t vaddr_offset = vaddr - vaddr_aligned;
-            std::uint64_t map_size = (memsz + vaddr_offset + 0xFFF) & ~0xFFFULL;
-            
-            for (std::uint64_t p = 0; p < map_size; p += 4096) {
-                std::uintptr_t paddr = 0;
-                void* virt_ptr = boot_ram.alloc_back_pages(1, paddr, true);
-                if (virt_ptr) {
-                    MemoryFlags flags = MemoryFlags::Present | MemoryFlags::User;
-                    if (phdr_table[i].p_flags & elf::PF_W) flags = flags | MemoryFlags::Writable;
-                    if (phdr_table[i].p_flags & elf::PF_X) flags = flags | MemoryFlags::Executable;
-                    
-                    if (!ensure_pt(vaddr_aligned + p)) return nullptr;
-                    user_as.mapUser(vaddr_aligned + p, paddr, flags);
-                    
-                    std::uint64_t page_vaddr_start = vaddr_aligned + p;
-                    std::uint64_t page_vaddr_end = page_vaddr_start + 4096;
-                    
-                    if (page_vaddr_start < vaddr + filesz && page_vaddr_end > vaddr) {
-                        std::uint64_t copy_start = utils::max(page_vaddr_start, static_cast<std::uint64_t>(vaddr));
-                        std::uint64_t copy_end = utils::min(page_vaddr_end, static_cast<std::uint64_t>(vaddr + filesz));
-                        std::uint64_t copy_size = copy_end - copy_start;
-                        std::uint64_t file_offset = offset + (copy_start - vaddr);
-                        std::uint64_t page_offset = copy_start - page_vaddr_start;
-                        
-                        utils::memcpy(reinterpret_cast<std::uint8_t*>(virt_ptr) + page_offset, 
-                                        file_buf + file_offset, 
-                                        copy_size);
-                    }
+    for (std::uint16_t i = 0; i < ehdr.e_phnum; ++i) {
+        elf::Elf64_Phdr phdr{};
+        __builtin_memcpy(&phdr, file_buf + ehdr.e_phoff + static_cast<std::size_t>(i) * sizeof(phdr), sizeof(phdr));
+        if (phdr.p_type != elf::PT_LOAD || phdr.p_memsz == 0) {
+            continue;
+        }
+
+        std::uintptr_t vaddr = phdr.p_vaddr;
+        std::uint64_t memsz  = phdr.p_memsz;
+        std::uint64_t filesz = phdr.p_filesz;
+        std::uint64_t offset = phdr.p_offset;
+
+        if (filesz > memsz) return nullptr;
+        if (offset > file_size || filesz > file_size - offset) return nullptr;
+        if (vaddr >= USER_SPACE_LIMIT || memsz > USER_SPACE_LIMIT - vaddr) return nullptr;
+
+        std::uintptr_t vaddr_aligned = vaddr & ~0xFFFULL;
+        std::uintptr_t vaddr_offset  = vaddr - vaddr_aligned;
+        if (vaddr_offset > (~0ULL - 0xFFFULL) || memsz > (~0ULL - 0xFFFULL - vaddr_offset)) {
+            return nullptr;
+        }
+        std::uint64_t map_size = (memsz + vaddr_offset + 0xFFFULL) & ~0xFFFULL;
+
+        MemoryFlags seg_flags = MemoryFlags::Present | MemoryFlags::User;
+        if (phdr.p_flags & elf::PF_W) seg_flags = seg_flags | MemoryFlags::Writable;
+        if (phdr.p_flags & elf::PF_X) seg_flags = seg_flags | MemoryFlags::Executable;
+
+        for (std::uint64_t p = 0; p < map_size; p += 4096) {
+            std::uintptr_t page_vaddr = vaddr_aligned + p;
+            if (page_vaddr >= USER_SPACE_LIMIT) return nullptr;
+
+            if (!ensure_pt(page_vaddr)) return nullptr;
+
+            std::uintptr_t paddr = 0;
+            void* virt_ptr = nullptr;
+            auto existing = user_as.lookupUserPage(page_vaddr);
+            if (existing.present) {
+                paddr = existing.phys_addr;
+                virt_ptr = phys_to_virt(createPhysicalAddress<void>(paddr));
+                MemoryFlags merged_flags = seg_flags;
+                if ((existing.flags & PageFlags::Writable) != PageFlags::None) {
+                    merged_flags = merged_flags | MemoryFlags::Writable;
                 }
+                if ((existing.flags & PageFlags::NoExecute) == PageFlags::None) {
+                    merged_flags = merged_flags | MemoryFlags::Executable;
+                }
+                if (!user_as.mapUser(page_vaddr, paddr, merged_flags)) return nullptr;
+            } else {
+                virt_ptr = boot_ram.alloc_back_pages(1, paddr, true);
+                if (!virt_ptr) return nullptr;
+                if (!user_as.mapUser(page_vaddr, paddr, seg_flags)) return nullptr;
+            }
+
+            std::uint64_t page_vaddr_start = page_vaddr;
+            std::uint64_t page_vaddr_end = page_vaddr_start + 4096;
+
+            if (page_vaddr_start < vaddr + filesz && page_vaddr_end > vaddr) {
+                std::uint64_t copy_start = utils::max(page_vaddr_start, static_cast<std::uint64_t>(vaddr));
+                std::uint64_t copy_end = utils::min(page_vaddr_end, static_cast<std::uint64_t>(vaddr + filesz));
+                std::uint64_t copy_size = copy_end - copy_start;
+                std::uint64_t file_offset = offset + (copy_start - vaddr);
+                std::uint64_t page_offset = copy_start - page_vaddr_start;
+
+                utils::memcpy(reinterpret_cast<std::uint8_t*>(virt_ptr) + page_offset,
+                              file_buf + file_offset,
+                              copy_size);
             }
         }
     }

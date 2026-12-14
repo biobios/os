@@ -47,7 +47,7 @@ inline void fxsave64(void* area) {
 }
 
 inline void fxrstor64(const void* area) {
-    __asm__ volatile("fxrstor64 (%0)" :: "r"(area));
+    __asm__ volatile("fxrstor64 (%0)" :: "r"(area) : "memory");
 }
 
 #pragma pack(push, 1)
@@ -91,6 +91,8 @@ __attribute__((no_caller_saved_registers))
 void notifyEndOfInterrupt();
 void setPageMap(const void* map);
 void enableSSE();
+void enableCpuProtections();
+void initLAPIC();
 std::uint8_t readIO8(std::uint16_t addr);
 std::uint16_t readIO16(std::uint16_t addr);
 std::uint32_t readIO32(std::uint16_t addr);
@@ -98,7 +100,7 @@ void writeIO8(std::uint16_t addr, std::uint8_t value);
 void writeIO16(std::uint16_t addr, std::uint16_t value);
 void writeIO32(std::uint16_t addr, std::uint32_t value);
 std::uint8_t getLocalAPICID();
-void initAPICTimer(std::uint8_t interrupt_vector);
+void initAPICTimer();
 void calibrateTimers();
 void setLAPICOneShot(std::uint64_t time_budget_us, std::uint8_t vector = 32);
 std::uint32_t usToLAPICTicksClamped(std::uint64_t time_budget_us);

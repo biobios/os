@@ -60,7 +60,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (handler.vector < 32) {
+            if (!oz::irq::isValidUserVector(handler.vector)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::uint64_t budget_us = args.payload[0];
@@ -128,6 +128,9 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::TRIGGER)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (!oz::irq::isValidUserVector(handler.vector)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             oz::x86_64::sendLAPICIPI(handler.vector);
             return InvocationOutcome::payloadOnly(IpcPayload(0));

@@ -57,7 +57,7 @@ void oz::x86_64::initGDTR() {
     gdtr.limit = sizeof(gdt) - 1;
     gdtr.base = reinterpret_cast<std::uint64_t>(gdt);
 
-    __asm__ volatile("lgdt %[gdtr]" ::[gdtr] "m"(gdtr));
+    __asm__ volatile("lgdt %[gdtr]" ::[gdtr] "m"(gdtr) : "memory");
 
     __asm__ volatile(
         "movw %[ds], %%ax\n"
@@ -80,7 +80,7 @@ void oz::x86_64::initGDTR() {
         : [dummy] "=r"(dummy)
         : [selector] "i"(KERNEL_CS));
 
-    __asm__ volatile("ltr %%ax" :: "a"(TSS_SELECTOR));
+    __asm__ volatile("ltr %%ax" :: "a"(TSS_SELECTOR) : "memory");
 }
 
 void oz::x86_64::setKernelStack(std::uint64_t rsp) {
@@ -356,7 +356,7 @@ void oz::x86_64::initIDTR() {
     volatile std::uint64_t idtr[2];
     idtr[0] = (reinterpret_cast<std::uint64_t>(&idt) << 16) | (sizeof(idt) - 1);
     idtr[1] = (reinterpret_cast<std::uint64_t>(&idt) >> 48);
-    __asm__ volatile("lidt %[idtr]" ::[idtr] "m"(idtr));
+    __asm__ volatile("lidt %[idtr]" ::[idtr] "m"(idtr) : "memory");
 }
 
 std::uint8_t oz::x86_64::getIdtEntryIst(std::uint8_t vector) {
@@ -379,6 +379,7 @@ void oz::x86_64::setPageMap(const void* map) {
     __asm__ volatile(
         "movq %0, %%cr3"
         ::"r"(pBuf)
+        : "memory"
     );
 }
 
@@ -386,8 +387,8 @@ void oz::x86_64::enableSSE() {
     std::uint32_t mxcsr = 0x1F80;
     __asm__ volatile(
         "movq %%cr0, %%rax\n"
-        "andq $-5, %%rax\n" // Clear CR0.EM (bit 2)
-        "orq $2, %%rax\n"   // Set CR0.MP (bit 1)
+        "andq $-13, %%rax\n" // Clear CR0.EM (bit 2) and CR0.TS (bit 3)
+        "orq $2, %%rax\n"    // Set CR0.MP (bit 1)
         "movq %%rax, %%cr0\n"
         "movq %%cr4, %%rax\n"
         "orq $1536, %%rax\n" // Set CR4.OSFXSR (bit 9) & CR4.OSXMMEXCPT (bit 10)
@@ -396,8 +397,53 @@ void oz::x86_64::enableSSE() {
         "ldmxcsr %0\n"
         :
         : "m"(mxcsr)
-        : "%rax"
+        : "%rax", "memory"
     );
+}
+
+void oz::x86_64::enableCpuProtections() {
+    // 1. Enable CR0.WP (bit 16): forbid Ring 0 writes to read-only pages
+    std::uint64_t cr0 = 0;
+    __asm__ volatile("movq %%cr0, %0" : "=r"(cr0));
+    cr0 |= (1ULL << 16);
+    __asm__ volatile("movq %0, %%cr0" :: "r"(cr0) : "memory");
+
+    // 2. Check CPUID leaf 0 max leaf, then leaf 7 subleaf 0 EBX for SMEP(7) / SMAP(20)
+    std::uint32_t max_leaf = 0, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile("cpuid" : "=a"(max_leaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0));
+
+    bool smep_supported = false;
+    bool smap_supported = false;
+    if (max_leaf >= 7) {
+        std::uint32_t eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
+        __asm__ volatile("cpuid" : "=a"(eax7), "=b"(ebx7), "=c"(ecx7), "=d"(edx7) : "a"(7), "c"(0));
+        smep_supported = (ebx7 & (1U << 7)) != 0;
+        smap_supported = (ebx7 & (1U << 20)) != 0;
+    }
+
+    std::uint64_t cr4 = 0;
+    __asm__ volatile("movq %%cr4, %0" : "=r"(cr4));
+    if (smep_supported) cr4 |= (1ULL << 20);
+    if (smap_supported) cr4 |= (1ULL << 21);
+    if (smep_supported || smap_supported) {
+        __asm__ volatile("movq %0, %%cr4" :: "r"(cr4) : "memory");
+    }
+
+    dprint("[CPU] WP=1 SMEP=");
+    dprint_dec(smep_supported ? 1 : 0);
+    dprint(" SMAP=");
+    dprint_dec(smap_supported ? 1 : 0);
+    dprint("\n\r");
+}
+
+void oz::x86_64::initLAPIC() {
+    // Mask all legacy 8259A PIC IRQs
+    writeIO8(0x21, 0xFF);
+    writeIO8(0xA1, 0xFF);
+
+    // Enable LAPIC via Spurious Interrupt Vector Register (SVR): bit 8 = Software Enable, vector = 0xFF
+    volatile std::uint32_t* svr = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee000f0ULL);
+    *svr = 0x1FFU;
 }
 
 std::uint8_t oz::x86_64::readIO8(std::uint16_t addr) {
@@ -568,6 +614,9 @@ std::uint32_t oz::x86_64::getLAPICCurrentCount() {
 
 void oz::x86_64::sendLAPICIPI(std::uint8_t vector) {
     volatile std::uint32_t* icr_low = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00300ULL);
+    while ((*icr_low & (1U << 12)) != 0) {
+        __asm__ volatile("pause");
+    }
     *icr_low = (vector & 0xFF) | (1 << 14) | (1 << 18);
 }
 
@@ -586,7 +635,7 @@ std::uint64_t oz::x86_64::getLAPICTicksPerUs() {
     return s_lapic_ticks_per_us;
 }
 
-void oz::x86_64::initAPICTimer(std::uint8_t interrupt_vector) {
+void oz::x86_64::initAPICTimer() {
     std::uintptr_t apic_base = oz::DIRECT_MAP_OFFSET + 0xfee00000ULL;
     volatile std::uint32_t* divide_config = reinterpret_cast<volatile std::uint32_t*>(apic_base + 0x3e0);
 
