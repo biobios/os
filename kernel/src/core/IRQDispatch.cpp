@@ -16,15 +16,18 @@ IRQHandler::~IRQHandler() {
     }
 }
 
-void IRQHandler::setNotification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+bool IRQHandler::setNotification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
     if (parent_cnode) parent_cnode->add_ref();
     if (!notif_cslot.is_null()) {
         cdt_remove_and_reparent(&notif_cslot);
     }
-    if (notif_slot && !notif_slot->is_null()) {
-        cap_bind_slot(&notif_cslot, notif_slot, BindingSlotKind::IrqNotif, this, badge, true);
+    bool ok = true;
+    if (notif_slot != nullptr) {
+        ok = !notif_slot->is_null() &&
+             cap_bind_slot(&notif_cslot, notif_slot, BindingSlotKind::IrqNotif, this, badge, true);
     }
     if (parent_cnode) parent_cnode->release();
+    return ok;
 }
 
 void IRQHandler::unregisterAndReset() {

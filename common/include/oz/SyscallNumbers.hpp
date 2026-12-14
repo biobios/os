@@ -291,7 +291,7 @@ constexpr std::uint32_t GENERIC_OP_DERIVE = 0xDE81U;
 // Bits [5:4]  : IpcSendCapMode (r12 role & transfer mode)
 //               Note: COPY_EXT (=2) is interpreted contextually:
 //                 - Syscall::Call              -> COPY_REVOKE (auto-revoked on Reply)
-//                 - Syscall::Reply / ReplyRecv -> COPY_DELETE (source slot deleted on Reply)
+//                 - Syscall::Reply / ReplyRecv -> COPY_DELETE (Copy-then-Delete: 転送成否（受信スロット有無や自己返還抑止）に関わらず Reply 時に送信元スロットを削除する)
 // Bits [63:6] : Reserved (must be 0)
 enum class IpcSendCapMode : std::uint64_t {
     NONE        = 0,

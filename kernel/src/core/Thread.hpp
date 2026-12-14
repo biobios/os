@@ -258,14 +258,21 @@ inline void place_recv_placeholder(Thread* tcb, Capability* slot, CNode* parent_
     cdt_insert_child(&tcb->recv_placeholder_root, slot);
 }
 
+Thread* get_thread_by_id(std::uint64_t id);
+
 inline void cleanup_ipc_send_slot(Thread* tcb) {
     if (!tcb) return;
+    std::uint64_t tid = tcb->id;
+    bool was_registered = (tid != 0 && get_thread_by_id(tid) == tcb);
     bool auto_revoke = (tcb->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0;
     tcb->ipc_has_send_cap = false;
     tcb->ipc_send_flags = 0;
     if (!tcb->ipc_send_slot.is_null()) {
         if (auto_revoke) {
             cdt_revoke_subtree(&tcb->ipc_send_slot);
+            if (was_registered && get_thread_by_id(tid) != tcb) {
+                return;
+            }
         }
         if (!tcb->ipc_send_slot.is_null()) {
             cdt_remove_and_reparent(&tcb->ipc_send_slot);
@@ -318,6 +325,12 @@ inline void set_baton_switch_result(Thread* caller, SchedReason reason, std::uin
     set_invocation_result_words(caller, static_cast<std::uint64_t>(reason), detail_rdx);
 }
 
+inline void orphan_baton_waiter(Thread* t) {
+    if (t != nullptr && t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+        set_baton_switch_result(t, SchedReason::ORPHANED, 0);
+    }
+}
+
 inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
     if (!dst || dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
         return; // Protect user registers of Fault IPC waiter
@@ -345,7 +358,6 @@ inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<i
 
 void register_thread(Thread* t);
 void unregister_thread(Thread* t);
-Thread* get_thread_by_id(std::uint64_t id);
 void dump_threads();
 
 void for_each_registered_thread_impl(void (*callback)(Thread*, void*), void* data);

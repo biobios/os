@@ -1102,25 +1102,25 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     bool m_bb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     if (m_bb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    bool m_rb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, static_cast<oz::ChannelMode>(1), oz::ChannelMode::BLOCKING);
     if (m_rb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
     bool m_sb = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
     if (m_sb) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rs = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
-    if (m_rs) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
+    bool m_bc = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::BLOCKING, oz::ChannelMode::CALL_NONBLOCK);
+    if (m_bc) { oz::sys_cap_delete(ep0); oz::sys_cap_delete(ep1); }
 
-    bool m_rr = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::RECV_NONBLOCK);
+    bool m_rr = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, static_cast<oz::ChannelMode>(1), static_cast<oz::ChannelMode>(1));
     bool m_ss = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::CALL_NONBLOCK);
     bool m_inv = oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1, static_cast<oz::ChannelMode>(99), oz::ChannelMode::BLOCKING);
 
-    bool mode_val_ok = (m_bb && m_rb && m_sb && m_rs && !m_rr && !m_ss && !m_inv);
+    bool mode_val_ok = (m_bb && !m_rb && m_sb && m_bc && !m_rr && !m_ss && !m_inv);
     TEST_REPORT("KTEST", "ChannelMode combination validation & rejection", mode_val_ok);
 
     // 2. Clean state nonblocking receive (Matrix No. 3)
     std::uint32_t nb_r0 = 0, nb_r1 = 0;
-    oz::sys_endpoint_create(oz::CAP_RAM, &nb_r0, &nb_r1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_endpoint_create(oz::CAP_RAM, &nb_r0, &nb_r1, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     oz::IPCMessage dummy_recv{};
     int nb_recv_res = oz::sys_reply_and_recv(nb_r1, nullptr, &dummy_recv, oz::IPC_FLAG_NONBLOCK);
     bool nb_recv_ok = (nb_recv_res == oz::SYS_ERR_WOULDBLOCK);
@@ -1141,7 +1141,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 4. Default blocking on nonblocking endpoint without IPC_FLAG_NONBLOCK
     std::uint32_t fb_ep0 = 0, fb_ep1 = 0;
-    oz::sys_endpoint_create(oz::CAP_RAM, &fb_ep0, &fb_ep1, oz::ChannelMode::RECV_NONBLOCK, oz::ChannelMode::BLOCKING);
+    oz::sys_endpoint_create(oz::CAP_RAM, &fb_ep0, &fb_ep1, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_forced_block_ep = fb_ep1;
 
     std::uint32_t fb_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1207,7 +1207,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 6. Dual Baton RPC completion & Notification (Matrix No. 6 / Section 5.1)
     std::uint32_t nb6_s = 0, nb6_c = 0;
-    oz::sys_endpoint_create(oz::CAP_RAM, &nb6_c, &nb6_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
+    oz::sys_endpoint_create(oz::CAP_RAM, &nb6_c, &nb6_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_nb_srv_ep = nb6_s;
 
     std::uint32_t nb6_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1258,7 +1258,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 
     // 7. Dead client with Dual Baton & Notification wakeup (Matrix No. 10-D / Section 5.2)
     std::uint32_t dead_s = 0, dead_c = 0;
-    oz::sys_endpoint_create(oz::CAP_RAM, &dead_c, &dead_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::RECV_NONBLOCK);
+    oz::sys_endpoint_create(oz::CAP_RAM, &dead_c, &dead_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_dead_cli_srv_ep = dead_s;
 
     std::uint32_t dead_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);

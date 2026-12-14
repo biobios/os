@@ -273,6 +273,10 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                     call_b->state = BatonState::IDLE;
                     call_b->thread = nullptr;
                 } else {
+                    if ((call_b->state == BatonState::WAIT_RETURN || call_b->state == BatonState::WAIT_START) &&
+                        call_b->thread != t) {
+                        orphan_baton_waiter(call_b->thread);
+                    }
                     call_b->thread = nullptr;
                 }
             }
@@ -626,7 +630,8 @@ void Thread::on_own_baton_cslot_released(Thread* t, Baton* old_baton) {
         t->own_baton = nullptr;
     } else {
         t->own_baton = nullptr;
-        if (old_baton->thread == t) {
+        Thread* leaf = as_thread(find_call_leaf(t));
+        if (old_baton->thread == t || (leaf != nullptr && old_baton->thread == leaf)) {
             BatonNotifyTx tx(old_baton);
             old_baton->thread = nullptr;
         }
@@ -646,7 +651,6 @@ bool Thread::detach_ipc_wait_state() {
         blocking_ep = nullptr;
     }
     consume_or_release_recv_placeholder(this);
-    cleanup_ipc_send_slot(this);
     return true;
 }
 
@@ -656,6 +660,7 @@ bool Thread::cancel_ipc_raw() {
     }
     complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
     oz::unblock_thread_raw(this);
+    cleanup_ipc_send_slot(this);
     return true;
 }
 
@@ -665,6 +670,7 @@ bool Thread::cancel_ipc() {
     }
     complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
     oz::unblock_thread(this);
+    cleanup_ipc_send_slot(this);
     return true;
 }
 

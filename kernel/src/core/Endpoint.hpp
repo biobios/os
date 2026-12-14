@@ -69,7 +69,7 @@ public:
     bool has_send_waiters() const { return send_waiter_head != nullptr; }
 
     // Notification バインド管理
-    void bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
+    bool bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
     void unbind_notification();
     Notification* get_bound_notification() const {
         auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);

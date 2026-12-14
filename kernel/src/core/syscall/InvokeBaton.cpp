@@ -33,6 +33,26 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
     }
 
+    // 2. Validate call-chain depth BEFORE any subchain splicing / mutation
+    auto& sched = Kernel::instance().getScheduler();
+    Baton* current_baton = cur->get_active_baton();
+    if (!current_baton) current_baton = sched.current_domain->running_baton;
+
+    std::size_t caller_depth = 0;
+    for (Baton* p = current_baton; p != nullptr && caller_depth <= 32; p = p->caller_baton) {
+        ++caller_depth;
+    }
+    std::size_t sub_depth = 1;
+    if (baton->state == BatonState::WAIT_START) {
+        sub_depth = 0;
+        for (Baton* s = baton; s != nullptr && sub_depth <= 32; s = s->callee_baton) {
+            ++sub_depth;
+        }
+    }
+    if (caller_depth + sub_depth > 32) {
+        return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
+    }
+
     Thread* target = baton->thread;
     Thread* actual_target = target;
 
@@ -98,28 +118,9 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
     }
 
-    // 8. Validate budget and call-chain depth BEFORE mutating baton budget
+    // 8. Validate budget BEFORE mutating baton budget
     if (quantum_us == 0 && !baton->has_budget()) {
         return fail_self(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
-    }
-
-    auto& sched = Kernel::instance().getScheduler();
-    Baton* current_baton = cur->get_active_baton();
-    if (!current_baton) current_baton = sched.current_domain->running_baton;
-
-    std::size_t caller_depth = 0;
-    for (Baton* p = current_baton; p != nullptr && caller_depth <= 32; p = p->caller_baton) {
-        ++caller_depth;
-    }
-    std::size_t sub_depth = 1;
-    if (baton->state == BatonState::WAIT_START) {
-        sub_depth = 0;
-        for (Baton* s = baton; s != nullptr && sub_depth <= 32; s = s->callee_baton) {
-            ++sub_depth;
-        }
-    }
-    if (caller_depth + sub_depth > 32) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
     }
 
     if (quantum_us > 0) {
@@ -180,6 +181,9 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
         if (notif_cap->badge != 0) {
             badge = notif_cap->badge;
         }
+        if (badge == 0) {
+            return IpcPayload(SYS_ERR_INVALID);
+        }
     }
 
     baton->add_ref();
@@ -189,17 +193,19 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
         cdt_remove_and_reparent(&baton->bound_notif_cslot);
     }
 
-    bool alive = (baton->get_ref_count() > 1);
-    if (alive && notif_slot != nullptr && !notif_slot->is_null()) {
-        cap_bind_slot(&baton->bound_notif_cslot, notif_slot, BindingSlotKind::BatonBoundNotif, baton, badge, true);
-        if (baton->dispatch_state() == BatonDispatchState::Ready) {
+    bool ok = true;
+    if (notif_slot != nullptr) {
+        bool alive = (baton->get_ref_count() > 1);
+        ok = alive && !notif_slot->is_null() &&
+             cap_bind_slot(&baton->bound_notif_cslot, notif_slot, BindingSlotKind::BatonBoundNotif, baton, badge, true);
+        if (ok && baton->dispatch_state() == BatonDispatchState::Ready) {
             baton->signal_bound_notif();
         }
     }
 
     if (notif_parent_cnode) notif_parent_cnode->release();
     baton->release();
-    return IpcPayload(0);
+    return IpcPayload(ok ? 0 : SYS_ERR_INVALID);
 }
 
 InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {

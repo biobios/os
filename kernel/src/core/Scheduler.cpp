@@ -206,6 +206,23 @@ void Scheduler::detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std:
     dom->running_baton = nullptr;
 }
 
+static void complete_irq_domain_exit(IRQHandler* irq, Baton* v_irq) {
+    if (v_irq->remaining == 0) {
+        irq->mask();
+        cdt_revoke_children(&irq->ep_cap_root);
+        irq->notifyBudgetExhausted();
+    } else if (irq->isRegistered() &&
+               irq->inflight_handler == nullptr &&
+               irq->ep_cap_root.first_child() != nullptr &&
+               irq->irq_endpoint.is_server_alive()) {
+        irq->unmask();
+        if (irq->hasPending() && irq->irq_endpoint.has_recv_waiters()) {
+            irq->clearPending();
+            oz::x86_64::sendLAPICIPI(irq->vector);
+        }
+    }
+}
+
 Thread* Scheduler::finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std::uint64_t now) {
     if (!dom || !dom->owner_irq) {
         return nullptr;
@@ -235,20 +252,7 @@ Thread* Scheduler::finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std:
     dom->running_baton = nullptr;
     dom->fractional_tsc = 0;
 
-    if (v_irq->remaining == 0) {
-        irq->mask();
-        cdt_revoke_children(&irq->ep_cap_root);
-        irq->notifyBudgetExhausted();
-    } else if (irq->isRegistered() &&
-               irq->inflight_handler == nullptr &&
-               irq->ep_cap_root.first_child() != nullptr &&
-               irq->irq_endpoint.is_server_alive()) {
-        irq->unmask();
-        if (irq->hasPending() && irq->irq_endpoint.has_recv_waiters()) {
-            irq->clearPending();
-            oz::x86_64::sendLAPICIPI(irq->vector);
-        }
-    }
+    complete_irq_domain_exit(irq, v_irq);
 
     return resumeCurrentDomain(now ? now : oz::x86_64::rdtsc());
 }
@@ -479,11 +483,7 @@ void Scheduler::unwindPausedDomain(
         v_irq->state = BatonState::IDLE;
 
         unlinkPausedDomain(d);
-        if (v_irq->remaining == 0) {
-            irq->mask();
-            cdt_revoke_children(&irq->ep_cap_root);
-            irq->notifyBudgetExhausted();
-        }
+        complete_irq_domain_exit(irq, v_irq);
     } else {
         d->fractional_tsc = 0;
     }

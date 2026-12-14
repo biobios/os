@@ -30,6 +30,9 @@ BatonChainLocation locate_baton_chain(Baton* b) {
         curr = curr->caller_baton;
         ++depth;
     }
+    if (curr->caller_baton != nullptr) {
+        kernel_panic("locate_baton_chain: chain depth exceeded 64");
+    }
     loc.head = curr;
     if (curr->state == BatonState::WAIT_START) {
         loc.frozen_root = curr;
@@ -151,6 +154,7 @@ void Baton::detach_from_execution() {
     if (state == BatonState::WAIT_START) {
         // Case A: Frozen root B is destroyed -> push down frozen Cartesian subtree top-down,
         // then release all subordinate nodes in subchain.
+        orphan_baton_waiter(thread);
         if (sub_min_baton) {
             Baton* stack[64];
             int sp = 0;
@@ -171,9 +175,8 @@ void Baton::detach_from_execution() {
         Baton* node = callee_baton;
         while (node != nullptr) {
             Baton* next_node = node->callee_baton;
-            if (node->state == BatonState::WAIT_RETURN && node->thread &&
-                node->thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
-                set_baton_switch_result(node->thread, SchedReason::ORPHANED, 0);
+            if (node->state == BatonState::WAIT_RETURN) {
+                orphan_baton_waiter(node->thread);
             }
             node->resetCartesian();
             node->owner_domain = nullptr;
@@ -198,6 +201,7 @@ void Baton::detach_from_execution() {
             if (this == loc.frozen_root->tail_baton) {
                 unwind_frozen_tail(loc.frozen_root, this, SchedReason::ORPHANED, 0);
             } else {
+                orphan_baton_waiter(thread);
                 if (caller_baton) {
                     caller_baton->callee_baton = callee_baton;
                 }
@@ -274,6 +278,8 @@ void Baton::detach_from_execution() {
                 } else {
                     sched.unwindPausedDomain(d, caller_b, SchedReason::ORPHANED, 0);
                 }
+            } else {
+                orphan_baton_waiter(thread);
             }
         }
     }

@@ -35,16 +35,20 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 }
-                if (auto notif_cap = TypedCap<NotificationData>::from(in.slot)) {
-                    if (!notif_cap->notification) {
-                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    }
-                    if (notif_cap->badge != 0) {
-                        badge = notif_cap->badge;
-                    }
+                auto notif_cap = TypedCap<NotificationData>::from(in.slot);
+                if (!notif_cap || !notif_cap->notification) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
+                if (notif_cap->badge != 0) {
+                    badge = notif_cap->badge;
+                }
+                if (badge == 0) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
             }
-            handler.setNotification(in.slot, badge, in.parent_cnode);
+            if (!handler.setNotification(in.slot, badge, in.parent_cnode)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

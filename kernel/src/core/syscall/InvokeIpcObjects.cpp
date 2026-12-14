@@ -126,7 +126,8 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             }
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = args.payload[2];
-            if (mode > static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK)) {
+            if (mode != static_cast<std::uint64_t>(ChannelMode::BLOCKING) &&
+                mode != static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
@@ -192,7 +193,12 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             auto notif_data = TypedCap<NotificationData>::from(in.slot);
             if (!notif_data || !notif_data->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             std::uint64_t badge = (notif_data->badge != 0) ? notif_data->badge : args.payload[0];
-            ep->bind_notification(in.slot, badge, in.parent_cnode);
+            if (badge == 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            if (!ep->bind_notification(in.slot, badge, in.parent_cnode)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

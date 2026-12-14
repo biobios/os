@@ -163,8 +163,10 @@ int sys_frame_derive_subframe(std::uint32_t frame_cap, std::uint64_t offset_page
 }
 
 static inline bool is_valid_endpoint_pair(ChannelMode m0, ChannelMode m1) {
-    if (static_cast<std::uint8_t>(m0) > 2 || static_cast<std::uint8_t>(m1) > 2) return false;
-    if (m0 == ChannelMode::RECV_NONBLOCK && m1 == ChannelMode::RECV_NONBLOCK) return false;
+    auto is_valid_mode = [](ChannelMode m) {
+        return m == ChannelMode::BLOCKING || m == ChannelMode::CALL_NONBLOCK;
+    };
+    if (!is_valid_mode(m0) || !is_valid_mode(m1)) return false;
     if (m0 == ChannelMode::CALL_NONBLOCK && m1 == ChannelMode::CALL_NONBLOCK) return false;
     return true;
 }

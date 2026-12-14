@@ -36,9 +36,9 @@ Endpoint::~Endpoint() {
     while (Thread* t = pop_recv_waiter()) {
         t->blocking_ep = nullptr;
         consume_or_release_recv_placeholder(t);
-        cleanup_ipc_send_slot(t);
         complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
         oz::unblock_thread(t);
+        cleanup_ipc_send_slot(t);
     }
     while (Thread* t = pop_send_waiter()) {
         t->blocking_ep = nullptr;
@@ -92,10 +92,10 @@ void Endpoint::on_send_cap_destroyed() {
     }
 }
 
-void Endpoint::bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+bool Endpoint::bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
     if (!notif_slot || notif_slot->is_null()) {
         unbind_notification();
-        return;
+        return true;
     }
     this->add_ref();
     if (parent_cnode) parent_cnode->add_ref();
@@ -103,17 +103,16 @@ void Endpoint::bind_notification(Capability* notif_slot, std::uint64_t badge, CN
     unbind_notification();
 
     bool alive = (this->get_ref_count() > 1) && !notif_slot->is_null();
-    if (alive) {
-        cap_bind_slot(&bound_notif_cslot, notif_slot, BindingSlotKind::EndpointBoundNotif, this, badge, true);
-        if (has_send_waiters()) {
-            if (Notification* bn = get_bound_notification()) {
-                bn->signal(get_bound_badge());
-            }
+    bool ok = alive && cap_bind_slot(&bound_notif_cslot, notif_slot, BindingSlotKind::EndpointBoundNotif, this, badge, true);
+    if (ok && has_send_waiters()) {
+        if (Notification* bn = get_bound_notification()) {
+            bn->signal(get_bound_badge());
         }
     }
 
     if (parent_cnode) parent_cnode->release();
     this->release();
+    return ok;
 }
 
 void Endpoint::unbind_notification() {

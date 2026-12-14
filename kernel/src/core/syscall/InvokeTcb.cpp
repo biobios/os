@@ -440,6 +440,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (notif_cap->badge != 0) {
                     effective_badge = notif_cap->badge;
                 }
+                if (effective_badge == 0) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
             }
 
             target_tcb->add_ref();
@@ -518,7 +521,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cleanup_ipc_send_slot(target_thread);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
-            if (!target_thread->cancel_ipc()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
+            target_tcb->add_ref();
+            bool cancel_ok = target_thread->cancel_ipc();
+            target_tcb->release();
+            if (!cancel_ok) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

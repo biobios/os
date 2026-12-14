@@ -7,8 +7,7 @@ namespace oz {
 
 enum class ChannelMode : std::uint8_t {
     BLOCKING        = 0, // 送信側: ブロッキング / 受信側: ブロッキング (従来互換)
-    RECV_NONBLOCK   = 1, // 送信側: ブロッキング / 受信側: ノンブロッキング
-    CALL_NONBLOCK   = 2, // 呼び出し側: ノンブロッキング / 受信側: ブロッキング
+    CALL_NONBLOCK   = 2, // 呼び出し側: ノンブロッキング / 受信側: ブロッキング (IPC_FLAG_NONBLOCK でノンブロッキング受信)
     SEND_NONBLOCK [[deprecated("Use CALL_NONBLOCK instead")]] = 2,
 };
 

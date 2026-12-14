@@ -620,7 +620,10 @@ int IommuGroupEntry::unbind_ioas() {
 }
 
 int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
-    if (notif_slot && !notif_slot->is_null()) {
+    if (notif_slot != nullptr) {
+        if (notif_slot->is_null()) {
+            return SYS_ERR_INVALID;
+        }
         if (notif_slot->type() != CapType::Notification) {
             return SYS_ERR_INVALID_TYPE;
         }
@@ -634,17 +637,22 @@ int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_
         if (notif_cap->badge != 0) {
             badge = notif_cap->badge;
         }
+        if (badge == 0) {
+            return SYS_ERR_INVALID;
+        }
     }
 
     if (parent_cnode) parent_cnode->add_ref();
     if (!fault_notif_cslot.is_null()) {
         cdt_remove_and_reparent(&fault_notif_cslot);
     }
-    if (notif_slot && !notif_slot->is_null()) {
-        cap_bind_slot(&fault_notif_cslot, notif_slot, BindingSlotKind::IommuGroupFaultNotif, this, badge, true);
+    bool ok = true;
+    if (notif_slot != nullptr) {
+        ok = !notif_slot->is_null() &&
+             cap_bind_slot(&fault_notif_cslot, notif_slot, BindingSlotKind::IommuGroupFaultNotif, this, badge, true);
     }
     if (parent_cnode) parent_cnode->release();
-    return 0;
+    return ok ? 0 : SYS_ERR_INVALID;
 }
 
 void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr,
