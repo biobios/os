@@ -56,6 +56,7 @@ int IOPageTableObject::map_child_table(std::size_t idx, Capability* child_slot) 
     if (iommu::is_caching_mode()) {
         iommu::mark_iotlb_flush_pending();
     }
+    iommu::mark_wbf_pending();
 
     shadow->init_internal_node(CapType::IoPtShadow, static_cast<std::uint16_t>(idx));
     cdt_insert_child(child_slot, shadow);
@@ -103,6 +104,7 @@ int IOPageTableObject::map_frame(std::size_t idx, Capability* frame_slot, std::u
     if (iommu::is_caching_mode()) {
         iommu::mark_iotlb_flush_pending();
     }
+    iommu::mark_wbf_pending();
 
     shadow->init_internal_node(CapType::IoPtShadow, static_cast<std::uint16_t>(idx));
     cdt_insert_child(frame_slot, shadow);

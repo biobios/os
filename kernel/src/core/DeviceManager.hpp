@@ -178,4 +178,7 @@ private:
     bool            initialized_{false};
 };
 
+// Union-Find builder for PCIe/PCI IOMMU group construction (shared with kernel unit tests)
+void build_iommu_groups_uf(PciDeviceEntry* devs, std::size_t count, std::size_t* uf);
+
 } // namespace oz

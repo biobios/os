@@ -46,7 +46,18 @@ void defer_free_domain_id(std::uint16_t did);
 void mark_context_cache_flush_pending();
 void mark_iotlb_flush_pending();
 void mark_iec_flush_pending();
+void mark_wbf_pending();
 void flush_iotlb_if_pending();
+
+// Pure helper for QI ring full check (16 bytes per entry: IQH >> 4)
+constexpr bool is_qi_ring_full(std::size_t tail_idx, std::uint64_t iqh_reg) {
+    std::size_t head_idx = static_cast<std::size_t>((iqh_reg >> 4) & 0xFFU);
+    return ((tail_idx + 1U) & 0xFFU) == head_idx;
+}
+
+#ifdef OZ_DEBUG
+int test_iommu_internal_invariants();
+#endif
 
 // Context Table programming (BDF -> SLPT + DID).
 bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func,

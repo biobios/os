@@ -99,31 +99,36 @@ void probe_device_bars(PciDeviceEntry& e) {
 
         // Memory Space BAR
         std::uint8_t mem_type = static_cast<std::uint8_t>((orig_lo >> 1) & 0x3U);
-        if (mem_type == 0x2U && b + 1 < 6) {
+        if (mem_type == 0x2U) {
+            if (b + 1 >= 6) {
+                // Invalid 64-bit BAR starting at the last BAR slot (BAR5)
+                continue;
+            }
             // 64-bit MMIO BAR
             std::uint16_t off_hi = static_cast<std::uint16_t>(0x10 + (b + 1) * 4);
             std::uint32_t orig_hi = cfg_read32(cfg, off_hi);
             e.raw_bars[b + 1] = orig_hi;
 
             cfg_write32(cfg, off, 0xFFFFFFFFU);
-            std::uint32_t mask_lo = cfg_read32(cfg, off);
-            cfg_write32(cfg, off, orig_lo);
-
             cfg_write32(cfg, off_hi, 0xFFFFFFFFU);
+            std::uint32_t mask_lo = cfg_read32(cfg, off);
             std::uint32_t mask_hi = cfg_read32(cfg, off_hi);
+            cfg_write32(cfg, off, orig_lo);
             cfg_write32(cfg, off_hi, orig_hi);
 
             std::uint64_t phys = (orig_lo & ~0xFULL) | (static_cast<std::uint64_t>(orig_hi) << 32);
             std::uint64_t mask64 = (static_cast<std::uint64_t>(mask_hi) << 32) | (mask_lo & ~0xFULL);
-            if (phys != 0 && mask64 != 0 && !(mask_lo == 0xFFFFFFFFU && mask_hi == 0xFFFFFFFFU)) {
+            std::uint64_t size = (~mask64) + 1ULL;
+            if (phys != 0 && mask64 != 0 && !(mask_lo == 0xFFFFFFFFU && mask_hi == 0xFFFFFFFFU) &&
+                size != 0 && (size & (size - 1)) == 0 && phys <= (~0ULL - size)) {
                 e.bars[b].valid = true;
                 e.bars[b].is_64bit = true;
                 e.bars[b].phys_base = phys;
-                e.bars[b].size = (~mask64) + 1ULL;
+                e.bars[b].size = size;
             }
             e.bars[b + 1].is_upper_64 = true;
             ++b;
-        } else {
+        } else if (mem_type == 0x0U) {
             // 32-bit MMIO BAR
             cfg_write32(cfg, off, 0xFFFFFFFFU);
             std::uint32_t mask_lo = cfg_read32(cfg, off);
@@ -131,16 +136,61 @@ void probe_device_bars(PciDeviceEntry& e) {
 
             std::uint32_t phys32 = orig_lo & ~0xFU;
             std::uint32_t mask32 = mask_lo & ~0xFU;
-            if (phys32 != 0 && mask32 != 0 && mask_lo != 0xFFFFFFFFU) {
+            std::uint64_t size = static_cast<std::uint32_t>((~mask32) + 1U);
+            if (phys32 != 0 && mask32 != 0 && mask_lo != 0xFFFFFFFFU &&
+                size != 0 && (size & (size - 1)) == 0 && static_cast<std::uint64_t>(phys32) <= (~0ULL - size)) {
                 e.bars[b].valid = true;
                 e.bars[b].phys_base = phys32;
-                e.bars[b].size = static_cast<std::uint32_t>((~mask32) + 1U);
+                e.bars[b].size = size;
             }
         }
     }
 
     // Restore original Command with Bus Master Enable forced OFF (bit 2 = 0)
     cfg_write16(cfg, 0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0004U));
+}
+
+void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
+    if (!e.is_pcie || !e.config_virt) return;
+    bool was_acs_isolated = e.acs_isolated;
+    bool is_downstream_port = (e.device_port_type == 4 || e.device_port_type == 6);
+    std::uint16_t ext_off = 0;
+
+    bool found_acs = find_ext_cap(e.config_virt, 0x000D, ext_off);
+    bool now_acs_isolated = false;
+    if (found_acs) {
+        std::uint16_t acs_cap = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 4));
+        std::uint16_t acs_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+        if (is_downstream_port || e.is_multifunction) {
+            // Enable SV(0) | TB(1) | RR(2) | CR(3) | UF(4) where supported
+            constexpr std::uint16_t ACS_REQ = 0x001FU;
+            acs_ctrl = static_cast<std::uint16_t>((acs_ctrl & ~ACS_REQ) | (acs_cap & ACS_REQ));
+            cfg_write16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6), acs_ctrl);
+            acs_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+        }
+        now_acs_isolated = ((acs_ctrl & 0x001DU) == 0x001DU);
+    }
+
+    if (panic_on_violation && was_acs_isolated && !now_acs_isolated) {
+        kernel_panic("DeviceManager: ACS isolation lost after FLR");
+    }
+    e.acs_isolated = now_acs_isolated;
+
+    if (find_ext_cap(e.config_virt, 0x000F, ext_off)) {
+        // Explicitly disable PCIe ATS (bit 15 of ATS Control at +6)
+        std::uint16_t ats_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+        if (ats_ctrl & (1U << 15)) {
+            cfg_write16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6),
+                        static_cast<std::uint16_t>(ats_ctrl & ~(1U << 15)));
+            ats_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+        }
+        if (ats_ctrl & (1U << 15)) {
+            if (panic_on_violation) {
+                kernel_panic("DeviceManager: failed to disable ATS after FLR");
+            }
+            e.acs_isolated = false;
+        }
+    }
 }
 
 } // namespace
@@ -225,6 +275,9 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
         return SYS_ERR_NOT_SUPPORTED;
     }
     if (phase == 0) {
+        if (flr_in_progress) {
+            return SYS_ERR_BUSY;
+        }
         set_bus_master(false);
         for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
             if (!irq_cslots[i].is_null()) {
@@ -252,17 +305,19 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
         flr_in_progress = true;
         return 0;
     } else if (phase == 1) {
-        if (flr_in_progress) {
-            std::uint64_t ticks_per_us = oz::x86_64::getTSCTicksPerUs();
-            if (ticks_per_us == 0) ticks_per_us = 1;
-            std::uint64_t required_ticks = 100000ULL * ticks_per_us;
-            std::uint64_t now = oz::x86_64::rdtsc();
-            if (now >= flr_start_tsc && (now - flr_start_tsc) < required_ticks) {
-                return SYS_ERR_BUSY;
-            }
-            flr_in_progress = false;
+        if (!flr_in_progress) {
+            return SYS_ERR_INVALID_STATE;
+        }
+        std::uint64_t ticks_per_us = oz::x86_64::getTSCTicksPerUs();
+        if (ticks_per_us == 0) ticks_per_us = 1;
+        std::uint64_t required_ticks = 100000ULL * ticks_per_us;
+        std::uint64_t now = oz::x86_64::rdtsc();
+        if (now >= flr_start_tsc && (now - flr_start_tsc) < required_ticks) {
+            return SYS_ERR_BUSY;
         }
         restore_cached_bars();
+        configure_pcie_acs_and_ats(*this, true);
+        flr_in_progress = false;
         return 0;
     }
     return SYS_ERR_INVALID;
@@ -292,6 +347,16 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, Capability* device_slo
     if (safe_size < 4096ULL) {
         return SYS_ERR_PERM;
     }
+    if (bar.phys_base > (~0ULL - safe_size)) {
+        return SYS_ERR_INVALID;
+    }
+    if (iommu::is_drhd_mmio_overlap(bar.phys_base, safe_size)) {
+        return SYS_ERR_PERM;
+    }
+    std::uint64_t bar_end = bar.phys_base + safe_size;
+    if (bar.phys_base < 0xFEF00000ULL && bar_end > 0xFEE00000ULL) {
+        return SYS_ERR_PERM;
+    }
 
     std::uint64_t page_count = safe_size / 4096ULL;
     if (page_count > 0xFFFFFFFFULL) {
@@ -310,6 +375,7 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, Capability* device_slo
 }
 
 int PciDeviceEntry::read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const {
+    if (flr_in_progress) return SYS_ERR_BUSY;
     if (!config_virt) return SYS_ERR_INVALID;
     if (width != 1 && width != 2 && width != 4) return SYS_ERR_INVALID;
     if (static_cast<std::uint32_t>(offset) + width > 4096U) return SYS_ERR_INVALID;
@@ -322,6 +388,7 @@ int PciDeviceEntry::read_config(std::uint16_t offset, std::uint8_t width, std::u
 }
 
 int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val) {
+    if (flr_in_progress) return SYS_ERR_BUSY;
     if (!config_virt) return SYS_ERR_INVALID;
     if (width != 1 && width != 2 && width != 4) return SYS_ERR_INVALID;
     if (static_cast<std::uint32_t>(offset) + width > 4096U) return SYS_ERR_INVALID;
@@ -361,6 +428,7 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
 }
 
 int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNode* parent_cnode) {
+    if (flr_in_progress) return SYS_ERR_BUSY;
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
         return SYS_ERR_INVALID;
     }
@@ -577,9 +645,10 @@ void IommuGroupEntry::add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::ui
             return;
         }
     }
-    if (alias_bdf_count < MAX_GROUP_BDFS) {
-        alias_bdfs[alias_bdf_count++] = {seg, bus, dev, func};
+    if (alias_bdf_count >= MAX_GROUP_BDFS) {
+        kernel_panic("DeviceManager: MAX_GROUP_BDFS exceeded (alias)");
     }
+    alias_bdfs[alias_bdf_count++] = {seg, bus, dev, func};
 }
 
 void IommuGroupEntry::add_ref() {
@@ -620,22 +689,46 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
         return SYS_ERR_NO_MEMORY;
     }
 
-    if (!cap_bind_slot(&ioas_cslot, iopt_slot, BindingSlotKind::IommuGroupIoas, this)) {
-        iopt->release_domain_id_for_unbind();
-        return SYS_ERR_INVALID;
-    }
+    std::size_t ctx_done = 0;
+    std::size_t alias_done = 0;
+    bool ctx_ok = true;
 
     for (std::size_t i = 0; i < context_bdf_count; ++i) {
         PciDeviceEntry* bdf_ent = context_bdfs[i];
         if (bdf_ent) {
-            iommu::set_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func,
-                                     iopt->phys_addr(), iopt->domain_id());
+            if (!iommu::set_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func,
+                                          iopt->phys_addr(), iopt->domain_id())) {
+                ctx_ok = false;
+                break;
+            }
+        }
+        ctx_done = i + 1;
+    }
+    if (ctx_ok) {
+        for (std::size_t i = 0; i < alias_bdf_count; ++i) {
+            const BdfKey& ak = alias_bdfs[i];
+            if (!iommu::set_context_entry(ak.segment, ak.bus, ak.dev, ak.func,
+                                          iopt->phys_addr(), iopt->domain_id())) {
+                ctx_ok = false;
+                break;
+            }
+            alias_done = i + 1;
         }
     }
-    for (std::size_t i = 0; i < alias_bdf_count; ++i) {
-        const BdfKey& ak = alias_bdfs[i];
-        iommu::set_context_entry(ak.segment, ak.bus, ak.dev, ak.func,
-                                 iopt->phys_addr(), iopt->domain_id());
+
+    if (!ctx_ok || !cap_bind_slot(&ioas_cslot, iopt_slot, BindingSlotKind::IommuGroupIoas, this)) {
+        for (std::size_t i = 0; i < alias_done; ++i) {
+            const BdfKey& ak = alias_bdfs[i];
+            iommu::clear_context_entry(ak.segment, ak.bus, ak.dev, ak.func);
+        }
+        for (std::size_t i = 0; i < ctx_done; ++i) {
+            PciDeviceEntry* bdf_ent = context_bdfs[i];
+            if (bdf_ent) {
+                iommu::clear_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func);
+            }
+        }
+        iopt->release_domain_id_for_unbind();
+        return SYS_ERR_INVALID;
     }
     return 0;
 }
@@ -746,6 +839,70 @@ void on_iommu_fault_callback(std::uint16_t segment, std::uint16_t source_id,
     }
 }
 
+void build_iommu_groups_uf(PciDeviceEntry* devs, std::size_t count, std::size_t* uf) {
+    for (std::size_t i = 0; i < count; ++i) uf[i] = i;
+
+    auto uf_find = [&](std::size_t x) -> std::size_t {
+        while (uf[x] != x) {
+            uf[x] = uf[uf[x]];
+            x = uf[x];
+        }
+        return x;
+    };
+    auto uf_unite = [&](std::size_t a, std::size_t b) {
+        std::size_t ra = uf_find(a);
+        std::size_t rb = uf_find(b);
+        if (ra != rb) uf[rb] = ra;
+    };
+
+    for (std::size_t i = 0; i < count; ++i) {
+        PciDeviceEntry& di = devs[i];
+        // 1. Merge functions behind non-ACS bridges or PCIe-to-PCI bridges (aliasing)
+        for (std::size_t j = 0; j < count; ++j) {
+            if (i == j) continue;
+            const PciDeviceEntry& dj = devs[j];
+            if (dj.is_bridge && dj.segment == di.segment &&
+                dj.secondary_bus != 0 &&
+                di.bus >= dj.secondary_bus && di.bus <= dj.subordinate_bus) {
+                bool pcie_to_pci = (dj.is_pcie && dj.device_port_type == 7);
+                bool switch_upstream = (dj.is_pcie && dj.device_port_type == 5);
+                if (pcie_to_pci) {
+                    uf_unite(i, j);
+                    std::uint16_t cand_sid = static_cast<std::uint16_t>(dj.secondary_bus) << 8;
+                    if (!di.has_alias_sid || cand_sid < di.alias_sid) {
+                        di.has_alias_sid = true;
+                        di.alias_sid = cand_sid;
+                    }
+                } else if (!switch_upstream && !dj.acs_isolated) {
+                    uf_unite(i, j);
+                }
+            }
+        }
+        // 1b. Merge non-ACS PCIe Switch Downstream Port (port_type == 6) with its direct Switch Upstream Port (port_type == 5)
+        if (di.is_bridge && di.is_pcie && di.device_port_type == 6 && !di.acs_isolated) {
+            for (std::size_t j = 0; j < count; ++j) {
+                if (i == j) continue;
+                const PciDeviceEntry& uj = devs[j];
+                if (uj.is_bridge && uj.is_pcie && uj.device_port_type == 5 &&
+                    uj.segment == di.segment && uj.secondary_bus != 0 && uj.secondary_bus == di.bus) {
+                    uf_unite(i, j);
+                }
+            }
+        }
+        // 2. Merge multifunction functions sharing (segment, bus, dev) unless all are ACS-isolated
+        if (di.is_multifunction) {
+            for (std::size_t j = i + 1; j < count; ++j) {
+                const PciDeviceEntry& dj = devs[j];
+                if (dj.segment == di.segment && dj.bus == di.bus && dj.dev == di.dev) {
+                    if (!di.acs_isolated || !dj.acs_isolated) {
+                        uf_unite(i, j);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void DeviceManager::init(void* rsdp_virt) {
     if (initialized_) return;
     initialized_ = true;
@@ -768,6 +925,8 @@ void DeviceManager::init(void* rsdp_virt) {
     std::size_t mcfg_cnt = mcfg->size();
     for (std::size_t m = 0; m < mcfg_cnt; ++m) {
         auto* desc = mcfg->getDescription(m);
+        std::uint64_t base_addr = desc->getBaseAddress();
+        if (base_addr == 0 || (base_addr & 0xFFFULL) != 0) continue;
         std::uint16_t seg = desc->PCISegmentGroupNumber;
 
         for (std::uint32_t bus = desc->StartPCIBusNumber; bus <= desc->EndPCIBusNumber; ++bus) {
@@ -782,11 +941,12 @@ void DeviceManager::init(void* rsdp_virt) {
                 std::uint8_t max_func = multi ? 8 : 1;
 
                 for (std::uint8_t func = 0; func < max_func; ++func) {
-                    if (device_count_ >= MAX_PCI_DEVICES) break;
-
                     std::uintptr_t cfg_virt = f0_virt + (static_cast<std::uintptr_t>(func) << 12);
                     std::uint16_t vid = cfg_read16(cfg_virt, 0x00);
                     if (vid == 0xFFFFU || vid == 0x0000U) continue;
+                    if (device_count_ >= MAX_PCI_DEVICES) {
+                        kernel_panic("DeviceManager: MAX_PCI_DEVICES exceeded");
+                    }
 
                     PciDeviceEntry& e = devices_[device_count_++];
                     e.segment = seg;
@@ -840,34 +1000,7 @@ void DeviceManager::init(void* rsdp_virt) {
                     }
 
                     // PCIe Extended Capabilities: enable ACS (0x000D) and disable ATS (0x000F)
-                    if (e.is_pcie) {
-                        std::uint16_t ext_off = 0;
-                        bool is_downstream_port = (e.device_port_type == 4 || e.device_port_type == 6);
-                        if (find_ext_cap(cfg_virt, 0x000D, ext_off)) {
-                            std::uint16_t acs_cap = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 4));
-                            std::uint16_t acs_ctrl = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6));
-                            if (is_downstream_port || e.is_multifunction) {
-                                // Enable SV(0) | TB(1) | RR(2) | CR(3) | UF(4) where supported
-                                constexpr std::uint16_t ACS_REQ = 0x001FU;
-                                acs_ctrl = static_cast<std::uint16_t>((acs_ctrl & ~ACS_REQ) | (acs_cap & ACS_REQ));
-                                cfg_write16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6), acs_ctrl);
-                                acs_ctrl = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6));
-                            }
-                            e.acs_isolated = ((acs_ctrl & 0x001DU) == 0x001DU);
-                        }
-                        if (find_ext_cap(cfg_virt, 0x000F, ext_off)) {
-                            // Explicitly disable PCIe ATS (bit 15 of ATS Control at +6)
-                            std::uint16_t ats_ctrl = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6));
-                            if (ats_ctrl & (1U << 15)) {
-                                cfg_write16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6),
-                                            static_cast<std::uint16_t>(ats_ctrl & ~(1U << 15)));
-                                ats_ctrl = cfg_read16(cfg_virt, static_cast<std::uint16_t>(ext_off + 6));
-                            }
-                            if (ats_ctrl & (1U << 15)) {
-                                e.acs_isolated = false;
-                            }
-                        }
-                    }
+                    configure_pcie_acs_and_ats(e, false);
 
                     if (e.is_bridge) {
                         e.secondary_bus = cfg_read8(cfg_virt, 0x19);
@@ -889,7 +1022,7 @@ void DeviceManager::init(void* rsdp_virt) {
 
     // Build IOMMU Groups via union-find over discovered PCI functions
     std::size_t uf[MAX_PCI_DEVICES]{};
-    for (std::size_t i = 0; i < device_count_; ++i) uf[i] = i;
+    build_iommu_groups_uf(devices_, device_count_, uf);
 
     auto uf_find = [&](std::size_t x) -> std::size_t {
         while (uf[x] != x) {
@@ -898,47 +1031,6 @@ void DeviceManager::init(void* rsdp_virt) {
         }
         return x;
     };
-    auto uf_unite = [&](std::size_t a, std::size_t b) {
-        std::size_t ra = uf_find(a);
-        std::size_t rb = uf_find(b);
-        if (ra != rb) uf[rb] = ra;
-    };
-
-    for (std::size_t i = 0; i < device_count_; ++i) {
-        PciDeviceEntry& di = devices_[i];
-        // 1. Merge functions behind non-ACS bridges or PCIe-to-PCI bridges (aliasing)
-        for (std::size_t j = 0; j < device_count_; ++j) {
-            if (i == j) continue;
-            const PciDeviceEntry& dj = devices_[j];
-            if (dj.is_bridge && dj.segment == di.segment &&
-                dj.secondary_bus != 0 &&
-                di.bus >= dj.secondary_bus && di.bus <= dj.subordinate_bus) {
-                bool pcie_to_pci = (dj.is_pcie && dj.device_port_type == 7);
-                bool switch_upstream = (dj.is_pcie && dj.device_port_type == 5);
-                if (pcie_to_pci) {
-                    uf_unite(i, j);
-                    std::uint16_t cand_sid = static_cast<std::uint16_t>(dj.secondary_bus) << 8;
-                    if (!di.has_alias_sid || cand_sid < di.alias_sid) {
-                        di.has_alias_sid = true;
-                        di.alias_sid = cand_sid;
-                    }
-                } else if (!switch_upstream && !dj.acs_isolated) {
-                    uf_unite(i, j);
-                }
-            }
-        }
-        // 2. Merge multifunction functions sharing (segment, bus, dev) unless all are ACS-isolated
-        if (di.is_multifunction) {
-            for (std::size_t j = i + 1; j < device_count_; ++j) {
-                const PciDeviceEntry& dj = devices_[j];
-                if (dj.segment == di.segment && dj.bus == di.bus && dj.dev == di.dev) {
-                    if (!di.acs_isolated || !dj.acs_isolated) {
-                        uf_unite(i, j);
-                    }
-                }
-            }
-        }
-    }
 
     // Create IommuGroupEntry for each union-find component containing >= 1 endpoint
     for (std::size_t root = 0; root < device_count_; ++root) {
@@ -950,7 +1042,10 @@ void DeviceManager::init(void* rsdp_virt) {
                 break;
             }
         }
-        if (!has_endpoint || group_count_ >= MAX_IOMMU_GROUPS) continue;
+        if (!has_endpoint) continue;
+        if (group_count_ >= MAX_IOMMU_GROUPS) {
+            kernel_panic("DeviceManager: MAX_IOMMU_GROUPS exceeded");
+        }
 
         std::uint32_t gid = static_cast<std::uint32_t>(group_count_);
         IommuGroupEntry& grp = groups_[group_count_++];
@@ -959,14 +1054,18 @@ void DeviceManager::init(void* rsdp_virt) {
 
         for (std::size_t k = 0; k < device_count_; ++k) {
             if (uf_find(k) != root) continue;
-            if (grp.context_bdf_count < MAX_GROUP_BDFS) {
-                grp.context_bdfs[grp.context_bdf_count++] = &devices_[k];
+            if (grp.context_bdf_count >= MAX_GROUP_BDFS) {
+                kernel_panic("DeviceManager: MAX_GROUP_BDFS exceeded (context)");
             }
-            if (devices_[k].is_bridge && devices_[k].is_pcie &&
-                devices_[k].device_port_type == 7 && devices_[k].secondary_bus != 0) {
+            grp.context_bdfs[grp.context_bdf_count++] = &devices_[k];
+            if (devices_[k].is_bridge && devices_[k].secondary_bus != 0 &&
+                (!devices_[k].is_pcie || devices_[k].device_port_type == 7 || devices_[k].device_port_type == 8)) {
                 grp.add_alias_bdf(devices_[k].segment, devices_[k].secondary_bus, 0, 0);
             }
-            if (!devices_[k].is_bridge && grp.device_count < MAX_GROUP_BDFS) {
+            if (!devices_[k].is_bridge) {
+                if (grp.device_count >= MAX_GROUP_BDFS) {
+                    kernel_panic("DeviceManager: MAX_GROUP_BDFS exceeded (device)");
+                }
                 grp.devices[grp.device_count++] = &devices_[k];
                 devices_[k].group = &grp;
             }

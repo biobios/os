@@ -426,6 +426,9 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
             if (!resolved.slot->rights().has_object(ObjectRights::Device::BUS_MASTER)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
+            if (dev->flr_in_progress) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            }
             bool enable = (args.payload[0] != 0);
             if (enable) {
                 if (!dev->group || dev->group->ioas_cslot.is_null()) {

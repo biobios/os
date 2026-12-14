@@ -31,7 +31,7 @@ inline bool isValidRsdpV2(const ACPI::RootSystemDescriptionPointer* rsdp) {
 
 inline bool isValidSdtHeader(const ACPI::SystemDescriptionTableHeader* hdr) {
     if (!hdr) return false;
-    if (hdr->Length < sizeof(ACPI::SystemDescriptionTableHeader)) return false;
+    if (hdr->Length < sizeof(ACPI::SystemDescriptionTableHeader) || hdr->Length > 1024U * 1024U) return false;
     return verifyChecksum(hdr, hdr->Length);
 }
 
@@ -51,8 +51,8 @@ class ExtendedSystemDescriptionTableWrapper : public oz::PhysicalAddressProvider
             auto entryPhysPtr = createPhysicalAddress<ACPI::SystemDescriptionTableHeader>(entry_phys);
             ACPI::SystemDescriptionTableHeader* entry = oz::phys_to_virt(entryPhysPtr);
             if (entry->sameSignature(T::SIGNATURE) &&
-                entry->Length >= sizeof(T) &&
-                isValidSdtHeader(entry)) {
+                isValidSdtHeader(entry) &&
+                entry->Length >= sizeof(T)) {
                 return reinterpret_cast<T*>(entry);
             }
         }
