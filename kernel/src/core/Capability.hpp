@@ -207,7 +207,7 @@ struct alignas(64) Capability : public CdtNode {
     Capability& operator=(const Capability&) = delete;
     Capability(Capability&&) = delete;
     Capability& operator=(Capability&&) = delete;
-    ~Capability() = default;
+    ~Capability();
 
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
@@ -509,6 +509,12 @@ void cdt_insert_child(CdtNode* parent, CdtNode* child);
 void cdt_remove_and_reparent(CdtNode* target);
 void cdt_revoke_subtree(CdtNode* root);
 void cdt_revoke_children(CdtNode* root);
+
+inline Capability::~Capability() {
+    if (!is_null()) {
+        cdt_remove_and_reparent(this);
+    }
+}
 
 // Helper functions to initialize capability slots
 inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uint64_t badge = 0) {

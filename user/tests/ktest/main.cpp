@@ -2292,17 +2292,15 @@ static void run_hierarchical_pagetable_tests() {
 // 7. CNode & Self-Delimiting cptr Addressing Tests (Step 1)
 // =============================================================================
 alignas(32) static std::uint8_t s_cnode_hdr1[sizeof(CNode)];
-alignas(64) static Capability s_cnode_slots1[16];
+alignas(64) static std::uint8_t s_cnode_slots1_buf[16 * sizeof(Capability)];
 alignas(32) static std::uint8_t s_cnode_hdr2[sizeof(CNode)];
-alignas(64) static Capability s_cnode_slots2[8];
+alignas(64) static std::uint8_t s_cnode_slots2_buf[8 * sizeof(Capability)];
 
 static CNode* make_test_cnode1(std::uint8_t size_bits) {
-    for (auto& s : s_cnode_slots1) new (&s) Capability();
-    return new (s_cnode_hdr1) CNode(size_bits, s_cnode_slots1);
+    return new (s_cnode_hdr1) CNode(size_bits, reinterpret_cast<Capability*>(s_cnode_slots1_buf));
 }
 static CNode* make_test_cnode2(std::uint8_t size_bits) {
-    for (auto& s : s_cnode_slots2) new (&s) Capability();
-    return new (s_cnode_hdr2) CNode(size_bits, s_cnode_slots2);
+    return new (s_cnode_hdr2) CNode(size_bits, reinterpret_cast<Capability*>(s_cnode_slots2_buf));
 }
 
 static void run_cnode_and_cptr_tests() {

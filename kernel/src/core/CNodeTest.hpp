@@ -51,8 +51,9 @@ inline int test_cnode_and_slotref_algorithms() {
     if (compose_cptr(cptr_depth60, 5, 4) != CPTR_NULL) return 39; // 60 + 4 = 64 > 63
 
     // 3. resolve_cslot permission & slot rights verification
-    alignas(64) Capability root_slots[16];
-    CNode root_cnode_obj(4, root_slots);
+    alignas(64) std::uint8_t root_slots_buf[16 * sizeof(Capability)];
+    CNode root_cnode_obj(4, reinterpret_cast<Capability*>(root_slots_buf));
+    root_cnode_obj.add_ref();
     CNode* root_cnode = &root_cnode_obj;
 
     Capability root_slot;

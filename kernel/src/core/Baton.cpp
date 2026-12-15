@@ -316,9 +316,6 @@ Baton::~Baton() {
     if (sched.base_domain.root_baton == this) {
         sched.base_domain.root_baton = nullptr;
     }
-    if (!bound_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&bound_notif_cslot);
-    }
 }
 
 bool Baton::is_dispatch_ready() const {

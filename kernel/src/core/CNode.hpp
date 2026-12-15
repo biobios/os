@@ -52,9 +52,7 @@ public:
         if (!slots_) return;
         std::size_t count = slot_count();
         for (std::size_t i = 0; i < count; ++i) {
-            if (!slots_[i].is_null()) {
-                cdt_remove_and_reparent(&slots_[i]);
-            }
+            oz::destroy_at(&slots_[i]);
         }
     }
 

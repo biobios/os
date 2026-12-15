@@ -110,28 +110,28 @@ static void destroy_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     switch (obj->kind()) {
         case KernelObjectKind::RamObject:
-            static_cast<RamObject*>(obj)->~RamObject();
+            oz::destroy_at(static_cast<RamObject*>(obj));
             break;
         case KernelObjectKind::PageTableObject:
-            static_cast<PageTableObject*>(obj)->~PageTableObject();
+            oz::destroy_at(static_cast<PageTableObject*>(obj));
             break;
         case KernelObjectKind::IOPageTableObject:
-            static_cast<IOPageTableObject*>(obj)->~IOPageTableObject();
+            oz::destroy_at(static_cast<IOPageTableObject*>(obj));
             break;
         case KernelObjectKind::CNode:
-            static_cast<CNode*>(obj)->~CNode();
+            oz::destroy_at(static_cast<CNode*>(obj));
             break;
         case KernelObjectKind::Endpoint:
-            static_cast<Endpoint*>(obj)->~Endpoint();
+            oz::destroy_at(static_cast<Endpoint*>(obj));
             break;
         case KernelObjectKind::Notification:
-            static_cast<Notification*>(obj)->~Notification();
+            oz::destroy_at(static_cast<Notification*>(obj));
             break;
         case KernelObjectKind::Baton:
-            static_cast<Baton*>(obj)->~Baton();
+            oz::destroy_at(static_cast<Baton*>(obj));
             break;
         case KernelObjectKind::TCB:
-            static_cast<TCB*>(obj)->~TCB();
+            oz::destroy_at(static_cast<TCB*>(obj));
             break;
     }
 }

@@ -44,7 +44,7 @@ public:
         if (thread_) {
             Thread* t = thread_;
             thread_ = nullptr;
-            t->~Thread();
+            oz::destroy_at(t);
         }
     }
 

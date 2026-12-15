@@ -81,16 +81,16 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // cap_bind_slot guard checks: reject None and non-whitelisted types; verify [15:8] placement
         Baton dummy_baton;
         dummy_baton.add_ref();
+        CNode dummy_cnode(1, nullptr);
+        dummy_cnode.add_ref();
+        Endpoint dummy_ep;
+        dummy_ep.add_ref();
         Capability src_baton, dst_bind, src_frame, src_cnode, src_ram, src_recv;
         init_baton_slot(&src_baton, &dummy_baton, CapRights::ALL);
         init_frame_slot(&src_frame, 0x1000, 1, CapRights::ALL);
-        CNode dummy_cnode(1, nullptr);
-        dummy_cnode.add_ref();
         init_cnode_slot(&src_cnode, &dummy_cnode, CapRights::ALL);
         init_ram_slot(&src_ram, &boot_ram);
         boot_ram.add_ref(); // Keep boot_ram alive when src_ram clears
-        Endpoint dummy_ep;
-        dummy_ep.add_ref();
         init_recv_endpoint_slot(&src_recv, &dummy_ep);
 
         if (cap_bind_slot(&dst_bind, &src_baton, BindingSlotKind::None, &dummy_baton)) return 188;
