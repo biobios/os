@@ -289,7 +289,6 @@ void Capability::release_and_clear() {
         if (auto ph = TypedCap<PlaceholderData>::from(this)) {
             owner = ph->owner_thread;
             ph->owner_thread = nullptr;
-            ph->parent_cnode = nullptr;
         }
         // スロットを先に Null 化してからキャンセル処理を行い、再帰・中途半端な残存を防止
         clear_without_release();

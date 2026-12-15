@@ -102,7 +102,7 @@ DispatchDecision handle_send_endpoint_call(
     cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
 
     if (recv_val.slot) {
-        place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
+        place_recv_placeholder(cur, recv_val.slot);
     }
 
     if (receiver) {

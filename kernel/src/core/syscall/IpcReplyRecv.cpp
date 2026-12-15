@@ -157,83 +157,64 @@ ReplyPhaseResult handle_normal_reply_phase(
         src_slot = src_res.slot;
     }
 
-    // Step 2: Self-return check, parent CNode pinning & direct derivation
-    bool client_autorevoke = (client->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0 &&
-                             !client->ipc_send_slot.is_null();
     bool client_has_send_cap = client->ipc_has_send_cap || !client->ipc_send_slot.is_null();
-    bool cap_transferred = false;
-    CNode* pinned_parent_cnode = nullptr;
-    Capability* client_recv_slot = nullptr;
-
-    if (cap_mode != IpcSendCapMode::NONE) {
-        if (client_autorevoke && is_descendant_of(src_slot, &client->ipc_send_slot)) {
-            consume_or_release_recv_placeholder(client);
-            cap_transferred = false;
-        } else if (CdtNode* ph_node = client->recv_placeholder_root.first_child()) {
-            if (auto ph_data = TypedCap<PlaceholderData>::from(static_cast<Capability*>(ph_node))) {
-                if (client_has_send_cap && ph_data->parent_cnode) {
-                    pinned_parent_cnode = ph_data->parent_cnode;
-                    pinned_parent_cnode->add_ref();
-                }
-            }
-            client_recv_slot = consume_or_release_recv_placeholder(client);
-            if (client_recv_slot && client_recv_slot->is_null() &&
-                cap_ipc_derive_slot(src_slot, client_recv_slot)) {
-                cap_transferred = true;
-            }
-        }
-    } else {
-        consume_or_release_recv_placeholder(client);
-    }
-
-    // Step 3: Commit client TrapFrame & return Baton
-    IpcPayload out_payload = in_payload;
-    if (cap_mode != IpcSendCapMode::NONE) {
-        out_payload.data[5] = 0; // Anti-leak
-    }
-    set_ipc_message_result(client, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, 0, out_payload);
-
-    prev_node->call_next = nullptr;
-    if (prev_node->call_prev == nullptr) {
-        prev_node->call_root = nullptr;
-    }
-    cur->call_prev = nullptr;
-    cur->call_root = nullptr;
-
-    if (b_baton) {
-        b_baton->thread = client;
-    }
-    unblock_thread_raw(client);
-    res.relinquished = true;
-    res.next_dec = {client};
-
-    // Step 4: CopyDelete BEFORE cleanup_ipc_send_slot
     std::uint64_t client_id = client->id;
-    if (is_copy_delete && src_slot) {
-        cdt_remove_and_reparent(src_slot);
-    }
-
-    // Step 5: Uniform cleanup_ipc_send_slot with UAF guard + ATTACH_CAP fixup + unpin
     auto is_call_baton_active = [&]() {
         return b_baton != nullptr && sched.current_domain->running_baton == b_baton;
     };
-    bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
-    if (client_alive) {
-        cleanup_ipc_send_slot(client);
-        client_alive = (get_thread_by_id(client_id) == client);
-        if (client_alive && client_autorevoke && cap_transferred &&
-            client_recv_slot && client_recv_slot->is_null()) {
-            set_ipc_status_only(client, 0);
+
+    {
+        // Step 2: Stack temporary derivation (placeholder is consumed uniformly in Step 5)
+        Capability reply_cap_temp;
+        if (cap_mode != IpcSendCapMode::NONE) {
+            cap_derive_temp(src_slot, &reply_cap_temp);
         }
-    }
-    if (pinned_parent_cnode) {
-        pinned_parent_cnode->release();
-        pinned_parent_cnode = nullptr;
-        client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
+
+        // Step 3: Commit client TrapFrame (IPC_FLAG_ATTACH_CAP is deferred until Step 5) & return Baton
+        IpcPayload out_payload = in_payload;
+        if (cap_mode != IpcSendCapMode::NONE) {
+            out_payload.data[5] = 0; // Anti-leak
+        }
+        set_ipc_message_result(client, 0, 0, out_payload);
+
+        prev_node->call_next = nullptr;
+        if (prev_node->call_prev == nullptr) {
+            prev_node->call_root = nullptr;
+        }
+        cur->call_prev = nullptr;
+        cur->call_root = nullptr;
+
+        if (b_baton) {
+            b_baton->thread = client;
+        }
+        unblock_thread_raw(client);
+        res.relinquished = true;
+        res.next_dec = {client};
+
+        // Step 4: CopyDelete BEFORE cleanup_ipc_send_slot
+        if (is_copy_delete && src_slot) {
+            cdt_remove_and_reparent(src_slot);
+        }
+
+        // Step 5: Uniform cleanup_ipc_send_slot, then consume placeholder & transfer cap if alive
+        bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
+        if (client_alive) {
+            cleanup_ipc_send_slot(client);
+            client_alive = (get_thread_by_id(client_id) == client);
+            if (client_alive) {
+                Capability* client_recv_slot = consume_or_release_recv_placeholder(client);
+                if (!reply_cap_temp.is_null() && client_recv_slot && client_recv_slot->is_null()) {
+                    if (cap_ipc_derive_slot(&reply_cap_temp, client_recv_slot)) {
+                        set_ipc_status_only(client, IPC_FLAG_ATTACH_CAP);
+                    }
+                }
+            }
+        }
     }
 
     // Step 6: Continuation-Passing self/client destruction & VSpace eviction exit
-    if (is_copy_delete || client_has_send_cap) {
+    bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
+    if (is_copy_delete || client_has_send_cap || cap_mode != IpcSendCapMode::NONE) {
         DispatchDecision pending_dec = sched.takePendingDestructionDecision();
         bool client_on_active_baton = client_alive && is_call_baton_active() && b_baton->thread == client;
         if (!client_on_active_baton) {
@@ -390,7 +371,7 @@ DispatchDecision handle_recv_phase(
     }
 
     if (recv_val.slot) {
-        place_recv_placeholder(cur, recv_val.slot, recv_val.parent_cnode);
+        place_recv_placeholder(cur, recv_val.slot);
     }
 
     cur->ipc_reply_completed = reply_done;

@@ -246,15 +246,14 @@ inline Capability* consume_or_release_recv_placeholder(Thread* tcb) {
     Capability* ph = static_cast<Capability*>(node);
     if (auto ph_data = TypedCap<PlaceholderData>::from(ph)) {
         ph_data->owner_thread = nullptr;
-        ph_data->parent_cnode = nullptr;
     }
     cdt_remove_and_reparent(ph);
     return ph;
 }
 
-inline void place_recv_placeholder(Thread* tcb, Capability* slot, CNode* parent_cnode) {
+inline void place_recv_placeholder(Thread* tcb, Capability* slot) {
     if (!tcb || !slot) return;
-    init_placeholder_slot(slot, tcb, parent_cnode);
+    init_placeholder_slot(slot, tcb);
     cdt_insert_child(&tcb->recv_placeholder_root, slot);
 }
 

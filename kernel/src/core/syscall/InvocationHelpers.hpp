@@ -11,7 +11,6 @@ namespace oz {
 
 struct InputCapResult {
     Capability* slot{nullptr};
-    CNode* parent_cnode{nullptr};
     int tier1_err{0};
 };
 
@@ -22,33 +21,32 @@ inline InputCapResult resolve_invocation_input_cap(
     Thread* ctx, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
-            return {nullptr, nullptr, SYS_ERR_INVALID};
+            return {nullptr, SYS_ERR_INVALID};
         }
-        return {nullptr, nullptr, 0};
+        return {nullptr, 0};
     }
     if (args.send_cap_mode != IpcSendCapMode::COPY &&
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
-        return {nullptr, nullptr, SYS_ERR_INVALID};
+        return {nullptr, SYS_ERR_INVALID};
     }
     if (args.send_cptr == CPTR_NULL) {
-        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
+        return {nullptr, SYS_ERR_INVALID_CPTR};
     }
     ResolvedSlot res = resolve_cslot(ctx, args.send_cptr);
     if (res.error != 0) {
-        return {nullptr, nullptr, res.error};
+        return {nullptr, res.error};
     }
     if (!res.slot || res.slot->is_null()) {
-        return {nullptr, nullptr, SYS_ERR_INVALID};
+        return {nullptr, SYS_ERR_INVALID};
     }
     if (res.slot->type() == CapType::Placeholder) {
-        return {nullptr, nullptr, SYS_ERR_INVALID_TYPE};
+        return {nullptr, SYS_ERR_INVALID_TYPE};
     }
-    return {res.slot, res.parent_cnode, 0};
+    return {res.slot, 0};
 }
 
 struct OutputSlotResult {
     Capability* slot{nullptr};
-    CNode* parent_cnode{nullptr};
     int tier1_err{0};
 };
 
@@ -57,24 +55,24 @@ inline OutputSlotResult resolve_invocation_output_slot(
     Thread* ctx, const InvocationArgs& args, bool required) {
     if (args.recv_cptr == CPTR_NULL) {
         if (required) {
-            return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
+            return {nullptr, SYS_ERR_INVALID_CPTR};
         }
-        return {nullptr, nullptr, 0};
+        return {nullptr, 0};
     }
     ResolvedSlot res = resolve_cslot(ctx, args.recv_cptr);
     if (res.error != 0) {
-        return {nullptr, nullptr, res.error};
+        return {nullptr, res.error};
     }
     if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
-        return {nullptr, nullptr, SYS_ERR_PERM};
+        return {nullptr, SYS_ERR_PERM};
     }
     if (!res.slot) {
-        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
+        return {nullptr, SYS_ERR_INVALID_CPTR};
     }
     if (!res.slot->is_null()) {
-        return {nullptr, nullptr, SYS_ERR_SLOT_OCCUPIED};
+        return {nullptr, SYS_ERR_SLOT_OCCUPIED};
     }
-    return {res.slot, res.parent_cnode, 0};
+    return {res.slot, 0};
 }
 
 inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
@@ -114,28 +112,27 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_
 
 struct RecvSlotValidation {
     Capability* slot{nullptr};
-    CNode*      parent_cnode{nullptr};
     int         error{0};
 };
 
 inline RecvSlotValidation validate_recv_slot(Thread* t, std::uint64_t recv_cptr) {
     if (recv_cptr == CPTR_NULL) {
-        return {nullptr, nullptr, 0};
+        return {nullptr, 0};
     }
     ResolvedSlot res = resolve_cslot(t, recv_cptr);
     if (res.error != 0) {
-        return {nullptr, nullptr, res.error};
+        return {nullptr, res.error};
     }
     if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
-        return {nullptr, nullptr, SYS_ERR_PERM};
+        return {nullptr, SYS_ERR_PERM};
     }
     if (!res.slot) {
-        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
+        return {nullptr, SYS_ERR_INVALID_CPTR};
     }
     if (!res.slot->is_null()) {
-        return {nullptr, nullptr, SYS_ERR_SLOT_OCCUPIED};
+        return {nullptr, SYS_ERR_SLOT_OCCUPIED};
     }
-    return {res.slot, res.parent_cnode, 0};
+    return {res.slot, 0};
 }
 
 } // namespace oz

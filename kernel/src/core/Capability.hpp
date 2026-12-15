@@ -344,8 +344,7 @@ static_assert(__builtin_offsetof(BatonData, binding_owner) == 24);
 
 struct PlaceholderData {
     Thread*       owner_thread;
-    CNode*        parent_cnode;
-    std::uint64_t reserved[2];
+    std::uint64_t reserved[3];
 };
 
 struct DeviceControlData {
@@ -638,12 +637,11 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler);
 void on_irq_handler_cap_created(Capability* slot);
 
-inline void init_placeholder_slot(Capability* slot, Thread* owner_thread, CNode* parent_cnode) {
+inline void init_placeholder_slot(Capability* slot, Thread* owner_thread) {
     slot->clear_without_release();
     oz::construct_at(reinterpret_cast<PlaceholderData*>(slot->data), PlaceholderData{
         .owner_thread = owner_thread,
-        .parent_cnode = parent_cnode,
-        .reserved = {0, 0}
+        .reserved = {0, 0, 0}
     });
     slot->init_header(CapType::Placeholder, CapRights::NONE);
 }
