@@ -119,7 +119,7 @@ struct PciDeviceEntry {
     int  derive_bar_frame(std::size_t bar_idx, Capability* device_slot, Capability* dst_slot);
     int  read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const;
     int  write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val);
-    int  configure_msi(std::size_t msi_idx, Capability* irq_slot, CNode* parent_cnode = nullptr);
+    int  configure_msi(std::size_t msi_idx, Capability* irq_slot);
 
     static void on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq);
 };
@@ -151,7 +151,7 @@ struct IommuGroupEntry {
 
     int bind_ioas(Capability* iopt_slot);
     int unbind_ioas();
-    int set_fault_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
+    int set_fault_notification(Capability* notif_slot, std::uint64_t badge);
     void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
     static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);

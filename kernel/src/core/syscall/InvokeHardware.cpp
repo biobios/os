@@ -46,7 +46,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
             }
-            if (!handler.setNotification(in.slot, badge, in.parent_cnode)) {
+            if (!handler.setNotification(in.slot, badge)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -387,7 +387,7 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(
-                grp->set_fault_notification(in.slot, args.payload[0], in.parent_cnode)));
+                grp->set_fault_notification(in.slot, args.payload[0])));
         }
 
         case IommuGroupOp::GetLastFault: {
@@ -501,7 +501,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
             if (args.payload[0] >= MAX_DEVICE_IRQS) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot, in.parent_cnode);
+            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 

@@ -1,4 +1,5 @@
 #include "core/Scheduler.hpp"
+#include "core/CpuLocal.hpp"
 #include "core/Thread.hpp"
 #include "core/CartesianTree.hpp"
 #include "core/CapOperations.hpp"
@@ -506,6 +507,13 @@ DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pend
             rearmLapicTimerFromCartesianRoot();
             return {rb_t};
         }
+        std::uint64_t now = oz::x86_64::rdtsc();
+        std::uint64_t consumed_us = 0;
+        CpuLocal& cpu = get_cpu_local();
+        if (cpu.current_thread && cpu.current_thread->last_switched_in != 0) {
+            consumed_us = chargeActiveChain(cpu.current_thread, now);
+            cpu.current_thread->last_switched_in = 0;
+        }
         cartesianPopLeaf(dom->cartesian_root, rb);
         if (rb->caller_baton == nullptr) {
             rb->owner_domain = nullptr;
@@ -521,7 +529,7 @@ DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pend
         } else {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
-        return {unwindToValidCaller(caller_b, reason, 0, oz::x86_64::rdtsc())};
+        return {unwindToValidCaller(caller_b, reason, consumed_us, now)};
     }
     if (dom->owner_irq != nullptr) {
         return {finishAndPopIrqDomain(dom, false, oz::x86_64::rdtsc())};

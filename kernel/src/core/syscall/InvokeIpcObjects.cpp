@@ -73,7 +73,7 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::uint64_t badge = (parent_notif_cap->badge != 0) ? parent_notif_cap->badge : args.payload[0];
-            int res = notif->bind_parent(in.slot, badge, in.parent_cnode);
+            int res = notif->bind_parent(resolved.slot, in.slot, badge);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -196,7 +196,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             if (badge == 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            if (!ep->bind_notification(in.slot, badge, in.parent_cnode)) {
+            if (!ep->bind_notification(resolved.slot, in.slot, badge)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));

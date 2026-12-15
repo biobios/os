@@ -92,26 +92,25 @@ void Endpoint::on_send_cap_destroyed() {
     }
 }
 
-bool Endpoint::bind_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+bool Endpoint::bind_notification(Capability* self_slot, Capability* notif_slot, std::uint64_t badge) {
     if (!notif_slot || notif_slot->is_null()) {
         unbind_notification();
         return true;
     }
-    this->add_ref();
-    if (parent_cnode) parent_cnode->add_ref();
+    Capability ep_pin;
+    Capability notif_pin;
+    cap_derive_temp(self_slot, &ep_pin);
+    cap_derive_temp(notif_slot, &notif_pin);
 
     unbind_notification();
 
-    bool alive = (this->get_ref_count() > 1) && !notif_slot->is_null();
-    bool ok = alive && cap_bind_slot(&bound_notif_cslot, notif_slot, BindingSlotKind::EndpointBoundNotif, this, badge, true);
+    bool ok = !ep_pin.is_null() && !notif_pin.is_null() &&
+              cap_bind_slot(&bound_notif_cslot, &notif_pin, BindingSlotKind::EndpointBoundNotif, this, badge, true);
     if (ok && has_send_waiters()) {
         if (Notification* bn = get_bound_notification()) {
             bn->signal(get_bound_badge());
         }
     }
-
-    if (parent_cnode) parent_cnode->release();
-    this->release();
     return ok;
 }
 

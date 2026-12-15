@@ -108,7 +108,7 @@ void Notification::update_depths(std::uint32_t new_depth) {
     }
 }
 
-int Notification::bind_parent(Capability* parent_slot, std::uint64_t badge, CNode* parent_cnode) {
+int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, std::uint64_t badge) {
     if (!parent_slot || parent_slot->is_null()) return static_cast<int>(SYS_ERR_INVALID);
     auto pcap = TypedCap<NotificationData>::from(parent_slot);
     if (!pcap || !pcap->notification) return static_cast<int>(SYS_ERR_INVALID);
@@ -140,20 +140,20 @@ int Notification::bind_parent(Capability* parent_slot, std::uint64_t badge, CNod
         return static_cast<int>(SYS_ERR_INVALID);
     }
 
-    // Pin owner, parent, and source CNode while releasing existing parent_cslot
-    this->add_ref();
-    parent->add_ref();
-    if (parent_cnode) parent_cnode->add_ref();
+    // Pin owner and parent via stack Capabilities while releasing existing parent_cslot
+    Capability self_pin;
+    Capability parent_pin;
+    cap_derive_temp(self_slot, &self_pin);
+    cap_derive_temp(parent_slot, &parent_pin);
 
     if (!parent_cslot.is_null()) {
         cdt_remove_and_reparent(&parent_cslot);
     }
 
     int err = 0;
-    bool alive = (this->get_ref_count() > 1) && (parent->get_ref_count() > 1) && !parent_slot->is_null();
-    if (!alive) {
+    if (self_pin.is_null() || parent_pin.is_null()) {
         err = static_cast<int>(SYS_ERR_INVALID);
-    } else if (!cap_bind_slot(&parent_cslot, parent_slot, BindingSlotKind::NotifParent, this, badge, true)) {
+    } else if (!cap_bind_slot(&parent_cslot, &parent_pin, BindingSlotKind::NotifParent, this, badge, true)) {
         err = static_cast<int>(SYS_ERR_INVALID);
     } else {
         parent->add_child_internal(this);
@@ -162,10 +162,6 @@ int Notification::bind_parent(Capability* parent_slot, std::uint64_t badge, CNod
             parent->signal(badge);
         }
     }
-
-    if (parent_cnode) parent_cnode->release();
-    parent->release();
-    this->release();
 
     return err;
 }

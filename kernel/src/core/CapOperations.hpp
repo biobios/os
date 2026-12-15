@@ -327,6 +327,11 @@ inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     return true;
 }
 
+// 一時ピン留め・退避用のスタック Capability 派生ヘルパ（DUPLICATE 権限不要、BindingSlotKind 非継承）
+inline bool cap_derive_temp(Capability* src_slot, Capability* dest_slot) {
+    return cap_ipc_derive_slot(src_slot, dest_slot);
+}
+
 // 内部バインディング CSlot への CDT 参加バインドヘルパ
 // 親 Cap の SlotRights::DUPLICATE は不要。末尾 8B (data[24..31]) に所有者ポインタを保持する。
 inline bool cap_bind_slot(

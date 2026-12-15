@@ -160,7 +160,7 @@ public:
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
     // Bind Notification and badge (for budget-exhaustion signaling)
-    bool setNotification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode = nullptr);
+    bool setNotification(Capability* notif_slot, std::uint64_t badge);
 
     void notifyBudgetExhausted() {
         if (auto cap = TypedCap<NotificationData>::from(&notif_cslot)) {

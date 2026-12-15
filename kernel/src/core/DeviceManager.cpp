@@ -2,7 +2,6 @@
 #include "core/CapOperations.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Notification.hpp"
-#include "core/CNode.hpp"
 #include "hardware/ACPI.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/IOMMU.hpp"
@@ -427,7 +426,7 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
     return SYS_ERR_PERM;
 }
 
-int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNode* parent_cnode) {
+int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
     if (flr_in_progress) return SYS_ERR_BUSY;
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
         return SYS_ERR_INVALID;
@@ -492,14 +491,17 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot, CNo
         msg_data = PCI::x86_64::makeMSIMessageData(vec);
     }
 
-    if (parent_cnode) parent_cnode->add_ref();
-    if (!irq_cslots[msi_idx].is_null()) {
-        cdt_remove_and_reparent(&irq_cslots[msi_idx]);
-    }
+    bool bind_ok = false;
+    {
+        Capability irq_pin;
+        cap_derive_temp(irq_slot, &irq_pin);
+        if (!irq_cslots[msi_idx].is_null()) {
+            cdt_remove_and_reparent(&irq_cslots[msi_idx]);
+        }
 
-    bool bind_ok = !irq_slot->is_null() &&
-                   cap_bind_slot(&irq_cslots[msi_idx], irq_slot, BindingSlotKind::DeviceIrq, this);
-    if (parent_cnode) parent_cnode->release();
+        bind_ok = !irq_pin.is_null() &&
+                  cap_bind_slot(&irq_cslots[msi_idx], &irq_pin, BindingSlotKind::DeviceIrq, this);
+    }
 
     if (!bind_ok) {
         if (irte_idx >= 0) {
@@ -741,7 +743,7 @@ int IommuGroupEntry::unbind_ioas() {
     return 0;
 }
 
-int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_t badge, CNode* parent_cnode) {
+int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_t badge) {
     if (notif_slot != nullptr) {
         if (notif_slot->is_null()) {
             return SYS_ERR_INVALID;
@@ -764,16 +766,18 @@ int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_
         }
     }
 
-    if (parent_cnode) parent_cnode->add_ref();
+    Capability notif_pin;
+    if (notif_slot != nullptr) {
+        cap_derive_temp(notif_slot, &notif_pin);
+    }
     if (!fault_notif_cslot.is_null()) {
         cdt_remove_and_reparent(&fault_notif_cslot);
     }
     bool ok = true;
     if (notif_slot != nullptr) {
-        ok = !notif_slot->is_null() &&
-             cap_bind_slot(&fault_notif_cslot, notif_slot, BindingSlotKind::IommuGroupFaultNotif, this, badge, true);
+        ok = !notif_pin.is_null() &&
+             cap_bind_slot(&fault_notif_cslot, &notif_pin, BindingSlotKind::IommuGroupFaultNotif, this, badge, true);
     }
-    if (parent_cnode) parent_cnode->release();
     return ok ? 0 : SYS_ERR_INVALID;
 }
 
