@@ -14213,6 +14213,217 @@ void run_hardening_suite2_regression_tests() {
     }
 }
 
+// =============================================================================
+// 38. Baton-Centric Unified Dispatch Exit Regression Tests
+// =============================================================================
+static std::uint32_t g_ude_notif = 0;
+static volatile int g_ude_wait_res = -999;
+static volatile std::uint64_t g_ude_wait_badge = 0;
+
+static void ude_notif_wait_worker() {
+    std::uint64_t badge = 0;
+    g_ude_wait_res = oz::sys_notification_wait(g_ude_notif, &badge);
+    g_ude_wait_badge = badge;
+    worker_exit();
+}
+
+static std::uint32_t g_ude_fault_ep_c = 0;
+static std::uint32_t g_ude_fault_ep_s = 0;
+static std::uint32_t g_ude_fault_client_tcb = 0;
+static volatile int g_ude_cancel_fault_res = -999;
+
+static void ude_fault_client_worker() {
+    volatile std::uint64_t* bad = reinterpret_cast<volatile std::uint64_t*>(0x555600008000ULL);
+    *bad = 1;
+    worker_exit();
+}
+
+static void ude_fault_pager_worker() {
+    oz::IPCMessage req{};
+    oz::sys_recv(g_ude_fault_ep_s, &req);
+    g_ude_cancel_fault_res = oz::sys_tcb_cancel_ipc(g_ude_fault_client_tcb);
+    worker_exit();
+}
+
+static std::uint32_t g_ude_chain_ep_c = 0;
+static std::uint32_t g_ude_chain_ep_s = 0;
+static std::uint32_t g_ude_srv_tcb = 0;
+static std::uint32_t g_ude_w_bat = 0;
+static volatile bool g_ude_srv_entered = false;
+static volatile bool g_ude_srv_spin = true;
+static volatile bool g_ude_srv_finished = false;
+static volatile std::int64_t g_ude_w_bind_res = -999;
+
+static void ude_chain_srv_worker() {
+    oz::IPCMessage req{}, rep{};
+    oz::sys_recv(g_ude_chain_ep_s, &req);
+    g_ude_srv_entered = true;
+    while (g_ude_srv_spin) {
+        __asm__ volatile("pause");
+    }
+    g_ude_srv_finished = true;
+    oz::sys_reply(&rep);
+    worker_exit();
+}
+
+static void ude_chain_cli_worker() {
+    oz::IPCMessage req{}, rep{};
+    oz::sys_call(g_ude_chain_ep_c, &req, &rep);
+    worker_exit();
+}
+
+static void ude_rebind_srv_worker() {
+    g_ude_w_bind_res = oz::sys_tcb_bind_baton(g_ude_srv_tcb, g_ude_w_bat);
+    worker_exit();
+}
+
+void run_baton_unified_dispatch_exit_tests() {
+    oz::sys_debug_print("\n\r--- 38. Baton-Centric Unified Dispatch Exit Tests ---\n\r");
+
+    // 1. NotifOp::Wait unified exit (block -> signal resume, block -> notif delete CANCELLED resume)
+    {
+        g_ude_notif = oz::sys_notification_create(oz::CAP_RAM);
+
+        std::uint32_t t1 = ktest_make_worker(ude_notif_wait_worker, 0x700F00000000ULL);
+        std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t1, b1);
+
+        g_ude_wait_res = -999;
+        g_ude_wait_badge = 0;
+        oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
+        oz::sys_notification_signal(g_ude_notif, 0xCAFE01ULL);
+        oz::SchedResult r1_res = oz::sys_baton_switch(b1, 50000);
+        bool sig_ok = (r1.reason == oz::SchedReason::BLOCKED &&
+                       r1_res.reason == oz::SchedReason::ORPHANED &&
+                       g_ude_wait_res == 0 && g_ude_wait_badge == 0xCAFE01ULL);
+
+        std::uint32_t t2 = ktest_make_worker(ude_notif_wait_worker, 0x700F01000000ULL);
+        std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t2, b2);
+
+        g_ude_wait_res = -999;
+        oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
+        oz::sys_cap_delete(g_ude_notif);
+        g_ude_notif = 0;
+        oz::SchedResult r2_res = oz::sys_baton_switch(b2, 50000);
+        bool del_ok = (r2.reason == oz::SchedReason::BLOCKED &&
+                       r2_res.reason == oz::SchedReason::ORPHANED &&
+                       g_ude_wait_res == oz::SYS_ERR_CANCELLED);
+
+        oz::sys_cap_delete(b1);
+        oz::sys_cap_delete(t1);
+        oz::sys_cap_delete(b2);
+        oz::sys_cap_delete(t2);
+
+        TEST_REPORT("KTEST", "UnifiedExit [1/3] NotifOp::Wait blocks & resumes on signal/delete via unified exit",
+                    sig_ok && del_ok);
+    }
+
+    // 2. TCBOp::CancelIPC on BlockedOnFault caller from leaf pager unwinds with BLOCKED
+    {
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_ude_fault_ep_c, &g_ude_fault_ep_s);
+        std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
+
+        std::uint32_t cli_tcb = ktest_make_worker(ude_fault_client_worker, 0x700F02000000ULL);
+        std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_ude_fault_client_tcb = cli_tcb;
+        oz::sys_tcb_set_fault_endpoint(cli_tcb, g_ude_fault_ep_c, (1u << 14));
+        oz::sys_tcb_set_fault_notification(cli_tcb, fn, 0xFB01ULL);
+        oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+
+        std::uint32_t pager_tcb = ktest_make_worker(ude_fault_pager_worker, 0x700F03000000ULL);
+        std::uint32_t pager_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(pager_tcb, pager_bat);
+        oz::sys_baton_switch(pager_bat, 50000); // pager waits in Recv
+
+        g_ude_cancel_fault_res = -999;
+        oz::SchedResult r_cli = oz::sys_baton_switch(cli_bat, 50000);
+        std::uint64_t fbdg = 0;
+        bool notif_ok = (oz::sys_notification_poll(fn, &fbdg) == 0 && fbdg == 0xFB01ULL);
+
+        // Resume pager on pager_bat so it stores g_ude_cancel_fault_res and exits
+        oz::SchedResult r_pager = oz::sys_baton_switch(pager_bat, 50000);
+
+        oz::sys_cap_delete(pager_bat);
+        oz::sys_cap_delete(pager_tcb);
+        oz::sys_cap_delete(cli_bat);
+        oz::sys_cap_delete(cli_tcb);
+        oz::sys_cap_delete(fn);
+        oz::sys_cap_delete(g_ude_fault_ep_c);
+        oz::sys_cap_delete(g_ude_fault_ep_s);
+        g_ude_fault_ep_c = 0;
+        g_ude_fault_ep_s = 0;
+
+        TEST_REPORT("KTEST", "UnifiedExit [2/3] Leaf CancelIPC on Fault-IPC caller unwinds BlockedOnFault w/ BLOCKED",
+                    r_cli.reason == oz::SchedReason::BLOCKED &&
+                    notif_ok &&
+                    r_pager.reason == oz::SchedReason::ORPHANED &&
+                    g_ude_cancel_fault_res == 0);
+    }
+
+    // 3. Active-baton mismatch (BindBaton/Switch onto other-chain server) & target==S IDLE rebind
+    {
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_ude_chain_ep_c, &g_ude_chain_ep_s);
+
+        std::uint32_t srv_tcb = ktest_make_worker(ude_chain_srv_worker, 0x700F04000000ULL);
+        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_ude_srv_tcb = srv_tcb;
+        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+        oz::sys_baton_switch(srv_bat, 50000); // S waits in Recv
+
+        std::uint32_t cli_tcb = ktest_make_worker(ude_chain_cli_worker, 0x700F05000000ULL);
+        std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+
+        g_ude_srv_entered = false;
+        g_ude_srv_spin = true;
+        g_ude_srv_finished = false;
+        oz::SchedResult r_to = oz::sys_baton_switch(cli_bat, 10000); // C -> S times out; cli_bat IDLE, S Runnable on cli_bat
+
+        // (3a) W rebinds its running baton w_bat onto S (whose active_baton is cli_bat != w_bat)
+        std::uint32_t w_tcb = ktest_make_worker(ude_rebind_srv_worker, 0x700F06000000ULL);
+        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_ude_w_bat = w_bat;
+        g_ude_w_bind_res = -999;
+        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+        oz::SchedResult r_w_rebind = oz::sys_baton_switch(w_bat, 50000);
+        oz::SchedResult r_w_idle_sw = oz::sys_baton_switch(w_bat, 50000);
+        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+        oz::SchedResult r_w_done = oz::sys_baton_switch(w_bat, 50000);
+
+        // (3b) Rebind IDLE cli_bat directly to S (target_thread == S while C -> S)
+        std::int64_t rebind_s_res = oz::sys_tcb_bind_baton(srv_tcb, cli_bat);
+        oz::SchedResult r_s_mismatch = oz::sys_baton_switch(cli_bat, 50000);
+        std::int64_t cancel_c_res = oz::sys_tcb_cancel_ipc(cli_tcb);
+        g_ude_srv_spin = false;
+        oz::SchedResult r_s_done = oz::sys_baton_switch(cli_bat, 50000);
+
+        oz::sys_cap_delete(w_bat);
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(cli_bat);
+        oz::sys_cap_delete(cli_tcb);
+        oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(srv_tcb);
+        oz::sys_cap_delete(g_ude_chain_ep_c);
+        oz::sys_cap_delete(g_ude_chain_ep_s);
+        g_ude_chain_ep_c = 0;
+        g_ude_chain_ep_s = 0;
+
+        TEST_REPORT("KTEST", "UnifiedExit [3/3] Active-baton mismatch (BindBaton/Switch) BLOCKED & target==S IDLE rebind",
+                    r_to.reason == oz::SchedReason::TIMEOUT &&
+                    g_ude_srv_entered &&
+                    r_w_rebind.reason == oz::SchedReason::BLOCKED &&
+                    r_w_idle_sw.reason == oz::SchedReason::BLOCKED &&
+                    r_w_done.reason == oz::SchedReason::ORPHANED &&
+                    g_ude_w_bind_res == 0 &&
+                    rebind_s_res == 0 &&
+                    r_s_mismatch.reason == oz::SchedReason::BLOCKED &&
+                    cancel_c_res == 0 &&
+                    r_s_done.reason == oz::SchedReason::ORPHANED &&
+                    g_ude_srv_finished);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -14259,6 +14470,7 @@ extern "C" void _start() {
     oz::ktest::run_iommu_and_device_capability_tests();
     oz::ktest::run_hardening_regression_tests();
     oz::ktest::run_hardening_suite2_regression_tests();
+    oz::ktest::run_baton_unified_dispatch_exit_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
