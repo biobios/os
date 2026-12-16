@@ -58,7 +58,7 @@ public:
     void unwindPausedDomain(BatonDomain* d, Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0);
     void unlinkPausedDomain(BatonDomain* d);
 
-    Thread* prepareRootBatonResume(Baton* rb, std::uint64_t now);
+    Thread* prepareRootBatonResume(Baton* rb);
     DispatchDecision resolveCurrentDispatch(Thread* prev_cur, Baton* prev_baton, DispatchDecision pending);
     DispatchDecision resolvePostDestructionDecision(DispatchDecision pending);
     Baton* spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root);

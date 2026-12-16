@@ -67,42 +67,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         if (actual_target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
         }
-
-        auto unwind_frozen_invalid = [&](SchedReason reason, std::uint64_t detail,
-                                         bool use_detail, bool orphan_target) -> DispatchDecision {
-            if (true_target == baton) {
-                baton->state = BatonState::IDLE;
-                baton->tail_baton = nullptr;
-                baton->sub_min_baton = nullptr;
-                if (orphan_target) {
-                    baton->thread = nullptr;
-                }
-                set_baton_switch_result(cur, reason, detail);
-                return {cur};
-            }
-            if (quantum_us > 0) {
-                baton->quantum = quantum_us;
-                baton->remaining = quantum_us;
-                baton->lazy_delta = 0;
-            }
-            std::uint64_t now = oz::x86_64::rdtsc();
-            Scheduler& sched = Kernel::instance().getScheduler();
-            sched.chargeActiveChain(cur, now);
-            cur->last_switched_in = 0;
-            Baton* cur_b = cur->get_active_baton();
-            if (!cur_b) cur_b = sched.current_domain->running_baton;
-            sched.spliceFrozenSubchain(cur_b, baton);
-            Thread* next = sched.popBatonAndReturnToCaller(
-                actual_target, true_target, reason, now, detail, use_detail, orphan_target);
-            return {next};
-        };
-
-        if (!actual_target) {
-            return unwind_frozen_invalid(SchedReason::ORPHANED, 0, true, true);
-        }
-        if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
-            return unwind_frozen_invalid(SchedReason::BLOCKED, 0, true, false);
-        }
     } else {
         // 4. IDLE: thread == nullptr
         if (!target) {
@@ -135,8 +99,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 
     if (baton->state == BatonState::WAIT_START) {
         sched.spliceFrozenSubchain(current_baton, baton);
-        sched.rearmLapicTimerFromCartesianRoot();
-        return {actual_target};
+        return sched.resolveCurrentDispatch(nullptr, nullptr, {});
     }
 
     baton->caller_baton = current_baton;

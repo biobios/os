@@ -303,7 +303,7 @@ inline Baton* get_call_chain_baton(const CallNode* t) {
 }
 
 void promote_call_subchain(CallNode* new_root);
-std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr, DispatchDecision* out_dispatch = nullptr);
+std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr);
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
 
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,

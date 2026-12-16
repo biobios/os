@@ -1,9 +1,6 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/Scheduler.hpp"
-#include "core/Kernel.hpp"
-#include "hardware/x86_64.hpp"
 
 namespace oz {
 
@@ -41,10 +38,7 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
 
             current->state = ThreadState::Blocked;
             notif->add_waiter(current);
-            std::uint64_t now = oz::x86_64::rdtsc();
-            Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
-                current, current->get_active_baton(), SchedReason::BLOCKED, now);
-            return InvocationOutcome::dispatch(next);
+            return InvocationOutcome::blocked();
         }
 
         case NotifOp::Poll: {

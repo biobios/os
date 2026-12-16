@@ -232,7 +232,7 @@ Thread* Scheduler::finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std:
     Baton* v_irq = &irq->virtual_baton;
 
     if (irq->virtual_root.call_next != nullptr) {
-        cut_call_chain_after(&irq->virtual_root, nullptr, nullptr);
+        cut_call_chain_after(&irq->virtual_root, nullptr);
     }
 
     if (is_timeout) {
@@ -469,7 +469,7 @@ void Scheduler::unwindPausedDomain(
         IRQHandler* irq = d->owner_irq;
         Baton* v_irq = &irq->virtual_baton;
         if (irq->virtual_root.call_next != nullptr) {
-            cut_call_chain_after(&irq->virtual_root, nullptr, nullptr);
+            cut_call_chain_after(&irq->virtual_root, nullptr);
         }
         if (reason == SchedReason::TIMEOUT) {
             v_irq->remaining = 0;
@@ -584,30 +584,16 @@ Baton* Scheduler::spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root) {
     return true_target;
 }
 
-Thread* Scheduler::prepareRootBatonResume(Baton* rb, std::uint64_t now) {
+Thread* Scheduler::prepareRootBatonResume(Baton* rb) {
     if (!rb || !rb->has_budget()) return nullptr;
     if (rb->state != BatonState::IDLE && rb->state != BatonState::WAIT_START) return nullptr;
 
-    Baton* true_target = (rb->state == BatonState::WAIT_START)
-                             ? (rb->tail_baton ? rb->tail_baton : rb)
-                             : rb;
-    Thread* actual_target = true_target->thread;
-
     if (rb->state == BatonState::WAIT_START) {
-        true_target = spliceFrozenSubchain(nullptr, rb);
-        actual_target = true_target->thread;
-
-        if (!actual_target) {
-            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::ORPHANED, now, 0, true, true);
-        }
-        if (actual_target->is_blocked() || actual_target->get_active_baton() != true_target) {
-            return popBatonAndReturnToCaller(actual_target, true_target, SchedReason::BLOCKED, now, 0, true, false);
-        }
-
-        rearmLapicTimerFromCartesianRoot();
-        return actual_target;
+        spliceFrozenSubchain(nullptr, rb);
+        return resolveCurrentDispatch(nullptr, nullptr, {}).next;
     }
 
+    Thread* actual_target = rb->thread;
     if (!rb->is_dispatch_ready()) return nullptr;
     if (!actual_target) return nullptr;
 

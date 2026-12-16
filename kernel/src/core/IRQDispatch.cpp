@@ -79,12 +79,12 @@ void IRQHandler::unregisterAndReset() {
                 domain.running_baton = nullptr;
             }
             if (virtual_root.call_next != nullptr) {
-                cut_call_chain_after(&virtual_root, nullptr, nullptr);
+                cut_call_chain_after(&virtual_root, nullptr);
             }
             sched->unlinkPausedDomain(&domain);
         }
     } else if (virtual_root.call_next != nullptr) {
-        cut_call_chain_after(&virtual_root, nullptr, nullptr);
+        cut_call_chain_after(&virtual_root, nullptr);
     }
 
     inflight_handler = nullptr;

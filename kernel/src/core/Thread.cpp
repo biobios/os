@@ -153,10 +153,7 @@ void promote_call_subchain(CallNode* new_root) {
     }
 }
 
-std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* out_dispatch) {
-    if (out_dispatch) {
-        *out_dispatch = {};
-    }
+std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
     if (!s || !s->call_next) {
         return SYS_ERR_INVALID_STATE;
     }
@@ -202,9 +199,6 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DispatchDecision* ou
 
     promote_call_subchain(child);
 
-    if (out_dispatch && self_leaf_handback) {
-        *out_dispatch = {s_thread};
-    }
     return 0;
 }
 

@@ -454,40 +454,14 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CANCEL_IPC)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (target_thread->state == ThreadState::BlockedOnCall && target_thread->call_next != nullptr) {
                 Thread* cur_t = ctx;
-                DispatchDecision cut_disp{};
-                std::int64_t err = cut_call_chain_after(target_thread, cur_t, &cut_disp);
+                std::int64_t err = cut_call_chain_after(target_thread, cur_t);
                 if (err != 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(err)));
                 }
-                std::uint64_t target_id = target_thread->id;
                 bool is_fault_ipc = (target_thread->trap_frame.trap_num != TRAP_NUM_SYSCALL);
                 while (consume_or_release_recv_placeholder(target_thread)) {}
                 if (!is_fault_ipc) {
                     set_ipc_status_only(target_thread, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
-                }
-                if (cut_disp.next != nullptr) {
-                    Scheduler& sched = Kernel::instance().getScheduler();
-                    Baton* chain_b = sched.current_domain->running_baton;
-                    if (is_fault_ipc) {
-                        enter_blocked_on_fault_from_ipc_cancel(target_thread);
-                    } else {
-                        oz::unblock_thread_raw(target_thread);
-                    }
-                    set_invocation_result(cur_t, IpcPayload(0));
-                    cleanup_ipc_send_slot(target_thread);
-                    bool target_alive = (target_id != 0 && get_thread_by_id(target_id) == target_thread);
-                    DispatchDecision pending_dec = sched.takePendingDestructionDecision();
-                    if (!target_alive || sched.current_domain->running_baton != chain_b || chain_b->thread != target_thread) {
-                        return InvocationOutcome::dispatch(sched.resolvePostDestructionDecision(pending_dec));
-                    }
-                    if (target_thread->is_dispatchable()) {
-                        return InvocationOutcome::dispatch(target_thread);
-                    }
-                    std::uint64_t now = oz::x86_64::rdtsc();
-                    Thread* charge_t = (get_cpu_local().current_thread == cur_t) ? cur_t : nullptr;
-                    Thread* next = sched.popBatonAndReturnToCaller(
-                        charge_t, chain_b, SchedReason::BLOCKED, now);
-                    return InvocationOutcome::dispatch(next);
                 }
                 if (is_fault_ipc) {
                     enter_blocked_on_fault_from_ipc_cancel(target_thread);

@@ -102,8 +102,7 @@ ReplyPhaseResult handle_normal_reply_phase(
     Baton* b_baton,
     IpcSendCapMode cap_mode,
     std::uint64_t send_cptr,
-    const IpcPayload& in_payload,
-    std::uint64_t now)
+    const IpcPayload& in_payload)
 {
     ReplyPhaseResult res{};
     Scheduler& sched = Kernel::instance().getScheduler();
@@ -159,9 +158,6 @@ ReplyPhaseResult handle_normal_reply_phase(
 
     bool client_has_send_cap = client->ipc_has_send_cap || !client->ipc_send_slot.is_null();
     std::uint64_t client_id = client->id;
-    auto is_call_baton_active = [&]() {
-        return b_baton != nullptr && sched.current_domain->running_baton == b_baton;
-    };
 
     {
         // Step 2: Stack temporary derivation (placeholder is consumed uniformly in Step 5)
@@ -213,16 +209,9 @@ ReplyPhaseResult handle_normal_reply_phase(
     }
 
     // Step 6: Continuation-Passing self/client destruction & VSpace eviction exit
-    bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
     if (is_copy_delete || client_has_send_cap || cap_mode != IpcSendCapMode::NONE) {
         DispatchDecision pending_dec = sched.takePendingDestructionDecision();
-        bool client_on_active_baton = client_alive && is_call_baton_active() && b_baton->thread == client;
-        if (!client_on_active_baton) {
-            res.next_dec = sched.resolvePostDestructionDecision(pending_dec);
-        } else if (!client->is_dispatchable()) {
-            Thread* charge_t = (get_cpu_local().current_thread == cur) ? cur : nullptr;
-            res.next_dec = {sched.popBatonAndReturnToCaller(charge_t, b_baton, SchedReason::BLOCKED, now)};
-        }
+        res.next_dec = sched.resolveCurrentDispatch(nullptr, nullptr, pending_dec);
 
         Thread* now_cur = get_cpu_local().current_thread;
         if (now_cur != cur) {
@@ -445,7 +434,7 @@ DispatchDecision handle_reply_recv_internal(
             }
         } else if (prev_node != nullptr && client != nullptr) {
             p1 = handle_normal_reply_phase(
-                cur, prev_node, client, b_baton, cap_mode, send_cptr, in_payload, now);
+                cur, prev_node, client, b_baton, cap_mode, send_cptr, in_payload);
             if (p1.early_return) {
                 return p1.decision;
             }

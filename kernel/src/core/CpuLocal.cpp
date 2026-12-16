@@ -178,7 +178,7 @@ void initCpuLocal() {
         __asm__ volatile("cli" ::: "memory");
         Baton* rb = sched.base_domain.root_baton;
         if (rb && rb->is_dispatch_ready() && rb->has_budget()) {
-            Thread* next = sched.prepareRootBatonResume(rb, oz::x86_64::rdtsc());
+            Thread* next = sched.prepareRootBatonResume(rb);
             if (next) {
                 dispatch_to_user(next);
             }
