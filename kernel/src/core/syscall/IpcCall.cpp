@@ -148,7 +148,7 @@ DispatchDecision handle_send_endpoint_call(
 }
 
 DispatchDecision finalize_kernel_invocation(
-    Thread* cur, const InvocationOutcome& outcome, IpcSendCapMode cap_mode) {
+    Thread* cur, Baton* entry_baton, const InvocationOutcome& outcome, IpcSendCapMode cap_mode) {
     Scheduler& sched = Kernel::instance().getScheduler();
     CpuLocal& cpu = get_cpu_local();
     DispatchDecision pending = sched.takePendingDestructionDecision();
@@ -157,25 +157,17 @@ DispatchDecision finalize_kernel_invocation(
         return outcome.decision;
     }
 
-    // 1. Check self-TCB destruction BEFORE writing TrapFrame
-    if (cpu.current_thread == nullptr) {
-        return sched.resolvePostDestructionDecision(pending);
+    // Phase A: 呼び出し元が生存し、かつ返信を書き込む操作なら TrapFrame へ書き込む
+    if (outcome.write_reply && cpu.current_thread == cur) {
+        if (outcome.tier1_error) {
+            set_ipc_status_only(cur, outcome.payload.data[0]);
+        } else {
+            set_invocation_result(cur, outcome.payload, outcome.cap_attached, cap_mode != IpcSendCapMode::NONE);
+        }
     }
 
-    // 2. Write invocation result payload safely while cur is confirmed alive
-    if (outcome.tier1_error) {
-        set_ipc_status_only(cur, outcome.payload.data[0]);
-    } else {
-        set_invocation_result(cur, outcome.payload, outcome.cap_attached, cap_mode != IpcSendCapMode::NONE);
-    }
-
-    // 3. Check self Baton destruction or chain preemption
-    if (!cur->get_active_baton() || sched.current_domain->running_baton != cur->get_active_baton()) {
-        cur->state = ThreadState::Runnable;
-        return sched.resolvePostDestructionDecision(pending);
-    }
-
-    return {cur};
+    // Phase B: バトン主体 (current_domain->running_baton) で次スレッドまたは巻き戻しを決定
+    return sched.resolveCurrentDispatch(cur, entry_baton, pending);
 }
 
 } // namespace
@@ -220,7 +212,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     // Kernel Object Invocation
     InvocationArgs args = make_invocation_args(rdi, rsi, rdx, r10, r8, r9, r12, recv_cptr, raw_rax);
     InvocationOutcome outcome = dispatch_kernel_invocation(cur, resolved, args);
-    return finalize_kernel_invocation(cur, outcome, cap_mode);
+    return finalize_kernel_invocation(cur, cur_baton, outcome, cap_mode);
 }
 
 } // namespace oz

@@ -13,8 +13,15 @@ struct InvocationOutcome {
     bool decided{false};
     bool cap_attached{false};
     bool tier1_error{false};
+    bool write_reply{true};
     DispatchDecision decision{};
     IpcPayload payload{};
+
+    static InvocationOutcome blocked() {
+        InvocationOutcome out{};
+        out.write_reply = false;
+        return out;
+    }
 
     static InvocationOutcome payloadOnly(const IpcPayload& p) {
         InvocationOutcome out{};
