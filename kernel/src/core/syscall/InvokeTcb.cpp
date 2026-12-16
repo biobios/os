@@ -4,18 +4,10 @@
 #include "core/Scheduler.hpp"
 #include "core/Kernel.hpp"
 #include "core/PageTableObject.hpp"
-#include "hardware/x86_64.hpp"
 
 namespace oz {
 
 namespace {
-
-bool is_baton_lent_to_other_chain(const Baton* b, const Thread* expected_root) {
-    if (!b || !b->thread) return false;
-    const Thread* holder = b->thread;
-    return holder->call_prev != nullptr &&
-           holder->call_root != static_cast<const CallNode*>(expected_root);
-}
 
 bool is_chain_or_frozen(const Baton* b) {
     return b->state == BatonState::RUNNING ||
@@ -30,9 +22,6 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, Capability* target_slot, Thread*
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
     if (old_own) {
-        if (is_baton_lent_to_other_chain(old_own, target_thread)) {
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-        }
         if (old_own->state == BatonState::WAIT_RETURN || old_own->state == BatonState::WAIT_START) {
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
         }
@@ -55,23 +44,7 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, Capability* target_slot, Thread*
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-std::int64_t validate_rebind_switch_target(Thread* attach_target, Thread* cur_t, Thread* target_thread) {
-    if (!attach_target || attach_target == cur_t) {
-        return SYS_ERR_INVALID_STATE;
-    }
-    if (attach_target->call_prev != nullptr && attach_target->call_root != target_thread) {
-        return SYS_ERR_BUSY;
-    }
-    if (attach_target->is_ipc_blocked() && attach_target->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
-        return SYS_ERR_INVALID_STATE;
-    }
-    if (attach_target->state != ThreadState::Runnable) {
-        return SYS_ERR_INVALID_STATE;
-    }
-    return 0;
-}
-
-InvocationOutcome tcb_bind_baton(Thread* ctx, Capability* target_slot, Thread* target_thread, Thread* cur_t, Capability* baton_slot) {
+InvocationOutcome tcb_bind_baton(Capability* target_slot, Thread* target_thread, Thread* cur_t, Capability* baton_slot) {
     if (baton_slot->type() != CapType::Baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     if (!baton_slot->rights().has_object(ObjectRights::Baton::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
@@ -87,10 +60,6 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, Capability* target_slot, Thread* t
         sched.current_domain->running_baton == new_baton
     );
 
-    if (is_baton_lent_to_other_chain(new_baton, target_thread) ||
-        is_baton_lent_to_other_chain(target_thread->own_baton, target_thread)) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-    }
     if (!is_rebind_switch && is_chain_or_frozen(new_baton)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
     }
@@ -103,14 +72,6 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, Capability* target_slot, Thread* t
                                 ? as_thread(find_call_leaf(target_thread))
                                 : target_thread;
 
-    if (is_rebind_switch && ctx != target_thread) {
-        std::int64_t err = validate_rebind_switch_target(attach_target, cur_t, target_thread);
-        if (err != 0) {
-            return InvocationOutcome::payloadOnly(IpcPayload(err));
-        }
-    }
-
-    std::uint64_t attach_target_id = attach_target ? attach_target->id : 0;
     bool bound = false;
     {
         Capability target_pin;
@@ -119,10 +80,12 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, Capability* target_slot, Thread* t
         cap_derive_temp(baton_slot, &baton_pin);
 
         BatonNotifyTx tx(new_baton);
-        if (new_baton->thread && new_baton->thread != target_thread) {
-            Thread* prev_t = new_baton->thread;
-            if (prev_t->own_baton == new_baton) {
-                prev_t->detach_own_baton_cslot();
+        if (new_baton->thread) {
+            Thread* holder = new_baton->thread;
+            Thread* prev_owner = (holder->call_root != nullptr) ? as_thread(holder->call_root) : holder;
+            if (prev_owner && prev_owner != target_thread && prev_owner->own_baton == new_baton) {
+                new_baton->thread = nullptr;
+                prev_owner->detach_own_baton_cslot();
             }
         }
 
@@ -152,20 +115,6 @@ InvocationOutcome tcb_bind_baton(Thread* ctx, Capability* target_slot, Thread* t
                 new_baton->thread = nullptr;
             }
         }
-    }
-
-    if (is_rebind_switch && ctx != target_thread && bound) {
-        if (get_cpu_local().current_thread == cur_t) {
-            set_invocation_result(cur_t, IpcPayload(0), false, true);
-        }
-        DispatchDecision pending_dec = sched.takePendingDestructionDecision();
-        bool attach_alive = (attach_target_id != 0 && get_thread_by_id(attach_target_id) == attach_target);
-        if (!attach_alive || !attach_target->is_dispatchable() ||
-            sched.current_domain->running_baton != new_baton ||
-            new_baton->thread != attach_target) {
-            return InvocationOutcome::dispatch(sched.resolvePostDestructionDecision(pending_dec));
-        }
-        return InvocationOutcome::dispatch(attach_target);
     }
 
     if (!bound) {
@@ -493,7 +442,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!in.slot) {
                 return tcb_unbind_baton(ctx, resolved.slot, target_thread);
             }
-            return tcb_bind_baton(ctx, resolved.slot, target_thread, cur_t, in.slot);
+            return tcb_bind_baton(resolved.slot, target_thread, cur_t, in.slot);
         }
 
         case TCBOp::GetId: {

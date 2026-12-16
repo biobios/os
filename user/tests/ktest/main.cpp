@@ -4926,9 +4926,15 @@ static void ts_reconfig_v1_worker() {
 
 static std::uint32_t g_ts_rebind_target_tcb = 0;
 static std::uint32_t g_ts_rebind_sub_baton = 0;
+static volatile std::int64_t g_ts_rebind_blk_res = -1;
 
 static void ts_rebind_empty_worker() {
     oz::sys_tcb_bind_baton(g_ts_rebind_target_tcb, g_ts_rebind_sub_baton);
+    worker_exit();
+}
+
+static void ts_rebind_blocked_worker() {
+    g_ts_rebind_blk_res = oz::sys_tcb_bind_baton(g_ts_rebind_target_tcb, g_ts_rebind_sub_baton);
     worker_exit();
 }
 
@@ -4940,7 +4946,7 @@ static void ts_reconfig_v2_worker() {
 void run_tcb_configure_and_bind_baton_safety_tests() {
     oz::sys_debug_print("\n\r--- 18. TCBOp::Configure Atomicity & BindBaton Safety Tests ---\n\r");
 
-    // 1. Borrowed baton protection (IDLE borrowed baton & running on borrowed_baton)
+    // 1. Borrowed baton protection (running on borrowed_baton rejects BindBaton, IDLE rebind via call_root succeeds)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
@@ -4963,9 +4969,12 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         g_ts_srv_bind_borrowed_res = 0;
         g_ts_srv_self_cfg_res = 0;
         g_ts_srv_checked = false;
+        g_ts_restarted_ok = false;
         g_ts_spin_for_idle = true;
         oz::SchedResult sw_to = oz::sys_baton_switch(cli_bat, 10000); // times out -> cli_bat is IDLE while borrowed by srv
         std::int64_t idle_bind_res = oz::sys_tcb_bind_baton(other_tcb, cli_bat);
+        oz::SchedResult sw_other = oz::sys_baton_switch(cli_bat, 50000);
+        std::int64_t rebind_cli_res = oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
         g_ts_spin_for_idle = false;
         oz::SchedResult sw_done = oz::sys_baton_switch(cli_bat, 50000);
 
@@ -4977,16 +4986,19 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::sys_cap_delete(ep_c);
         oz::sys_cap_delete(ep_s);
 
-        TEST_REPORT("KTEST", "Borrowed baton (IDLE & running) rejects BindBaton(other, borrowed) & Configure(self) with SYS_ERR_BUSY",
+        TEST_REPORT("KTEST", "Borrowed baton (running rejects BindBaton/Configure, IDLE rebind via call_root succeeds & resumes)",
                     sw_to.reason == oz::SchedReason::TIMEOUT &&
                     g_ts_srv_checked &&
-                    idle_bind_res == oz::SYS_ERR_BUSY &&
+                    idle_bind_res == 0 &&
+                    sw_other.reason == oz::SchedReason::ORPHANED &&
+                    g_ts_restarted_ok &&
+                    rebind_cli_res == 0 &&
                     sw_done.reason == oz::SchedReason::ORPHANED &&
                     g_ts_srv_bind_borrowed_res == oz::SYS_ERR_BUSY &&
                     g_ts_srv_self_cfg_res == oz::SYS_ERR_BUSY);
     }
 
-    // 2. Rebind-and-Switch succeeds on empty-VSpace target (#PF -> BLOCKED) & rejects Blocked target
+    // 2. Rebind-and-Switch succeeds on empty-VSpace target (#PF -> BLOCKED) & unwinds Blocked target with BLOCKED
     {
         std::uint32_t uncfg_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t uncfg_fn = oz::sys_notification_create(oz::CAP_RAM);
@@ -5002,17 +5014,30 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         bool empty_rebind_ok = (r_sw.reason == oz::SchedReason::BLOCKED &&
                                 oz::sys_notification_poll(uncfg_fn, &uncfg_fb) == 0 && uncfg_fb == 0xFA03ULL);
 
-        std::uint32_t self_bat = oz::CAP_ROOT_BATON;
         g_ts_block_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t blk_tcb = ktest_make_worker(ts_reconfig_v1_worker, 0x700413000000ULL);
         std::uint32_t blk_bat = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(blk_tcb, blk_bat);
         oz::sys_baton_switch(blk_bat, 50000); // blk_tcb is now Blocked on g_ts_block_notif
-        std::int64_t r_blk = oz::sys_tcb_bind_baton(blk_tcb, self_bat);
 
-        // Unblock and clean up blk_tcb
+        std::uint32_t blk_sw_tcb = ktest_make_worker(ts_rebind_blocked_worker, 0x700417000000ULL);
+        std::uint32_t blk_sw_bat = oz::sys_baton_create(oz::CAP_RAM);
+        g_ts_rebind_target_tcb = blk_tcb;
+        g_ts_rebind_sub_baton = blk_sw_bat;
+        g_ts_rebind_blk_res = -1;
+        oz::sys_tcb_bind_baton(blk_sw_tcb, blk_sw_bat);
+        oz::SchedResult r_blk_sw = oz::sys_baton_switch(blk_sw_bat, 50000);
+
+        // Resume blk_sw_tcb on detached blk_bat so it stores g_ts_rebind_blk_res and exits
+        oz::sys_tcb_bind_baton(blk_sw_tcb, blk_bat);
+        oz::SchedResult r_sw_done = oz::sys_baton_switch(blk_bat, 50000);
+
+        // Unblock and clean up blk_tcb (now owning blk_sw_bat)
         oz::sys_notification_signal(g_ts_block_notif, 1);
-        oz::sys_baton_switch(blk_bat, 50000);
+        oz::SchedResult r_blk_done = oz::sys_baton_switch(blk_sw_bat, 50000);
+
+        oz::sys_cap_delete(blk_sw_tcb);
+        oz::sys_cap_delete(blk_sw_bat);
         oz::sys_cap_delete(blk_tcb);
         oz::sys_cap_delete(blk_bat);
         oz::sys_cap_delete(sub_tcb);
@@ -5022,8 +5047,12 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::sys_cap_delete(g_ts_block_notif);
         g_ts_block_notif = 0;
 
-        TEST_REPORT("KTEST", "Rebind-and-Switch on empty VSpace faults cleanly & rejects Blocked target",
-                    empty_rebind_ok && r_blk == oz::SYS_ERR_INVALID_STATE);
+        TEST_REPORT("KTEST", "Rebind-and-Switch on empty VSpace faults cleanly & unwinds Blocked target w/ BLOCKED",
+                    empty_rebind_ok &&
+                    r_blk_sw.reason == oz::SchedReason::BLOCKED &&
+                    r_sw_done.reason == oz::SchedReason::ORPHANED &&
+                    g_ts_rebind_blk_res == 0 &&
+                    r_blk_done.reason == oz::SchedReason::ORPHANED);
     }
 
     // 3. TCBOp::Configure atomicity (preserves original root_cslot on failure) & Blocked/Active-chain guards

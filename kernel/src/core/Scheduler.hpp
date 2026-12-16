@@ -60,7 +60,6 @@ public:
 
     Thread* prepareRootBatonResume(Baton* rb);
     DispatchDecision resolveCurrentDispatch(Thread* prev_cur, Baton* prev_baton, DispatchDecision pending);
-    DispatchDecision resolvePostDestructionDecision(DispatchDecision pending);
     Baton* spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root);
     DispatchDecision tick();
 

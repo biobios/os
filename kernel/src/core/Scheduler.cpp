@@ -551,10 +551,6 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
     return {nullptr};
 }
 
-DispatchDecision Scheduler::resolvePostDestructionDecision(DispatchDecision pending) {
-    return resolveCurrentDispatch(nullptr, nullptr, pending);
-}
-
 Baton* Scheduler::spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root) {
     BatonDomain* dom = current_domain;
     Baton* true_target = frozen_root->tail_baton ? frozen_root->tail_baton : frozen_root;
