@@ -6,7 +6,6 @@
 #include <utility>
 #include "memory/Address.hpp"
 #include "utils/FlagClass.hpp"
-#include "utils/MemoryUtils.hpp"
 #include "utils/utils.hpp"
 
 namespace oz {

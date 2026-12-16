@@ -7,6 +7,7 @@
 #include <oz/Result.hpp>
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <utility>
 
 namespace oz::io {
@@ -74,7 +75,7 @@ public:
                 std::uint32_t bytes_read = ipc::file_get_len(resp.data[0]);
                 if (bytes_read == 0) break; // EOF
 
-                utils::memcpy(dst + total_read, &resp.data[1], bytes_read);
+                std::memcpy(dst + total_read, &resp.data[1], bytes_read);
                 total_read += bytes_read;
 
                 if (bytes_read < want) break;
@@ -92,7 +93,7 @@ public:
             std::uint32_t len = ipc::stream_get_len(msg.data[0]);
             if (len > 0 && len <= 24) {
                 std::size_t to_copy = (len < size) ? len : size;
-                utils::memcpy(dst, &msg.data[1], to_copy);
+                std::memcpy(dst, &msg.data[1], to_copy);
                 total_read = to_copy;
             } else {
                 alignas(8) char tmp[33]{};
@@ -103,7 +104,7 @@ public:
                 std::size_t actual_len = 0;
                 while (actual_len < 32 && tmp[actual_len] != '\0') actual_len++;
                 std::size_t to_copy = (actual_len < size) ? actual_len : size;
-                utils::memcpy(dst, tmp, to_copy);
+                std::memcpy(dst, tmp, to_copy);
                 total_read = to_copy;
             }
         }
@@ -125,7 +126,7 @@ public:
                 IPCMessage req{};
                 req.data[0] = ipc::file_make_cmd(ipc::FileCmd::WRITE, static_cast<std::uint32_t>(chunk));
                 req.data[1] = ipc::FILE_STREAM_OFFSET;
-                utils::memcpy(&req.data[2], src + total_written, chunk);
+                std::memcpy(&req.data[2], src + total_written, chunk);
 
                 IPCMessage resp{};
                 if (!ep_.call_msg(&req, &resp)) break;
@@ -164,7 +165,7 @@ public:
 
                     IPCMessage msg{};
                     msg.data[0] = ipc::stream_make_header(static_cast<std::uint32_t>(chunk));
-                    utils::memcpy(&msg.data[1], src + total_written, chunk);
+                    std::memcpy(&msg.data[1], src + total_written, chunk);
 
                     IPCMessage resp{};
                     if (!ep_.call_msg(&msg, &resp)) break;

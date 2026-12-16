@@ -1,9 +1,9 @@
 #pragma once
 
 #include <oz/CapabilityTypes.hpp>
-#include "utils/MemoryUtils.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <memory>
 #include <new>
 #include <type_traits>
 
@@ -518,7 +518,7 @@ inline Capability::~Capability() {
 // Helper functions to initialize capability slots
 inline void init_tcb_slot(Capability* slot, TCB* tcb, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<TcbData*>(slot->data), TcbData{
+    std::construct_at(reinterpret_cast<TcbData*>(slot->data), TcbData{
         .tcb = tcb,
         .badge = badge,
         .reserved = {0, 0}
@@ -534,7 +534,7 @@ inline void init_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights 
 
 inline void init_notification_slot(Capability* slot, Notification* notif, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<NotificationData*>(slot->data), NotificationData{
+    std::construct_at(reinterpret_cast<NotificationData*>(slot->data), NotificationData{
         .notification = notif,
         .badge = badge,
         .reserved = 0,
@@ -545,7 +545,7 @@ inline void init_notification_slot(Capability* slot, Notification* notif, CapRig
 
 inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, std::uint64_t badge = 0) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<BatonData*>(slot->data), BatonData{
+    std::construct_at(reinterpret_cast<BatonData*>(slot->data), BatonData{
         .baton = baton,
         .badge = badge,
         .reserved = 0,
@@ -557,7 +557,7 @@ inline void init_baton_slot(Capability* slot, Baton* baton, CapRights rights, st
 inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = CapRights::ALL,
                             std::uint64_t guard_val = 0, std::uint8_t guard_size = 0) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<CNodeData*>(slot->data), CNodeData{
+    std::construct_at(reinterpret_cast<CNodeData*>(slot->data), CNodeData{
         .cnode = cnode,
         .guard_val = guard_val,
         .guard_size = guard_size,
@@ -570,7 +570,7 @@ inline void init_cnode_slot(Capability* slot, CNode* cnode, CapRights rights = C
 inline void init_ram_slot(Capability* slot, RamObject* ram,
                           CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<RamData*>(slot->data), RamData{
+    std::construct_at(reinterpret_cast<RamData*>(slot->data), RamData{
         .ram = ram,
         .reserved = {0, 0, 0}
     });
@@ -582,7 +582,7 @@ inline void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uin
                             CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0,
                             PciDeviceEntry* owner_device = nullptr) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
+    std::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
         .phys_base = phys_base,
         .page_count = page_count,
         .frame_flags = frame_flags,
@@ -600,7 +600,7 @@ void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t p
 inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj, std::uint8_t level,
                                        CapRights rights = CapRights::for_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::PageTable::ALL)) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<PageTableData*>(slot->data), PageTableData{
+    std::construct_at(reinterpret_cast<PageTableData*>(slot->data), PageTableData{
         .self_pt = pt_obj,
         .reserved = {0, 0},
         .binding_owner = nullptr
@@ -612,7 +612,7 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
 inline void init_io_pagetable_slot(Capability* slot, IOPageTableObject* iopt_obj, std::uint8_t level,
                                    CapRights rights = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL)) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<IOPageTableData*>(slot->data), IOPageTableData{
+    std::construct_at(reinterpret_cast<IOPageTableData*>(slot->data), IOPageTableData{
         .table = iopt_obj,
         .level = level,
         .reserved = {},
@@ -623,7 +623,7 @@ inline void init_io_pagetable_slot(Capability* slot, IOPageTableObject* iopt_obj
 
 inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uint32_t port_count) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<IOPortData*>(slot->data), IOPortData{
+    std::construct_at(reinterpret_cast<IOPortData*>(slot->data), IOPortData{
         .base_port = base_port,
         .reserved16 = 0,
         .port_count = port_count,
@@ -639,7 +639,7 @@ void on_irq_handler_cap_created(Capability* slot);
 
 inline void init_placeholder_slot(Capability* slot, Thread* owner_thread) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<PlaceholderData*>(slot->data), PlaceholderData{
+    std::construct_at(reinterpret_cast<PlaceholderData*>(slot->data), PlaceholderData{
         .owner_thread = owner_thread,
         .reserved = {0, 0, 0}
     });
@@ -648,7 +648,7 @@ inline void init_placeholder_slot(Capability* slot, Thread* owner_thread) {
 
 inline void init_device_control_slot(Capability* slot, CapRights rights = CapRights::ALL) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<DeviceControlData*>(slot->data), DeviceControlData{});
+    std::construct_at(reinterpret_cast<DeviceControlData*>(slot->data), DeviceControlData{});
     slot->init_header(CapType::DeviceControl, rights);
 }
 

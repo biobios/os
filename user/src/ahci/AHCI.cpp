@@ -3,6 +3,7 @@
 #include "AHCI.hpp"
 #include "../common/utils/utils.hpp"
 #include <cstddef>
+#include <cstring>
 
 namespace oz {
 namespace AHCI {
@@ -27,7 +28,7 @@ static DmaBuffer allocDmaPages(std::size_t num_pages) {
         : sys_frame_phys_addr(cap);
     if (dma_addr == 0) return {nullptr, 0};
     void* virt = reinterpret_cast<void*>(bump_virt);
-    oz::utils::memset(virt, 0, num_pages * 4096);
+    std::memset(virt, 0, num_pages * 4096);
     bump_virt += num_pages * 4096;
     return {virt, dma_addr};
 }
@@ -297,7 +298,7 @@ bool AHCIPortDevice::readSectors(std::uint64_t lba, std::uint32_t count, void* b
     cmdheader->prdtl = 1; // Only 1 PRDT entry for now
     
     HBA_CMD_TBL volatile* cmdtbl = cmd_tbl[slot];
-    oz::utils::memset((void*)cmdtbl, 0, sizeof(HBA_CMD_TBL) + sizeof(HBA_PRDT_ENTRY));
+    std::memset((void*)cmdtbl, 0, sizeof(HBA_CMD_TBL) + sizeof(HBA_PRDT_ENTRY));
     
     // Set up PRDT using DMA bounce buffer
     if (count * sector_size > dma_buffer_size) return false;
@@ -352,7 +353,7 @@ bool AHCIPortDevice::readSectors(std::uint64_t lba, std::uint32_t count, void* b
     }
     
     
-    oz::utils::memcpy(buffer, dma_buffer, count * sector_size);
+    std::memcpy(buffer, dma_buffer, count * sector_size);
     return true;
 }
 
@@ -368,11 +369,11 @@ bool AHCIPortDevice::writeSectors(std::uint64_t lba, std::uint32_t count, const 
     cmdheader->prdtl = 1; // Only 1 PRDT entry for now
     
     HBA_CMD_TBL volatile* cmdtbl = cmd_tbl[slot];
-    oz::utils::memset((void*)cmdtbl, 0, sizeof(HBA_CMD_TBL) + sizeof(HBA_PRDT_ENTRY));
+    std::memset((void*)cmdtbl, 0, sizeof(HBA_CMD_TBL) + sizeof(HBA_PRDT_ENTRY));
     
     // Set up PRDT using DMA bounce buffer
     if (count * sector_size > dma_buffer_size) return false;
-    oz::utils::memcpy(dma_buffer, buffer, count * sector_size);
+    std::memcpy(dma_buffer, buffer, count * sector_size);
     
     cmdtbl->prdt_entry[0].dba = static_cast<std::uint32_t>(dma_buffer_phys);
     cmdtbl->prdt_entry[0].dbau = static_cast<std::uint32_t>(dma_buffer_phys >> 32);

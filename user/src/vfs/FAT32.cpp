@@ -2,6 +2,7 @@
 #include "BufferCache.hpp"
 #include "../common/utils/utils.hpp"
 #include "../common/ipc/Protocol.hpp"
+#include <cstring>
 
 namespace oz {
 
@@ -52,7 +53,7 @@ std::size_t FAT32File::read(void* buffer, std::size_t count) {
             chunk_size = bytes_to_read - bytes_read;
         }
 
-        oz::utils::memcpy(out + bytes_read, cluster_buf.get() + offset_in_cluster, chunk_size);
+        std::memcpy(out + bytes_read, cluster_buf.get() + offset_in_cluster, chunk_size);
         bytes_read += chunk_size;
         offset_in_cluster = 0; // Next clusters start at 0
 
@@ -107,7 +108,7 @@ std::size_t FAT32File::write(const void* buffer, std::size_t count) {
             if (!fs->readCluster(current_cluster, cluster_buf.get())) break;
         }
         
-        oz::utils::memcpy(cluster_buf.get() + offset_in_cluster, in_buf + bytes_written, chunk_size);
+        std::memcpy(cluster_buf.get() + offset_in_cluster, in_buf + bytes_written, chunk_size);
         
         if (!fs->writeCluster(current_cluster, cluster_buf.get())) break;
 
@@ -227,7 +228,7 @@ void FAT32Directory::close() {
 
 FAT32FileSystem::FAT32FileSystem(BlockDevice* device, BufferCacheManager* cache) 
     : block_device(device), cache(cache), fat_start_sector(0), data_start_sector(0) {
-    oz::utils::memset(&bpb, 0, sizeof(bpb));
+    std::memset(&bpb, 0, sizeof(bpb));
 }
 
 bool FAT32FileSystem::init() {
@@ -236,7 +237,7 @@ bool FAT32FileSystem::init() {
         return false;
     }
 
-    oz::utils::memcpy(&bpb, boot_sector, sizeof(FAT32_BPB));
+    std::memcpy(&bpb, boot_sector, sizeof(FAT32_BPB));
     
     if (bpb.signature != 0x28 && bpb.signature != 0x29) {
         // May not be FAT32, but let's be lenient or add more strict checks
@@ -275,7 +276,7 @@ std::uint32_t FAT32FileSystem::getClusterSize() const {
 }
 
 void FAT32FileSystem::formatShortName(const char* name, char* out_name11) {
-    oz::utils::memset(out_name11, ' ', 11);
+    std::memset(out_name11, ' ', 11);
     
     int i = 0;
     int j = 0;
@@ -313,7 +314,7 @@ std::uint32_t FAT32FileSystem::findEntryInDir(std::uint32_t dir_cluster, const c
             if ((entry->attr & 0x0F) == 0x0F) continue; // LFN
             if (entry->attr & 0x08) continue; // Volume ID
             
-            if (oz::utils::memcmp(entry->name, short_name, 11) == 0) {
+            if (std::memcmp(entry->name, short_name, 11) == 0) {
                 out_entry = *entry;
                 out_dir_cluster = current_cluster;
                 out_entry_offset = offset;
@@ -453,7 +454,7 @@ std::uint32_t FAT32FileSystem::allocateCluster() {
             
             // Zero out the newly allocated cluster to prevent garbage data
             auto cluster_buf = std::impl::make_unique<std::uint8_t[]>(getClusterSize());
-            oz::utils::memset(cluster_buf.get(), 0, getClusterSize());
+            std::memset(cluster_buf.get(), 0, getClusterSize());
             writeCluster(cluster, cluster_buf.get());
             
             return cluster;

@@ -11,12 +11,13 @@
 #include "core/Thread.hpp"
 #include "core/TCB.hpp"
 #include "core/DeviceManager.hpp"
+#include <memory>
 
 namespace oz {
 
 void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<RecvEndpointData*>(slot->data), RecvEndpointData{
+    std::construct_at(reinterpret_cast<RecvEndpointData*>(slot->data), RecvEndpointData{
         .endpoint = ep,
         .reserved = {0, 0, 0}
     });
@@ -26,7 +27,7 @@ void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
 
 void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, std::uint64_t badge, std::uint64_t mode) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<SendEndpointData*>(slot->data), SendEndpointData{
+    std::construct_at(reinterpret_cast<SendEndpointData*>(slot->data), SendEndpointData{
         .endpoint = ep,
         .badge = badge,
         .mode = mode,
@@ -39,7 +40,7 @@ void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, s
 void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
                      CapRights rights, std::uint32_t frame_flags, PciDeviceEntry* owner_device) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
+    std::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
         .phys_base = phys_base,
         .page_count = page_count,
         .frame_flags = frame_flags,
@@ -53,7 +54,7 @@ void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t p
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
     slot->clear_without_release();
     IRQHandler* h = handler ? handler : &g_irq_handlers[vector];
-    oz::construct_at(reinterpret_cast<IRQHandlerData*>(slot->data), IRQHandlerData{
+    std::construct_at(reinterpret_cast<IRQHandlerData*>(slot->data), IRQHandlerData{
         .vector = vector,
         .handler = h,
         .reserved = 0,
@@ -110,28 +111,28 @@ static void destroy_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     switch (obj->kind()) {
         case KernelObjectKind::RamObject:
-            oz::destroy_at(static_cast<RamObject*>(obj));
+            std::destroy_at(static_cast<RamObject*>(obj));
             break;
         case KernelObjectKind::PageTableObject:
-            oz::destroy_at(static_cast<PageTableObject*>(obj));
+            std::destroy_at(static_cast<PageTableObject*>(obj));
             break;
         case KernelObjectKind::IOPageTableObject:
-            oz::destroy_at(static_cast<IOPageTableObject*>(obj));
+            std::destroy_at(static_cast<IOPageTableObject*>(obj));
             break;
         case KernelObjectKind::CNode:
-            oz::destroy_at(static_cast<CNode*>(obj));
+            std::destroy_at(static_cast<CNode*>(obj));
             break;
         case KernelObjectKind::Endpoint:
-            oz::destroy_at(static_cast<Endpoint*>(obj));
+            std::destroy_at(static_cast<Endpoint*>(obj));
             break;
         case KernelObjectKind::Notification:
-            oz::destroy_at(static_cast<Notification*>(obj));
+            std::destroy_at(static_cast<Notification*>(obj));
             break;
         case KernelObjectKind::Baton:
-            oz::destroy_at(static_cast<Baton*>(obj));
+            std::destroy_at(static_cast<Baton*>(obj));
             break;
         case KernelObjectKind::TCB:
-            oz::destroy_at(static_cast<TCB*>(obj));
+            std::destroy_at(static_cast<TCB*>(obj));
             break;
     }
 }

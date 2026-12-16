@@ -2,6 +2,7 @@
 #include <oz/ErrorCodes.hpp>
 #include <oz/SyscallNumbers.hpp>
 #include "hardware/IOMMU.hpp"
+#include <memory>
 
 namespace oz {
 
@@ -11,10 +12,10 @@ IOPageTableObject::IOPageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
       bound_group_count_(0),
       domain_id_(0),
       level_(level) {
-    IoPageTable* hw = oz::construct_at(reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
+    IoPageTable* hw = std::construct_at(reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
     hw->clear();
     iommu::clflush_range(hw, sizeof(IoPageTable));
-    oz::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
+    std::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
 }
 
 IOPageTableObject::~IOPageTableObject() {

@@ -6,6 +6,7 @@
 #include "../src/common/ipc/StartupInfo.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 
 namespace oz {
 namespace loader {
@@ -244,7 +245,7 @@ inline SpawnedProcess spawn_process(
                 return fail_cleanup();
             }
 
-            utils::memset(reinterpret_cast<void*>(staging_vaddr), 0, 4096);
+            std::memset(reinterpret_cast<void*>(staging_vaddr), 0, 4096);
 
             std::uint64_t cur_vaddr = vaddr_aligned + p * 4096;
             if (cur_vaddr + 4096 > vaddr && cur_vaddr < vaddr + filesz) {
@@ -254,8 +255,8 @@ inline SpawnedProcess spawn_process(
                 std::uint64_t file_off = offset + (copy_start - vaddr);
                 std::uint64_t stg_off = copy_start - cur_vaddr;
 
-                utils::memcpy(reinterpret_cast<void*>(staging_vaddr + stg_off),
-                              elf_data + file_off, copy_size);
+                std::memcpy(reinterpret_cast<void*>(staging_vaddr + stg_off),
+                            elf_data + file_off, copy_size);
             }
 
             // Unmap from parent staging area
@@ -283,12 +284,12 @@ inline SpawnedProcess spawn_process(
             sys_cap_delete(stack_frame);
             return fail_cleanup();
         }
-        utils::memset(reinterpret_cast<void*>(staging_vaddr), 0, 4096);
+        std::memset(reinterpret_cast<void*>(staging_vaddr), 0, 4096);
 
         if (p == 1 && startup_info) {
             std::size_t info_size = sizeof(ProcessStartupInfo);
             std::uint64_t info_offset = 4096 - info_size - 16;
-            utils::memcpy(reinterpret_cast<void*>(staging_vaddr + info_offset), startup_info, info_size);
+            std::memcpy(reinterpret_cast<void*>(staging_vaddr + info_offset), startup_info, info_size);
             std::uint64_t child_info_vaddr = stack_base_vaddr + 4096 + info_offset;
             *reinterpret_cast<std::uint64_t*>(staging_vaddr + info_offset - 8) = child_info_vaddr;
             result.stack_top = stack_base_vaddr + 4096 + info_offset - 8;

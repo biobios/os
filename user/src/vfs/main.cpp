@@ -6,6 +6,7 @@
 #include "../common/ipc/Protocol.hpp"
 #include "../common/ipc/StartupInfo.hpp"
 #include "../common/utils/utils.hpp"
+#include <cstring>
 
 // Cap slot assignments:
 //   1: write to console (sys_write uses this)
@@ -138,7 +139,7 @@ static void handle_file_session_request(FileSession& sess) {
             sess.offset += bytes_read;
 
             resp.data[0] = oz::ipc::file_make_cmd(static_cast<oz::ipc::FileCmd>(oz::ipc::VfsStatus::OK), static_cast<std::uint32_t>(bytes_read));
-            oz::utils::memcpy(&resp.data[1], buf, bytes_read > 24 ? 24 : bytes_read);
+            std::memcpy(&resp.data[1], buf, bytes_read > 24 ? 24 : bytes_read);
             break;
         }
         case oz::ipc::FileCmd::WRITE: {
@@ -150,7 +151,7 @@ static void handle_file_session_request(FileSession& sess) {
             sess.file->seek(sess.offset);
 
             char buf[16] = {};
-            oz::utils::memcpy(buf, &req.data[2], req_len);
+            std::memcpy(buf, &req.data[2], req_len);
             std::size_t bytes_written = sess.file->write(buf, req_len);
             sess.offset += bytes_written;
 
@@ -493,7 +494,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                     resp.data[0] = 0; // success
                     resp.data[1] = bytes_read;
                     // Pack read data into data[2..3]
-                    oz::utils::memcpy(&resp.data[2], buf, bytes_read > 16 ? 16 : bytes_read);
+                    std::memcpy(&resp.data[2], buf, bytes_read > 16 ? 16 : bytes_read);
                 }
                 break;
             }

@@ -7,6 +7,7 @@
 #include "core/IRQHandler.hpp"
 #include "core/Kernel.hpp"
 #include "hardware/x86_64.hpp"
+#include <memory>
 
 namespace oz {
 
@@ -23,7 +24,7 @@ PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys & ~0xFFFULL),
       level_(level) {
-    PageTable* hw = oz::construct_at(reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
+    PageTable* hw = std::construct_at(reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
     hw->clear();
     if (level_ == 4) {
         PageTable* master = getMasterPML4();
@@ -33,7 +34,7 @@ PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
             }
         }
     }
-    oz::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
+    std::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
 }
 
 PageTableObject::~PageTableObject() {

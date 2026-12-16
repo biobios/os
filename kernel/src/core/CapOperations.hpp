@@ -2,6 +2,7 @@
 
 #include "core/Capability.hpp"
 #include "core/Endpoint.hpp"
+#include <memory>
 
 namespace oz {
 
@@ -224,83 +225,83 @@ inline void copy_cap_data(Capability* dest_slot, const Capability* src_slot) {
     switch (src_slot->type()) {
         case CapType::Frame:
             if (auto s = TypedCap<FrameData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<FrameData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<FrameData*>(dest_slot->data), *s);
             }
             break;
         case CapType::PageTable:
         case CapType::VSpace:
             if (auto s = TypedCap<PageTableData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<PageTableData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<PageTableData*>(dest_slot->data), *s);
             }
             break;
         case CapType::IOPageTable:
             if (auto s = TypedCap<IOPageTableData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<IOPageTableData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IOPageTableData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Ram:
             if (auto s = TypedCap<RamData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<RamData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<RamData*>(dest_slot->data), *s);
             }
             break;
         case CapType::IOPort:
             if (auto s = TypedCap<IOPortData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<IOPortData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IOPortData*>(dest_slot->data), *s);
             }
             break;
         case CapType::IRQHandler:
             if (auto s = TypedCap<IRQHandlerData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<IRQHandlerData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IRQHandlerData*>(dest_slot->data), *s);
             }
             break;
         case CapType::CNode:
             if (auto s = TypedCap<CNodeData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<CNodeData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<CNodeData*>(dest_slot->data), *s);
             }
             break;
         case CapType::TCB:
             if (auto s = TypedCap<TcbData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<TcbData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<TcbData*>(dest_slot->data), *s);
             }
             break;
         case CapType::RecvEndpoint:
             if (auto s = TypedCap<RecvEndpointData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<RecvEndpointData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<RecvEndpointData*>(dest_slot->data), *s);
             }
             break;
         case CapType::SendEndpoint:
             if (auto s = TypedCap<SendEndpointData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<SendEndpointData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<SendEndpointData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Notification:
             if (auto s = TypedCap<NotificationData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<NotificationData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<NotificationData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Baton:
             if (auto s = TypedCap<BatonData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<BatonData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<BatonData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Placeholder:
             if (auto s = TypedCap<PlaceholderData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<PlaceholderData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<PlaceholderData*>(dest_slot->data), *s);
             }
             break;
         case CapType::DeviceControl:
             if (auto s = TypedCap<DeviceControlData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<DeviceControlData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<DeviceControlData*>(dest_slot->data), *s);
             }
             break;
         case CapType::IommuGroup:
             if (auto s = TypedCap<IommuGroupData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<IommuGroupData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IommuGroupData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Device:
             if (auto s = TypedCap<DeviceData>::from(src_slot)) {
-                oz::construct_at(reinterpret_cast<DeviceData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<DeviceData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Null:

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <utility>
 #include <new>
+#include <concepts>
 
 namespace oz {
 
@@ -64,19 +65,6 @@ inline constexpr OzError to_oz_error(std::int64_t sys_ret) noexcept {
     }
 }
 
-namespace detail {
-template <typename T>
-concept DefaultConstructible = requires { T(); };
-
-template <typename T>
-concept ArithmeticLike = requires(T a) {
-    +a;
-    -a;
-    a + a;
-    a == 0;
-};
-} // namespace detail
-
 template <typename T, typename E = OzError>
 class Result {
 private:
@@ -95,7 +83,7 @@ private:
     }
 
 public:
-    constexpr Result() requires detail::DefaultConstructible<T>
+    constexpr Result() requires std::default_initializable<T>
         : value_{}, is_ok_(true) {}
 
     constexpr Result(const T& val) : value_(val), is_ok_(true) {}

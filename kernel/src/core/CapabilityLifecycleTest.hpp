@@ -13,6 +13,7 @@
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 #include <oz/Result.hpp>
+#include <bit>
 #include <cstdint>
 
 namespace oz {
@@ -515,7 +516,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     }
 
     // -------------------------------------------------------------------------
-    // Test 10: IDT/TSS IST vectors, irq::registerHandler checks, isPowerOf2, Cptr
+    // Test 10: IDT/TSS IST vectors, irq::registerHandler checks, std::has_single_bit, Cptr
     // -------------------------------------------------------------------------
     {
         if (oz::x86_64::getIdtEntryIst(2) != 2) return 260;  // NMI -> IST2
@@ -549,9 +550,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         dummy1.init(251);
         if (dummy1.get_vector() != 251 || !dummy1.isMasked() || dummy1.isRegistered()) return 283;
 
-        if (oz::utils::isPowerOf2(0) || !oz::utils::isPowerOf2(1) || !oz::utils::isPowerOf2(2) ||
-            oz::utils::isPowerOf2(3) || !oz::utils::isPowerOf2(4) ||
-            !oz::utils::isPowerOf2(1ULL << 63) || oz::utils::isPowerOf2(~0ULL)) {
+        if (std::has_single_bit(0ULL) || !std::has_single_bit(1ULL) || !std::has_single_bit(2ULL) ||
+            std::has_single_bit(3ULL) || !std::has_single_bit(4ULL) ||
+            !std::has_single_bit(1ULL << 63) || std::has_single_bit(~0ULL)) {
             return 274;
         }
 

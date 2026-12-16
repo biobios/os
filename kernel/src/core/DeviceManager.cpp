@@ -11,6 +11,7 @@
 #include "memory/Address.hpp"
 #include "utils/utils.hpp"
 #include <oz/ErrorCodes.hpp>
+#include <memory>
 
 namespace oz {
 
@@ -196,7 +197,7 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
 
 void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group, CapRights rights) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<IommuGroupData*>(slot->data), IommuGroupData{
+    std::construct_at(reinterpret_cast<IommuGroupData*>(slot->data), IommuGroupData{
         .group = group,
         .group_id = group ? group->group_id : 0,
         .reserved = {}
@@ -207,7 +208,7 @@ void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group, CapRights r
 
 void init_device_slot(Capability* slot, PciDeviceEntry* dev, CapRights rights) {
     slot->clear_without_release();
-    oz::construct_at(reinterpret_cast<DeviceData*>(slot->data), DeviceData{
+    std::construct_at(reinterpret_cast<DeviceData*>(slot->data), DeviceData{
         .device = dev,
         .segment_bdf = dev ? dev->segment_bdf() : 0,
         .reserved = {}

@@ -7,6 +7,7 @@
 #include "core/Capability.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <memory>
 
 namespace oz {
 
@@ -23,7 +24,7 @@ public:
         if (slots_) {
             auto* raw = reinterpret_cast<std::uint8_t*>(slots_);
             for (std::size_t i = 0; i < count; ++i) {
-                oz::construct_at(reinterpret_cast<Capability*>(raw + i * sizeof(Capability)));
+                std::construct_at(reinterpret_cast<Capability*>(raw + i * sizeof(Capability)));
             }
             slots_ = std::launder(reinterpret_cast<Capability*>(raw));
         }
@@ -52,7 +53,7 @@ public:
         if (!slots_) return;
         std::size_t count = slot_count();
         for (std::size_t i = 0; i < count; ++i) {
-            oz::destroy_at(&slots_[i]);
+            std::destroy_at(&slots_[i]);
         }
     }
 

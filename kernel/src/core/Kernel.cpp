@@ -1,6 +1,8 @@
 #include "core/Kernel.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 
 #include <oz/BootInfo.hpp>
@@ -21,7 +23,6 @@
 #include "hardware/IOMMU.hpp"
 #include "memory/paging.hpp"
 #include <oz/ELF.hpp>
-#include "utils/MemoryUtils.hpp"
 #include "utils/new_delete.hpp"
 #include "utils/utils.hpp"
 #include "core/Baton.hpp"
@@ -166,7 +167,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     }
     void* bootinfo_raw = phys_to_virt(createPhysicalAddress<void>(bootinfo_phys));
     __builtin_memset(bootinfo_raw, 0, 4096);
-    oz::BootInfo* bootinfo_virt = oz::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
+    oz::BootInfo* bootinfo_virt = std::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
     bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
     bootinfo_virt->initrd_offset = initrd_offset;
     bootinfo_virt->fb_phys_addr = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
@@ -363,7 +364,7 @@ void Kernel::remapKernelWX() {
         std::uintptr_t pt_phys = fm.getPhysicalAddress(pt_pfd).get();
         void* pt_virt_raw = phys_to_virt(createPhysicalAddress<void>(pt_phys));
         __builtin_memset(pt_virt_raw, 0, 4096);
-        PageTable* pt = oz::construct_at(reinterpret_cast<PageTable*>(pt_virt_raw));
+        PageTable* pt = std::construct_at(reinterpret_cast<PageTable*>(pt_virt_raw));
 
         for (std::size_t pt_idx = 0; pt_idx < 512; ++pt_idx) {
             std::uintptr_t v = kernel_base_virt + pd_idx * 0x200000ULL + pt_idx * 4096ULL;
@@ -538,15 +539,15 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
             std::uint64_t page_vaddr_end = page_vaddr_start + 4096;
 
             if (page_vaddr_start < vaddr + filesz && page_vaddr_end > vaddr) {
-                std::uint64_t copy_start = utils::max(page_vaddr_start, static_cast<std::uint64_t>(vaddr));
-                std::uint64_t copy_end = utils::min(page_vaddr_end, static_cast<std::uint64_t>(vaddr + filesz));
+                std::uint64_t copy_start = std::max(page_vaddr_start, static_cast<std::uint64_t>(vaddr));
+                std::uint64_t copy_end = std::min(page_vaddr_end, static_cast<std::uint64_t>(vaddr + filesz));
                 std::uint64_t copy_size = copy_end - copy_start;
                 std::uint64_t file_offset = offset + (copy_start - vaddr);
                 std::uint64_t page_offset = copy_start - page_vaddr_start;
 
-                utils::memcpy(reinterpret_cast<std::uint8_t*>(virt_ptr) + page_offset,
-                              file_buf + file_offset,
-                              copy_size);
+                std::memcpy(reinterpret_cast<std::uint8_t*>(virt_ptr) + page_offset,
+                            file_buf + file_offset,
+                            copy_size);
             }
         }
     }

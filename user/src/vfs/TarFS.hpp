@@ -3,6 +3,7 @@
 #include "../common/utils/utils.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 
 namespace oz {
@@ -23,7 +24,7 @@ public:
         if (offset_ + to_read > size_) {
             to_read = size_ - offset_;
         }
-        utils::memcpy(buffer, data_ + offset_, to_read);
+        std::memcpy(buffer, data_ + offset_, to_read);
         offset_ += to_read;
         return to_read;
     }

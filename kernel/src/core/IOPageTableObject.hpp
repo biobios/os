@@ -5,7 +5,6 @@
 #include <new>
 #include "core/Capability.hpp"
 #include "memory/Address.hpp"
-#include "utils/MemoryUtils.hpp"
 
 namespace oz {
 

@@ -379,3 +379,16 @@ extern "C" void* memcpy(void* dest, const void* src, std::size_t count) {
     while (count--) *d++ = *s++;
     return dest;
 }
+
+extern "C" int memcmp(const void* lhs, const void* rhs, std::size_t count) {
+    const unsigned char* p1 = static_cast<const unsigned char*>(lhs);
+    const unsigned char* p2 = static_cast<const unsigned char*>(rhs);
+    while (count--) {
+        if (*p1 != *p2) {
+            return (*p1 < *p2) ? -1 : 1;
+        }
+        ++p1;
+        ++p2;
+    }
+    return 0;
+}

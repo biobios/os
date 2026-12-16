@@ -4,6 +4,7 @@
 #include "ring_buffer.hpp"
 #include "../common/ipc/Protocol.hpp"
 #include "../common/utils/utils.hpp"
+#include <cstring>
 
 namespace oz {
 
@@ -71,7 +72,7 @@ public:
         if (ring_buf_cap != 0 && notif_ahci_cap != 0 && notif_vfs_cap != 0) {
             if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, ring_buf_cap, RING_BUF_VIRT, 0x01, 4096) == 0) {
                 ring_ = reinterpret_cast<volatile BlockIORing*>(RING_BUF_VIRT);
-                utils::memset(const_cast<void*>(reinterpret_cast<volatile void*>(ring_)), 0, sizeof(BlockIORing));
+                std::memset(const_cast<void*>(reinterpret_cast<volatile void*>(ring_)), 0, sizeof(BlockIORing));
                 use_ring_ = true;
                 sys_write("VFS: IPCBlockDevice using RingBuffer + Notification mode.\n\r");
             } else {
@@ -138,7 +139,7 @@ public:
             waitResponse(req.req_id, &resp);
 
             if (resp.status != 0) return false;
-            utils::memcpy(buffer, shared_buf, total_bytes);
+            std::memcpy(buffer, shared_buf, total_bytes);
             return true;
         }
 
@@ -152,7 +153,7 @@ public:
         IPCMessage resp{};
         if (!sys_call(send_cap, &req, &resp) || resp.data[0] != 0) return false;
         
-        utils::memcpy(buffer, shared_buf, total_bytes);
+        std::memcpy(buffer, shared_buf, total_bytes);
         return true;
     }
 
@@ -160,7 +161,7 @@ public:
         std::uint64_t total_bytes = static_cast<std::uint64_t>(count) * sector_sz;
         if (total_bytes > SHARED_BUF_SIZE) return false;
         
-        utils::memcpy(shared_buf, buffer, total_bytes);
+        std::memcpy(shared_buf, buffer, total_bytes);
 
         if (use_ring_) {
             AsyncBlockReq req{};

@@ -1,5 +1,6 @@
 #include "BufferCache.hpp"
 #include "../common/utils/utils.hpp"
+#include <cstring>
 #include <new>
 
 namespace oz {
@@ -10,7 +11,7 @@ BufferCacheManager::BufferCacheManager()
     : lru_head(nullptr), lru_tail(nullptr), free_list(nullptr),
       cache_memory(nullptr), buffer_heads(nullptr) 
 {
-    oz::utils::memset(hash_table, 0, sizeof(hash_table));
+    std::memset(hash_table, 0, sizeof(hash_table));
 }
 
 // Destructor removed
@@ -22,7 +23,7 @@ void BufferCacheManager::init() {
     cache_memory = new std::uint8_t[MAX_CACHE_BLOCKS * CACHE_BLOCK_SIZE];
     buffer_heads = new BufferHead[MAX_CACHE_BLOCKS];
     
-    oz::utils::memset(hash_table, 0, sizeof(hash_table));
+    std::memset(hash_table, 0, sizeof(hash_table));
     lru_head = nullptr;
     lru_tail = nullptr;
     
@@ -235,7 +236,7 @@ bool BufferCacheManager::readBlock(BlockDevice* device, std::uint64_t lba, std::
             moveToMRU(bh);
         }
         
-        oz::utils::memcpy(out_buf, bh->data + (offset_in_block * sector_size), sectors_to_process * sector_size);
+        std::memcpy(out_buf, bh->data + (offset_in_block * sector_size), sectors_to_process * sector_size);
         
         bh->ref_count--; // Unpin
         
@@ -289,7 +290,7 @@ bool BufferCacheManager::writeBlock(BlockDevice* device, std::uint64_t lba, std:
             moveToMRU(bh);
         }
         
-        oz::utils::memcpy(bh->data + (offset_in_block * sector_size), in_buf, sectors_to_process * sector_size);
+        std::memcpy(bh->data + (offset_in_block * sector_size), in_buf, sectors_to_process * sector_size);
         bh->dirty = true;
         
         bh->ref_count--; // Unpin

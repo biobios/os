@@ -1,6 +1,8 @@
 #include "memory/FrameManager.hpp"
 #include "memory/Address.hpp"
 #include "utils/utils.hpp"
+#include <bit>
+#include <cstring>
 
 #ifndef SIZE_MAX
 #define SIZE_MAX (~static_cast<std::size_t>(0))
@@ -57,8 +59,8 @@ FrameManager::FrameManager(oz_boot::BootMemoryMap* memmap, std::size_t frame_siz
     , total_page_count_{0}
     , desc_alloc_count_{0}
 {
-    utils::memset(boot_descriptors_, 0, sizeof(boot_descriptors_));
-    if (!utils::isPowerOf2(frame_size)) {
+    std::memset(boot_descriptors_, 0, sizeof(boot_descriptors_));
+    if (!std::has_single_bit(frame_size)) {
         oz::kernel_panic("FrameManager: frame_size must be a power of 2");
     }
     if (!memmap || !memmap->buffer ||

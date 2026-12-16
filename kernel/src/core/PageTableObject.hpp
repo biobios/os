@@ -6,7 +6,6 @@
 #include "core/Capability.hpp"
 #include "memory/PageTable.hpp"
 #include "memory/Address.hpp"
-#include "utils/MemoryUtils.hpp"
 
 namespace oz {
 

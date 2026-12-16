@@ -2,6 +2,7 @@
 #include "core/Capability.hpp"
 #include "core/Thread.hpp"
 #include <cstdint>
+#include <memory>
 
 #include "core/VSpace.hpp"
 #include "core/Notification.hpp"
@@ -44,7 +45,7 @@ public:
         if (thread_) {
             Thread* t = thread_;
             thread_ = nullptr;
-            oz::destroy_at(t);
+            std::destroy_at(t);
         }
     }
 
