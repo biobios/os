@@ -17,6 +17,7 @@ target_compile_options(bootloader PRIVATE
     --target=x86_64-pc-win32-coff
     -Wall
     -Wextra
+    $<$<BOOL:${OZ_WERROR}>:-Werror>
     -mno-red-zone
     -fno-stack-protector
     -fshort-wchar

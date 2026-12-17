@@ -42,6 +42,7 @@ target_compile_options(kernel PRIVATE
     -O2
     -Wall
     -Wextra
+    $<$<BOOL:${OZ_WERROR}>:-Werror>
     -g
     -fno-exceptions
     -fno-rtti
