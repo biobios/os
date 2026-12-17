@@ -364,7 +364,7 @@ void operator delete(void* ptr, std::size_t size, std::align_val_t) noexcept { (
 void operator delete[](void* ptr, std::size_t size, std::align_val_t) noexcept { (void)size; free(ptr); }
 
 extern "C" void __cxa_pure_virtual() {
-    while (1);
+    while (true);
 }
 
 extern "C" void* memset(void* dest, int val, std::size_t count) {

@@ -77,8 +77,8 @@ public:
     FAT32File(FAT32FileSystem* fs, std::uint32_t first_cluster, std::size_t size, std::uint32_t dir_cluster = 0, std::uint32_t dir_entry_offset = 0);
     ~FAT32File() override;
 
-    std::size_t read(void* buffer, std::size_t size) override;
-    std::size_t write(const void* buffer, std::size_t size) override;
+    std::size_t read(void* buffer, std::size_t count) override;
+    std::size_t write(const void* buffer, std::size_t count) override;
     bool seek(std::size_t offset) override;
     std::size_t getSize() const override;
     void close() override;

@@ -44,7 +44,6 @@ public:
     bool         is_masked{true};              // Hardware line mask state
     bool         pending{false};               // Pending IRQ arrived while masked / zero budget
 
-public:
     IRQHandler() {
         initialized_ = true;
         virtual_root.is_virtual_irq = true;

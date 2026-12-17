@@ -340,7 +340,7 @@ bool AHCIPortDevice::readSectors(std::uint64_t lba, std::uint32_t count, void* b
     port->ci = 1 << slot; // Issue command
     
     // Wait for completion
-    while (1) {
+    while (true) {
         if ((port->ci & (1 << slot)) == 0) {
             break;
         }
@@ -413,7 +413,7 @@ bool AHCIPortDevice::writeSectors(std::uint64_t lba, std::uint32_t count, const 
     port->ci = 1 << slot; // Issue command
     
     // Wait for completion
-    while (1) {
+    while (true) {
         if ((port->ci & (1 << slot)) == 0) {
             break;
         }
@@ -422,12 +422,7 @@ bool AHCIPortDevice::writeSectors(std::uint64_t lba, std::uint32_t count, const 
         }
     }
     
-    if (port->is & (1 << 30)) { // Check error one last time
-        return false;
-    }
-    
-    
-    return true;
+    return (port->is & (1 << 30)) == 0;
 }
 
 } // namespace AHCI

@@ -59,7 +59,7 @@ private:
 
 public:
     VFS();
-    ~VFS();
+    ~VFS() = default;
 
     // Mount the root filesystem (e.g. TarFS)
     void mountRoot(FileSystem* fs);

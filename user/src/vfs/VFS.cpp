@@ -4,8 +4,6 @@ namespace oz {
 
 VFS::VFS() : root_fs(nullptr), disk_fs(nullptr) {}
 
-VFS::~VFS() {}
-
 void VFS::mountRoot(FileSystem* fs) {
     root_fs = fs;
 }

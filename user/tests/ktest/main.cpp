@@ -3341,7 +3341,7 @@ static void run_tier0_libozipc_tests() {
         oz::ipc::SpscRingStorage<std::uint32_t, 4> storage;
         oz::ipc::SpscRingBuffer<std::uint32_t, 4> ring(&storage);
 
-        bool init_empty = ring.empty() && !ring.full() && ring.size() == 0;
+        bool init_empty = ring.empty() && !ring.full() && ring.size() == 0; // NOLINT(readability-container-size-empty)
         bool p1 = ring.push(10, oz::ipc::NotifyMode::None).is_ok();
         bool p2 = ring.push(20, oz::ipc::NotifyMode::None).is_ok();
         bool p3 = ring.push(30, oz::ipc::NotifyMode::None).is_ok();
@@ -6396,9 +6396,7 @@ static void abi_cap64_receiver_worker() {
     rep.r12 = 0x123456789ABCDEF0ULL; // Not returned to client since client just checks r12=0x1234...; Wait: NONE sends data[5]!
     rep.r13 = 0;
     oz::sys_raw_ipc(&rep);
-    if (rep.r12 == 0x123456789ABCDEF0ULL) {
-        g_abi_reply_r12_preserved = g_abi_reply_r12_preserved && true;
-    } else {
+    if (rep.r12 != 0x123456789ABCDEF0ULL) {
         g_abi_reply_r12_preserved = false;
     }
     oz::sys_park();

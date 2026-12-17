@@ -178,5 +178,5 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
 
     kernel->run();
 
-    while (1) __asm__ volatile("hlt");
+    while (true) __asm__ volatile("hlt");
 }

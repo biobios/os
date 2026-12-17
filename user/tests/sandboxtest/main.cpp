@@ -28,7 +28,7 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
                          !manifest.requires_service(oz::ServiceId::VFS_ROOT) &&
                          !manifest.requires_service(oz::ServiceId::DISPLAY) &&
                          !manifest.requires_service(oz::ServiceId::WM) &&
-                         manifest.needs_untyped == false);
+                         !manifest.needs_untyped);
         TEST_REPORT("SANDBOX", "Manifest static permission declarations match", props_ok);
 
         // 3. Construct ProcessStartupInfo according to POLA (Principle of Least Authority)

@@ -119,7 +119,7 @@ void probe_device_bars(PciDeviceEntry& e) {
             std::uint64_t phys = (orig_lo & ~0xFULL) | (static_cast<std::uint64_t>(orig_hi) << 32);
             std::uint64_t mask64 = (static_cast<std::uint64_t>(mask_hi) << 32) | (mask_lo & ~0xFULL);
             std::uint64_t size = (~mask64) + 1ULL;
-            if (phys != 0 && mask64 != 0 && !(mask_lo == 0xFFFFFFFFU && mask_hi == 0xFFFFFFFFU) &&
+            if (phys != 0 && mask64 != 0 && (mask_lo != 0xFFFFFFFFU || mask_hi != 0xFFFFFFFFU) &&
                 size != 0 && (size & (size - 1)) == 0 && phys <= (~0ULL - size)) {
                 e.bars[b].valid = true;
                 e.bars[b].is_64bit = true;

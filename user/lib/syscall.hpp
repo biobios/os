@@ -87,7 +87,7 @@ SysInvokeResult sys_invoke_ipc(std::uint64_t ctrl_rax, std::uint64_t ep_cptr,
 inline constexpr std::uint32_t IPC_FLAG_CAP_COPY_DELETE = (1U << 4);
 
 std::uint32_t sys_ensure_intermediate_pt_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t virt_addr, std::uint32_t target_level);
-int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t frame_cptr,
+int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t cap_cptr,
                                         std::uint64_t virt_addr, std::uint64_t flags, std::uint64_t size = 4096);
 
 extern "C" {
@@ -189,7 +189,7 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
 #pragma GCC diagnostic pop
 [[noreturn]] inline void sys_baton_exit(int exit_code) {
     sys_exit(exit_code);
-    while (1) {}
+    while (true) {}
 }
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot = 0);
 int sys_irq_trigger(std::uint32_t irq_handler_cap);

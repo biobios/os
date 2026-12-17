@@ -81,7 +81,7 @@ void sys_exit(int status) {
 }
 
 void sys_park(std::uint32_t tcb_cap) {
-    while (1) {
+    while (true) {
         sys_tcb_bind_baton(tcb_cap, 0);
         __asm__ volatile("pause");
     }
