@@ -97,7 +97,7 @@ public:
                 total_read = to_copy;
             } else {
                 alignas(8) char tmp[33]{};
-                for (int k = 0; k < 4; ++k) {
+                for (std::size_t k = 0; k < 4; ++k) {
                     *reinterpret_cast<std::uint64_t*>(&tmp[k * 8]) = msg.data[k];
                 }
                 tmp[32] = '\0';
@@ -151,7 +151,7 @@ public:
                     cbuf[j] = '\0';
 
                     IPCMessage msg{};
-                    for (int k = 0; k < 4; ++k) {
+                    for (std::size_t k = 0; k < 4; ++k) {
                         msg.data[k] = *reinterpret_cast<std::uint64_t*>(&cbuf[k * 8]);
                     }
                     IPCMessage resp{};

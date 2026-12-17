@@ -22,7 +22,7 @@ private:
     // Shared buffer for data transfer (physical memory shared between VFS and AHCI)
     void* shared_buf{nullptr};
     std::uint64_t shared_buf_phys{0};
-    static constexpr std::size_t SHARED_BUF_SIZE = 64 * 1024; // 64KB
+    static constexpr std::size_t SHARED_BUF_SIZE = 64uz * 1024; // 64KB
     static constexpr std::uint64_t SHARED_BUF_VIRT = 0x200000000000;
 
     // Shared Ring Buffer
@@ -106,7 +106,7 @@ public:
                     if (sector_sz == 0) sector_sz = 512;
                 }
                 if (!shared_buf && resp.has_cap && resp.transferred_cap != oz::INVALID_CAP_ID) {
-                    if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, resp.transferred_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
+                    if (sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, resp.transferred_cap, SHARED_BUF_VIRT, 0x01, 16uz * 4096) == 0) {
                         shared_buf = reinterpret_cast<void*>(SHARED_BUF_VIRT);
                         shared_buf_phys = 0;
                     }

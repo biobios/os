@@ -179,7 +179,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     std::uint32_t ram_start_slot = CAP_RESERVED_SYSTEM_START;
     std::uint32_t ram_count = 0;
     auto add_ram_region = [&](std::uintptr_t rbase, std::size_t rsize) {
-        if (rsize < 64 * 1024) return;
+        if (rsize < 64uz * 1024) return;
         if (ram_start_slot + ram_count >= CAP_EXIT_NOTIF) return;
         std::uintptr_t aligned_base = (rbase + 4095) & ~0xFFFULL;
         std::uintptr_t aligned_end  = (rbase + rsize) & ~0xFFFULL;

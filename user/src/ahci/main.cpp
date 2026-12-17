@@ -156,13 +156,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     std::uint32_t shared_buf_pt_cap = oz::INVALID_CAP_ID;
 
     // Check if slot 242 is already present (e.g. in vtest)
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, 242, SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, 242, SHARED_BUF_VIRT, 0x01, 16uz * 4096) == 0) {
         shared_buf_pt_cap = 242;
     } else {
         // Allocate 16 pages for shared block buffer as a multi-page Frame
         shared_buf_pt_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
         if (shared_buf_pt_cap != oz::INVALID_CAP_ID) {
-            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, shared_buf_pt_cap, SHARED_BUF_VIRT, 0x01, 16 * 4096);
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, shared_buf_pt_cap, SHARED_BUF_VIRT, 0x01, 16uz * 4096);
         }
     }
 

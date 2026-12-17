@@ -59,7 +59,7 @@ extern "C" void _start() {
         }
     }
 
-    TEST_REPORT("XHCITEST", "xHCI Device & BAR0 derived (MSI-X excluded)", xhci_mmio != oz::INVALID_CAP_ID && xhci_mmio_size == 3 * 4096);
+    TEST_REPORT("XHCITEST", "xHCI Device & BAR0 derived (MSI-X excluded)", xhci_mmio != oz::INVALID_CAP_ID && xhci_mmio_size == 3uz * 4096);
 
     oz::loader::TarFile xhci_file = oz::loader::tar_find_file(initrd_ptr, initrd_size, "xhci");
     TEST_REPORT("XHCITEST", "Find xhci binary in initrd", xhci_file.data != nullptr);

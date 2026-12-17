@@ -35,7 +35,7 @@ static void run_display_tests(std::uint32_t cap_display_send) {
         std::uint32_t surf_id = static_cast<std::uint32_t>(resp_surf.data[1]);
         std::uint32_t surf_frame_cap = resp_surf.transferred_cap;
         static constexpr std::uint64_t TEST_SURF_VADDR = 0x700000000000ULL;
-        int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, surf_frame_cap, TEST_SURF_VADDR, 0x01, 160 * 120 * 4);
+        int map_res = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, surf_frame_cap, TEST_SURF_VADDR, 0x01, 160uz * 120 * 4);
         TEST_REPORT("GUITEST", "Surface FrameCap mapping into client VSpace", map_res == 0);
 
         if (map_res == 0) {
@@ -99,7 +99,7 @@ static void run_wm_tests(std::uint32_t cap_wm_send) {
         oz::sys_call(cap_wm_send, &title_msg, &resp_title);
 
         static constexpr std::uint64_t WIN1_VADDR = 0x710000000000ULL;
-        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, win1_frame_cap, WIN1_VADDR, 0x01, 380 * 260 * 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, win1_frame_cap, WIN1_VADDR, 0x01, 380uz * 260 * 4);
 
         // Test 2: Create Window 2 (Auto-Split)
         oz::IPCMessage req_win2{};
@@ -124,7 +124,7 @@ static void run_wm_tests(std::uint32_t cap_wm_send) {
             oz::sys_call(cap_wm_send, &title2_msg, &resp_title2);
 
             static constexpr std::uint64_t WIN2_VADDR = 0x720000000000ULL;
-            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, win2_frame_cap, WIN2_VADDR, 0x01, 380 * 260 * 4);
+            oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, win2_frame_cap, WIN2_VADDR, 0x01, 380uz * 260 * 4);
 
             auto query_win_info = [&](std::uint32_t wid, std::uint8_t& ws, bool& is_min, bool& is_foc) -> bool {
                 oz::IPCMessage qmsg{};

@@ -1708,10 +1708,10 @@ static void run_capability_lifecycle_new_spec_tests() {
             }
 
             TEST_REPORT("KTEST", "RAM linear allocation, GetInfo & explicit Reset",
-                        info1_ok == 0 && tot_b == 16 * 4096 && rem_b == 16 * 4096 && rem_p == 16 &&
+                        info1_ok == 0 && tot_b == 16uz * 4096 && rem_b == 16uz * 4096 && rem_p == 16 &&
                         copy_ok && alloc_ok &&
                         rem_full_b == 0 && rem_full_p == 0 && overflow_ok && no_auto_reset &&
-                        reset_res == 0 && rem_after_b == 16 * 4096 && rem_after_p == 16 &&
+                        reset_res == 0 && rem_after_b == 16uz * 4096 && rem_after_p == 16 &&
                         recovered_ok);
             oz::sys_cap_delete(u_test);
         } else {
@@ -2135,7 +2135,7 @@ static void run_hierarchical_pagetable_tests() {
         bool rev_ok = (reset_res == 0 && oz::sys_notification_signal(notifs[0], 1) != 0);
         std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
         bool info_ok = (arena_ok && oz::sys_ram_get_info(arena, &tot_b, &rem_b, &rem_p) == 0 &&
-                        tot_b == 2 * 4096 && rem_b == 2 * 4096 && rem_p == 2);
+                        tot_b == 2uz * 4096 && rem_b == 2uz * 4096 && rem_p == 2);
         std::uint32_t after_reset_tcb = arena_ok ? oz::sys_tcb_create(arena) : oz::INVALID_CAP_ID;
         bool reuse_ok = (after_reset_tcb != oz::INVALID_CAP_ID);
         if (after_reset_tcb != oz::INVALID_CAP_ID) oz::sys_cap_delete(after_reset_tcb);
@@ -6129,12 +6129,12 @@ static void run_ram_slab_shadow_pt_tests() {
     // 1. Frame::DeriveSubFrame & multi-page page_offset mapping
     {
         std::uint32_t parent_fr = oz::sys_frame_alloc(oz::CAP_RAM, 4);
-        bool alloc_ok = (parent_fr != oz::INVALID_CAP_ID && oz::sys_frame_size(parent_fr) == 4 * 4096);
+        bool alloc_ok = (parent_fr != oz::INVALID_CAP_ID && oz::sys_frame_size(parent_fr) == 4uz * 4096);
 
         std::uint32_t ro_rights = static_cast<std::uint32_t>(
             oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ).raw());
         std::uint32_t sub_fr = alloc_ok ? oz::sys_frame_derive_subframe(parent_fr, 1, 2, ro_rights) : oz::INVALID_CAP_ID;
-        bool sub_ok = (sub_fr != oz::INVALID_CAP_ID && oz::sys_frame_size(sub_fr) == 2 * 4096);
+        bool sub_ok = (sub_fr != oz::INVALID_CAP_ID && oz::sys_frame_size(sub_fr) == 2uz * 4096);
 
         // Out-of-bounds DeriveSubFrame must fail
         std::uint32_t oob_fr = alloc_ok ? oz::sys_frame_derive_subframe(parent_fr, 3, 2, ro_rights) : oz::INVALID_CAP_ID;
@@ -6144,10 +6144,10 @@ static void run_ram_slab_shadow_pt_tests() {
         // Allocate a dedicated L1 PageTable to test explicit page_offset mapping
         std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
         constexpr std::uint64_t BASE_VA = 0x3A0000000000ULL;
-        constexpr std::uint64_t VA_A = BASE_VA + 0 * 4096;
-        constexpr std::uint64_t VA_B = BASE_VA + 1 * 4096;
-        constexpr std::uint64_t VA_C = BASE_VA + 2 * 4096;
-        constexpr std::uint64_t VA_D = BASE_VA + 3 * 4096;
+        constexpr std::uint64_t VA_A = BASE_VA + 0uz * 4096;
+        constexpr std::uint64_t VA_B = BASE_VA + 1uz * 4096;
+        constexpr std::uint64_t VA_C = BASE_VA + 2uz * 4096;
+        constexpr std::uint64_t VA_D = BASE_VA + 3uz * 4096;
 
         int map_pt = oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, pt, BASE_VA, 0x01, 4096);
         int m_a = oz::sys_pagetable_map_frame(pt, 0, parent_fr, 0x03, 1); // parent page 1 RW
@@ -6222,11 +6222,11 @@ static void run_ram_slab_shadow_pt_tests() {
         TEST_REPORT("KTEST", "RAM::Slice(0) isolation & hierarchical RAM::Reset",
                     parent_ram != oz::INVALID_CAP_ID && sibling_fr != oz::INVALID_CAP_ID &&
                     child_ram != oz::INVALID_CAP_ID && p_rem_p_after_slice == 0 && p_rem_b_after_slice < 4096 &&
-                    c_tot == 27 * 4096 && c_tot == c_rem && c_rem_p == 27 && child_fr != oz::INVALID_CAP_ID &&
+                    c_tot == 27uz * 4096 && c_tot == c_rem && c_rem_p == 27 && child_fr != oz::INVALID_CAP_ID &&
                     c_reset == 0 && child_fr_revoked && sibling_intact &&
                     c_rem_after_reset == c_tot && c_rem_p_after_reset == 27 && p_reset == 0 &&
                     child_ram_revoked && sibling_revoked &&
-                    p_tot == 32 * 4096 && p_rem_final == 32 * 4096 && p_rem_p_final == 32);
+                    p_tot == 32uz * 4096 && p_rem_final == 32uz * 4096 && p_rem_p_final == 32);
     }
 
     // 3. RamOp::Retype argument & eliminated ObjectSlab (CapType 3) validation
@@ -8931,7 +8931,7 @@ static void run_code_review_regression_tests() {
         std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
         bool rr_ok = (ins_rr == 0 && rst_rr == 0 &&
                       oz::sys_ram_get_info(rr_ram, &tot_b, &rem_b, &rem_p) == 0 &&
-                      tot_b == 32 * 4096 && rem_b == 32 * 4096 && rem_p == 32);
+                      tot_b == 32uz * 4096 && rem_b == 32uz * 4096 && rem_p == 32);
         oz::sys_cap_delete(rr_cn);
         oz::sys_cap_delete(rr_ram);
 

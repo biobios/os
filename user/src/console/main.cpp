@@ -29,7 +29,7 @@ extern "C" void _start() {
         }
 
         alignas(8) char buf[33];
-        for (int i = 0; i < 4; ++i) {
+        for (std::size_t i = 0; i < 4; ++i) {
             *reinterpret_cast<std::uint64_t*>(&buf[i * 8]) = msg.data[i];
         }
         buf[32] = '\0';

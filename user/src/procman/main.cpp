@@ -103,7 +103,7 @@ static std::size_t vfs_read(int handle, std::size_t offset, char* buf, std::size
     std::size_t total_read = 0;
     while (total_read < size) {
         std::size_t chunk = size - total_read;
-        if (chunk > 64 * 1024) chunk = 64 * 1024;
+        if (chunk > 64uz * 1024) chunk = 64uz * 1024;
 
         oz::IPCMessage req{};
         req.data[0] = oz::ipc::vfs_make_command(oz::ipc::VfsCmd::READ, 1);
@@ -250,7 +250,7 @@ static void check_dag_spawn() {
             }
 
             std::size_t sz = vfs_get_size(fd);
-            if (sz == 0 || sz > 4 * 1024 * 1024) {
+            if (sz == 0 || sz > 4uz * 1024 * 1024) {
                 vfs_close(fd);
                 g_dag_spawned[i] = true;
                 progress = true;
@@ -286,8 +286,8 @@ static void check_dag_spawn() {
             oz::sys_write(name);
             oz::sys_write("\n\r");
 
-            std::size_t child_ut_size = 2 * 1024 * 1024;
-            while (child_ut_size < sz + 512 * 1024) {
+            std::size_t child_ut_size = 2uz * 1024 * 1024;
+            while (child_ut_size < sz + 512uz * 1024) {
                 child_ut_size <<= 1;
             }
             std::uint32_t child_untyped = memman_alloc_untyped(child_ut_size);
@@ -360,11 +360,11 @@ static void check_dag_spawn() {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 6, sh_p_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 7, sh_p_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 5, CAP_SHELL_SHARED_BUF, static_cast<std::uint32_t>(oz::CapRights::ALL));
-                oz::sys_vspace_map_with_pagetables(proc.vspace_cap, child_untyped, CAP_SHELL_SHARED_BUF, 0x300000000000ULL, 0x01, 16 * 4096);
+                oz::sys_vspace_map_with_pagetables(proc.vspace_cap, child_untyped, CAP_SHELL_SHARED_BUF, 0x300000000000ULL, 0x01, 16uz * 4096);
             }
 
             if (has_manifest && manifest.needs_untyped) {
-                std::size_t ut_size = streq(name, "wm") ? (8 * 1024 * 1024) : (4 * 1024 * 1024);
+                std::size_t ut_size = streq(name, "wm") ? (8uz * 1024 * 1024) : (4uz * 1024 * 1024);
                 std::uint32_t app_ram = memman_alloc_untyped(ut_size);
                 if (app_ram != oz::INVALID_CAP_ID) {
                     oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_RAM, app_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
@@ -413,7 +413,7 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     }
 
     std::size_t sz = vfs_get_size(fd);
-    if (sz == 0 || sz > 4 * 1024 * 1024) {
+    if (sz == 0 || sz > 4uz * 1024 * 1024) {
         vfs_close(fd);
         return 1;
     }
@@ -443,8 +443,8 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     oz::ProcessManifest manifest{};
     bool has_manifest = oz::loader::get_elf_manifest(reinterpret_cast<const std::uint8_t*>(staging), sz, manifest);
 
-    std::size_t child_ut_size = 2 * 1024 * 1024;
-    while (child_ut_size < sz + 512 * 1024) child_ut_size <<= 1;
+    std::size_t child_ut_size = 2uz * 1024 * 1024;
+    while (child_ut_size < sz + 512uz * 1024) child_ut_size <<= 1;
     std::uint32_t child_untyped = memman_alloc_untyped(child_ut_size);
     if (child_untyped == oz::INVALID_CAP_ID) {
         free_staging_frames(buf_frame, pages);
@@ -658,7 +658,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_write("[ProcMan] Process Manager server started (Ring 3)!\n\r");
 
     // 1. Request initial working UntypedMemory (8MB) from MemMan for internal objects & staging
-    g_procman_work_untyped = memman_alloc_untyped(8 * 1024 * 1024);
+    g_procman_work_untyped = memman_alloc_untyped(8uz * 1024 * 1024);
     if (g_procman_work_untyped == oz::INVALID_CAP_ID) {
         oz::sys_write("[ProcMan] FATAL: Failed to obtain working memory from MemMan!\n\r");
         oz::sys_exit(1);
@@ -666,14 +666,14 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_write("[ProcMan] Obtained working UntypedMemory from MemMan successfully.\n\r");
 
     // 2. Map VFS shared buffer (64KB)
-    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, g_procman_work_untyped, CAP_VFS_SHARED_BUF, VFS_SHARED_BUF_VIRT, 0x01, 16 * 4096) == 0) {
+    if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, g_procman_work_untyped, CAP_VFS_SHARED_BUF, VFS_SHARED_BUF_VIRT, 0x01, 16uz * 4096) == 0) {
         g_shared_buf = reinterpret_cast<char*>(VFS_SHARED_BUF_VIRT);
         oz::sys_write("[ProcMan] Mapped VFS client shared buffer (64KB).\n\r");
     }
 
     // 3. Ensure staging intermediate pagetables
-    oz::sys_vspace_ensure_pagetables_range(oz::CAP_SELF_VSPACE, g_procman_work_untyped, STAGING_ADDR, 16 * 1024 * 1024);
-    oz::sys_vspace_ensure_pagetables_range(oz::CAP_SELF_VSPACE, g_procman_work_untyped, 0x550000000000ULL, 16 * 1024 * 1024);
+    oz::sys_vspace_ensure_pagetables_range(oz::CAP_SELF_VSPACE, g_procman_work_untyped, STAGING_ADDR, 16uz * 1024 * 1024);
+    oz::sys_vspace_ensure_pagetables_range(oz::CAP_SELF_VSPACE, g_procman_work_untyped, 0x550000000000ULL, 16uz * 1024 * 1024);
 
     g_sched_cap = oz::LocalNamespace::get_cap("sched");
     g_drivman_cap = oz::LocalNamespace::get_cap(oz::CapRole::DRIVMAN);
@@ -772,7 +772,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
 
             std::size_t sz = vfs_get_size(fd);
-            if (sz == 0 || sz > 2 * 1024 * 1024) {
+            if (sz == 0 || sz > 2uz * 1024 * 1024) {
                 oz::sys_write("[ProcMan] ERROR: Invalid executable size\n\r");
                 vfs_close(fd);
                 resp.data[0] = 3; // Invalid size
@@ -780,8 +780,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
 
             // 2. Request dedicated child UntypedMemory from MemMan
-            std::size_t needed = sz + 64 * 1024 + 1024 * 1024;
-            std::size_t child_ut_size = 2 * 1024 * 1024;
+            std::size_t needed = sz + 64uz * 1024 + 1024uz * 1024;
+            std::size_t child_ut_size = 2uz * 1024 * 1024;
             while (child_ut_size < needed) {
                 child_ut_size <<= 1;
             }
@@ -920,7 +920,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
             // If child needs RAM for mapping (e.g. Surface FrameCap), allocate and insert
             if (has_manifest && manifest.needs_untyped) {
-                std::uint32_t app_untyped = memman_alloc_untyped(2 * 1024 * 1024);
+                std::uint32_t app_untyped = memman_alloc_untyped(2uz * 1024 * 1024);
                 if (app_untyped != oz::INVALID_CAP_ID) {
                     oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_RAM, app_untyped, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
                     oz::sys_cap_delete(app_untyped);

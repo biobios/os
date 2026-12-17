@@ -707,7 +707,7 @@ extern "C" void _start() {
         g_bar_surf_id = static_cast<std::uint32_t>(resp_bar.data[1]);
         std::uint32_t bar_frame_cap = resp_bar.transferred_cap;
 
-        std::size_t bar_size = (g_screen_width * oz::wm::STATUS_BAR_HEIGHT * sizeof(Pixel) + 4095) & ~4095ULL;
+        std::size_t bar_size = (static_cast<std::size_t>(g_screen_width) * oz::wm::STATUS_BAR_HEIGHT * sizeof(Pixel) + 4095) & ~4095ULL;
         if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, bar_frame_cap, BAR_SURF_VADDR, 0x01, bar_size) == 0) {
             g_bar_buffer = reinterpret_cast<Pixel*>(BAR_SURF_VADDR);
             oz::sys_debug_print("[WM] Status bar surface mapped successfully.\n\r");

@@ -217,7 +217,7 @@ private:
     }
 
 public:
-    TarFileSystem(const std::uint8_t* tar_ptr, std::size_t tar_size = 32 * 1024 * 1024)
+    TarFileSystem(const std::uint8_t* tar_ptr, std::size_t tar_size = 32uz * 1024 * 1024)
         : tar_ptr_(tar_ptr), tar_size_(tar_size) {
         std::size_t off = detect_tar_offset();
         if (off > 0 && off < tar_size_) {

@@ -271,7 +271,7 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 232, dummy_procman_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, init_client_frame,
-                                       oz::vtest::CLIENT_SHARED_BUF_VIRT, 0x03, 64 * 1024);
+                                       oz::vtest::CLIENT_SHARED_BUF_VIRT, 0x03, 64uz * 1024);
     oz::vtest::g_shared_buf = reinterpret_cast<char*>(oz::vtest::CLIENT_SHARED_BUF_VIRT);
 
     init_coroutine(vfs_proc.tcb_cap);

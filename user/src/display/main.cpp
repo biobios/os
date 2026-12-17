@@ -609,7 +609,7 @@ static void display_console_worker() {
         }
 
         alignas(8) char buf[33];
-        for (int i = 0; i < 4; ++i) {
+        for (std::size_t i = 0; i < 4; ++i) {
             *reinterpret_cast<std::uint64_t*>(&buf[i * 8]) = req.data[i];
         }
         buf[32] = '\0';
@@ -797,7 +797,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                         }
 
                         if (slot >= 0 && w > 0 && h > 0) {
-                            std::size_t surf_size = ((w * h * sizeof(Pixel)) + 4095) & ~4095ULL;
+                            std::size_t pixel_count = static_cast<std::size_t>(w) * h;
+                            std::size_t surf_size = ((pixel_count * sizeof(Pixel)) + 4095) & ~4095ULL;
                             std::uint64_t num_pages = surf_size / 4096;
                             std::uint32_t frame_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, num_pages, 0x01);
 
@@ -815,7 +816,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                                     g_surfaces[slot].size = surf_size;
 
                                     // Fill buffer with default color
-                                    for (std::size_t p = 0; p < w * h; ++p) {
+                                    for (std::size_t p = 0; p < pixel_count; ++p) {
                                         g_surfaces[slot].buffer[p] = Pixel{0x20, 0x20, 0x20, 0};
                                     }
 

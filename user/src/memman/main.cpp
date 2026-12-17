@@ -56,7 +56,7 @@ extern "C" void _start() {
 
         if (cmd == oz::ipc::MemCmd::ALLOC_UNTYPED) {
             std::size_t size = static_cast<std::size_t>(req.data[1]);
-            if (size == 0) size = 2 * 1024 * 1024;
+            if (size == 0) size = 2uz * 1024 * 1024;
             std::uint64_t pages = (size + 4095) / 4096;
 
             std::uint32_t child_ram = oz::sys_ram_slice(oz::CAP_RAM, pages);

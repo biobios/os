@@ -77,8 +77,8 @@ static void term_clear_cell(std::uint32_t col, std::uint32_t row, Pixel bg) {
 
 static void term_scroll() {
     if (!g_win_buffer) return;
-    std::size_t line_pixels = 640 * FONT_HEIGHT;
-    std::size_t total_pixels = 640 * 384;
+    std::size_t line_pixels = 640uz * FONT_HEIGHT;
+    std::size_t total_pixels = 640uz * 384;
     __builtin_memcpy(g_win_buffer, g_win_buffer + line_pixels, (total_pixels - line_pixels) * sizeof(Pixel));
 
     Pixel bg = BG_COLOR;
@@ -95,7 +95,7 @@ static void term_clear() {
     Pixel bg = BG_COLOR;
     std::uint32_t bg_val = *reinterpret_cast<const std::uint32_t*>(&bg);
     std::uint64_t bg_pair = (static_cast<std::uint64_t>(bg_val) << 32) | bg_val;
-    for (std::size_t i = 0; i < 640 * 384; i += 2) {
+    for (std::size_t i = 0; i < 640uz * 384; i += 2) {
         *reinterpret_cast<std::uint64_t*>(&g_win_buffer[i]) = bg_pair;
     }
     g_cursor_col = 0;
@@ -219,7 +219,7 @@ static std::size_t vfs_read(int handle, std::size_t offset, char* buf, std::size
     std::size_t total_read = 0;
     while (total_read < size) {
         std::size_t chunk = size - total_read;
-        if (chunk > 64 * 1024) chunk = 64 * 1024;
+        if (chunk > 64uz * 1024) chunk = 64uz * 1024;
 
         oz::IPCMessage req{};
         req.data[0] = oz::ipc::vfs_make_command(oz::ipc::VfsCmd::READ, 0);
@@ -248,7 +248,7 @@ static std::size_t vfs_read(int handle, std::size_t offset, char* buf, std::size
     std::size_t total_written = 0;
     while (total_written < size) {
         std::size_t chunk = size - total_written;
-        if (chunk > 64 * 1024) chunk = 64 * 1024;
+        if (chunk > 64uz * 1024) chunk = 64uz * 1024;
 
         for (std::size_t i = 0; i < chunk; i++) {
             g_shared_buf[i] = buf[total_written + i];
@@ -845,7 +845,7 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
 
     // 2. Map surface frame into virtual memory
     static constexpr std::uint64_t SHELL_SURF_VADDR = 0x600000000000ULL;
-    std::size_t surf_size = (640 * 384 * sizeof(Pixel) + 4095) & ~4095ULL;
+    std::size_t surf_size = (640uz * 384 * sizeof(Pixel) + 4095) & ~4095ULL;
     if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, surf_frame, SHELL_SURF_VADDR, 0x01, surf_size) != 0) {
         oz::sys_debug_print("[Shell] init_gui_terminal: sys_vspace_map_with_pagetables failed!\n\r");
         return false;
@@ -857,7 +857,7 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
     title_msg.data[0] = static_cast<std::uint64_t>(oz::ipc::WMCmd::SET_TITLE);
     title_msg.data[1] = g_win_id;
     char title_chars[16] = "Terminal";
-    for (int k = 0; k < 2; ++k) {
+    for (std::size_t k = 0; k < 2; ++k) {
         title_msg.data[k + 2] = *reinterpret_cast<std::uint64_t*>(&title_chars[k * 8]);
     }
     oz::IPCMessage title_resp{};

@@ -240,12 +240,14 @@ bool BufferCacheManager::readBlock(BlockDevice* device, std::uint64_t lba, std::
             moveToMRU(bh);
         }
         
-        std::memcpy(out_buf, bh->data + (offset_in_block * sector_size), sectors_to_process * sector_size);
+        std::size_t block_off = static_cast<std::size_t>(offset_in_block) * sector_size;
+        std::size_t xfer_bytes = static_cast<std::size_t>(sectors_to_process) * sector_size;
+        std::memcpy(out_buf, bh->data + block_off, xfer_bytes);
         
         bh->ref_count--; // Unpin
         
         current_lba += sectors_to_process;
-        out_buf += sectors_to_process * sector_size;
+        out_buf += xfer_bytes;
     }
     
     return true;
@@ -294,13 +296,15 @@ bool BufferCacheManager::writeBlock(BlockDevice* device, std::uint64_t lba, std:
             moveToMRU(bh);
         }
         
-        std::memcpy(bh->data + (offset_in_block * sector_size), in_buf, sectors_to_process * sector_size);
+        std::size_t block_off = static_cast<std::size_t>(offset_in_block) * sector_size;
+        std::size_t xfer_bytes = static_cast<std::size_t>(sectors_to_process) * sector_size;
+        std::memcpy(bh->data + block_off, in_buf, xfer_bytes);
         bh->dirty = true;
         
         bh->ref_count--; // Unpin
         
         current_lba += sectors_to_process;
-        in_buf += sectors_to_process * sector_size;
+        in_buf += xfer_bytes;
     }
     
     return true;

@@ -301,7 +301,8 @@ bool AHCIPortDevice::readSectors(std::uint64_t lba, std::uint32_t count, void* b
     std::memset((void*)cmdtbl, 0, sizeof(HBA_CMD_TBL) + sizeof(HBA_PRDT_ENTRY));
     
     // Set up PRDT using DMA bounce buffer
-    if (count * sector_size > dma_buffer_size) return false;
+    std::size_t xfer_bytes = static_cast<std::size_t>(count) * sector_size;
+    if (xfer_bytes > dma_buffer_size) return false;
     
     cmdtbl->prdt_entry[0].dba = static_cast<std::uint32_t>(dma_buffer_phys);
     cmdtbl->prdt_entry[0].dbau = static_cast<std::uint32_t>(dma_buffer_phys >> 32);
@@ -353,7 +354,7 @@ bool AHCIPortDevice::readSectors(std::uint64_t lba, std::uint32_t count, void* b
     }
     
     
-    std::memcpy(buffer, dma_buffer, count * sector_size);
+    std::memcpy(buffer, dma_buffer, xfer_bytes);
     return true;
 }
 
@@ -372,8 +373,9 @@ bool AHCIPortDevice::writeSectors(std::uint64_t lba, std::uint32_t count, const 
     std::memset((void*)cmdtbl, 0, sizeof(HBA_CMD_TBL) + sizeof(HBA_PRDT_ENTRY));
     
     // Set up PRDT using DMA bounce buffer
-    if (count * sector_size > dma_buffer_size) return false;
-    std::memcpy(dma_buffer, buffer, count * sector_size);
+    std::size_t xfer_bytes = static_cast<std::size_t>(count) * sector_size;
+    if (xfer_bytes > dma_buffer_size) return false;
+    std::memcpy(dma_buffer, buffer, xfer_bytes);
     
     cmdtbl->prdt_entry[0].dba = static_cast<std::uint32_t>(dma_buffer_phys);
     cmdtbl->prdt_entry[0].dbau = static_cast<std::uint32_t>(dma_buffer_phys >> 32);

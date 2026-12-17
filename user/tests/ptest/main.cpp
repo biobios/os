@@ -78,7 +78,7 @@ extern "C" void _start() {
     TEST_REPORT("PTEST", "MemMan GET_INFO IPC query", info_ok);
 
     // Test 1.2: MemCmd::ALLOC_UNTYPED (using type-safe marshalling)
-    oz::IPCMessage alloc_req = oz::ipc::MemAllocReq{2 * 1024 * 1024}.encode(); // 2MB
+    oz::IPCMessage alloc_req = oz::ipc::MemAllocReq{2uz * 1024 * 1024}.encode(); // 2MB
     oz::IPCMessage alloc_resp_msg{};
     bool alloc_ok = oz::sys_call_recv_cap(mem_req_send, &alloc_req, &alloc_resp_msg);
     auto alloc_resp = oz::ipc::MemAllocResp::decode(alloc_resp_msg);

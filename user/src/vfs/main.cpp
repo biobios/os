@@ -266,7 +266,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     for (std::uint32_t i = 0; i < MAX_CLIENTS; i++) {
         std::uint64_t virt = CLIENT_BUF_BASE_VIRT + static_cast<std::uint64_t>(i) * CLIENT_BUF_SIZE;
         std::uint32_t slot = CLIENT_BUF_SLOTS[i];
-        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, slot, virt, 0x01, 16 * 4096) == 0) {
+        if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, slot, virt, 0x01, 16uz * 4096) == 0) {
             client_bufs[i] = reinterpret_cast<char*>(virt);
             oz::sys_write("VFS: Client shared buffer mapped.\n\r");
         }
@@ -482,7 +482,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 
                 f->seek(offset);
                 if (client_buf) {
-                    if (size > 64 * 1024) size = 64 * 1024;
+                    if (size > 64uz * 1024) size = 64uz * 1024;
                     std::size_t bytes_read = f->read(client_buf, size);
                     resp.data[0] = 0; // success
                     resp.data[1] = bytes_read;
@@ -513,7 +513,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                     break;
                 }
 
-                if (size > 64 * 1024) size = 64 * 1024;
+                if (size > 64uz * 1024) size = 64uz * 1024;
                 if (!f->seek(offset)) {
                     resp.data[0] = 3; // seek failed
                     break;

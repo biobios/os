@@ -208,7 +208,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     // Map xHCI MMIO (using actual BAR frame size, e.g. 3 pages with MSI-X page excluded)
     static constexpr std::uint64_t MMIO_VIRT = 0x200000000000;
     std::uint64_t mmio_size = oz::sys_frame_size(mmio_cap);
-    if (mmio_size == 0) mmio_size = 16 * 4096;
+    if (mmio_size == 0) mmio_size = 16uz * 4096;
     if (oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, mmio_cap, MMIO_VIRT, 0x10 | 0x01, mmio_size) != 0) {
         oz::sys_debug_print("Failed to map xHCI MMIO!\n\r");
         oz::sys_exit(1);
