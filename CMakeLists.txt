@@ -156,3 +156,20 @@ if(QEMU_EXECUTABLE)
         VERBATIM
     )
 endif()
+
+add_custom_target(clang-tidy
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_clang_tidy.py"
+        --build-dir "${CMAKE_BINARY_DIR}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "Running clang-tidy on project sources"
+    VERBATIM
+)
+
+add_custom_target(clang-tidy-audit
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_clang_tidy.py"
+        --build-dir "${CMAKE_BINARY_DIR}"
+        --audit
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "Auditing candidate clang-tidy checks across project sources"
+    VERBATIM
+)
