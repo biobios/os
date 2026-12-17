@@ -5,8 +5,7 @@
 #include <cstddef>
 #include <cstring>
 
-namespace oz {
-namespace AHCI {
+namespace oz::AHCI {
 
 // Helper for allocating and mapping DMA memory
 struct DmaBuffer {
@@ -425,5 +424,4 @@ bool AHCIPortDevice::writeSectors(std::uint64_t lba, std::uint32_t count, const 
     return (port->is & (1 << 30)) == 0;
 }
 
-} // namespace AHCI
-} // namespace oz
+} // namespace oz::AHCI

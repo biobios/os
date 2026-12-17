@@ -3,8 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 
-namespace oz {
-namespace hardware {
+namespace oz::hardware {
 
 class Serial {
 public:
@@ -13,5 +12,4 @@ public:
     static void writeString(const char* str);
 };
 
-} // namespace hardware
-} // namespace oz
+}  // namespace oz::hardware

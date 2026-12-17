@@ -1,8 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace oz {
-namespace x86_64 {
+namespace oz::x86_64 {
 
 constexpr std::uint64_t MAX_INTERRUPTS_COUNT = 256;
 
@@ -110,5 +109,4 @@ std::uint32_t getLAPICCurrentCount();
 void sendLAPICIPI(std::uint8_t vector);
 std::uint64_t getTSCTicksPerUs();
 std::uint64_t getLAPICTicksPerUs();
-}
-}  // namespace oz
+}  // namespace oz::x86_64

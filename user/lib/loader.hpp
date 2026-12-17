@@ -8,8 +8,7 @@
 #include <cstddef>
 #include <cstring>
 
-namespace oz {
-namespace loader {
+namespace oz::loader {
 
 struct TarFile {
     const std::uint8_t* data{nullptr};
@@ -345,5 +344,4 @@ inline SpawnedProcess spawn_process(
     return result;
 }
 
-} // namespace loader
-} // namespace oz
+} // namespace oz::loader

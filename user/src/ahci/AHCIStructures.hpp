@@ -1,8 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace oz {
-namespace AHCI {
+namespace oz::AHCI {
 
 #pragma pack(push, 1)
 
@@ -153,5 +152,4 @@ constexpr std::uint32_t HBA_PxCMD_CR   = 0x8000; // Command list running
 constexpr std::uint8_t ATA_CMD_READ_DMA_EX = 0x25;
 constexpr std::uint8_t ATA_CMD_WRITE_DMA_EX = 0x35;
 
-} // namespace AHCI
-} // namespace oz
+} // namespace oz::AHCI

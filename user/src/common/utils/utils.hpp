@@ -24,19 +24,18 @@ void dprint(const char* str);
 
 void abort();
 
-namespace oz{
-    namespace utils{
-        void to_hex(unsigned long long num, char* str);
-        constexpr std::uint64_t exponentiate(std::uint64_t base, std::uint64_t exponent){
-            std::uint64_t result = 1;
-            for(std::size_t i = 0; i < exponent; i++){
-                result *= base;
-            }
-            return result;
+namespace oz::utils {
+    void to_hex(unsigned long long num, char* str);
+    constexpr std::uint64_t exponentiate(std::uint64_t base, std::uint64_t exponent) {
+        std::uint64_t result = 1;
+        for (std::size_t i = 0; i < exponent; i++) {
+            result *= base;
         }
-        inline char toupper(char c) {
-            if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
-            return c;
-        }
+        return result;
     }
-}
+    inline char toupper(char c) {
+        if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
+        return c;
+    }
+} // namespace oz::utils
+

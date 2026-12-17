@@ -3,8 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 
-namespace oz {
-namespace elf {
+namespace oz::elf {
 
 using Elf64_Addr = std::uint64_t;
 using Elf64_Off = std::uint64_t;
@@ -103,5 +102,4 @@ inline bool isValidElf(const Elf64_Ehdr* header) {
     return true;
 }
 
-} // namespace elf
-} // namespace oz
+} // namespace oz::elf

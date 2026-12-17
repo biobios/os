@@ -3,8 +3,7 @@
 #include <oz/CapabilityTypes.hpp>
 #include <oz/IPCProtocol.hpp>
 
-namespace oz {
-namespace ipc {
+namespace oz::ipc {
 
 // ===== Block Device IPC Protocol =====
 // Used between VFS server and AHCI (block device) server
@@ -496,9 +495,4 @@ struct FileWriteReq {
     }
 };
 
-} // namespace ipc
-
-} // namespace oz
-
-
-
+} // namespace oz::ipc

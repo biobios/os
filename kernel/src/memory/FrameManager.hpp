@@ -8,9 +8,7 @@
 #include "memory/paging.hpp"
 #include "utils/utils.hpp"
 
-namespace oz {
-
-namespace x86_64 {
+namespace oz::x86_64 {
 
 class FrameManager : public PhysicalAddressProvider {
 public:
@@ -116,5 +114,4 @@ public:
 
 static_assert(frame_manager<FrameManager>);
 
-}  // namespace x86_64
-}  // namespace oz
+}  // namespace oz::x86_64

@@ -1,8 +1,7 @@
 #include "hardware/Serial.hpp"
 #include "hardware/x86_64.hpp"
 
-namespace oz {
-namespace hardware {
+namespace oz::hardware {
 
 constexpr std::uint16_t COM1_PORT = 0x3f8;
 
@@ -35,5 +34,4 @@ void Serial::writeString(const char* str) {
     }
 }
 
-} // namespace hardware
-} // namespace oz
+}  // namespace oz::hardware
