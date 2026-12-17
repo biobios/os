@@ -71,6 +71,8 @@ private:
     std::uint32_t dir_entry_offset;
     bool is_dirty;
 
+    void flushMetadata();
+
 public:
     FAT32File(FAT32FileSystem* fs, std::uint32_t first_cluster, std::size_t size, std::uint32_t dir_cluster = 0, std::uint32_t dir_entry_offset = 0);
     ~FAT32File() override;

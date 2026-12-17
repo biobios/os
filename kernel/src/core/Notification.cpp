@@ -111,8 +111,8 @@ void Notification::update_depths(std::uint32_t new_depth) {
 int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, std::uint64_t badge) {
     if (!parent_slot || parent_slot->is_null()) return static_cast<int>(SYS_ERR_INVALID);
     auto pcap = TypedCap<NotificationData>::from(parent_slot);
-    if (!pcap || !pcap->notification) return static_cast<int>(SYS_ERR_INVALID);
-    Notification* parent = pcap->notification;
+    Notification* parent = pcap ? pcap->notification : nullptr;
+    if (!parent) return static_cast<int>(SYS_ERR_INVALID);
 
     // 1. One-hot badge invariant: strictly 1 bit set ((badge != 0) && ((badge & (badge - 1)) == 0))
     if (badge == 0 || (badge & (badge - 1)) != 0) {

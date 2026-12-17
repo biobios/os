@@ -31,7 +31,7 @@ public:
     }
 
     std::uint8_t size_bits() const { return size_bits_; }
-    std::size_t slot_count() const { return 1ULL << size_bits_; }
+    std::size_t slot_count() const { return (size_bits_ < 64) ? (1ULL << size_bits_) : 0; }
     Capability* slots_base() { return slots_; }
     const Capability* slots_base() const { return slots_; }
 

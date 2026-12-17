@@ -102,15 +102,18 @@ bool Controller::initialize() {
 
     oz::sys_debug_print("[xHCI] Allocating DCBAA\n\r");
     DmaPage dcbaa_page = allocPage();
+    if (!dcbaa_page.virt) return false;
     dcbaa_ = reinterpret_cast<std::uint64_t*>(dcbaa_page.virt);
     for(int i = 0; i < 256; i++) dcbaa_[i] = 0;
 
     if (max_scratchpads > 0) {
         oz::sys_debug_print("[xHCI] Allocating Scratchpad Buffers\n\r");
         DmaPage scratch_array_page = allocPage();
+        if (!scratch_array_page.virt) return false;
         std::uint64_t* scratch_array = reinterpret_cast<std::uint64_t*>(scratch_array_page.virt);
         for (std::uint32_t i = 0; i < max_scratchpads; ++i) {
             DmaPage buffer = allocPage();
+            if (!buffer.virt) return false;
             scratch_array[i] = buffer.phys;
         }
         dcbaa_[0] = scratch_array_page.phys;
@@ -118,6 +121,7 @@ bool Controller::initialize() {
     
     oz::sys_debug_print("[xHCI] Allocating Command Ring\n\r");
     DmaPage cmd_page = allocPage();
+    if (!cmd_page.virt) return false;
     xHCI::TRB::Any* cmd_buf = reinterpret_cast<xHCI::TRB::Any*>(cmd_page.virt);
     std::size_t cmd_ring_size = 4096 / sizeof(xHCI::TRB::Any);
     for (std::size_t i = 0; i < cmd_ring_size; ++i) {
@@ -131,6 +135,7 @@ bool Controller::initialize() {
 
     oz::sys_debug_print("[xHCI] Allocating Event Ring\n\r");
     DmaPage event_page = allocPage();
+    if (!event_page.virt) return false;
     xHCI::TRB::Any* event_buf = reinterpret_cast<xHCI::TRB::Any*>(event_page.virt);
     std::size_t event_ring_size = 4096 / sizeof(xHCI::TRB::Any);
     for (std::size_t i = 0; i < event_ring_size; ++i) {
@@ -141,6 +146,7 @@ bool Controller::initialize() {
 
     oz::sys_debug_print("[xHCI] Allocating ERST\n\r");
     DmaPage erst_page = allocPage();
+    if (!erst_page.virt) return false;
     xHCI::EventRingSegmentTableEntry* erst = reinterpret_cast<xHCI::EventRingSegmentTableEntry*>(erst_page.virt);
     erst[0].RingSegmentBaseAddressLo = static_cast<std::uint32_t>(event_page.phys);
     erst[0].RingSegmentBaseAddressHi = static_cast<std::uint32_t>(event_page.phys >> 32);
@@ -300,6 +306,7 @@ void Controller::issueEnableSlotCommand() {
 
 void Controller::issueAddressDeviceCommand(std::uint8_t slot_id) {
     DmaPage dev_ctx_page = allocPage();
+    if (!dev_ctx_page.virt) return;
     xHCI::DeviceContext* dev_ctx = reinterpret_cast<xHCI::DeviceContext*>(dev_ctx_page.virt);
     for(std::size_t i = 0; i < sizeof(xHCI::DeviceContext); ++i) reinterpret_cast<std::uint8_t*>(dev_ctx)[i] = 0;
     
@@ -308,6 +315,7 @@ void Controller::issueAddressDeviceCommand(std::uint8_t slot_id) {
     devices_[slot_id].device_context_virt = dev_ctx_page.virt;
 
     DmaPage input_ctx_page = allocPage();
+    if (!input_ctx_page.virt) return;
     xHCI::InputContext* input_ctx = reinterpret_cast<xHCI::InputContext*>(input_ctx_page.virt);
     for(std::size_t i = 0; i < sizeof(xHCI::InputContext); ++i) reinterpret_cast<std::uint8_t*>(input_ctx)[i] = 0;
     
@@ -320,6 +328,7 @@ void Controller::issueAddressDeviceCommand(std::uint8_t slot_id) {
     input_ctx->slotContext.Offset04h = (1 << 16); 
 
     DmaPage ep0_ring_page = allocPage();
+    if (!ep0_ring_page.virt) return;
     xHCI::TRB::Any* ep0_ring_buf = reinterpret_cast<xHCI::TRB::Any*>(ep0_ring_page.virt);
     std::size_t ep0_ring_size = 4096 / sizeof(xHCI::TRB::Any);
     
@@ -361,6 +370,7 @@ void Controller::issueAddressDeviceCommand(std::uint8_t slot_id) {
 void Controller::issueGetDescriptor(std::uint8_t slot_id, std::uint8_t desc_type, std::uint8_t desc_index, std::uint16_t length) {
     if (!devices_[slot_id].control_buffer) {
         g_control_pages[slot_id] = allocPage();
+        if (!g_control_pages[slot_id].virt) return;
         devices_[slot_id].control_buffer = g_control_pages[slot_id].virt;
     }
     
@@ -461,6 +471,7 @@ void Controller::issueConfigureEndpointCommand(std::uint8_t slot_id, std::uint8_
     }
     
     DmaPage ep_ring_page = allocPage();
+    if (!ep_ring_page.virt) return;
     xHCI::TRB::Any* ep_ring_buf = reinterpret_cast<xHCI::TRB::Any*>(ep_ring_page.virt);
     std::size_t ep_ring_size = 4096 / sizeof(xHCI::TRB::Any);
     
@@ -505,6 +516,7 @@ static DmaPage g_report_pages[256];
 void Controller::issueInterruptTransfer(std::uint8_t slot_id) {
     if (!devices_[slot_id].report_buffer) {
         g_report_pages[slot_id] = allocPage();
+        if (!g_report_pages[slot_id].virt) return;
         devices_[slot_id].report_buffer = reinterpret_cast<std::uint8_t*>(g_report_pages[slot_id].virt);
     }
     

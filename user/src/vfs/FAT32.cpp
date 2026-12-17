@@ -13,9 +13,14 @@ FAT32File::FAT32File(FAT32FileSystem* fs, std::uint32_t first_cluster, std::size
     : fs(fs), first_cluster(first_cluster), size(size), current_offset(0), dir_cluster(dir_cluster), dir_entry_offset(dir_entry_offset), is_dirty(false) {}
 
 FAT32File::~FAT32File() {
-    // If not closed manually, ensure it's closed here to flush metadata
-    if (is_dirty) {
-        close();
+    // If not closed manually, flush metadata without invoking virtual close() / delete this
+    flushMetadata();
+}
+
+void FAT32File::flushMetadata() {
+    if (is_dirty && dir_cluster != 0) {
+        fs->updateDirEntrySize(dir_cluster, dir_entry_offset, size);
+        is_dirty = false;
     }
 }
 
@@ -153,10 +158,7 @@ std::size_t FAT32File::getSize() const {
 }
 
 void FAT32File::close() {
-    if (is_dirty && dir_cluster != 0) {
-        fs->updateDirEntrySize(dir_cluster, dir_entry_offset, size);
-        is_dirty = false;
-    }
+    flushMetadata();
     delete this;
 }
 
