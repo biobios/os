@@ -197,7 +197,7 @@ public:
     void scrollRegion(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h, std::uint32_t lines, Pixel bg) {
         if (!back_buffer_) return;
         if (lines >= h) {
-            fillRect(x, y, w, h, bg);
+            fillRect(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), w, h, bg);
             return;
         }
         for (std::uint32_t cy = y; cy < y + h - lines; ++cy) {
@@ -205,7 +205,7 @@ public:
             std::size_t src_offset = static_cast<std::size_t>(cy + lines) * width_ + x;
             __builtin_memcpy(&back_buffer_[dst_offset], &back_buffer_[src_offset], static_cast<std::size_t>(w) * sizeof(Pixel));
         }
-        fillRect(x, y + h - lines, w, lines, bg);
+        fillRect(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y + h - lines), w, lines, bg);
     }
 
     // High-speed scanline flush from BackBuffer to physical VRAM
@@ -303,27 +303,27 @@ public:
         if (!disp_) return;
 
         // Window shadow
-        disp_->fillRect(win_x_ + 4, win_y_ + 4, win_w_, win_h_, Pixel{0x10, 0x10, 0x10, 0});
+        disp_->fillRect(static_cast<std::int32_t>(win_x_ + 4), static_cast<std::int32_t>(win_y_ + 4), win_w_, win_h_, Pixel{0x10, 0x10, 0x10, 0});
         // Window background
-        disp_->fillRect(win_x_, win_y_, win_w_, win_h_, Pixel{0x35, 0x2b, 0x22, 0});
+        disp_->fillRect(static_cast<std::int32_t>(win_x_), static_cast<std::int32_t>(win_y_), win_w_, win_h_, Pixel{0x35, 0x2b, 0x22, 0});
         // Window title bar (Deep Slate Blue)
-        disp_->fillRect(win_x_, win_y_, win_w_, 30, Pixel{0x7a, 0x48, 0x22, 0});
+        disp_->fillRect(static_cast<std::int32_t>(win_x_), static_cast<std::int32_t>(win_y_), win_w_, 30, Pixel{0x7a, 0x48, 0x22, 0});
 
         // Window control buttons
-        disp_->fillRect(win_x_ + 10, win_y_ + 9, 12, 12, Pixel{0x40, 0x40, 0xe0, 0}); // Close (Red)
-        disp_->fillRect(win_x_ + 28, win_y_ + 9, 12, 12, Pixel{0x30, 0xc0, 0xe0, 0}); // Minimize (Yellow)
-        disp_->fillRect(win_x_ + 46, win_y_ + 9, 12, 12, Pixel{0x40, 0xd0, 0x40, 0}); // Maximize (Green)
+        disp_->fillRect(static_cast<std::int32_t>(win_x_ + 10), static_cast<std::int32_t>(win_y_ + 9), 12, 12, Pixel{0x40, 0x40, 0xe0, 0}); // Close (Red)
+        disp_->fillRect(static_cast<std::int32_t>(win_x_ + 28), static_cast<std::int32_t>(win_y_ + 9), 12, 12, Pixel{0x30, 0xc0, 0xe0, 0}); // Minimize (Yellow)
+        disp_->fillRect(static_cast<std::int32_t>(win_x_ + 46), static_cast<std::int32_t>(win_y_ + 9), 12, 12, Pixel{0x40, 0xd0, 0x40, 0}); // Maximize (Green)
 
         // Title text
         disp_->drawString(win_x_ + 70, win_y_ + 7, "OZ OS Terminal", Pixel{0xff, 0xff, 0xff, 0});
 
         // Content area
-        disp_->fillRect(cx_, cy_, cw_, ch_, bg_color_);
+        disp_->fillRect(static_cast<std::int32_t>(cx_), static_cast<std::int32_t>(cy_), cw_, ch_, bg_color_);
     }
 
     void clear() {
         if (!disp_) return;
-        disp_->fillRect(cx_, cy_, cw_, ch_, bg_color_);
+        disp_->fillRect(static_cast<std::int32_t>(cx_), static_cast<std::int32_t>(cy_), cw_, ch_, bg_color_);
         cursor_col_ = 0;
         cursor_row_ = 0;
     }
@@ -351,7 +351,7 @@ public:
         if (c == '\b' || c == 0x7F) {
             if (cursor_col_ > 0) {
                 cursor_col_--;
-                disp_->fillRect(cx_ + cursor_col_ * FONT_WIDTH, cy_ + cursor_row_ * FONT_HEIGHT, FONT_WIDTH, FONT_HEIGHT, bg_color_);
+                disp_->fillRect(static_cast<std::int32_t>(cx_ + cursor_col_ * FONT_WIDTH), static_cast<std::int32_t>(cy_ + cursor_row_ * FONT_HEIGHT), FONT_WIDTH, FONT_HEIGHT, bg_color_);
             }
             return;
         }
@@ -362,7 +362,7 @@ public:
         }
 
         // Clear cell before drawing char
-        disp_->fillRect(cx_ + cursor_col_ * FONT_WIDTH, cy_ + cursor_row_ * FONT_HEIGHT, FONT_WIDTH, FONT_HEIGHT, bg_color_);
+        disp_->fillRect(static_cast<std::int32_t>(cx_ + cursor_col_ * FONT_WIDTH), static_cast<std::int32_t>(cy_ + cursor_row_ * FONT_HEIGHT), FONT_WIDTH, FONT_HEIGHT, bg_color_);
         disp_->drawChar(cx_ + cursor_col_ * FONT_WIDTH, cy_ + cursor_row_ * FONT_HEIGHT, c, fg_color_);
         cursor_col_++;
     }
@@ -615,7 +615,7 @@ static void display_console_worker() {
         buf[32] = '\0';
         if (!has_active_surfaces()) {
             g_terminal.write(buf);
-            g_display.flush(g_win_x, g_win_y, g_win_w, g_win_h);
+            g_display.flush(static_cast<std::int32_t>(g_win_x), static_cast<std::int32_t>(g_win_y), g_win_w, g_win_h);
         }
         cresp = oz::IPCMessage{};
         has_reply = true;

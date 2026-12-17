@@ -7,9 +7,9 @@ void oz::utils::to_hex(std::uint64_t num, char* str) {
     for(i = 2*sizeof(num) - 1; i >= 0; i--){
         halfByte = num & 0x000000000000000F;
         if(halfByte >= 10){
-            str[i] = ('A' + halfByte - 0xA);
+            str[i] = static_cast<char>('A' + (halfByte - 0xA));
         }else{
-            str[i] = ('0' + halfByte);
+            str[i] = static_cast<char>('0' + halfByte);
         }
         num = num >> 4;
     }
@@ -37,7 +37,7 @@ void dprint_dec(std::uint64_t val) {
     int idx = 22;
     buf[23] = '\0';
     while (val > 0) {
-        buf[idx--] = '0' + (val % 10);
+        buf[idx--] = static_cast<char>('0' + (val % 10));
         val /= 10;
     }
     dprint(&buf[idx + 1]);

@@ -104,7 +104,7 @@ void dump_threads() {
             else {
                 char tmp[16];
                 int tpos = 0;
-                while (val > 0) { tmp[tpos++] = '0' + (val % 10); val /= 10; }
+                while (val > 0) { tmp[tpos++] = static_cast<char>('0' + (val % 10)); val /= 10; }
                 while (tpos > 0) buf[pos++] = tmp[--tpos];
             }
             buf[pos] = '\0';

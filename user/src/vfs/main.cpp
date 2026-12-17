@@ -194,7 +194,7 @@ static void print_dec(std::uint64_t val) {
         char temp[24];
         int t_idx = 0;
         while (val > 0) {
-            temp[t_idx++] = '0' + (val % 10);
+            temp[t_idx++] = static_cast<char>('0' + (val % 10));
             val /= 10;
         }
         while (t_idx > 0) {
@@ -361,7 +361,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 // 2. Resolve base directory cluster
                 std::uint32_t base_cluster = fat32 ? fat32->getRootCluster() : 0;
                 if (base_dir_handle > 0) {
-                    OpenDirectory* d = get_dir(base_dir_handle);
+                    OpenDirectory* d = get_dir(static_cast<int>(base_dir_handle));
                     if (d && d->cluster != 0) {
                         base_cluster = d->cluster;
                     } else {

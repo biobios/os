@@ -115,7 +115,7 @@ void render_status_bar(bool auto_commit = true) {
     // 1. Workspaces [1]  2  3  ...
     for (std::uint8_t i = 0; i < oz::wm::MAX_WORKSPACES; ++i) {
         char ws_label[5] = " 1 ";
-        ws_label[1] = '1' + i;
+        ws_label[1] = static_cast<char>('1' + i);
 
         if (i == g_wm.active_workspace()) {
             ws_label[0] = '[';
@@ -161,7 +161,7 @@ void render_status_bar(bool auto_commit = true) {
         cx = bar_draw_string(cx + 8, cy, "|", fg_inactive, bg_bar);
         cx += 8;
         char min_str[16] = "Min: [0]";
-        min_str[6] = '0' + static_cast<char>(g_wm.scratchpad_count() % 10);
+        min_str[6] = static_cast<char>('0' + (g_wm.scratchpad_count() % 10));
         bar_draw_string(cx, cy, min_str, Pixel{0xff, 0xaa, 0x00, 0}, bg_bar);
     }
 

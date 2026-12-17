@@ -111,7 +111,7 @@ void Controller::probePorts() {
             DmaBuffer fb_buf = allocDmaPages(1);
             if (!cl_buf.virt || !fb_buf.virt) {
                 char dbg[64] = "[AHCI] Port X: failed to allocate DMA memory!\n\r";
-                dbg[12] = '0' + static_cast<char>(i);
+                dbg[12] = static_cast<char>('0' + i);
                 sys_write(dbg);
                 continue;
             }
@@ -148,9 +148,9 @@ void Controller::probePorts() {
             // Debug: print port status
             {
                 char dbg[64] = "[AHCI] Port X: det=X ipm=X sig=XXXXXXXX\n\r";
-                dbg[12] = '0' + static_cast<char>(i);
-                dbg[19] = '0' + det;
-                dbg[25] = '0' + ipm;
+                dbg[12] = static_cast<char>('0' + i);
+                dbg[19] = static_cast<char>('0' + det);
+                dbg[25] = static_cast<char>('0' + ipm);
                 const char hx[] = "0123456789ABCDEF";
                 std::uint32_t sig = port->sig;
                 for (int h = 0; h < 8; h++) {
@@ -163,7 +163,7 @@ void Controller::probePorts() {
                 std::uint32_t sig = port->sig;
                 if (sig == SATA_SIG_ATAPI) {
                     char dbg[64] = "[AHCI] Port X is ATAPI device, skipping.\n\r";
-                    dbg[12] = '0' + static_cast<char>(i);
+                    dbg[12] = static_cast<char>('0' + i);
                     sys_write(dbg);
                     continue;
                 }
@@ -180,7 +180,7 @@ void Controller::probePorts() {
                 }
                 if (!ready) {
                     char dbg[64] = "[AHCI] Port X busy timeout, skipping.\n\r";
-                    dbg[12] = '0' + static_cast<char>(i);
+                    dbg[12] = static_cast<char>('0' + i);
                     sys_write(dbg);
                     continue;
                 }
@@ -189,7 +189,7 @@ void Controller::probePorts() {
                 sig = port->sig;
                 {
                     char dbg[64] = "[AHCI] Port X: sig=XXXXXXXX\n\r";
-                    dbg[12] = '0' + static_cast<char>(i);
+                    dbg[12] = static_cast<char>('0' + i);
                     const char hx[] = "0123456789ABCDEF";
                     for (int h = 0; h < 8; h++) {
                         dbg[19 + h] = hx[(sig >> (28 - h * 4)) & 0xF];

@@ -90,14 +90,14 @@ private:
         }
 
         if (node->split == SplitType::VERTICAL) {
-            std::uint32_t w1 = static_cast<std::uint32_t>(r.w * node->ratio);
+            std::uint32_t w1 = static_cast<std::uint32_t>(static_cast<float>(r.w) * node->ratio);
             std::uint32_t w2 = r.w - w1;
             Rect r1{r.x, r.y, w1, r.h};
             Rect r2{static_cast<std::int32_t>(r.x + w1), r.y, w2, r.h};
             update_geometry(node->first, r1);
             update_geometry(node->second, r2);
         } else if (node->split == SplitType::HORIZONTAL) {
-            std::uint32_t h1 = static_cast<std::uint32_t>(r.h * node->ratio);
+            std::uint32_t h1 = static_cast<std::uint32_t>(static_cast<float>(r.h) * node->ratio);
             std::uint32_t h2 = r.h - h1;
             Rect r1{r.x, r.y, r.w, h1};
             Rect r2{r.x, static_cast<std::int32_t>(r.y + h1), r.w, h2};

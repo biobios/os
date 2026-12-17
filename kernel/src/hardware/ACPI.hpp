@@ -21,7 +21,7 @@ struct SystemDescriptionTableHeader {
     std::uint32_t CreatorRevision;
     void getSignature(char* out) {
         for (std::size_t i = 0; i < sizeof(Signature); i++) {
-            out[i] = this->Signature[i];
+            out[i] = static_cast<char>(this->Signature[i]);
         }
     }
 

@@ -76,7 +76,7 @@ static void print_dec(std::uint64_t val) {
     char tmp[24];
     int tpos = 0;
     while (val > 0) {
-        tmp[tpos++] = '0' + (val % 10);
+        tmp[tpos++] = static_cast<char>('0' + (val % 10));
         val /= 10;
     }
     while (tpos > 0) {

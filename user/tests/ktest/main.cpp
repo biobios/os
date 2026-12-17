@@ -22,8 +22,8 @@ void cdt_remove_and_reparent(CdtNode* target) {
 [[maybe_unused]] static void print_hex(std::uint64_t val) {
     char buf[17];
     for (int i = 15; i >= 0; --i) {
-        int nibble = (val >> (i * 4)) & 0xF;
-        buf[15 - i] = (nibble < 10) ? ('0' + nibble) : ('A' + nibble - 10);
+        int nibble = static_cast<int>((val >> (i * 4)) & 0xF);
+        buf[15 - i] = static_cast<char>((nibble < 10) ? ('0' + nibble) : ('A' + nibble - 10));
     }
     buf[16] = '\0';
     oz::sys_debug_print(buf);
@@ -12000,8 +12000,8 @@ static void idu_bind_and_cancel_handler() {
     oz::IPCMessage msg{}, rep{};
     if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
         g_idu_h_bind_ret = oz::sys_tcb_bind_baton(g_idu_target_tcb, g_idu_target_baton);
-        g_idu_h_call_ret = oz::sys_invoke_ipc(
-            oz::pack_ipc_ctrl(oz::Syscall::Call), g_idu_s1_send).code;
+        g_idu_h_call_ret = static_cast<int>(oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call), g_idu_s1_send).code);
         oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
     }
     worker_exit();

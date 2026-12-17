@@ -35,7 +35,7 @@ namespace oz{
             return result;
         }
         inline char toupper(char c) {
-            if (c >= 'a' && c <= 'z') return c - 32;
+            if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
             return c;
         }
     }
