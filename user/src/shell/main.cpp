@@ -57,8 +57,8 @@ static void term_draw_char(std::uint32_t col, std::uint32_t row, char c, Pixel f
     std::uint32_t px = col * FONT_WIDTH;
     std::uint32_t py = row * FONT_HEIGHT;
 
-    for (int r = 0; r < FONT_HEIGHT; ++r) {
-        for (int c_idx = 0; c_idx < FONT_WIDTH; ++c_idx) {
+    for (std::size_t r = 0; r < FONT_HEIGHT; ++r) {
+        for (std::size_t c_idx = 0; c_idx < FONT_WIDTH; ++c_idx) {
             Pixel p = font_bitmap[c - 32][r][c_idx] ? fg : bg;
             g_win_buffer[(py + r) * 640 + (px + c_idx)] = p;
         }
@@ -69,8 +69,8 @@ static void term_clear_cell(std::uint32_t col, std::uint32_t row, Pixel bg) {
     if (!g_win_buffer || col >= 80 || row >= 24) return;
     std::uint32_t px = col * FONT_WIDTH;
     std::uint32_t py = row * FONT_HEIGHT;
-    for (int r = 0; r < FONT_HEIGHT; ++r) {
-        for (int c = 0; c < FONT_WIDTH; ++c) {
+    for (std::size_t r = 0; r < FONT_HEIGHT; ++r) {
+        for (std::size_t c = 0; c < FONT_WIDTH; ++c) {
             g_win_buffer[(py + r) * 640 + (px + c)] = bg;
         }
     }

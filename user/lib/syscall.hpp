@@ -238,6 +238,7 @@ int sys_notification_unbind_parent(std::uint32_t child_notif_cap);
 
 } // extern "C"
 
+[[deprecated("Use sys_invoke or sys_invoke_ipc for pure IPC ABI")]]
 inline std::uint64_t syscall(Syscall number,
                              std::uint64_t arg1 = 0, std::uint64_t arg2 = 0,
                              std::uint64_t arg3 = 0, std::uint64_t arg4 = 0,

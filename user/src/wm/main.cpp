@@ -66,8 +66,8 @@ void bar_draw_char(std::uint32_t x, std::uint32_t y, char c, Pixel fg, Pixel bg)
     if (c < 32 || c > 126) return;
     if (x + FONT_WIDTH > g_screen_width || y + FONT_HEIGHT > oz::wm::STATUS_BAR_HEIGHT) return;
 
-    for (int r = 0; r < FONT_HEIGHT; ++r) {
-        for (int col = 0; col < FONT_WIDTH; ++col) {
+    for (std::size_t r = 0; r < FONT_HEIGHT; ++r) {
+        for (std::size_t col = 0; col < FONT_WIDTH; ++col) {
             Pixel p = font_bitmap[c - 32][r][col] ? fg : bg;
             g_bar_buffer[(y + r) * g_screen_width + (x + col)] = p;
         }
@@ -80,7 +80,7 @@ std::uint32_t bar_draw_string(std::uint32_t x, std::uint32_t y, const char* str,
         bar_draw_char(x, y, *str, fg, bg);
         // Clear 1px column after character to avoid glyph touching
         if (x + FONT_WIDTH < g_screen_width) {
-            for (int r = 0; r < FONT_HEIGHT; ++r) {
+            for (std::size_t r = 0; r < FONT_HEIGHT; ++r) {
                 if (y + r < oz::wm::STATUS_BAR_HEIGHT) {
                     g_bar_buffer[(y + r) * g_screen_width + (x + FONT_WIDTH)] = bg;
                 }

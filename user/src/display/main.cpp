@@ -177,8 +177,8 @@ public:
         if (!back_buffer_ || c < 32 || c > 126) return;
         if (x + FONT_WIDTH > width_ || y + FONT_HEIGHT > height_) return;
 
-        for (int r = 0; r < FONT_HEIGHT; ++r) {
-            for (int col = 0; col < FONT_WIDTH; ++col) {
+        for (std::size_t r = 0; r < FONT_HEIGHT; ++r) {
+            for (std::size_t col = 0; col < FONT_WIDTH; ++col) {
                 if (font_bitmap[c - 32][r][col]) {
                     back_buffer_[(y + r) * width_ + (x + col)] = fg;
                 }

@@ -2063,7 +2063,10 @@ static void run_capability_lifecycle_new_spec_tests() {
 
     // 11. Abolished syscall 5 returns SYS_ERR_INVALID
     {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         std::int64_t sys5_res = static_cast<std::int64_t>(oz::syscall(5, 0, 0, 0, 0, 0, 0));
+#pragma clang diagnostic pop
         TEST_REPORT("KTEST", "Abolished syscall 5 returns SYS_ERR_INVALID", sys5_res == oz::SYS_ERR_INVALID);
     }
 }
@@ -5818,7 +5821,7 @@ static void vi_fast_handler() {
     oz::IPCMessage msg{}, rep{};
     if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
         while (true) {
-            ++g_vi_fast_count;
+            g_vi_fast_count = g_vi_fast_count + 1;
             oz::sys_notification_signal(g_vi_notif, static_cast<std::uint64_t>(g_vi_fast_count));
             if (oz::sys_reply_and_recv(g_vi_irq_ep, &rep, &msg) != 0) {
                 break;
@@ -5832,7 +5835,7 @@ static void vi_s1_server() {
     oz::IPCMessage req{}, rep{};
     if (oz::sys_recv(g_vi_s1_recv, &req) == 0) {
         while (true) {
-            ++g_vi_s1_count;
+            g_vi_s1_count = g_vi_s1_count + 1;
             if (g_vi_demote_mode) {
                 g_vi_demote_s1_entered = 1;
                 std::uint64_t b = 0;

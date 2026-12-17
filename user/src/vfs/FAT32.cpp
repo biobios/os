@@ -198,7 +198,7 @@ bool FAT32Directory::readEntry(char* nameOut, std::size_t maxLen, bool& isDirOut
             }
 
             // Normal entry found
-            int name_idx = 0;
+            std::size_t name_idx = 0;
             for (int i = 0; i < 8 && entry->name[i] != ' '; ++i) {
                 if (name_idx < maxLen - 1) nameOut[name_idx++] = entry->name[i];
             }
