@@ -11,7 +11,9 @@ BufferCacheManager::BufferCacheManager()
     : lru_head(nullptr), lru_tail(nullptr), free_list(nullptr),
       cache_memory(nullptr), buffer_heads(nullptr) 
 {
-    std::memset(hash_table, 0, sizeof(hash_table));
+    for (auto& bucket : hash_table) {
+        bucket = nullptr;
+    }
 }
 
 // Destructor removed
@@ -23,7 +25,9 @@ void BufferCacheManager::init() {
     cache_memory = new std::uint8_t[MAX_CACHE_BLOCKS * CACHE_BLOCK_SIZE];
     buffer_heads = new BufferHead[MAX_CACHE_BLOCKS];
     
-    std::memset(hash_table, 0, sizeof(hash_table));
+    for (auto& bucket : hash_table) {
+        bucket = nullptr;
+    }
     lru_head = nullptr;
     lru_tail = nullptr;
     

@@ -13,11 +13,9 @@ extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf) {
     IpcSendCapMode cap_mode = oz::get_ipc_cap_mode(raw_rax);
 
     DispatchDecision dec{};
-    if (oz::has_reserved_ctrl_bits(raw_rax) || cap_mode == IpcSendCapMode::RESERVED) {
-        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        dec = {cur};
-    } else if ((num == Syscall::Recv && cap_mode != IpcSendCapMode::NONE) ||
-               (num == Syscall::Reply && tf->r13 != 0)) {
+    if (oz::has_reserved_ctrl_bits(raw_rax) || cap_mode == IpcSendCapMode::RESERVED ||
+        (num == Syscall::Recv && cap_mode != IpcSendCapMode::NONE) ||
+        (num == Syscall::Reply && tf->r13 != 0)) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
         dec = {cur};
     } else if (cap_mode != IpcSendCapMode::NONE && tf->r12 == oz::CPTR_NULL &&

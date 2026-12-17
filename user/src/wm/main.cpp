@@ -410,7 +410,7 @@ void handle_key_input(char ascii, std::uint8_t scancode, std::uint32_t modifiers
     if (win) {
         oz::IPCMessage event_msg{};
         event_msg.data[0] = static_cast<std::uint64_t>(oz::ipc::WMEventType::KEY_DOWN);
-        event_msg.data[1] = static_cast<std::uint64_t>(ascii);
+        event_msg.data[1] = static_cast<std::uint64_t>(static_cast<std::uint8_t>(ascii));
         event_msg.data[2] = static_cast<std::uint64_t>(scancode);
         event_msg.data[3] = static_cast<std::uint64_t>(modifiers);
         win->enqueue_key(event_msg);

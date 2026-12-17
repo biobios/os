@@ -225,7 +225,7 @@ static std::size_t vfs_read(int handle, std::size_t offset, char* buf, std::size
         oz::IPCMessage req{};
         req.data[0] = oz::ipc::vfs_make_command(oz::ipc::VfsCmd::READ, 0);
         req.data[1] = static_cast<std::uint64_t>(handle);
-        req.data[2] = static_cast<std::uint64_t>(offset + total_read);
+        req.data[2] = static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(total_read);
         req.data[3] = static_cast<std::uint64_t>(chunk);
 
         oz::IPCMessage resp{};
@@ -258,7 +258,7 @@ static std::size_t vfs_write(int handle, std::size_t offset, const char* buf, st
         oz::IPCMessage req{};
         req.data[0] = oz::ipc::vfs_make_command(oz::ipc::VfsCmd::WRITE, 0);
         req.data[1] = static_cast<std::uint64_t>(handle);
-        req.data[2] = static_cast<std::uint64_t>(offset + total_written);
+        req.data[2] = static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(total_written);
         req.data[3] = static_cast<std::uint64_t>(chunk);
 
         oz::IPCMessage resp{};

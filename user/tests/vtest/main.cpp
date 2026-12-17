@@ -22,7 +22,7 @@ struct VfsOpenAtResult {
     std::size_t size{0};
 };
 
-static VfsOpenAtResult vfs_openat(std::uint32_t dir_send_cap, std::uint32_t dir_recv_cap,
+static VfsOpenAtResult vfs_openat(std::uint32_t dir_send_cap, std::uint32_t /*dir_recv_cap*/,
                                   const char* rel_path, oz::ipc::VfsOpenFlags flags,
                                   std::uint32_t base_dir_handle = 0) {
     VfsOpenAtResult res{};

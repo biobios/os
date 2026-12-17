@@ -58,7 +58,7 @@ static void onHIDReport(const std::uint8_t* report) {
             } else {
                 oz::IPCMessage msg{};
                 msg.data[0] = static_cast<std::uint64_t>(oz::ipc::WMEventType::KEY_DOWN);
-                msg.data[1] = static_cast<std::uint64_t>(event.ascii);
+                msg.data[1] = static_cast<std::uint64_t>(static_cast<std::uint8_t>(event.ascii));
                 msg.data[2] = static_cast<std::uint64_t>(event.keycode);
                 msg.data[3] = static_cast<std::uint64_t>(mod);
                 oz::IPCMessage resp{};

@@ -151,9 +151,8 @@ int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, st
     }
 
     int err = 0;
-    if (self_pin.is_null() || parent_pin.is_null()) {
-        err = static_cast<int>(SYS_ERR_INVALID);
-    } else if (!cap_bind_slot(&parent_cslot, &parent_pin, BindingSlotKind::NotifParent, this, badge, true)) {
+    if (self_pin.is_null() || parent_pin.is_null() ||
+        !cap_bind_slot(&parent_cslot, &parent_pin, BindingSlotKind::NotifParent, this, badge, true)) {
         err = static_cast<int>(SYS_ERR_INVALID);
     } else {
         parent->add_child_internal(this);

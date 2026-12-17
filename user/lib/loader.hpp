@@ -148,7 +148,7 @@ inline SpawnedProcess spawn_process(
     std::size_t elf_size,
     std::uint64_t staging_vaddr,
     const ProcessStartupInfo* startup_info,
-    bool is_interrupt_thread
+    bool /*is_interrupt_thread*/
 ) {
 
     SpawnedProcess result{};

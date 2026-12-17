@@ -227,12 +227,15 @@ void PciDeviceEntry::add_ref() {
 }
 
 void PciDeviceEntry::release_ref() {
-    if (ref_count > 0 && --ref_count == 0) {
-        // Synchronous destruction path: clear BME only (no 100ms FLR, no child BAR Frame revoke)
-        set_bus_master(false);
-        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-            if (!irq_cslots[i].is_null()) {
-                cdt_remove_and_reparent(&irq_cslots[i]);
+    if (ref_count > 0) {
+        --ref_count;
+        if (ref_count == 0) {
+            // Synchronous destruction path: clear BME only (no 100ms FLR, no child BAR Frame revoke)
+            set_bus_master(false);
+            for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+                if (!irq_cslots[i].is_null()) {
+                    cdt_remove_and_reparent(&irq_cslots[i]);
+                }
             }
         }
     }
@@ -659,12 +662,15 @@ void IommuGroupEntry::add_ref() {
 }
 
 void IommuGroupEntry::release_ref() {
-    if (ref_count > 0 && --ref_count == 0) {
-        if (!ioas_cslot.is_null()) {
-            cdt_remove_and_reparent(&ioas_cslot);
-        }
-        if (!fault_notif_cslot.is_null()) {
-            cdt_remove_and_reparent(&fault_notif_cslot);
+    if (ref_count > 0) {
+        --ref_count;
+        if (ref_count == 0) {
+            if (!ioas_cslot.is_null()) {
+                cdt_remove_and_reparent(&ioas_cslot);
+            }
+            if (!fault_notif_cslot.is_null()) {
+                cdt_remove_and_reparent(&fault_notif_cslot);
+            }
         }
     }
 }

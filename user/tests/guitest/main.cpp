@@ -143,7 +143,7 @@ static void run_wm_tests(std::uint32_t cap_wm_send) {
             auto send_key_to_wm = [&](char ascii, std::uint8_t scancode, std::uint32_t mod) {
                 oz::IPCMessage kmsg{};
                 kmsg.data[0] = static_cast<std::uint64_t>(oz::ipc::WMEventType::KEY_DOWN);
-                kmsg.data[1] = static_cast<std::uint64_t>(ascii);
+                kmsg.data[1] = static_cast<std::uint64_t>(static_cast<std::uint8_t>(ascii));
                 kmsg.data[2] = static_cast<std::uint64_t>(scancode);
                 kmsg.data[3] = static_cast<std::uint64_t>(mod);
                 oz::IPCMessage kresp{};

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <utility>
-#include <new>
+#include <memory>
 #include <concepts>
 
 namespace oz {
@@ -56,9 +56,10 @@ inline constexpr OzError to_oz_error(std::int64_t sys_ret) noexcept {
         case -7:  return OzError::InvalidArgument;   // SYS_ERR_INVALID_STATE
         case -8:  return OzError::PermissionDenied;  // SYS_ERR_PERM
         case -9:  return OzError::OutOfMemory;       // SYS_ERR_NO_MEMORY
-        case -10: return OzError::InvalidCptr;       // SYS_ERR_INVALID_CPTR
-        case -11: return OzError::InvalidCptr;       // SYS_ERR_LOOKUP_GUARD_MISMATCH
-        case -12: return OzError::InvalidCptr;       // SYS_ERR_LOOKUP_NOT_CNODE
+        case -10: // SYS_ERR_INVALID_CPTR
+        case -11: // SYS_ERR_LOOKUP_GUARD_MISMATCH
+        case -12: // SYS_ERR_LOOKUP_NOT_CNODE
+            return OzError::InvalidCptr;
         case -13: return OzError::OutOfSlots;        // SYS_ERR_NO_SLOTS
         case -14: return OzError::NotSupported;      // SYS_ERR_NOT_SUPPORTED
         default:  return OzError::SystemError;
@@ -96,17 +97,17 @@ public:
 
     Result(const Result& other) : is_ok_(other.is_ok_) {
         if (is_ok_) {
-            new (&value_) T(other.value_);
+            std::construct_at(&value_, other.value_);
         } else {
-            new (&error_) E(other.error_);
+            std::construct_at(&error_, other.error_);
         }
     }
 
     Result(Result&& other) noexcept : is_ok_(other.is_ok_) {
         if (is_ok_) {
-            new (&value_) T(std::move(other.value_));
+            std::construct_at(&value_, std::move(other.value_));
         } else {
-            new (&error_) E(std::move(other.error_));
+            std::construct_at(&error_, std::move(other.error_));
         }
     }
 
@@ -115,9 +116,9 @@ public:
             destroy_active();
             is_ok_ = other.is_ok_;
             if (is_ok_) {
-                new (&value_) T(other.value_);
+                std::construct_at(&value_, other.value_);
             } else {
-                new (&error_) E(other.error_);
+                std::construct_at(&error_, other.error_);
             }
         }
         return *this;
@@ -128,9 +129,9 @@ public:
             destroy_active();
             is_ok_ = other.is_ok_;
             if (is_ok_) {
-                new (&value_) T(std::move(other.value_));
+                std::construct_at(&value_, std::move(other.value_));
             } else {
-                new (&error_) E(std::move(other.error_));
+                std::construct_at(&error_, std::move(other.error_));
             }
         }
         return *this;

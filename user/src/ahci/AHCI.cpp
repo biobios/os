@@ -309,7 +309,7 @@ bool AHCIPortDevice::readSectors(std::uint64_t lba, std::uint32_t count, void* b
     cmdtbl->prdt_entry[0].i = 1;
     
     // Set up Command FIS
-    FIS_REG_H2D* cmdfis = reinterpret_cast<FIS_REG_H2D*>((void*)cmdtbl->cfis);
+    FIS_REG_H2D* cmdfis = reinterpret_cast<FIS_REG_H2D*>(const_cast<std::uint8_t*>(cmdtbl->cfis));
     
     cmdfis->fis_type = FIS_TYPE_REG_H2D;
     cmdfis->c = 1; // Command
@@ -381,7 +381,7 @@ bool AHCIPortDevice::writeSectors(std::uint64_t lba, std::uint32_t count, const 
     cmdtbl->prdt_entry[0].i = 1;
     
     // Set up Command FIS
-    FIS_REG_H2D* cmdfis = reinterpret_cast<FIS_REG_H2D*>((void*)cmdtbl->cfis);
+    FIS_REG_H2D* cmdfis = reinterpret_cast<FIS_REG_H2D*>(const_cast<std::uint8_t*>(cmdtbl->cfis));
     
     cmdfis->fis_type = FIS_TYPE_REG_H2D;
     cmdfis->c = 1; // Command
