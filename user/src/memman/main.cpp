@@ -13,9 +13,9 @@ OZ_MANIFEST((oz::ProcessManifest{
     .default_data_dir = {}
 }));
 
-static constexpr std::uint32_t CAP_CONSOLE_WRITE = 1;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CONSOLE_WRITE = 1;
 static constexpr std::uint32_t CAP_MEMMAN_RECV   = 2;
-static constexpr std::uint32_t CAP_MEMMAN_REPLY  = 3;
+[[maybe_unused]] static constexpr std::uint32_t CAP_MEMMAN_REPLY  = 3;
 
 extern "C" void _start() {
     oz::sys_write("[MemMan] Memory Manager server started (Ring 3)!\n\r");

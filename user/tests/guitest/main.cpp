@@ -8,8 +8,8 @@ namespace oz::guitest {
 
 static constexpr std::uint64_t BOOTINFO_VADDR = 0x600000000000ULL;
 static constexpr std::uint64_t INITRD_VADDR   = 0x500000000000ULL;
-static constexpr std::uint32_t CAP_DISPLAY_SEND = 6;
-static constexpr std::uint32_t CAP_WM_SEND      = 7;
+[[maybe_unused]] static constexpr std::uint32_t CAP_DISPLAY_SEND = 6;
+[[maybe_unused]] static constexpr std::uint32_t CAP_WM_SEND      = 7;
 
 struct Pixel {
     std::uint8_t b{0};

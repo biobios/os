@@ -15,7 +15,7 @@
 //   232: shared buffer frame for client 1 (procman) (64KB in Level 1 PT)
 
 static constexpr std::uint32_t CAP_CLIENT_RECV = 4;
-static constexpr std::uint32_t CAP_CLIENT_REPLY_BASE = 5;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CLIENT_REPLY_BASE = 5;
 static constexpr std::uint32_t MAX_CLIENTS = 2;
 
 static constexpr std::uint32_t CLIENT_BUF_SLOTS[MAX_CLIENTS] = {231, 232};
@@ -71,7 +71,7 @@ static OpenDirectory* get_dir(int handle) {
     return &open_dirs[handle];
 }
 
-static void free_dir_handle(int handle) {
+[[maybe_unused]] static void free_dir_handle(int handle) {
     if (handle > 0 && handle < MAX_OPEN_DIRS) {
         if (open_dirs[handle].dir) {
             open_dirs[handle].dir->close();
@@ -105,7 +105,7 @@ struct FileSession {
 static constexpr std::size_t MAX_FILE_SESSIONS = 16;
 static FileSession file_sessions[MAX_FILE_SESSIONS] = {};
 
-static void handle_file_session_request(FileSession& sess) {
+[[maybe_unused]] static void handle_file_session_request(FileSession& sess) {
     oz::IPCMessage req{};
     int res = oz::sys_reply_recv(sess.vfs_ep, nullptr, &req);
     if (res != 0) {
@@ -313,7 +313,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         resp = oz::IPCMessage{};
 
         char* client_buf = (client_id < MAX_CLIENTS) ? client_bufs[client_id] : nullptr;
-        std::uint32_t reply_cap = (client_id < MAX_CLIENTS) ? (CAP_CLIENT_REPLY_BASE + client_id) : 0;
 
         switch (cmd) {
             case oz::ipc::VfsCmd::REGISTER_BLOCK_DEV: {

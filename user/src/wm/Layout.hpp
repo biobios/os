@@ -54,7 +54,6 @@ public:
 class LayoutTree {
 private:
     LayoutNode pool_[MAX_NODES_PER_TREE]{};
-    std::size_t pool_used_{0};
     LayoutNode* root_{nullptr};
     Rect bounds_{};
     std::uint32_t border_width_{2};

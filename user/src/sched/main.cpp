@@ -7,14 +7,14 @@
 // Architecture: Baton Scheduling Context & Radix-64 Multi-stage Notification Model
 // Policy: Baton (Scheduling Context) management, priority, time accounting, and pure Notification wakeup.
 
-static constexpr std::uint32_t CAP_CONSOLE_WRITE = 1;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CONSOLE_WRITE = 1;
 static constexpr std::uint32_t CAP_SCHED_RECV    = 2;
 static constexpr std::uint32_t CAP_SCHED_NOTIF   = 3; // Root Notification for waking up
 
 static constexpr std::size_t MAX_GROUPS = 4;
 static constexpr std::size_t BATONS_PER_GROUP = 64;
 static constexpr std::size_t MAX_BATONS = MAX_GROUPS * BATONS_PER_GROUP;
-static constexpr std::uint64_t BADGE_SCHED_IPC = 1ULL << 63;
+[[maybe_unused]] static constexpr std::uint64_t BADGE_SCHED_IPC = 1ULL << 63;
 
 static constexpr std::size_t MAX_FREE_BATONS = 128;
 static std::uint32_t g_baton_pool[MAX_FREE_BATONS]{};

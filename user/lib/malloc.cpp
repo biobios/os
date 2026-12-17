@@ -46,8 +46,8 @@ namespace {
     BlockHeader* block_list_head = nullptr;
     BlockHeader* block_list_tail = nullptr;
     
-    static constexpr std::uint32_t CAP_SELF_VSPACE = 0;
-    static constexpr std::uint32_t CAP_RAM_SLOT = 240;
+    [[maybe_unused]] static constexpr std::uint32_t CAP_SELF_VSPACE = 0;
+    [[maybe_unused]] static constexpr std::uint32_t CAP_RAM_SLOT = 240;
 
     // Helper to check if block B immediately follows block A in virtual address space
     inline bool are_physically_adjacent(const BlockHeader* a, const BlockHeader* b) {

@@ -13,7 +13,7 @@ namespace oz {
 class IPCBlockDevice : public BlockDevice {
 private:
     std::uint32_t send_cap{0};        // Cap for sending legacy requests to AHCI
-    std::uint32_t recv_cap{0};        // Cap for receiving legacy responses from AHCI
+    [[maybe_unused]] std::uint32_t recv_cap{0};        // Cap for receiving legacy responses from AHCI
     std::uint32_t notif_ahci_cap{0};  // Cap for signaling AHCI (Notification)
     std::uint32_t notif_vfs_cap{0};   // Cap for receiving completion from AHCI (Notification)
     std::uint32_t ring_buf_cap{0};    // Cap for shared BlockIORing frame

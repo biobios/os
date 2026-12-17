@@ -23,7 +23,7 @@ struct Pixel {
     std::uint8_t a;
 };
 
-static constexpr std::uint32_t CAP_CONSOLE_SEND = 1;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CONSOLE_SEND = 1;
 static constexpr std::uint32_t CAP_DISPLAY_RECV = 2;
 static constexpr std::uint32_t CAP_COMMAND_RECV = 3;
 static constexpr std::uint64_t FB_VADDR = 0x650000000000ULL;

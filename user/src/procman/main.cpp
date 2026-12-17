@@ -18,15 +18,15 @@ OZ_MANIFEST((oz::ProcessManifest{
 
 static constexpr std::uint32_t CAP_CONSOLE_WRITE   = 1;
 static constexpr std::uint32_t CAP_PROCMAN_RECV    = 2;
-static constexpr std::uint32_t CAP_PROCMAN_REPLY   = 3;
+[[maybe_unused]] static constexpr std::uint32_t CAP_PROCMAN_REPLY   = 3;
 static constexpr std::uint32_t CAP_MEMMAN_SEND     = 4;
-static constexpr std::uint32_t CAP_MEMMAN_RECV     = 5;
+[[maybe_unused]] static constexpr std::uint32_t CAP_MEMMAN_RECV     = 5;
 static constexpr std::uint32_t CAP_VFS_SEND        = 6;
-static constexpr std::uint32_t CAP_VFS_RECV        = 7;
+[[maybe_unused]] static constexpr std::uint32_t CAP_VFS_RECV        = 7;
 static constexpr std::uint32_t CAP_VFS_SHARED_BUF  = 8;
 static constexpr std::uint32_t CAP_WM_SEND         = 9;
 static constexpr std::uint32_t CAP_DISPLAY_SEND    = 10;
-static constexpr std::uint32_t CAP_DRIVMAN_SEND    = 11;
+[[maybe_unused]] static constexpr std::uint32_t CAP_DRIVMAN_SEND    = 11;
 static constexpr std::uint32_t CAP_SCHED_SEND      = 12;
 static constexpr std::uint32_t CAP_SHELL_SHARED_BUF = 13;
 
@@ -36,7 +36,7 @@ static char* g_shared_buf = nullptr;
 
 static std::uint32_t g_procman_work_untyped = oz::INVALID_CAP_ID;
 
-static void to_hex_str(std::uint64_t val, char* out) {
+[[maybe_unused]] static void to_hex_str(std::uint64_t val, char* out) {
     const char* digits = "0123456789ABCDEF";
     for (int i = 15; i >= 0; --i) {
         out[i] = digits[val & 0xF];

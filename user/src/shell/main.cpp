@@ -23,13 +23,13 @@ OZ_MANIFEST((oz::ProcessManifest{
     .default_data_dir = {}
 }));
 
-static constexpr std::uint32_t CAP_CONSOLE_WRITE   = 1;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CONSOLE_WRITE   = 1;
 static constexpr std::uint32_t CAP_SHELL_INPUT     = 2;
 static constexpr std::uint32_t CAP_VFS_SEND        = 3;
-static constexpr std::uint32_t CAP_VFS_RECV        = 4;
-static constexpr std::uint32_t CAP_VFS_SHARED_BUF  = 5;
+[[maybe_unused]] static constexpr std::uint32_t CAP_VFS_RECV        = 4;
+[[maybe_unused]] static constexpr std::uint32_t CAP_VFS_SHARED_BUF  = 5;
 static constexpr std::uint32_t CAP_PROCMAN_SEND    = 6;
-static constexpr std::uint32_t CAP_PROCMAN_RECV    = 7;
+[[maybe_unused]] static constexpr std::uint32_t CAP_PROCMAN_RECV    = 7;
 
 static constexpr std::uint64_t VFS_SHARED_BUF_VIRT = 0x300000000000ULL;
 static char* g_shared_buf = nullptr;
@@ -40,7 +40,6 @@ static std::uint32_t g_surf_id = 0;
 static std::uint32_t g_win_id = 0;
 static std::uint32_t g_cap_display = 0;
 static std::uint32_t g_cap_wm = 0;
-static std::uint32_t g_input_recv = 0;
 static std::uint32_t g_notif_gui_input = 0;
 static Pixel* g_win_buffer = nullptr;
 static std::uint32_t g_cursor_col = 0;
@@ -48,7 +47,7 @@ static std::uint32_t g_cursor_row = 0;
 
 static constexpr Pixel BG_COLOR{0x2b, 0x1f, 0x18, 0};      // Dark charcoal/slate (BGR format)
 static constexpr Pixel FG_TEXT{0xee, 0xee, 0xee, 0};       // Off-white
-static constexpr Pixel FG_PROMPT{0xff, 0xff, 0x00, 0};     // Cyan (b=0xff, g=0xff, r=0x00)
+[[maybe_unused]] static constexpr Pixel FG_PROMPT{0xff, 0xff, 0x00, 0};     // Cyan (b=0xff, g=0xff, r=0x00)
 
 static void term_draw_char(std::uint32_t col, std::uint32_t row, char c, Pixel fg, Pixel bg) {
     if (!g_win_buffer || col >= 80 || row >= 24) return;
@@ -244,7 +243,7 @@ static std::size_t vfs_read(int handle, std::size_t offset, char* buf, std::size
     return total_read;
 }
 
-static std::size_t vfs_write(int handle, std::size_t offset, const char* buf, std::size_t size) {
+[[maybe_unused]] static std::size_t vfs_write(int handle, std::size_t offset, const char* buf, std::size_t size) {
     if (!g_shared_buf || size == 0) return 0;
     std::size_t total_written = 0;
     while (total_written < size) {
@@ -356,7 +355,7 @@ static bool str_equals(const char* a, const char* b) {
     return *a == *b;
 }
 
-static bool str_starts_with(const char* str, const char* prefix) {
+[[maybe_unused]] static bool str_starts_with(const char* str, const char* prefix) {
     while (*prefix) {
         if (*str != *prefix) return false;
         str++;

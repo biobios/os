@@ -19,7 +19,7 @@ void cdt_remove_and_reparent(CdtNode* target) {
 }
 }
 
-static void print_hex(std::uint64_t val) {
+[[maybe_unused]] static void print_hex(std::uint64_t val) {
     char buf[17];
     for (int i = 15; i >= 0; --i) {
         int nibble = (val >> (i * 4)) & 0xF;
@@ -610,7 +610,7 @@ static constexpr std::uint64_t FAULT_TEST_VADDR = 0x650000000000ULL;
 static void test_pf_pager_thread() {
     oz::IPCMessage req{};
     oz::IPCMessage rep{};
-    int res = oz::sys_reply_recv(g_pf_pager_ep, nullptr, &req);
+    oz::sys_reply_recv(g_pf_pager_ep, nullptr, &req);
     g_pf_fault_addr = req.data[1];
 
     std::uint64_t map_vaddr = g_pf_fault_addr & ~0xFFFULL;
@@ -2881,12 +2881,12 @@ void run_step3_ipc_tests() {
     {
         std::uint32_t ep_cli = oz::g_slot_allocator.allocate_one();
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
-        int ch_res = oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
+        oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
         // Mint ep_cli without GRANT (WRITE only)
         std::uint32_t ep_no_grant = oz::g_slot_allocator.allocate_one();
         clear_slot(ep_no_grant);
-        int mint_res = oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, static_cast<std::uint32_t>(oz::CapRights::WRITE), 0);
+        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, static_cast<std::uint32_t>(oz::CapRights::WRITE), 0);
 
         std::uint32_t notif_slot = oz::g_slot_allocator.allocate_one();
         clear_slot(notif_slot);
@@ -5345,7 +5345,6 @@ static std::uint32_t g_cc_ep2_send = 0;
 static std::uint32_t g_cc_ep2_recv = 0;
 static std::uint32_t g_cc_notif = 0;
 static std::uint32_t g_cc_s1_tcb = 0;
-static std::uint32_t g_cc_s2_tcb = 0;
 static std::uint32_t g_cc_c_tcb = 0;
 static std::uint32_t g_cc_shared_baton = 0;
 
@@ -8658,7 +8657,7 @@ static void cr_2a_cli_worker() {
 }
 
 static void cr_2a_mid_worker() {
-    oz::IPCMessage req{}, resp{};
+    oz::IPCMessage req{};
     if (oz::sys_reply_and_recv(g_cr_reg_ep_b, nullptr, &req, 0, 0) == 0) {
         oz::IPCMessage fwd{}, fwd_resp{};
         fwd.data[0] = req.data[0];
@@ -10088,7 +10087,6 @@ static void run_sse_fpu_isolation_tests() {
 static std::uint32_t g_cdt_srv_ep = 0;
 static std::uint32_t g_cdt_target_obj = 0;
 static std::uint64_t g_cdt_extra_arg = 0;
-static volatile std::uint64_t g_cdt_bind_mode = 0;
 static volatile int g_cdt_srv_bind_res = -1;
 static volatile int g_cdt_srv_mid_check = 0;
 static volatile int g_cdt_waiter_res = 0;
@@ -10716,7 +10714,6 @@ static std::uint32_t g_fhr_pager_frame = 0;
 static std::uint32_t g_fhr_park_notif = 0;
 static volatile std::uint64_t g_fhr_map_va = 0;
 static volatile bool g_fhr_step1_done = false;
-static volatile bool g_fhr_step2_done = false;
 static volatile bool g_fhr_recovered = false;
 
 static void fhr_pf_only_worker() {

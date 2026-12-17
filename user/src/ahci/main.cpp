@@ -16,7 +16,7 @@ OZ_MANIFEST((oz::ProcessManifest{
     .default_data_dir = {}
 }));
 
-static void to_hex_str(std::uint64_t val, char* out) {
+[[maybe_unused]] static void to_hex_str(std::uint64_t val, char* out) {
     const char* hex = "0123456789ABCDEF";
     for (int i = 15; i >= 0; --i) {
         out[i] = hex[val & 0xF];
@@ -39,7 +39,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::IPCMessage init_ack{};
 
     std::uint64_t reconnect_token = 0;
-    std::uint16_t instance_id = 0;
 
     if (drivman_cap != 0) {
         // Phase 2: Driver Session Handshake
@@ -47,7 +46,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         sess_req.data[0] = static_cast<std::uint64_t>(oz::ipc::DrivCmd::INIT_DEVICE_SESSION);
         oz::IPCMessage sess_resp{};
         if (oz::sys_call(drivman_cap, &sess_req, &sess_resp) && sess_resp.data[0] == 0) {
-            instance_id = static_cast<std::uint16_t>((sess_resp.data[1] >> 16) & 0xFFFF);
             reconnect_token = sess_resp.data[3];
             oz::sys_write("[AHCI] Initialized device session with DrivMan.\n\r");
 
@@ -210,7 +208,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     static constexpr std::uint32_t NOTIF_AHCI_CAP = 5;
     static constexpr std::uint32_t NOTIF_VFS_CAP = 6;
-    static constexpr std::uint64_t BADGE_RING    = 1ULL << 0;
+    [[maybe_unused]] static constexpr std::uint64_t BADGE_RING = 1ULL << 0;
     static constexpr std::uint64_t BADGE_CHANNEL = 1ULL << 1;
 
     // Bind legacy Channel 3 to Notification so we can wake up for both

@@ -27,15 +27,15 @@ struct Pixel {
 };
 
 // Cap slots for Window Manager
-static constexpr std::uint32_t CAP_CONSOLE_SEND   = 1;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CONSOLE_SEND   = 1;
 static constexpr std::uint32_t CAP_DISPLAY_SEND   = 2;
-static constexpr std::uint32_t CAP_DISPLAY_RECV   = 3;
+[[maybe_unused]] static constexpr std::uint32_t CAP_DISPLAY_RECV   = 3;
 static constexpr std::uint32_t CAP_WM_RECV        = 4;
 static constexpr std::uint32_t CAP_KBD_RING_FRAME = 5;
 static constexpr std::uint32_t CAP_NOTIF_WM       = 6;
 
 static constexpr std::uint64_t BAR_SURF_VADDR = 0x750000000000ULL;
-static constexpr std::uint64_t CLIENT_SURF_BASE_VADDR = 0x760000000000ULL;
+[[maybe_unused]] static constexpr std::uint64_t CLIENT_SURF_BASE_VADDR = 0x760000000000ULL;
 static constexpr std::uint64_t KBD_RING_VIRT = 0x770000000000ULL;
 
 static constexpr std::uint64_t BADGE_KEYBOARD = 1ULL << 1;

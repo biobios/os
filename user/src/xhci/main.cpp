@@ -18,7 +18,7 @@ OZ_MANIFEST((oz::ProcessManifest{
 }));
 
 static constexpr std::uint32_t CAP_CONSOLE_WRITE  = 1;
-static constexpr std::uint32_t CAP_IRQ_RECV       = 2;
+[[maybe_unused]] static constexpr std::uint32_t CAP_IRQ_RECV       = 2;
 static constexpr std::uint32_t CAP_IRQ_HANDLER    = 3;
 static constexpr std::uint32_t CAP_KBD_RING_FRAME = 4;
 static constexpr std::uint32_t CAP_NOTIF_WM       = 5;

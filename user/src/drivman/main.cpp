@@ -15,7 +15,7 @@ OZ_MANIFEST((oz::ProcessManifest{
     .default_data_dir = {}
 }));
 
-static constexpr std::uint32_t CAP_CONSOLE_WRITE = 1;
+[[maybe_unused]] static constexpr std::uint32_t CAP_CONSOLE_WRITE = 1;
 static constexpr std::uint32_t CAP_DRIVMAN_RECV  = 2;
 static constexpr std::uint32_t CAP_DRIVMAN_SEND  = 3;
 static constexpr std::uint32_t CAP_PROCMAN_SEND  = 4;
