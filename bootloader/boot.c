@@ -67,6 +67,10 @@ EFI_STATUS uefi_main(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* systemTable)
     //カーネルに伝える情報を収集する
     PlatformInfo info;
     status = systemTable->BootServices->LocateProtocol(&gop_guid, NULL, (void**)&gop);
+    if(status != EFI_SUCCESS){
+        systemTable->ConOut->OutputString(systemTable->ConOut, L"GOP is not found!\n\r");
+        while(TRUE)__asm__ volatile("hlt");
+    }
 
     info.frame_buffer_base = gop->Mode->FrameBufferBase;
     info.frame_buffer_size = gop->Mode->FrameBufferSize;
@@ -95,6 +99,10 @@ EFI_STATUS uefi_main(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* systemTable)
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* sfsp;
     
     status = systemTable->BootServices->LocateProtocol(&sfsp_guid, NULL, (void**)&sfsp);
+    if(status != EFI_SUCCESS){
+        systemTable->ConOut->OutputString(systemTable->ConOut, L"SFSP is not found!\n\r");
+        while(TRUE)__asm__ volatile("hlt");
+    }
 
     EFI_FILE_PROTOCOL* root;
     EFI_FILE_PROTOCOL* os_dir;
@@ -118,6 +126,10 @@ EFI_STATUS uefi_main(EFI_HANDLE imageHandle, EFI_SYSTEM_TABLE* systemTable)
     EFI_FILE_INFO* fi_ptr;
 
     status = kernel_file->GetInfo(kernel_file, &fi_guid, &file_info_size, fi_buf);
+    if(status != EFI_SUCCESS){
+        systemTable->ConOut->OutputString(systemTable->ConOut, L"Failed To Get Kernel Info!\n\r");
+        while(TRUE)__asm__ volatile("hlt");
+    }
     fi_ptr = (EFI_FILE_INFO*)fi_buf;
     UINT64 KernelSize = fi_ptr->FileSize;
 

@@ -54,7 +54,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     }
 
     Thread* target = baton->thread;
-    Thread* actual_target = target;
 
     if (baton->state == BatonState::WAIT_START) {
         if (quantum_us == 0 && !baton->has_budget()) {
@@ -63,7 +62,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 
         // 3. WAIT_START: validate tail_baton / actual_target
         Baton* true_target = baton->tail_baton ? baton->tail_baton : baton;
-        actual_target = true_target->thread;
+        Thread* actual_target = true_target->thread;
         if (actual_target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
         }

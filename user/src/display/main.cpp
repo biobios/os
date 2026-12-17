@@ -682,7 +682,6 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                 size = static_cast<std::size_t>(fb_resp.data[2]);
                 oz::sys_cap_copy(oz::CAP_FRAMEBUFFER, fb_resp.transferred_cap, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
                 oz::sys_cap_delete(fb_resp.transferred_cap);
-                got_fb = true;
             } else {
                 oz::sys_debug_print("[Display] ERROR: Failed to get FrameBuffer from DrivMan!\n\r");
                 oz::sys_exit(1);

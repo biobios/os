@@ -3468,8 +3468,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         bool copy_ok = (res_copy == 0);
 
         CapInfo cinfo5{};
-        std::int64_t res_id5 = oz::sys_cap_identify(0, nullptr); // replaced below
-        res_id5 = oz::CNodeHandle::root().identify(dest_2lvl_5, &cinfo5);
+        std::int64_t res_id5 = oz::CNodeHandle::root().identify(dest_2lvl_5, &cinfo5);
         bool id5_ok = (res_id5 == 0 && cinfo5.type == static_cast<std::uint8_t>(CapType::Notification));
 
         // Relocate test_notif -> child_cnode[6] via Insert + Delete
