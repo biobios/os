@@ -125,9 +125,8 @@ struct PciDeviceEntry {
 };
 
 struct IommuGroupEntry {
-    std::uint32_t   group_id{0};
-    std::uint16_t   segment{0};
-    std::uint32_t   ref_count{0};
+    Capability      ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
+    Capability      fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif
 
     PciDeviceEntry* devices[MAX_GROUP_BDFS]{};      // Endpoints only (exposed to userspace)
     std::size_t     device_count{0};
@@ -135,16 +134,16 @@ struct IommuGroupEntry {
     PciDeviceEntry* context_bdfs[MAX_GROUP_BDFS]{}; // Discovered functions (endpoints + bridges)
     std::size_t     context_bdf_count{0};
 
-    BdfKey          alias_bdfs[MAX_GROUP_BDFS]{};   // PCIe-to-PCI bridge alias BDFs (seg, sec_bus, 0, 0)
     std::size_t     alias_bdf_count{0};
-
-    void add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
-
-    Capability      ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
-    Capability      fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif
-
     std::uint64_t   last_fault_addr{0};
     std::uint64_t   last_fault_info{0};
+
+    std::uint32_t   group_id{0};
+    std::uint32_t   ref_count{0};
+    std::uint16_t   segment{0};
+    BdfKey          alias_bdfs[MAX_GROUP_BDFS]{};   // PCIe-to-PCI bridge alias BDFs (seg, sec_bus, 0, 0)
+
+    void add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
 
     void add_ref();
     void release_ref();
@@ -171,9 +170,9 @@ public:
 private:
     DeviceManager() = default;
 
+    IommuGroupEntry groups_[MAX_IOMMU_GROUPS]{};
     PciDeviceEntry  devices_[MAX_PCI_DEVICES]{};
     std::size_t     device_count_{0};
-    IommuGroupEntry groups_[MAX_IOMMU_GROUPS]{};
     std::size_t     group_count_{0};
     bool            initialized_{false};
 };

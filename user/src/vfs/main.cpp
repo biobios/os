@@ -97,9 +97,9 @@ static void extract_path(const oz::IPCMessage& msg, char* path, std::size_t max_
 
 struct FileSession {
     oz::File* file{nullptr};
-    std::uint32_t vfs_ep{0};
     std::uint64_t badge{0};
     std::size_t offset{0};
+    std::uint32_t vfs_ep{0};
     bool in_use{false};
 };
 static constexpr std::size_t MAX_FILE_SESSIONS = 16;

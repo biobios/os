@@ -61,28 +61,14 @@ enum class DeviceState : std::uint8_t {
 };
 
 struct DeviceEntry {
-    std::uint32_t dev_id{0};
-    DeviceState   state{DeviceState::FREE};
-
-    std::uint8_t  bus{0};
-    std::uint8_t  dev{0};
-    std::uint8_t  func{0};
-    std::uint16_t vendor_id{0};
-    std::uint16_t device_id{0};
-    std::uint8_t  class_code{0};
-    std::uint8_t  subclass{0};
-    std::uint8_t  prog_if{0};
-
+    const char*   driver_binary{nullptr};
+    std::uint64_t reconnect_token{0};
+    std::size_t   crash_count{0};
+    std::uint64_t last_crash_tsc{0};
     std::uint64_t mmio_phys[6]{};
     std::uint64_t mmio_size[6]{};
-    std::uint32_t mmio_caps[6]{};
-    std::uint8_t  num_bars{0};
-    std::uint8_t  irq_type{0}; // 0 = none/INTx, 1 = MSI, 2 = MSI-X
-    std::uint8_t  irq_line{0};
 
-    std::uint16_t instance_id{0};
-    const char*   driver_binary{nullptr};
-
+    std::uint32_t dev_id{0};
     std::uint32_t pid{0};
     std::uint32_t iommu_group_cap{oz::INVALID_CAP_ID};
     std::uint32_t device_cap{oz::INVALID_CAP_ID};
@@ -90,10 +76,22 @@ struct DeviceEntry {
     std::uint32_t group_id{0};
     std::uint32_t exit_notif_cap{oz::INVALID_CAP_ID};
     std::uint32_t irq_handler_cap{oz::INVALID_CAP_ID};
-    std::uint64_t reconnect_token{0};
+    std::uint32_t mmio_caps[6]{};
 
-    std::size_t   crash_count{0};
-    std::uint64_t last_crash_tsc{0};
+    std::uint16_t vendor_id{0};
+    std::uint16_t device_id{0};
+    std::uint16_t instance_id{0};
+
+    DeviceState   state{DeviceState::FREE};
+    std::uint8_t  bus{0};
+    std::uint8_t  dev{0};
+    std::uint8_t  func{0};
+    std::uint8_t  class_code{0};
+    std::uint8_t  subclass{0};
+    std::uint8_t  prog_if{0};
+    std::uint8_t  num_bars{0};
+    std::uint8_t  irq_type{0}; // 0 = none/INTx, 1 = MSI, 2 = MSI-X
+    std::uint8_t  irq_line{0};
 };
 
 static constexpr std::size_t MAX_DEVICES = 64;

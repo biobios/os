@@ -17,22 +17,15 @@ namespace oz {
 // no CPU time theft) and temporarily masks the IRQ line until acknowledged.
 class IRQHandler {
 public:
-    std::uint8_t vector{0};
-    CallNode     virtual_root{};               // Virtual root R_IRQ (is_virtual_irq = true, own_baton = &virtual_baton)
-    Baton        virtual_baton{};              // Embedded virtual IRQ baton
-    BatonDomain  domain{};                     // Embedded execution domain for this IRQ
-    Endpoint     irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
     Capability   ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
-    Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
-    bool         is_masked{true};              // Hardware line mask state
-    bool         pending{false};               // Pending IRQ arrived while masked / zero budget
     Capability   notif_cslot{};                // CDT-participating Notification binding (budget exhaustion)
+    Endpoint     irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
+    Baton        virtual_baton{};              // Embedded virtual IRQ baton
+    Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
+    CallNode     virtual_root{};               // Virtual root R_IRQ (is_virtual_irq = true, own_baton = &virtual_baton)
+    BatonDomain  domain{};                     // Embedded execution domain for this IRQ
 
 private:
-    bool initialized_{false};
-    bool is_registered_{false};
-    std::uint32_t cap_ref_count_{0};           // Number of live IRQHandler capabilities
-
     using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
     HwMaskFn    hw_mask_fn_{nullptr};
     void*       hw_owner_ctx_{nullptr};
@@ -41,6 +34,15 @@ private:
     // Function pointers for interrupt management (set by Kernel.hpp)
     bool (*register_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
     void (*unregister_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
+
+    std::uint32_t cap_ref_count_{0};           // Number of live IRQHandler capabilities
+    bool initialized_{false};
+    bool is_registered_{false};
+
+public:
+    std::uint8_t vector{0};
+    bool         is_masked{true};              // Hardware line mask state
+    bool         pending{false};               // Pending IRQ arrived while masked / zero budget
 
 public:
     IRQHandler() {

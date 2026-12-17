@@ -65,26 +65,12 @@ struct DeviceScopeEntry {
 };
 
 struct DrhdUnit {
-    bool           active{false};
-    bool           include_pci_all{false};
-    std::uint8_t   flags{0};
-    std::uint16_t  segment{0};
     std::uintptr_t reg_phys{0};
     std::uintptr_t reg_virt{0};
     std::size_t    mmio_size{4096};
     std::uint64_t  cap{0};
     std::uint64_t  ecap{0};
-    bool           rwbf{false};
-    bool           has_qi{false};
-    bool           has_ir{false};
-    bool           non_coherent{false};
-    bool           caching_mode{false};
-    std::uint16_t  iro_offset{0};
-    std::uint16_t  fro_offset{0};
-    std::uint16_t  nfr_count{0};
-
-    DeviceScopeEntry scopes[MAX_DRHD_SCOPES]{};
-    std::size_t      scope_count{0};
+    std::size_t    scope_count{0};
 
     std::uintptr_t root_table_phys{0};
     VtdEntry128*   root_table_virt{nullptr};
@@ -96,12 +82,28 @@ struct DrhdUnit {
     std::size_t    qi_tail_idx{0};
     std::uintptr_t qi_wait_phys{0};
     volatile std::uint32_t* qi_wait_virt{nullptr};
-    std::uint32_t  qi_wait_seq{0};
 
     std::uintptr_t irte_table_phys{0};
     VtdEntry128*   irte_table_virt{nullptr};
     std::uint64_t  irte_used_bitmap[IRTE_COUNT / 64]{};
     std::uint64_t  pending_free_irte_bitmap[IRTE_COUNT / 64]{};
+
+    std::uint32_t  qi_wait_seq{0};
+
+    std::uint16_t  segment{0};
+    std::uint16_t  iro_offset{0};
+    std::uint16_t  fro_offset{0};
+    std::uint16_t  nfr_count{0};
+
+    bool           active{false};
+    bool           include_pci_all{false};
+    std::uint8_t   flags{0};
+    bool           rwbf{false};
+    bool           has_qi{false};
+    bool           has_ir{false};
+    bool           non_coherent{false};
+    bool           caching_mode{false};
+    DeviceScopeEntry scopes[MAX_DRHD_SCOPES]{};
 };
 
 DrhdUnit      g_drhds[MAX_DRHD_UNITS]{};

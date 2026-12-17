@@ -49,15 +49,15 @@ static void free_baton(std::uint32_t baton_cap) {
 
 // Baton Control Block (Scheduling Context ledger)
 struct BatonControlBlock {
-    bool in_use{false};
-    std::uint32_t baton_cap{oz::INVALID_CAP_ID};
-    std::uint32_t priority{1};
-    bool is_ready{true};
     std::uint64_t total_cycles{0};
     std::uint64_t time_slice_us{10000}; // 10ms default donation budget
+    std::uint64_t bound_thread_id{0};
+    std::uint32_t baton_cap{oz::INVALID_CAP_ID};
+    std::uint32_t priority{1};
     // Debug & tracking context (bound TCB, if any)
     std::uint32_t bound_tcb_cap{oz::INVALID_CAP_ID};
-    std::uint64_t bound_thread_id{0};
+    bool in_use{false};
+    bool is_ready{true};
 };
 
 static BatonControlBlock g_batons[MAX_BATONS]{};
