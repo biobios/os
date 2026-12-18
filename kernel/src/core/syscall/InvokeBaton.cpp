@@ -189,7 +189,7 @@ InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& res
             return InvocationOutcome::dispatch(sys_baton_switch_handler(ctx, resolved.slot, args.payload[0]));
 
         case BatonOp::BindNotif: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             return InvocationOutcome::payloadOnly(
                 sys_baton_bind_notification_handler(resolved.slot, in.slot, args.payload[0]));

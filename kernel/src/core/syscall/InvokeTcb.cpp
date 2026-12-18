@@ -139,15 +139,12 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
     if (args.op == GENERIC_OP_DERIVE) op = TCBOp::Derive;
     switch (op) {
         case TCBOp::SetCSpace: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (in.slot->type() != CapType::CNode) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            }
-            if (!in.slot->can_duplicate()) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
             if (guard_err != 0) {
@@ -175,7 +172,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::SetVSpace: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -244,7 +241,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             return handle_object_derive(ctx, resolved.slot, args);
 
         case TCBOp::SetFaultEp: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -295,7 +292,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::SetFaultNotif: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -355,7 +352,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::BindSchedNotif: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -434,7 +431,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::BindBaton: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Tcb::BIND_BATON)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));

@@ -52,7 +52,7 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
         }
 
         case NotifOp::BindParent: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -133,7 +133,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
         }
 
         case RecvEndpointOp::DeriveSendEndpoint: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
@@ -142,7 +142,6 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             if (in.slot->type() != CapType::SendEndpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            if (!in.slot->rights().has(SlotRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             auto parent_send = TypedCap<SendEndpointData>::from(in.slot);
             if (!parent_send || parent_send->endpoint != ep) {
@@ -172,7 +171,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
         }
 
         case RecvEndpointOp::BindNotification: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::RecvEndpoint::BIND_NOTIF)) {

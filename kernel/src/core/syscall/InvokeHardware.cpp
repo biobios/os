@@ -23,7 +23,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             return handle_object_derive(ctx, resolved.slot, args);
 
         case IRQOp::SetNotification: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::IRQHandler::SET_NOTIFICATION)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -332,7 +332,7 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
 
     switch (op) {
         case IommuGroupOp::BindIOAS: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::BIND_IOAS)) {
@@ -381,7 +381,7 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
         }
 
         case IommuGroupOp::SetFaultNotification: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             if (!resolved.slot->rights().has_object(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -493,7 +493,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         case DeviceOp::ConfigureMsi: {
-            auto in = resolve_invocation_input_cap(ctx, args, false);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             if (!resolved.slot->rights().has_object(ObjectRights::Device::CONFIGURE_IRQ)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));

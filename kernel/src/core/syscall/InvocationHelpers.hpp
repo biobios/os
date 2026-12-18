@@ -14,11 +14,10 @@ struct InputCapResult {
     int tier1_err{0};
 };
 
-// Validates r12 input Cap according to rax[5:4] (IpcSendCapMode).
-// Note: Kernel object invocations do NOT require CommRights::GRANT on r12;
-// only SendEndpoint virtual proxies enforce CommRights::GRANT at IPC boundary.
+// Validates r12 input Cap according to rax[5:4] (IpcSendCapMode),
+// enforcing the same CommRights::GRANT and SlotRights::DUPLICATE rules as SendEndpoint IPC.
 inline InputCapResult resolve_invocation_input_cap(
-    Thread* ctx, const InvocationArgs& args, bool required) {
+    Thread* ctx, const Capability* receiver_slot, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
             return {nullptr, SYS_ERR_INVALID};
@@ -28,6 +27,9 @@ inline InputCapResult resolve_invocation_input_cap(
     if (args.send_cap_mode != IpcSendCapMode::COPY &&
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
         return {nullptr, SYS_ERR_INVALID};
+    }
+    if (!receiver_slot || !receiver_slot->has_rights(CapRights::GRANT)) {
+        return {nullptr, SYS_ERR_PERM};
     }
     if (args.send_cptr == CPTR_NULL) {
         return {nullptr, SYS_ERR_INVALID_CPTR};
@@ -41,6 +43,9 @@ inline InputCapResult resolve_invocation_input_cap(
     }
     if (res.slot->type() == CapType::Placeholder) {
         return {nullptr, SYS_ERR_INVALID_TYPE};
+    }
+    if (!res.slot->can_duplicate() || !res.slot->has_rights(CapRights::GRANT)) {
+        return {nullptr, SYS_ERR_PERM};
     }
     return {res.slot, 0};
 }
@@ -88,7 +93,7 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 
-    auto in = resolve_invocation_input_cap(ctx, args, false);
+    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
     if (in.tier1_err != 0) {
         return InvocationOutcome::tier1Error(in.tier1_err);
     }

@@ -21,7 +21,7 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
             return handle_object_derive(ctx, resolved.slot, args);
 
         case PTOp::MapFrame: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::PageTable::MAP)) {
@@ -44,7 +44,7 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
         }
 
         case PTOp::MapTable: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::PageTable::MAP)) {
@@ -97,7 +97,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
             return handle_object_derive(ctx, resolved.slot, args);
 
         case IOPTOp::MapFrame: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
@@ -117,7 +117,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
         }
 
         case IOPTOp::MapTable: {
-            auto in = resolve_invocation_input_cap(ctx, args, true);
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
