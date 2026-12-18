@@ -165,7 +165,7 @@ int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t d
 int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0);
 
 // Process/thread management
-int sys_tcb_set_cspace(std::uint32_t tcb_cap, std::uint32_t cspace_cap);
+int sys_tcb_set_cspace(std::uint32_t tcb_cap, std::uint32_t cspace_cap, std::uint32_t rights_mask = 0);
 int sys_tcb_set_vspace(std::uint32_t tcb_cap, std::uint32_t vspace_cap);
 int sys_tcb_set_context(std::uint32_t tcb_cap, std::uint64_t rip, std::uint64_t user_rsp);
 int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,

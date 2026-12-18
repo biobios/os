@@ -593,14 +593,14 @@ int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_tcb_set_cspace(std::uint32_t tcb_cap, std::uint32_t cspace_cap) {
+int sys_tcb_set_cspace(std::uint32_t tcb_cap, std::uint32_t cspace_cap, std::uint32_t rights_mask) {
     std::uint64_t cs = (cspace_cap == 0 || cspace_cap == CAP_SELF_CSPACE)
                          ? root_slot_cptr(CAP_SELF_CSPACE)
                          : root_slot_cptr(cspace_cap);
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                               root_slot_cptr(tcb_cap),
                               static_cast<std::uint64_t>(TCBOp::SetCSpace),
-                              0, 0, 0, 0,
+                              static_cast<std::uint64_t>(rights_mask), 0, 0, 0,
                               cs,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);

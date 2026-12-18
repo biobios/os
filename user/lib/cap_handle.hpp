@@ -751,14 +751,14 @@ public:
         return TCBHandle(encode_cptr(slot, 12), true);
     }
 
-    std::int64_t set_cspace(std::uint64_t cspace_cptr) const {
+    std::int64_t set_cspace(std::uint64_t cspace_cptr, std::uint32_t rights_mask = 0) const {
         std::uint64_t cs = (cspace_cptr == 0 || cspace_cptr == CAP_SELF_CSPACE || cspace_cptr == CPTR_ROOT)
                              ? to_root_cptr(CAP_SELF_CSPACE)
                              : to_root_cptr(cspace_cptr);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
                                   static_cast<std::uint64_t>(TCBOp::SetCSpace),
-                                  0, 0, 0, 0,
+                                  static_cast<std::uint64_t>(rights_mask), 0, 0, 0,
                                   cs,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);

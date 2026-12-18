@@ -146,6 +146,15 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (in.slot->type() != CapType::CNode) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
+            CapRights req_rights = in.slot->rights();
+            if (args.payload[0] != 0) {
+                if (!parse_cap_rights_arg(args.payload[0], req_rights)) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
+                if (!req_rights.is_subset_of(in.slot->rights())) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                }
+            }
             std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
@@ -162,7 +171,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
 
                 if (!target_pin.is_null() && !input_pin.is_null()) {
-                    copied = cap_copy_slot(&target_thread->root_cslot, &input_pin, input_pin.rights());
+                    copied = cap_copy_slot(&target_thread->root_cslot, &input_pin, req_rights);
                 }
             }
             if (!copied) {
