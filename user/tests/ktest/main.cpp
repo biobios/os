@@ -361,7 +361,7 @@ static void run_capability_semantics_tests() {
 
             // Derive ep_derived with reduced rights (transparent badge copy)
             oz::CapRights send_rights(oz::SlotRights::DUPLICATE | oz::SlotRights::REVOKE,
-                                      oz::CommRights::NONE, 0);
+                                      oz::CommRights::GRANT, 0);
             int derive_res = oz::sys_cnode_derive(ep0, ep_derived, static_cast<std::uint32_t>(send_rights));
             bool derive_ok = (derive_res == 0);
 
@@ -4857,9 +4857,11 @@ void run_cnode_and_endpoint_rights_tests() {
     // 4. RecvEndpointOp::BindNotification / UnbindNotification rights verification
     {
         std::uint32_t ep_recv = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
-        std::uint32_t ep_ro = oz::sys_cap_mint(ep_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+        std::uint32_t ep_ro = oz::sys_cap_mint(
+            ep_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::RecvEndpoint::RECV).raw());
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t notif_ro = oz::sys_cap_mint(notif, static_cast<std::uint32_t>(oz::CapRights::READ));
+        std::uint32_t notif_ro = oz::sys_cap_mint(
+            notif, oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Notification::READ).raw());
 
         int bind_ep_ro = oz::sys_recv_endpoint_bind_notification(ep_ro, notif, 1);
         int unbind_ep_ro = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(ep_ro));
@@ -6132,7 +6134,7 @@ static void run_ram_slab_shadow_pt_tests() {
         bool alloc_ok = (parent_fr != oz::INVALID_CAP_ID && oz::sys_frame_size(parent_fr) == 4uz * 4096);
 
         std::uint32_t ro_rights = static_cast<std::uint32_t>(
-            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ).raw());
+            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Memory::READ).raw());
         std::uint32_t sub_fr = alloc_ok ? oz::sys_frame_derive_subframe(parent_fr, 1, 2, ro_rights) : oz::INVALID_CAP_ID;
         bool sub_ok = (sub_fr != oz::INVALID_CAP_ID && oz::sys_frame_size(sub_fr) == 2uz * 4096);
 
@@ -8439,53 +8441,103 @@ static void run_kernel_invocation_unification_tests() {
                     direct_ok && proxy_ok && proxy_log_ok);
     }
 
-    // 2. Non-GRANT input Cap leak prevention (Real object accepts non-GRANT; Proxy rejects with SYS_ERR_PERM)
+    // 2. Unified GRANT & DUPLICATE Tier-1 symmetry (Real Objects & SendEndpoint) + CapMode::NONE unbind exemption
     {
         std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
+        std::uint32_t pt_nogrant = oz::sys_cap_mint(
+            pt,
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::ALL).raw());
         std::uint32_t frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         std::uint32_t frame_nogrant = oz::sys_cap_mint(
             frame,
             oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ).raw());
+        std::uint32_t frame_nodup = oz::sys_cap_mint(
+            frame,
+            oz::CapRights::for_frame(oz::SlotRights::REVOKE, oz::CommRights::GRANT, oz::ObjectRights::Memory::READ).raw());
 
         std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t tcb_nogrant = oz::sys_cap_mint(
+            tcb,
+            oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::ALL).raw());
         std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t bat_nogrant = oz::sys_cap_mint(
             bat,
-            oz::CapRights(oz::SlotRights::ALL, oz::CommRights::NONE, oz::CapRights::ALL.object).raw());
-
-        int real_map_ok = oz::sys_pagetable_map_frame(pt, 0, frame_nogrant, 0x00, 0);
-        int real_bat_ok = oz::sys_tcb_bind_baton(tcb, bat_nogrant);
-        int real_bat_unbind = oz::sys_tcb_bind_baton(tcb, 0);
+            oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::ALL).raw());
+        std::uint32_t bat_nodup = oz::sys_cap_mint(
+            bat,
+            oz::CapRights::for_baton(oz::SlotRights::REVOKE, oz::CommRights::GRANT, oz::ObjectRights::Baton::ALL).raw());
 
         std::uint32_t ep_cli = 0, ep_srv = 0;
-        oz::sys_endpoint_create(oz::CAP_RAM, &ep_cli, &ep_srv);
-        auto proxy_map_res = oz::sys_invoke_ipc(
-            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_cli, &ep_srv,
+                                oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING);
+        std::uint32_t ep_cli_nogrant = oz::sys_cap_mint(
             ep_cli,
-            static_cast<std::uint64_t>(oz::PTOp::MapFrame),
-            0, 0, 0, 0,
-            oz::to_root_cptr(frame_nogrant),
-            0);
-        auto proxy_bat_res = oz::sys_invoke_ipc(
-            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
-            ep_cli,
-            static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
-            0, 0, 0, 0,
-            oz::to_root_cptr(bat_nogrant),
-            0);
+            oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::NONE).raw());
 
+        const std::uint64_t copy_ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
+
+        // (a) Non-GRANT input Cap rejected at Tier-1 on BOTH Real Objects & SendEndpoint
+        auto real_map_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(pt), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(frame_nogrant), 0);
+        auto real_bat_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(tcb), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            0, 0, 0, 0, oz::to_root_cptr(bat_nogrant), 0);
+        auto proxy_map_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(frame_nogrant), 0);
+        auto proxy_bat_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            0, 0, 0, 0, oz::to_root_cptr(bat_nogrant), 0);
+
+        // (b) Non-GRANT receiver rejected at Tier-1 when CapMode != NONE on BOTH Real Objects & SendEndpoint
+        auto real_recv_pt_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(pt_nogrant), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(frame), 0);
+        auto real_recv_tcb_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(tcb_nogrant), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            0, 0, 0, 0, oz::to_root_cptr(bat), 0);
+        auto proxy_recv_nogrant = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(ep_cli_nogrant), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(frame), 0);
+
+        // (c) !DUPLICATE (with GRANT) input Cap rejected at Tier-1 on BOTH Real Objects & SendEndpoint
+        auto real_map_nodup = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(pt), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(frame_nodup), 0);
+        auto real_bat_nodup = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(tcb), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            0, 0, 0, 0, oz::to_root_cptr(bat_nodup), 0);
+        auto proxy_map_nodup = oz::sys_invoke_ipc(
+            copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
+            0, 0, 0, 0, oz::to_root_cptr(frame_nodup), 0);
+
+        // (d) Non-GRANT receiver with CapMode::NONE unbind succeeds
+        int bind_ok = oz::sys_tcb_bind_baton(tcb, bat);
+        int unbind_nogrant_ok = oz::sys_tcb_bind_baton(tcb_nogrant, 0);
+
+        oz::sys_cap_delete(ep_cli_nogrant);
         oz::sys_cap_delete(ep_cli);
         oz::sys_cap_delete(ep_srv);
+        oz::sys_cap_delete(bat_nodup);
         oz::sys_cap_delete(bat_nogrant);
         oz::sys_cap_delete(bat);
+        oz::sys_cap_delete(tcb_nogrant);
         oz::sys_cap_delete(tcb);
+        oz::sys_cap_delete(frame_nodup);
         oz::sys_cap_delete(frame_nogrant);
         oz::sys_cap_delete(frame);
+        oz::sys_cap_delete(pt_nogrant);
         oz::sys_cap_delete(pt);
 
-        TEST_REPORT("KTEST", "Non-GRANT input Cap succeeds on Real Objects & blocked at SendEndpoint IPC boundary",
-                    real_map_ok == 0 && real_bat_ok == 0 && real_bat_unbind == 0 &&
-                    proxy_map_res.code == oz::SYS_ERR_PERM && proxy_bat_res.code == oz::SYS_ERR_PERM);
+        TEST_REPORT("KTEST", "Unified GRANT/DUPLICATE Tier-1 enforcement symmetric across Real Objects & SendEndpoint",
+                    real_map_nogrant.code == oz::SYS_ERR_PERM && real_bat_nogrant.code == oz::SYS_ERR_PERM &&
+                    proxy_map_nogrant.code == oz::SYS_ERR_PERM && proxy_bat_nogrant.code == oz::SYS_ERR_PERM &&
+                    real_recv_pt_nogrant.code == oz::SYS_ERR_PERM && real_recv_tcb_nogrant.code == oz::SYS_ERR_PERM &&
+                    proxy_recv_nogrant.code == oz::SYS_ERR_PERM &&
+                    real_map_nodup.code == oz::SYS_ERR_PERM && real_bat_nodup.code == oz::SYS_ERR_PERM &&
+                    proxy_map_nodup.code == oz::SYS_ERR_PERM &&
+                    bind_ok == 0 && unbind_nogrant_ok == 0);
     }
 
     // 3. Tier 1 / Tier 2 error symmetry, r13 output guards & r12 zeroing anti-leak
@@ -9316,7 +9368,8 @@ static void run_code_review_regression_tests() {
 
         // High-4 & High-6: Notification READ-only BindParent/BindSchedNotif & Minted badge forced
         std::uint32_t n_parent = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t n_ro = oz::sys_cap_mint(n_parent, oz::CapRights::READ.raw());
+        std::uint32_t n_ro = oz::sys_cap_mint(
+            n_parent, oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Notification::READ).raw());
         std::uint32_t n_minted = oz::sys_cap_mint(n_parent, oz::CapRights::ALL.raw(), 0x40ULL);
         std::uint32_t n_child = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t t_sched = oz::sys_tcb_create(oz::CAP_RAM);
@@ -9357,9 +9410,9 @@ static void run_code_review_regression_tests() {
         std::uint32_t pt1 = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
         std::uint32_t fr_cached = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         std::uint32_t fr_cached_only = oz::sys_cap_mint(
-            fr_cached, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::CACHED).raw());
+            fr_cached, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::CACHED).raw());
         std::uint32_t fr_no_read = oz::sys_cap_mint(
-            fr_cached, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::WRITE).raw());
+            fr_cached, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Memory::WRITE).raw());
         int l4_type = oz::sys_pagetable_map_frame(pt1, 0, n_tmp, 0);
         int l4_perm = oz::sys_pagetable_map_frame(pt1, 0, fr_no_read, 0);
         int m1_nocache = oz::sys_pagetable_map_frame(pt1, 0, fr_cached_only, oz::MapFrameFlags::NO_CACHE);
@@ -9378,7 +9431,17 @@ static void run_code_review_regression_tests() {
 
         std::uint32_t rep_nogrant = oz::sys_cap_mint(
             sep_s, oz::CapRights::for_recv_endpoint(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::ALL).raw());
-        int l2_dse = oz::sys_recv_endpoint_derive_sender(rep_nogrant, sep_c, esc_slot, oz::CapRights::ALL, 1);
+        auto l2_dse_nogrant = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+            oz::to_root_cptr(rep_nogrant),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::DeriveSendEndpoint),
+            oz::CapRights::ALL.raw(), 1, 0, 0,
+            oz::to_root_cptr(sep_c),
+            oz::to_root_cptr(esc_slot));
+        std::uint32_t rep_grant_only = oz::sys_cap_mint(
+            sep_s, oz::CapRights::for_recv_endpoint(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::RecvEndpoint::ALL).raw());
+        int l2_dse = oz::sys_recv_endpoint_derive_sender(rep_grant_only, sep_c, esc_slot, oz::CapRights::ALL, 1);
+        oz::sys_cap_delete(rep_grant_only);
         oz::sys_cap_delete(rep_nogrant);
         oz::sys_cap_delete(sep_c);
         oz::sys_cap_delete(sep_s);
@@ -9431,7 +9494,8 @@ static void run_code_review_regression_tests() {
         bool misc_ok = (h13_cn == 0 && static_cast<std::int64_t>(h13_rep.rsi) == oz::SYS_ERR_INVALID &&
                         l4_type == oz::SYS_ERR_INVALID_TYPE && l4_perm == oz::SYS_ERR_PERM &&
                         m1_nocache == oz::SYS_ERR_PERM && m5_io == oz::SYS_ERR_PERM &&
-                        l2_dse == oz::SYS_ERR_PERM && l3_drv == 0 && h5_ok);
+                        l2_dse_nogrant.code == oz::SYS_ERR_PERM && l2_dse == oz::SYS_ERR_PERM &&
+                        l3_drv == 0 && h5_ok);
 
         TEST_REPORT("KTEST", "CR-G4: Permission monotonicity, CNode LOOKUP/Derive, Notif badge & PT/IOPort/IRQ",
                     c7_ok && h3_ok && h4_h6_ok && misc_ok);
@@ -9635,15 +9699,15 @@ static void run_strict_permission_model_tests() {
         std::uint32_t t  = oz::sys_tcb_create(oz::CAP_RAM);
 
         std::uint32_t pt_map_only = oz::sys_cap_mint(pt,
-            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::MAP).raw());
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::MAP).raw());
         std::uint32_t pt_unmap_only = oz::sys_cap_mint(pt,
-            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::UNMAP).raw());
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::UNMAP).raw());
         std::uint32_t vs_bind_only = oz::sys_cap_mint(vs,
-            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::BIND_VSPACE).raw());
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::BIND_VSPACE).raw());
         std::uint32_t vs_map_only = oz::sys_cap_mint(vs,
-            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::MAP).raw());
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::MAP).raw());
         std::uint32_t pd_map_only = oz::sys_cap_mint(pd,
-            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::PageTable::MAP).raw());
+            oz::CapRights::for_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::PageTable::MAP).raw());
 
         int mf_ok      = oz::sys_pagetable_map_frame(pt_map_only, 0, fr, 0);
         int unmap_deny = oz::sys_pt_unmap(pt_map_only, 0);
@@ -9682,14 +9746,14 @@ static void run_strict_permission_model_tests() {
         std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t ntf = oz::sys_notification_create(oz::CAP_RAM);
 
-        std::uint32_t t_cfg  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CONFIGURE).raw());
-        std::uint32_t t_ctx  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
-        std::uint32_t t_bb   = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::BIND_BATON).raw());
+        std::uint32_t t_cfg  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::CONFIGURE).raw());
+        std::uint32_t t_ctx  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
+        std::uint32_t t_bb   = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::BIND_BATON).raw());
         std::uint32_t t_can  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CANCEL_IPC).raw());
         std::uint32_t t_read = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::READ_STATE).raw());
 
-        std::uint32_t b_use = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::USE).raw());
-        std::uint32_t b_bn  = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::BIND_NOTIF).raw());
+        std::uint32_t b_use = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::USE).raw());
+        std::uint32_t b_bn  = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::BIND_NOTIF).raw());
 
         std::uint64_t tid = 0, cpu = 0;
         bool tcb_ok = (oz::sys_tcb_set_vspace(t_cfg, vs) == 0 &&
@@ -9765,7 +9829,8 @@ static void run_strict_permission_model_tests() {
 
         bool call_root_ok = (g_spm_got_cap && g_spm_worker_res == 1);
 
-        // Child with !GRANT root_cslot cannot transfer CPTR_ROOT via IPC Copy (and !DUPLICATE CNode cannot be SetCSpace'd)
+        // Child with !GRANT root_cslot (constructed via SetCSpace rights_mask) cannot transfer CPTR_ROOT via IPC Copy
+        // (!DUPLICATE and !GRANT CNodes are directly rejected at Tier-1; SetCSpace rights_mask escalation/bad-upper-bits rejected at Tier-2)
         std::uint32_t child_cn = oz::sys_cnode_create(oz::CAP_RAM, 12);
         oz::sys_cspace_cap_insert(child_cn, 1, ep_c, oz::CapRights::ALL.raw(), 12);
         std::uint32_t nodup_t = ktest_make_worker(spm_cptr_root_cli_nodup_worker, 0x700922000000ULL);
@@ -9775,13 +9840,39 @@ static void run_strict_permission_model_tests() {
         int set_nodup_err = oz::sys_tcb_set_cspace(nodup_t, child_cn_nodup);
         std::uint32_t child_cn_nogrant = oz::sys_cap_mint(child_cn,
             oz::CapRights::for_cnode(oz::SlotRights::DUPLICATE, oz::CommRights::NONE, oz::ObjectRights::CNode::ALL).raw());
-        int set_nogrant_ok = oz::sys_tcb_set_cspace(nodup_t, child_cn_nogrant);
+        auto set_nogrant_direct = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(nodup_t),
+            static_cast<std::uint64_t>(oz::TCBOp::SetCSpace),
+            0, 0, 0, 0,
+            oz::to_root_cptr(child_cn_nogrant), 0);
+
+        std::uint32_t child_cn_grant_only = oz::sys_cap_mint(child_cn,
+            oz::CapRights::for_cnode(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT, oz::ObjectRights::CNode::ALL).raw());
+        int set_escalate_err = oz::sys_tcb_set_cspace(nodup_t, child_cn_grant_only, oz::CapRights::ALL.raw());
+        oz::sys_cap_delete(child_cn_grant_only);
+
+        auto set_bad_mask = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(nodup_t),
+            static_cast<std::uint64_t>(oz::TCBOp::SetCSpace),
+            (1ULL << 32), 0, 0, 0,
+            oz::to_root_cptr(child_cn), 0);
+
+        std::uint32_t rights_without_grant = oz::CapRights::for_cnode(
+            oz::SlotRights::DUPLICATE, oz::CommRights::NONE, oz::ObjectRights::CNode::ALL).raw();
+        int set_nogrant_ok = oz::sys_tcb_set_cspace(nodup_t, child_cn, rights_without_grant);
         std::uint32_t nodup_b = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(nodup_t, nodup_b);
         g_spm_ep_cli = oz::encode_cptr(1, 12);
         g_spm_worker_res = 0;
         oz::sys_baton_switch(nodup_b, 50000);
-        bool nogrant_rejected = (set_nodup_err == oz::SYS_ERR_PERM && set_nogrant_ok == 0 &&
+        bool nogrant_rejected = (set_nodup_err == oz::SYS_ERR_PERM &&
+                                 set_nogrant_direct.code == oz::SYS_ERR_PERM &&
+                                 set_escalate_err == oz::SYS_ERR_PERM &&
+                                 set_bad_mask.code == 0 &&
+                                 static_cast<std::int64_t>(set_bad_mask.rsi) == oz::SYS_ERR_INVALID &&
+                                 set_nogrant_ok == 0 &&
                                  g_spm_worker_res == oz::SYS_ERR_PERM);
 
         oz::sys_cap_delete(nodup_b);
@@ -9805,10 +9896,10 @@ static void run_strict_permission_model_tests() {
         std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
         std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         std::uint32_t fr_ro = oz::sys_cap_mint(fr,
-            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE,
+            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT,
                 oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::CACHED).raw());
         std::uint32_t fr_rw_nx = oz::sys_cap_mint(fr,
-            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE,
+            oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT,
                 oz::ObjectRights::Memory::READ | oz::ObjectRights::Memory::WRITE | oz::ObjectRights::Memory::CACHED).raw());
 
         int r_ro_w  = oz::sys_pagetable_map_frame(pt, 0, fr_ro, oz::MapFrameFlags::WRITABLE);
@@ -12866,8 +12957,8 @@ void run_iommu_and_device_capability_tests() {
         std::uint32_t fr_rw = oz::sys_frame_alloc(io_ram, 2);
 
         // Create Read-Only and Write-Only frames
-        oz::CapRights ro_r = oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::READ);
-        oz::CapRights wo_r = oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::WRITE);
+        oz::CapRights ro_r = oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Memory::READ);
+        oz::CapRights wo_r = oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Memory::WRITE);
         std::uint32_t fr_ro = oz::sys_cap_mint(fr_rw, ro_r.raw());
         std::uint32_t fr_wo = oz::sys_cap_mint(fr_rw, wo_r.raw());
 
@@ -12883,8 +12974,8 @@ void run_iommu_and_device_capability_tests() {
         int map_dev_fb = oz::sys_iopt_map_frame(l1, 4, oz::CAP_FRAMEBUFFER, oz::IoMapFrameFlags::READ); // SYS_ERR_PERM
 
         // Rights check on IOPageTable (UNMAP-only cannot map, MAP-only cannot unmap)
-        oz::CapRights map_only_r = oz::CapRights::for_io_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::IOPageTable::MAP);
-        oz::CapRights unmap_only_r = oz::CapRights::for_io_pagetable(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::IOPageTable::UNMAP);
+        oz::CapRights map_only_r = oz::CapRights::for_io_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::IOPageTable::MAP);
+        oz::CapRights unmap_only_r = oz::CapRights::for_io_pagetable(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::IOPageTable::UNMAP);
         std::uint32_t l1_map_only = oz::sys_cap_mint(l1, map_only_r.raw());
         std::uint32_t l1_unmap_only = oz::sys_cap_mint(l1, unmap_only_r.raw());
         int perm_unmap_denied = oz::sys_iopt_unmap(l1_map_only, 0);
@@ -13260,7 +13351,7 @@ void run_hardening_regression_tests() {
         std::uint32_t iopt_child = oz::sys_io_pagetable_alloc(ram, 1);
         std::uint32_t fr = oz::sys_frame_alloc(ram, 1);
         std::uint32_t fr_wo = oz::sys_cap_mint(
-            fr, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Memory::WRITE).raw());
+            fr, oz::CapRights::for_frame(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Memory::WRITE).raw());
 
         int unk1 = oz::sys_pagetable_map_frame(pt, 0, fr, 0x07ULL);
         int unk2 = oz::sys_pagetable_map_frame(pt, 0, fr, (1ULL << 8));
@@ -13303,7 +13394,7 @@ void run_hardening_regression_tests() {
             irq, oz::CapRights::for_irq_handler(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::IRQHandler::TRIGGER).raw());
         std::uint32_t irq_nobind = oz::sys_cap_mint(
             irq, oz::CapRights::for_irq_handler(
-                oz::SlotRights::ALL, oz::CommRights::NONE,
+                oz::SlotRights::ALL, oz::CommRights::GRANT,
                 oz::ObjectRights::IRQHandler::CONFIGURE_BUDGET | oz::ObjectRights::IRQHandler::TRIGGER | oz::ObjectRights::IRQHandler::SET_NOTIFICATION).raw());
 
         int trg_denied = oz::sys_irq_trigger(irq_cfg);
