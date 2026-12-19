@@ -216,7 +216,7 @@ inline bool is_descendant_of(const CdtNode* node, const CdtNode* ancestor) {
     const CdtNode* cur = node;
     while (cur != nullptr) {
         if (cur == ancestor) return true;
-        cur = cur->cdt_parent;
+        cur = cur->parent();
     }
     return false;
 }

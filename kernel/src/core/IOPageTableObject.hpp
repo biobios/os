@@ -45,9 +45,10 @@ static_assert(alignof(IoPageTable) == 4096, "IoPageTable must be 4096-byte align
 
 class IOPageTableObject : public ObjectHeader {
 public:
-    static constexpr std::size_t    BODY_PAGES    = 5;         // 20 KiB (5 pages)
-    static constexpr std::uintptr_t BODY_SIZE     = 0x5000ULL; // 20 KiB
-    static constexpr std::uintptr_t SHADOW_OFFSET = 0x1000ULL; // +4 KiB
+    using Body = ShadowedTableBody<IoPageTable>;
+    static constexpr std::size_t    BODY_PAGES    = Body::BODY_PAGES;
+    static constexpr std::uintptr_t BODY_SIZE     = Body::BODY_SIZE;
+    static constexpr std::uintptr_t SHADOW_OFFSET = Body::SHADOW_OFFSET;
 
 private:
     std::uintptr_t hw_phys_{0};
@@ -70,14 +71,17 @@ public:
     std::uint16_t domain_id() const { return domain_id_; }
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 
+    Body* body() const {
+        return std::launder(reinterpret_cast<Body*>(hw_phys_ + DIRECT_MAP_OFFSET));
+    }
     IoPageTable* hw_table() const {
-        return std::launder(reinterpret_cast<IoPageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
+        return &body()->hw;
     }
     std::uintptr_t phys_addr() const {
         return hw_phys_;
     }
     CdtNode* shadow_slots() const {
-        return std::launder(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET))->slots;
+        return body()->shadow.slots;
     }
 
     bool validate_index(std::uint64_t idx, std::size_t& out_index) const {
@@ -99,6 +103,14 @@ public:
 static_assert(sizeof(IOPageTableObject) == 32, "IOPageTableObject header must be 32 bytes");
 static_assert(alignof(IOPageTableObject) >= 8, "IOPageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(IOPageTableObject), "IOPageTableObject must be non-polymorphic");
+static_assert(__is_standard_layout(ShadowedTableBody<IoPageTable>),
+              "ShadowedTableBody<IoPageTable> must be standard-layout");
+static_assert(sizeof(ShadowedTableBody<IoPageTable>) == IOPageTableObject::BODY_SIZE,
+              "ShadowedTableBody<IoPageTable> size mismatch");
+static_assert(__builtin_offsetof(ShadowedTableBody<IoPageTable>, hw) == 0,
+              "ShadowedTableBody<IoPageTable>::hw must be at offset 0");
+static_assert(__builtin_offsetof(ShadowedTableBody<IoPageTable>, shadow) == IOPageTableObject::SHADOW_OFFSET,
+              "ShadowedTableBody<IoPageTable>::shadow must be at SHADOW_OFFSET");
 static_assert(IOPageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == IOPageTableObject::BODY_SIZE,
               "IO shadow slots must occupy +0x1000..+0x4FFF");
 

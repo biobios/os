@@ -23,17 +23,16 @@ PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys & ~0xFFFULL),
       level_(level) {
-    PageTable* hw = std::construct_at(reinterpret_cast<PageTable*>(hw_phys_ + DIRECT_MAP_OFFSET));
-    hw->clear();
+    auto* b = std::construct_at(reinterpret_cast<Body*>(hw_phys_ + DIRECT_MAP_OFFSET));
+    b->hw.clear();
     if (level_ == 4) {
         PageTable* master = getMasterPML4();
         if (master) {
             for (std::size_t i = 256; i < 512; ++i) {
-                (*hw)[i] = (*master)[i];
+                b->hw[i] = (*master)[i];
             }
         }
     }
-    std::construct_at(reinterpret_cast<ShadowSlotArray*>(hw_phys_ + DIRECT_MAP_OFFSET + SHADOW_OFFSET));
 }
 
 PageTableObject::~PageTableObject() {
@@ -166,19 +165,14 @@ void pt_shadow_release(CdtNode* node) {
     }
 
     if (idx < 512) {
-        CdtNode* shadow_base = node - idx;
-        auto* hw = std::launder(reinterpret_cast<PageTable*>(
-            reinterpret_cast<std::uintptr_t>(shadow_base) - PageTableObject::SHADOW_OFFSET));
+        PageTable* hw = ShadowedTableBody<PageTable>::hw_from_shadow_node(node, idx);
         if ((*hw)[idx].isPresent()) {
             (*hw)[idx].clear();
             mark_tlb_flush_pending();
         }
     }
 
-    node->cdt_parent       = nullptr;
-    node->cdt_next_sibling = nullptr;
-    node->flags            = 0;
-    node->set_first_child(nullptr);
+    node->reset_node();
 
     if (owner_dev) {
         owner_dev->release_ref();

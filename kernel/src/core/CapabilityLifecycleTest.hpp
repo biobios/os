@@ -33,6 +33,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
     static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
     static_assert(sizeof(DeviceData) == 32, "DeviceData must be 32 bytes");
+    static_assert(__is_standard_layout(CdtNode), "CdtNode must be standard-layout");
+    static_assert(__is_standard_layout(ShadowSlotArray), "ShadowSlotArray must be standard-layout");
+    static_assert(__is_standard_layout(ShadowedTableBody<PageTable>), "ShadowedTableBody<PageTable> must be standard-layout");
+    static_assert(__is_standard_layout(ShadowedTableBody<IoPageTable>), "ShadowedTableBody<IoPageTable> must be standard-layout");
 
     static_assert(std::is_same_v<TCB, Thread>, "TCB must be an alias of Thread");
 
@@ -134,7 +138,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, static_cast<Thread*>(nullptr))) return 197;
         if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, &dummy_thread)) return 193;
         if (!dst_bind.is_kernel_binding() || dst_bind.binding_kind() != BindingSlotKind::ThreadOwnBaton) return 194;
-        if (((dst_bind.flags >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnBaton)) return 195;
+        if (((dst_bind.flags() >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnBaton)) return 195;
         if (dst_bind.binding_owner_as<BindingSlotKind::ThreadOwnBaton>() != &dummy_thread) return 196;
         if (dst_bind.binding_owner_as<BindingSlotKind::ThreadVSpace>() != nullptr) return 198;
 
@@ -251,12 +255,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     cdt_insert_child(&childA, &grandA2);
 
     if (root_slot.first_child() != &childB) return 10;
-    if (childB.cdt_next_sibling != &childA) return 11;
-    if (childA.cdt_parent != &root_slot) return 12;
+    if (childB.next_sibling() != &childA) return 11;
+    if (childA.parent() != &root_slot) return 12;
 
     cdt_remove_and_reparent(&childA);
     if (!childA.is_null()) return 16;
-    if (grandA1.cdt_parent != &root_slot || grandA2.cdt_parent != &root_slot) return 18;
+    if (grandA1.parent() != &root_slot || grandA2.parent() != &root_slot) return 18;
 
     cdt_revoke_subtree(&root_slot);
     if (root_slot.first_child() != nullptr) return 21;
@@ -285,7 +289,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         cdt_remove_and_reparent(&sub_cap2);
         if (!sub_cap2.is_null()) return 35;
         if (frame_in_sub.is_null()) return 36;
-        if (frame_in_sub.cdt_parent != test_ram->children_root_ptr()) return 37;
+        if (frame_in_sub.parent() != test_ram->children_root_ptr()) return 37;
 
         // test_ram->reset() collects frame_in_sub cleanly
         test_ram->reset();

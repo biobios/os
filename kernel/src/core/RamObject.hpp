@@ -13,6 +13,7 @@
 #include "memory/Address.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <memory>
 #include <new>
 
 #ifndef SIZE_MAX
@@ -38,6 +39,29 @@ private:
         if (val > SIZE_MAX - mask) return false;
         out = (val + mask) & ~mask;
         return true;
+    }
+
+    template <typename PtObj>
+    PtObj* retype_pt_object(std::uint8_t level, std::uint8_t max_level) {
+        if (level < 1 || level > max_level) return nullptr;
+        std::size_t hdr_off = 0;
+        if (!align_up_checked(front_offset_, alignof(PtObj), hdr_off)) return nullptr;
+        if (hdr_off > tail_offset_ || sizeof(PtObj) > tail_offset_ - hdr_off) return nullptr;
+
+        std::size_t new_front = hdr_off + sizeof(PtObj);
+        std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
+        if (PtObj::BODY_PAGES > max_pages) return nullptr;
+
+        front_offset_ = new_front;
+        std::size_t body_bytes = PtObj::BODY_PAGES * 4096ULL;
+        tail_offset_ -= body_bytes;
+
+        std::uintptr_t body_phys = phys_base_ + tail_offset_;
+        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
+        void* body_virt = reinterpret_cast<void*>(body_phys + DIRECT_MAP_OFFSET);
+        __builtin_memset(hdr_virt, 0, sizeof(PtObj));
+        __builtin_memset(body_virt, 0, body_bytes);
+        return std::construct_at(reinterpret_cast<PtObj*>(hdr_virt), body_phys, level);
     }
 
 public:
@@ -115,47 +139,11 @@ public:
     }
 
     PageTableObject* retype_pagetable(std::uint8_t level) {
-        if (level < 1 || level > 4) return nullptr;
-        std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(PageTableObject), hdr_off)) return nullptr;
-        if (hdr_off > tail_offset_ || sizeof(PageTableObject) > tail_offset_ - hdr_off) return nullptr;
-
-        std::size_t new_front = hdr_off + sizeof(PageTableObject);
-        std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
-        if (PageTableObject::BODY_PAGES > max_pages) return nullptr;
-
-        front_offset_ = new_front;
-        std::size_t body_bytes = PageTableObject::BODY_PAGES * 4096ULL;
-        tail_offset_ -= body_bytes;
-
-        std::uintptr_t body_phys = phys_base_ + tail_offset_;
-        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
-        void* body_virt = reinterpret_cast<void*>(body_phys + DIRECT_MAP_OFFSET);
-        __builtin_memset(hdr_virt, 0, sizeof(PageTableObject));
-        __builtin_memset(body_virt, 0, body_bytes);
-        return new (hdr_virt) PageTableObject(body_phys, level);
+        return retype_pt_object<PageTableObject>(level, 4);
     }
 
     IOPageTableObject* retype_io_pagetable(std::uint8_t level) {
-        if (level < 1 || level > iommu::pt_levels()) return nullptr;
-        std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(IOPageTableObject), hdr_off)) return nullptr;
-        if (hdr_off > tail_offset_ || sizeof(IOPageTableObject) > tail_offset_ - hdr_off) return nullptr;
-
-        std::size_t new_front = hdr_off + sizeof(IOPageTableObject);
-        std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
-        if (IOPageTableObject::BODY_PAGES > max_pages) return nullptr;
-
-        front_offset_ = new_front;
-        std::size_t body_bytes = IOPageTableObject::BODY_PAGES * 4096ULL;
-        tail_offset_ -= body_bytes;
-
-        std::uintptr_t body_phys = phys_base_ + tail_offset_;
-        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
-        void* body_virt = reinterpret_cast<void*>(body_phys + DIRECT_MAP_OFFSET);
-        __builtin_memset(hdr_virt, 0, sizeof(IOPageTableObject));
-        __builtin_memset(body_virt, 0, body_bytes);
-        return new (hdr_virt) IOPageTableObject(body_phys, level);
+        return retype_pt_object<IOPageTableObject>(level, iommu::pt_levels());
     }
 
     CNode* retype_cnode(std::uint8_t size_bits) {
