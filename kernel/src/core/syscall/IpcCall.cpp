@@ -99,7 +99,6 @@ DispatchDecision handle_send_endpoint_call(
     cur->reply_grant_allowed = ep_cap.has_comm_right(CommRights::GRANT) ||
                                ep_cap.has_comm_right(CommRights::GRANT_REPLY);
     cur->ipc_badge = sender_badge;
-    cur->ipc_has_grant = ep_cap.has_comm_right(CommRights::GRANT);
 
     if (recv_val.slot) {
         place_recv_placeholder(cur, recv_val.slot);

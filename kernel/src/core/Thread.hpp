@@ -60,8 +60,6 @@ class alignas(64) Thread : public ObjectHeader, public CallNode {
 public:
     std::uint64_t id{0};
     ThreadState state{ThreadState::Runnable};
-    void* user_data{nullptr};
-    void (*cleanup)(void*){nullptr};
 
     TrapFrame trap_frame{};
     std::uint64_t user_fs_base{0};
@@ -98,7 +96,6 @@ public:
     // Minimal continuation / fault state (all registers live directly in trap_frame)
     std::uint64_t fault_addr{0};
     std::uint64_t ipc_badge{0};
-    bool          ipc_has_grant{false};
     bool          ipc_has_send_cap{false};
     std::uint8_t  ipc_send_flags{0};
 

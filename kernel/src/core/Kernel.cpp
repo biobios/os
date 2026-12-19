@@ -586,7 +586,6 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     user_thread->user_fs_base = 0;
     user_thread->user_gs_base = 0;
     user_thread->state = ThreadState::Runnable;
-    user_thread->cleanup = nullptr;
 
     return user_thread;
 }

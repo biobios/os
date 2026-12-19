@@ -191,7 +191,6 @@ namespace {
         if (ep && ep->is_server_alive()) {
             std::uint64_t fbadge = current->get_fault_badge();
             current->ipc_badge = fbadge;
-            current->ipc_has_grant = false;
             current->reply_grant_allowed = false;
             current->ipc_has_send_cap = false;
             current->ipc_send_flags = 0;
