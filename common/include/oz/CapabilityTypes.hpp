@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <type_traits>
 
 namespace oz {
 
@@ -45,6 +46,15 @@ inline constexpr CommRights operator~(CommRights a) {
 }
 
 // [3] Object-Specific Rights
+template <typename T>
+inline constexpr bool is_object_right_enum_v = false;
+
+template <typename T>
+concept ObjectRightEnum =
+    is_object_right_enum_v<T> &&
+    __is_enum(T) &&
+    std::is_same_v<std::underlying_type_t<T>, std::uint16_t>;
+
 namespace ObjectRights {
     // Frame
     enum class Memory : std::uint16_t {
@@ -158,86 +168,42 @@ namespace ObjectRights {
         CONFIGURE_IRQ = 1 << 5, // ConfigureMsi
         ALL           = 0xFFFF,
     };
+} // namespace ObjectRights
 
-    inline constexpr Memory operator|(Memory a, Memory b) {
-        return static_cast<Memory>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Memory operator&(Memory a, Memory b) {
-        return static_cast<Memory>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr PageTable operator|(PageTable a, PageTable b) {
-        return static_cast<PageTable>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr PageTable operator&(PageTable a, PageTable b) {
-        return static_cast<PageTable>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IOPageTable operator|(IOPageTable a, IOPageTable b) {
-        return static_cast<IOPageTable>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IOPageTable operator&(IOPageTable a, IOPageTable b) {
-        return static_cast<IOPageTable>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Tcb operator|(Tcb a, Tcb b) {
-        return static_cast<Tcb>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Tcb operator&(Tcb a, Tcb b) {
-        return static_cast<Tcb>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr CNode operator|(CNode a, CNode b) {
-        return static_cast<CNode>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr CNode operator&(CNode a, CNode b) {
-        return static_cast<CNode>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Ram operator|(Ram a, Ram b) {
-        return static_cast<Ram>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Ram operator&(Ram a, Ram b) {
-        return static_cast<Ram>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IOPort operator|(IOPort a, IOPort b) {
-        return static_cast<IOPort>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IOPort operator&(IOPort a, IOPort b) {
-        return static_cast<IOPort>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr RecvEndpoint operator|(RecvEndpoint a, RecvEndpoint b) {
-        return static_cast<RecvEndpoint>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr RecvEndpoint operator&(RecvEndpoint a, RecvEndpoint b) {
-        return static_cast<RecvEndpoint>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Baton operator|(Baton a, Baton b) {
-        return static_cast<Baton>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Baton operator&(Baton a, Baton b) {
-        return static_cast<Baton>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Notification operator|(Notification a, Notification b) {
-        return static_cast<Notification>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Notification operator&(Notification a, Notification b) {
-        return static_cast<Notification>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IRQHandler operator|(IRQHandler a, IRQHandler b) {
-        return static_cast<IRQHandler>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IRQHandler operator&(IRQHandler a, IRQHandler b) {
-        return static_cast<IRQHandler>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IommuGroup operator|(IommuGroup a, IommuGroup b) {
-        return static_cast<IommuGroup>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr IommuGroup operator&(IommuGroup a, IommuGroup b) {
-        return static_cast<IommuGroup>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Device operator|(Device a, Device b) {
-        return static_cast<Device>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
-    }
-    inline constexpr Device operator&(Device a, Device b) {
-        return static_cast<Device>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
-    }
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Memory>       = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::PageTable>    = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IOPageTable>  = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Tcb>          = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::CNode>        = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Ram>          = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IOPort>       = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Baton>        = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Notification> = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IRQHandler>   = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::RecvEndpoint> = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IommuGroup>   = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Device>       = true;
+
+namespace ObjectRights {
+
+template <ObjectRightEnum E>
+inline constexpr E operator|(E a, E b) {
+    return static_cast<E>(static_cast<std::uint16_t>(
+        static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b)));
 }
+
+template <ObjectRightEnum E>
+inline constexpr E operator&(E a, E b) {
+    return static_cast<E>(static_cast<std::uint16_t>(
+        static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b)));
+}
+
+template <ObjectRightEnum E>
+inline constexpr E operator~(E a) {
+    return static_cast<E>(static_cast<std::uint16_t>(~static_cast<std::uint16_t>(a)));
+}
+
+} // namespace ObjectRights
 
 // 統合 CapRights (32-bit POD)
 struct CapRights {
@@ -280,44 +246,10 @@ struct CapRights {
     constexpr bool has(const CapRights& req) const {
         return req.is_subset_of(*this);
     }
-    constexpr bool has_object(std::uint16_t obj_mask) const {
-        return (object & obj_mask) == obj_mask;
-    }
-    constexpr bool has_object(ObjectRights::CNode cn) const {
-        return (object & static_cast<std::uint16_t>(cn)) == static_cast<std::uint16_t>(cn);
-    }
-    constexpr bool has_object(ObjectRights::Memory m) const {
-        return (object & static_cast<std::uint16_t>(m)) == static_cast<std::uint16_t>(m);
-    }
-    constexpr bool has_object(ObjectRights::PageTable pt) const {
-        return (object & static_cast<std::uint16_t>(pt)) == static_cast<std::uint16_t>(pt);
-    }
-    constexpr bool has_object(ObjectRights::IOPageTable iopt) const {
-        return (object & static_cast<std::uint16_t>(iopt)) == static_cast<std::uint16_t>(iopt);
-    }
-    constexpr bool has_object(ObjectRights::RecvEndpoint r) const {
-        return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
-    }
-    constexpr bool has_object(ObjectRights::Ram r) const {
-        return (object & static_cast<std::uint16_t>(r)) == static_cast<std::uint16_t>(r);
-    }
-    constexpr bool has_object(ObjectRights::Tcb t) const {
-        return (object & static_cast<std::uint16_t>(t)) == static_cast<std::uint16_t>(t);
-    }
-    constexpr bool has_object(ObjectRights::Baton b) const {
-        return (object & static_cast<std::uint16_t>(b)) == static_cast<std::uint16_t>(b);
-    }
-    constexpr bool has_object(ObjectRights::Notification n) const {
-        return (object & static_cast<std::uint16_t>(n)) == static_cast<std::uint16_t>(n);
-    }
-    constexpr bool has_object(ObjectRights::IRQHandler irq) const {
-        return (object & static_cast<std::uint16_t>(irq)) == static_cast<std::uint16_t>(irq);
-    }
-    constexpr bool has_object(ObjectRights::IommuGroup g) const {
-        return (object & static_cast<std::uint16_t>(g)) == static_cast<std::uint16_t>(g);
-    }
-    constexpr bool has_object(ObjectRights::Device d) const {
-        return (object & static_cast<std::uint16_t>(d)) == static_cast<std::uint16_t>(d);
+    template <ObjectRightEnum E>
+    constexpr bool has_object(E req) const {
+        const auto mask = static_cast<std::uint16_t>(req);
+        return (object & mask) == mask;
     }
 
     constexpr bool is_subset_of(const CapRights& parent) const {
@@ -330,44 +262,57 @@ struct CapRights {
     constexpr bool operator==(const CapRights& other) const = default;
 
     // 型安全ファクトリ
+    template <ObjectRightEnum E>
+    static constexpr CapRights make(SlotRights s, CommRights c, E obj) {
+        return CapRights(s, c, static_cast<std::uint16_t>(obj));
+    }
+    static constexpr CapRights from_parts(SlotRights s, CommRights c, std::uint16_t obj) {
+        return CapRights(s, c, obj);
+    }
     static constexpr CapRights for_frame(SlotRights s, CommRights c, ObjectRights::Memory m) {
-        return CapRights(s, c, static_cast<std::uint16_t>(m));
+        return make(s, c, m);
     }
     static constexpr CapRights for_endpoint(SlotRights s, CommRights c) {
         return CapRights(s, c, 0);
     }
+    static constexpr CapRights for_device_control(SlotRights s, CommRights c) {
+        return CapRights(s, c, 0);
+    }
     static constexpr CapRights for_recv_endpoint(SlotRights s, CommRights c, ObjectRights::RecvEndpoint r) {
-        return CapRights(s, c, static_cast<std::uint16_t>(r));
+        return make(s, c, r);
     }
     static constexpr CapRights for_cnode(SlotRights s, CommRights c, ObjectRights::CNode cn) {
-        return CapRights(s, c, static_cast<std::uint16_t>(cn));
+        return make(s, c, cn);
     }
     static constexpr CapRights for_ram(SlotRights s, CommRights c, ObjectRights::Ram r) {
-        return CapRights(s, c, static_cast<std::uint16_t>(r));
+        return make(s, c, r);
+    }
+    static constexpr CapRights for_ioport(SlotRights s, CommRights c, ObjectRights::IOPort p) {
+        return make(s, c, p);
     }
     static constexpr CapRights for_pagetable(SlotRights s, CommRights c, ObjectRights::PageTable pt) {
-        return CapRights(s, c, static_cast<std::uint16_t>(pt));
+        return make(s, c, pt);
     }
     static constexpr CapRights for_io_pagetable(SlotRights s, CommRights c, ObjectRights::IOPageTable iopt) {
-        return CapRights(s, c, static_cast<std::uint16_t>(iopt));
+        return make(s, c, iopt);
     }
     static constexpr CapRights for_tcb(SlotRights s, CommRights c, ObjectRights::Tcb t) {
-        return CapRights(s, c, static_cast<std::uint16_t>(t));
+        return make(s, c, t);
     }
     static constexpr CapRights for_baton(SlotRights s, CommRights c, ObjectRights::Baton b) {
-        return CapRights(s, c, static_cast<std::uint16_t>(b));
+        return make(s, c, b);
     }
     static constexpr CapRights for_notification(SlotRights s, CommRights c, ObjectRights::Notification n) {
-        return CapRights(s, c, static_cast<std::uint16_t>(n));
+        return make(s, c, n);
     }
     static constexpr CapRights for_irq_handler(SlotRights s, CommRights c, ObjectRights::IRQHandler irq) {
-        return CapRights(s, c, static_cast<std::uint16_t>(irq));
+        return make(s, c, irq);
     }
     static constexpr CapRights for_iommu_group(SlotRights s, CommRights c, ObjectRights::IommuGroup g) {
-        return CapRights(s, c, static_cast<std::uint16_t>(g));
+        return make(s, c, g);
     }
     static constexpr CapRights for_device(SlotRights s, CommRights c, ObjectRights::Device d) {
-        return CapRights(s, c, static_cast<std::uint16_t>(d));
+        return make(s, c, d);
     }
 
     // 互換用静的定数の宣言
@@ -418,15 +363,15 @@ inline constexpr CapRights CapRights::USE{SlotRights::NONE, CommRights::NONE, 1 
 inline constexpr CapRights CapRights::ALL{SlotRights::ALL, CommRights::ALL, 0xFFFF};
 
 inline constexpr CapRights operator|(CapRights a, CapRights b) {
-    return CapRights(a.slot | b.slot, a.comm | b.comm, static_cast<std::uint16_t>(a.object | b.object));
+    return CapRights::from_parts(a.slot | b.slot, a.comm | b.comm, static_cast<std::uint16_t>(a.object | b.object));
 }
 
 inline constexpr CapRights operator&(CapRights a, CapRights b) {
-    return CapRights(a.slot & b.slot, a.comm & b.comm, static_cast<std::uint16_t>(a.object & b.object));
+    return CapRights::from_parts(a.slot & b.slot, a.comm & b.comm, static_cast<std::uint16_t>(a.object & b.object));
 }
 
 inline constexpr CapRights operator~(CapRights a) {
-    return CapRights(~a.slot, ~a.comm, static_cast<std::uint16_t>(~a.object));
+    return CapRights::from_parts(~a.slot, ~a.comm, static_cast<std::uint16_t>(~a.object));
 }
 
 inline constexpr CapRights& operator|=(CapRights& a, CapRights b) {
