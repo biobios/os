@@ -5,6 +5,7 @@
 #include "hardware/x86_64.hpp"
 #include "memory/Address.hpp"
 #include "drivers/pci/PCIe.hpp"
+#include "drivers/pci/PciEcamView.hpp"
 #include "utils/utils.hpp"
 
 #ifndef SIZE_MAX
@@ -139,46 +140,6 @@ inline std::uint64_t mmio_read64(const DrhdUnit& u, std::uintptr_t off) {
 }
 inline void mmio_write64(const DrhdUnit& u, std::uintptr_t off, std::uint64_t val) {
     *reinterpret_cast<volatile std::uint64_t*>(u.reg_virt + off) = val;
-}
-
-inline std::uint8_t ecam_read8(std::uintptr_t base, std::uint16_t off) {
-    return *reinterpret_cast<const volatile std::uint8_t*>(base + off);
-}
-inline std::uint16_t ecam_read16(std::uintptr_t base, std::uint16_t off) {
-    return *reinterpret_cast<const volatile std::uint16_t*>(base + off);
-}
-
-std::uintptr_t find_ecam_virt(
-    PCIe::MemorymappedConfigurationSpaceDescriptionTable* mcfg,
-    std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
-    if (!mcfg) return 0;
-    std::size_t cnt = mcfg->size();
-    for (std::size_t i = 0; i < cnt; ++i) {
-        auto* desc = mcfg->getDescription(i);
-        std::uint64_t base_addr = desc->getBaseAddress();
-        if (base_addr == 0 || (base_addr & 0xFFFULL) != 0) continue;
-        if (desc->PCISegmentGroupNumber == segment &&
-            bus >= desc->StartPCIBusNumber && bus <= desc->EndPCIBusNumber) {
-            return desc->getEcamPhys(bus, dev, func) + DIRECT_MAP_OFFSET;
-        }
-    }
-    return 0;
-}
-
-bool ecam_find_std_cap(std::uintptr_t cfg, std::uint8_t target_id, std::uint8_t& out_off) {
-    std::uint16_t status = ecam_read16(cfg, 0x06);
-    if ((status & (1U << 4)) == 0) return false;
-    std::uint8_t ptr = ecam_read8(cfg, 0x34) & 0xFCU;
-    for (int iter = 0; iter < 64 && ptr >= 0x40; ++iter) {
-        if (ecam_read8(cfg, ptr) == target_id) {
-            out_off = ptr;
-            return true;
-        }
-        std::uint8_t next = ecam_read8(cfg, static_cast<std::uint16_t>(ptr + 1)) & 0xFCU;
-        if (next == ptr) break;
-        ptr = next;
-    }
-    return false;
 }
 
 bool set_gcmd_bit(const DrhdUnit& u, std::uint32_t bit, bool enable) {
@@ -390,18 +351,18 @@ void parse_drhd_device_scopes(
                 if (h_dev >= 32 || h_func >= 8) {
                     kernel_panic("IOMMU: invalid DMAR Device Scope intermediate hop BDF");
                 }
-                std::uintptr_t cfg = find_ecam_virt(mcfg, unit.segment, cur_bus, h_dev, h_func);
+                auto cfg = pci::PciEcamView::from_mcfg(mcfg, unit.segment, cur_bus, h_dev, h_func);
                 if (!cfg) {
                     path_ok = false;
                     break;
                 }
-                std::uint16_t vid = ecam_read16(cfg, 0x00);
-                std::uint8_t ht = ecam_read8(cfg, 0x0E) & 0x7FU;
+                std::uint16_t vid = cfg.read16(0x00);
+                std::uint8_t ht = cfg.read8(0x0E) & 0x7FU;
                 if (vid == 0xFFFFU || vid == 0x0000U || ht == 0) {
                     path_ok = false;
                     break;
                 }
-                cur_bus = ecam_read8(cfg, 0x19);
+                cur_bus = cfg.read8(0x19);
             }
 
             if (path_ok) {
@@ -419,13 +380,13 @@ void parse_drhd_device_scopes(
                 entry.dev = t_dev;
                 entry.func = t_func;
                 if (ds.Type == 2) {
-                    std::uintptr_t cfg = find_ecam_virt(mcfg, unit.segment, cur_bus, t_dev, t_func);
+                    auto cfg = pci::PciEcamView::from_mcfg(mcfg, unit.segment, cur_bus, t_dev, t_func);
                     if (cfg) {
-                        std::uint16_t vid = ecam_read16(cfg, 0x00);
-                        std::uint8_t ht = ecam_read8(cfg, 0x0E) & 0x7FU;
+                        std::uint16_t vid = cfg.read16(0x00);
+                        std::uint8_t ht = cfg.read8(0x0E) & 0x7FU;
                         if (vid != 0xFFFFU && vid != 0x0000U && ht != 0) {
-                            entry.sub_bus_start = ecam_read8(cfg, 0x19);
-                            entry.sub_bus_end = ecam_read8(cfg, 0x1A);
+                            entry.sub_bus_start = cfg.read8(0x19);
+                            entry.sub_bus_end = cfg.read8(0x1A);
                         }
                     }
                 }
@@ -697,14 +658,14 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
             std::uint16_t seg = desc->PCISegmentGroupNumber;
             for (std::uint32_t b = desc->StartPCIBusNumber; b <= desc->EndPCIBusNumber; ++b) {
                 for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                    std::uintptr_t f0_virt = desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, 0) + DIRECT_MAP_OFFSET;
-                    std::uint16_t f0_vid = ecam_read16(f0_virt, 0x00);
+                    pci::PciEcamView f0_cfg{desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, 0) + DIRECT_MAP_OFFSET};
+                    std::uint16_t f0_vid = f0_cfg.read16(0x00);
                     if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
 
-                    std::uint8_t max_func = (ecam_read8(f0_virt, 0x0E) & 0x80U) ? 8 : 1;
+                    std::uint8_t max_func = (f0_cfg.read8(0x0E) & 0x80U) ? 8 : 1;
                     for (std::uint8_t func = 0; func < max_func; ++func) {
-                        std::uintptr_t cfg_virt = desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, func) + DIRECT_MAP_OFFSET;
-                        std::uint16_t vid = ecam_read16(cfg_virt, 0x00);
+                        pci::PciEcamView cfg{desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, func) + DIRECT_MAP_OFFSET};
+                        std::uint16_t vid = cfg.read16(0x00);
                         if (vid == 0xFFFFU || vid == 0x0000U) continue;
 
                         if (!ensure_context_table(seg, static_cast<std::uint8_t>(b), dev, func, boot_ram)) {
@@ -712,17 +673,17 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
                         }
 
                         // Pre-allocate Context Table for secondary bus of legacy PCI-to-PCI, PCIe-to-PCI(7), or Reverse(8) bridges
-                        std::uint8_t ht = ecam_read8(cfg_virt, 0x0E) & 0x7FU;
+                        std::uint8_t ht = cfg.read8(0x0E) & 0x7FU;
                         if (ht != 0) {
                             std::uint8_t pcie_off = 0;
-                            bool has_pcie_cap = ecam_find_std_cap(cfg_virt, 0x10, pcie_off);
+                            bool has_pcie_cap = cfg.find_std_cap(0x10, pcie_off);
                             std::uint8_t port_type = 0;
                             if (has_pcie_cap) {
-                                std::uint16_t pcie_caps = ecam_read16(cfg_virt, static_cast<std::uint16_t>(pcie_off + 2));
+                                std::uint16_t pcie_caps = cfg.read16(static_cast<std::uint16_t>(pcie_off + 2));
                                 port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
                             }
                             if (!has_pcie_cap || port_type == 7 || port_type == 8) {
-                                std::uint8_t sec_bus = ecam_read8(cfg_virt, 0x19);
+                                std::uint8_t sec_bus = cfg.read8(0x19);
                                 if (sec_bus != 0) {
                                     if (!ensure_context_table(seg, sec_bus, 0, 0, boot_ram)) {
                                         kernel_panic("IOMMU: failed to pre-allocate alias Context Table");

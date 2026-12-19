@@ -8,6 +8,7 @@
 #include "hardware/x86_64.hpp"
 #include "drivers/pci/PCI.hpp"
 #include "drivers/pci/PCIe.hpp"
+#include "drivers/pci/PciEcamView.hpp"
 #include "memory/Address.hpp"
 #include "utils/utils.hpp"
 #include <oz/ErrorCodes.hpp>
@@ -17,75 +18,22 @@ namespace oz {
 
 namespace {
 
-inline std::uint8_t cfg_read8(std::uintptr_t base, std::uint16_t off) {
-    return *reinterpret_cast<const volatile std::uint8_t*>(base + off);
-}
-inline std::uint16_t cfg_read16(std::uintptr_t base, std::uint16_t off) {
-    return *reinterpret_cast<const volatile std::uint16_t*>(base + off);
-}
-inline std::uint32_t cfg_read32(std::uintptr_t base, std::uint16_t off) {
-    return *reinterpret_cast<const volatile std::uint32_t*>(base + off);
-}
-inline void cfg_write8(std::uintptr_t base, std::uint16_t off, std::uint8_t val) {
-    *reinterpret_cast<volatile std::uint8_t*>(base + off) = val;
-}
-inline void cfg_write16(std::uintptr_t base, std::uint16_t off, std::uint16_t val) {
-    *reinterpret_cast<volatile std::uint16_t*>(base + off) = val;
-}
-inline void cfg_write32(std::uintptr_t base, std::uint16_t off, std::uint32_t val) {
-    *reinterpret_cast<volatile std::uint32_t*>(base + off) = val;
-}
-
-bool find_std_cap(std::uintptr_t cfg, std::uint8_t target_id, std::uint8_t& out_off) {
-    std::uint16_t status = cfg_read16(cfg, 0x06);
-    if ((status & (1U << 4)) == 0) return false;
-    std::uint8_t ptr = cfg_read8(cfg, 0x34) & 0xFCU;
-    for (int iter = 0; iter < 64 && ptr >= 0x40; ++iter) {
-        std::uint8_t cap_id = cfg_read8(cfg, ptr);
-        if (cap_id == target_id) {
-            out_off = ptr;
-            return true;
-        }
-        std::uint8_t next = cfg_read8(cfg, static_cast<std::uint16_t>(ptr + 1)) & 0xFCU;
-        if (next == ptr) break;
-        ptr = next;
-    }
-    return false;
-}
-
-bool find_ext_cap(std::uintptr_t cfg, std::uint16_t target_id, std::uint16_t& out_off) {
-    std::uint16_t ptr = 0x100;
-    for (int iter = 0; iter < 64 && ptr >= 0x100 && ptr <= 0xFFC; ++iter) {
-        std::uint32_t hdr = cfg_read32(cfg, ptr);
-        if (hdr == 0 || hdr == 0xFFFFFFFFU) break;
-        std::uint16_t cap_id = static_cast<std::uint16_t>(hdr & 0xFFFFU);
-        if (cap_id == target_id) {
-            out_off = ptr;
-            return true;
-        }
-        std::uint16_t next = static_cast<std::uint16_t>((hdr >> 20) & 0xFFCU);
-        if (next == 0 || next == ptr) break;
-        ptr = next;
-    }
-    return false;
-}
-
 void probe_device_bars(PciDeviceEntry& e) {
-    std::uintptr_t cfg = e.config_virt;
-    std::uint16_t orig_cmd = cfg_read16(cfg, 0x04);
+    pci::PciEcamView cfg{e.config_virt};
+    std::uint16_t orig_cmd = cfg.read16(0x04);
     // Disable I/O, Memory Space, and Bus Master during BAR sizing
-    cfg_write16(cfg, 0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0007U));
+    cfg.write16(0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0007U));
 
     for (std::uint8_t b = 0; b < 6; ++b) {
         std::uint16_t off = static_cast<std::uint16_t>(0x10 + b * 4);
-        std::uint32_t orig_lo = cfg_read32(cfg, off);
+        std::uint32_t orig_lo = cfg.read32(off);
         e.raw_bars[b] = orig_lo;
 
         if (orig_lo & 0x1U) {
             // I/O Space BAR
-            cfg_write32(cfg, off, 0xFFFFFFFFU);
-            std::uint32_t mask = cfg_read32(cfg, off);
-            cfg_write32(cfg, off, orig_lo);
+            cfg.write32(off, 0xFFFFFFFFU);
+            std::uint32_t mask = cfg.read32(off);
+            cfg.write32(off, orig_lo);
 
             std::uint32_t size_bits = mask & ~0x3U;
             if (size_bits != 0 && mask != 0xFFFFFFFFU) {
@@ -106,15 +54,15 @@ void probe_device_bars(PciDeviceEntry& e) {
             }
             // 64-bit MMIO BAR
             std::uint16_t off_hi = static_cast<std::uint16_t>(0x10 + (b + 1) * 4);
-            std::uint32_t orig_hi = cfg_read32(cfg, off_hi);
+            std::uint32_t orig_hi = cfg.read32(off_hi);
             e.raw_bars[b + 1] = orig_hi;
 
-            cfg_write32(cfg, off, 0xFFFFFFFFU);
-            cfg_write32(cfg, off_hi, 0xFFFFFFFFU);
-            std::uint32_t mask_lo = cfg_read32(cfg, off);
-            std::uint32_t mask_hi = cfg_read32(cfg, off_hi);
-            cfg_write32(cfg, off, orig_lo);
-            cfg_write32(cfg, off_hi, orig_hi);
+            cfg.write32(off, 0xFFFFFFFFU);
+            cfg.write32(off_hi, 0xFFFFFFFFU);
+            std::uint32_t mask_lo = cfg.read32(off);
+            std::uint32_t mask_hi = cfg.read32(off_hi);
+            cfg.write32(off, orig_lo);
+            cfg.write32(off_hi, orig_hi);
 
             std::uint64_t phys = (orig_lo & ~0xFULL) | (static_cast<std::uint64_t>(orig_hi) << 32);
             std::uint64_t mask64 = (static_cast<std::uint64_t>(mask_hi) << 32) | (mask_lo & ~0xFULL);
@@ -130,9 +78,9 @@ void probe_device_bars(PciDeviceEntry& e) {
             ++b;
         } else if (mem_type == 0x0U) {
             // 32-bit MMIO BAR
-            cfg_write32(cfg, off, 0xFFFFFFFFU);
-            std::uint32_t mask_lo = cfg_read32(cfg, off);
-            cfg_write32(cfg, off, orig_lo);
+            cfg.write32(off, 0xFFFFFFFFU);
+            std::uint32_t mask_lo = cfg.read32(off);
+            cfg.write32(off, orig_lo);
 
             std::uint32_t phys32 = orig_lo & ~0xFU;
             std::uint32_t mask32 = mask_lo & ~0xFU;
@@ -147,26 +95,27 @@ void probe_device_bars(PciDeviceEntry& e) {
     }
 
     // Restore original Command with Bus Master Enable forced OFF (bit 2 = 0)
-    cfg_write16(cfg, 0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0004U));
+    cfg.write16(0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0004U));
 }
 
 void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
-    if (!e.is_pcie || !e.config_virt) return;
+    pci::PciEcamView cfg{e.config_virt};
+    if (!e.is_pcie || !cfg) return;
     bool was_acs_isolated = e.acs_isolated;
     bool is_downstream_port = (e.device_port_type == 4 || e.device_port_type == 6);
     std::uint16_t ext_off = 0;
 
-    bool found_acs = find_ext_cap(e.config_virt, 0x000D, ext_off);
+    bool found_acs = cfg.find_ext_cap(0x000D, ext_off);
     bool now_acs_isolated = false;
     if (found_acs) {
-        std::uint16_t acs_cap = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 4));
-        std::uint16_t acs_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+        std::uint16_t acs_cap = cfg.read16(static_cast<std::uint16_t>(ext_off + 4));
+        std::uint16_t acs_ctrl = cfg.read16(static_cast<std::uint16_t>(ext_off + 6));
         if (is_downstream_port || e.is_multifunction) {
             // Enable SV(0) | TB(1) | RR(2) | CR(3) | UF(4) where supported
             constexpr std::uint16_t ACS_REQ = 0x001FU;
             acs_ctrl = static_cast<std::uint16_t>((acs_ctrl & ~ACS_REQ) | (acs_cap & ACS_REQ));
-            cfg_write16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6), acs_ctrl);
-            acs_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+            cfg.write16(static_cast<std::uint16_t>(ext_off + 6), acs_ctrl);
+            acs_ctrl = cfg.read16(static_cast<std::uint16_t>(ext_off + 6));
         }
         now_acs_isolated = ((acs_ctrl & 0x001DU) == 0x001DU);
     }
@@ -176,13 +125,13 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
     }
     e.acs_isolated = now_acs_isolated;
 
-    if (find_ext_cap(e.config_virt, 0x000F, ext_off)) {
+    if (cfg.find_ext_cap(0x000F, ext_off)) {
         // Explicitly disable PCIe ATS (bit 15 of ATS Control at +6)
-        std::uint16_t ats_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+        std::uint16_t ats_ctrl = cfg.read16(static_cast<std::uint16_t>(ext_off + 6));
         if (ats_ctrl & (1U << 15)) {
-            cfg_write16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6),
+            cfg.write16(static_cast<std::uint16_t>(ext_off + 6),
                         static_cast<std::uint16_t>(ats_ctrl & ~(1U << 15)));
-            ats_ctrl = cfg_read16(e.config_virt, static_cast<std::uint16_t>(ext_off + 6));
+            ats_ctrl = cfg.read16(static_cast<std::uint16_t>(ext_off + 6));
         }
         if (ats_ctrl & (1U << 15)) {
             if (panic_on_violation) {
@@ -243,25 +192,27 @@ void PciDeviceEntry::release_ref() {
 }
 
 void PciDeviceEntry::set_bus_master(bool enable) {
-    if (!config_virt || is_bridge) return;
-    std::uint16_t cmd = cfg_read16(config_virt, 0x04);
+    pci::PciEcamView cfg{config_virt};
+    if (!cfg || is_bridge) return;
+    std::uint16_t cmd = cfg.read16(0x04);
     if (enable) {
         cmd |= 0x0006U; // Memory Space + Bus Master Enable
     } else {
         cmd &= ~0x0004U; // Clear Bus Master Enable
     }
-    cfg_write16(config_virt, 0x04, cmd);
+    cfg.write16(0x04, cmd);
 }
 
 void PciDeviceEntry::restore_cached_bars() {
-    if (!config_virt || is_bridge) return;
-    std::uint16_t cmd = cfg_read16(config_virt, 0x04);
-    cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>(cmd & ~0x0007U));
+    pci::PciEcamView cfg{config_virt};
+    if (!cfg || is_bridge) return;
+    std::uint16_t cmd = cfg.read16(0x04);
+    cfg.write16(0x04, static_cast<std::uint16_t>(cmd & ~0x0007U));
     for (std::uint8_t b = 0; b < 6; ++b) {
-        cfg_write32(config_virt, static_cast<std::uint16_t>(0x10 + b * 4), raw_bars[b]);
+        cfg.write32(static_cast<std::uint16_t>(0x10 + b * 4), raw_bars[b]);
     }
     // Restore Memory/IO enables while keeping BME cleared
-    cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>((cmd & ~0x0004U) | 0x0002U));
+    cfg.write16(0x04, static_cast<std::uint16_t>((cmd & ~0x0004U) | 0x0002U));
 }
 
 bool PciDeviceEntry::is_msix_table_valid() const {
@@ -287,12 +238,13 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
                 cdt_remove_and_reparent(&irq_cslots[i]);
             }
         }
+        pci::PciEcamView cfg{config_virt};
         std::uint16_t dev_sts_off  = static_cast<std::uint16_t>(pcie_cap_offset + 0x0A);
         std::uint16_t dev_ctrl_off = static_cast<std::uint16_t>(pcie_cap_offset + 0x08);
         // Wait for Transactions Pending (bit 5) to clear
         bool tp_cleared = false;
         for (int i = 0; i < 100000; ++i) {
-            if ((cfg_read16(config_virt, dev_sts_off) & (1U << 5)) == 0) {
+            if ((cfg.read16(dev_sts_off) & (1U << 5)) == 0) {
                 tp_cleared = true;
                 break;
             }
@@ -302,8 +254,8 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
             dprint("[DeviceManager] WARNING: FLR Transactions Pending timeout\n\r");
             return SYS_ERR_BUSY;
         }
-        std::uint16_t dev_ctrl = cfg_read16(config_virt, dev_ctrl_off);
-        cfg_write16(config_virt, dev_ctrl_off, static_cast<std::uint16_t>(dev_ctrl | (1U << 15)));
+        std::uint16_t dev_ctrl = cfg.read16(dev_ctrl_off);
+        cfg.write16(dev_ctrl_off, static_cast<std::uint16_t>(dev_ctrl | (1U << 15)));
         flr_start_tsc = oz::x86_64::rdtsc();
         flr_in_progress = true;
         return 0;
@@ -379,20 +331,22 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, Capability* device_slo
 
 int PciDeviceEntry::read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const {
     if (flr_in_progress) return SYS_ERR_BUSY;
-    if (!config_virt) return SYS_ERR_INVALID;
+    pci::PciEcamView cfg{config_virt};
+    if (!cfg) return SYS_ERR_INVALID;
     if (width != 1 && width != 2 && width != 4) return SYS_ERR_INVALID;
     if (static_cast<std::uint32_t>(offset) + width > 4096U) return SYS_ERR_INVALID;
     if ((offset & (width - 1)) != 0) return SYS_ERR_INVALID;
 
-    if (width == 1)      out_val = cfg_read8(config_virt, offset);
-    else if (width == 2) out_val = cfg_read16(config_virt, offset);
-    else                 out_val = cfg_read32(config_virt, offset);
+    if (width == 1)      out_val = cfg.read8(offset);
+    else if (width == 2) out_val = cfg.read16(offset);
+    else                 out_val = cfg.read32(offset);
     return 0;
 }
 
 int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val) {
     if (flr_in_progress) return SYS_ERR_BUSY;
-    if (!config_virt) return SYS_ERR_INVALID;
+    pci::PciEcamView cfg{config_virt};
+    if (!cfg) return SYS_ERR_INVALID;
     if (width != 1 && width != 2 && width != 4) return SYS_ERR_INVALID;
     if (static_cast<std::uint32_t>(offset) + width > 4096U) return SYS_ERR_INVALID;
     if ((offset & (width - 1)) != 0) return SYS_ERR_INVALID;
@@ -407,7 +361,7 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
         // Only allow modifying Interrupt Disable (bit 10), Memory Space (bit 1), I/O Space (bit 0).
         // Bus Master Enable (bit 2) MUST go through DeviceOp::SetBusMaster.
         constexpr std::uint16_t ALLOWED_CMD_BITS = (1U << 10) | (1U << 1) | (1U << 0);
-        std::uint16_t cur = cfg_read16(config_virt, 0x04U);
+        std::uint16_t cur = cfg.read16(0x04U);
         std::uint16_t new_val = static_cast<std::uint16_t>(val & 0xFFFFU);
         if (((new_val ^ cur) & ~ALLOWED_CMD_BITS) != 0) {
             return SYS_ERR_PERM;
@@ -419,11 +373,11 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
                 }
             }
         }
-        cfg_write16(config_virt, 0x04U, new_val);
+        cfg.write16(0x04U, new_val);
         return 0;
     }
     if ((offset == 0x0CU || offset == 0x0DU || offset == 0x3CU) && width == 1) {
-        cfg_write8(config_virt, offset, static_cast<std::uint8_t>(val & 0xFFU));
+        cfg.write8(offset, static_cast<std::uint8_t>(val & 0xFFU));
         return 0;
     }
 
@@ -518,13 +472,14 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
     irq_active[msi_idx] = true;
 
     // Suppress legacy INTx when MSI/MSI-X is active
-    std::uint16_t cmd = cfg_read16(config_virt, 0x04);
-    cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>(cmd | (1U << 10)));
+    pci::PciEcamView cfg{config_virt};
+    std::uint16_t cmd = cfg.read16(0x04);
+    cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10)));
 
     if (use_msix) {
         // Ensure Memory Space is enabled so MSI-X table MMIO writes reach the device
         if ((cmd & 0x0002U) == 0) {
-            cfg_write16(config_virt, 0x04, static_cast<std::uint16_t>(cmd | (1U << 10) | 0x0002U));
+            cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10) | 0x0002U));
         }
         std::uintptr_t tbl_virt = bars[msix.table_bar].phys_base + msix.table_offset + DIRECT_MAP_OFFSET;
         auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
@@ -537,7 +492,8 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         auto msix_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
             auto* d = static_cast<PciDeviceEntry*>(ctx);
             if (!d || !d->config_virt || !d->is_msix_table_valid() || idx >= d->msix.num_vectors) return;
-            if ((cfg_read16(d->config_virt, 0x04) & 0x0002U) == 0) return;
+            pci::PciEcamView d_cfg{d->config_virt};
+            if ((d_cfg.read16(0x04) & 0x0002U) == 0) return;
             std::uintptr_t t_virt = d->bars[d->msix.table_bar].phys_base +
                                     d->msix.table_offset + DIRECT_MAP_OFFSET;
             auto* t = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(t_virt);
@@ -546,35 +502,35 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         handler.setHwMaskOwner(this, msi_idx, msix_hw_mask);
         tbl[msi_idx].Vector_Control = handler.isMasked() ? 1U : 0U;
 
-        std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2));
+        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msix.cap_offset + 2));
         mc = static_cast<std::uint16_t>((mc & ~(1U << 14)) | (1U << 15)); // Enable=1, FunctionMask=0
-        cfg_write16(config_virt, static_cast<std::uint16_t>(msix.cap_offset + 2), mc);
+        cfg.write16(static_cast<std::uint16_t>(msix.cap_offset + 2), mc);
     } else {
         // Classic MSI
         auto msi_pvm_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
             auto* d = static_cast<PciDeviceEntry*>(ctx);
             if (!d || !d->config_virt || !d->msi.present || !d->msi.per_vector_mask || idx != 0) return;
             std::uint16_t mask_off = static_cast<std::uint16_t>(d->msi.cap_offset + (d->msi.is_64bit ? 16U : 12U));
-            cfg_write32(d->config_virt, mask_off, masked ? 1U : 0U);
+            pci::PciEcamView{d->config_virt}.write32(mask_off, masked ? 1U : 0U);
         };
         handler.setHwMaskOwner(this, msi_idx, msi.per_vector_mask ? msi_pvm_hw_mask : nullptr);
         std::uint32_t init_pvm = handler.isMasked() ? 1U : 0U;
-        cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 4), static_cast<std::uint32_t>(msg_addr));
+        cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 4), static_cast<std::uint32_t>(msg_addr));
         if (msi.is_64bit) {
-            cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint32_t>(msg_addr >> 32));
-            cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), static_cast<std::uint16_t>(msg_data));
+            cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint32_t>(msg_addr >> 32));
+            cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 12), static_cast<std::uint16_t>(msg_data));
             if (msi.per_vector_mask) {
-                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 16), init_pvm);
+                cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 16), init_pvm);
             }
         } else {
-            cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint16_t>(msg_data));
+            cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint16_t>(msg_data));
             if (msi.per_vector_mask) {
-                cfg_write32(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 12), init_pvm);
+                cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 12), init_pvm);
             }
         }
-        std::uint16_t mc = cfg_read16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2));
+        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msi.cap_offset + 2));
         // Clear Multiple Message Enable (bits [6:4]) and set MSI Enable (bit 0)
-        cfg_write16(config_virt, static_cast<std::uint16_t>(msi.cap_offset + 2),
+        cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 2),
                     static_cast<std::uint16_t>((mc & ~(0x7U << 4)) | 1U));
     }
 
@@ -590,21 +546,22 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
                 old_irq->clearHwMaskOwner(dev, i);
             }
 
-            if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && dev->config_virt) {
-                std::uint16_t cmd = cfg_read16(dev->config_virt, 0x04);
+            pci::PciEcamView cfg{dev->config_virt};
+            if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && cfg) {
+                std::uint16_t cmd = cfg.read16(0x04);
                 if (cmd & 0x0002U) {
                     std::uintptr_t tbl_virt = dev->bars[dev->msix.table_bar].phys_base +
                                               dev->msix.table_offset + DIRECT_MAP_OFFSET;
                     auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
                     tbl[i].Vector_Control = 1; // Mask vector
                 } else {
-                    std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
-                    cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
+                    std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
+                    cfg.write16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
                                 static_cast<std::uint16_t>(mc & ~(1U << 15)));
                 }
-            } else if (dev->msi.present && i == 0 && dev->config_virt) {
-                std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msi.cap_offset + 2));
-                cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msi.cap_offset + 2),
+            } else if (dev->msi.present && i == 0 && cfg) {
+                std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msi.cap_offset + 2));
+                cfg.write16(static_cast<std::uint16_t>(dev->msi.cap_offset + 2),
                             static_cast<std::uint16_t>(mc & ~1U));
             }
 
@@ -621,8 +578,9 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
             if (dev->irq_active[i]) { any_active = true; break; }
         }
         if (!any_active) {
-            std::uint16_t mc = cfg_read16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
-            cfg_write16(dev->config_virt, static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
+            pci::PciEcamView cfg{dev->config_virt};
+            std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
+            cfg.write16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
                         static_cast<std::uint16_t>(mc & ~(1U << 15)));
         }
     }
@@ -940,18 +898,17 @@ void DeviceManager::init(void* rsdp_virt) {
 
         for (std::uint32_t bus = desc->StartPCIBusNumber; bus <= desc->EndPCIBusNumber; ++bus) {
             for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                std::uintptr_t f0_phys = desc->getEcamPhys(static_cast<std::uint8_t>(bus), dev, 0);
-                std::uintptr_t f0_virt = f0_phys + DIRECT_MAP_OFFSET;
-                std::uint16_t f0_vid = cfg_read16(f0_virt, 0x00);
+                pci::PciEcamView f0_cfg{desc->getEcamPhys(static_cast<std::uint8_t>(bus), dev, 0) + DIRECT_MAP_OFFSET};
+                std::uint16_t f0_vid = f0_cfg.read16(0x00);
                 if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
 
-                std::uint8_t f0_ht = cfg_read8(f0_virt, 0x0E);
+                std::uint8_t f0_ht = f0_cfg.read8(0x0E);
                 bool multi = (f0_ht & 0x80U) != 0;
                 std::uint8_t max_func = multi ? 8 : 1;
 
                 for (std::uint8_t func = 0; func < max_func; ++func) {
-                    std::uintptr_t cfg_virt = f0_virt + (static_cast<std::uintptr_t>(func) << 12);
-                    std::uint16_t vid = cfg_read16(cfg_virt, 0x00);
+                    pci::PciEcamView cfg{f0_cfg.base + (static_cast<std::uintptr_t>(func) << 12)};
+                    std::uint16_t vid = cfg.read16(0x00);
                     if (vid == 0xFFFFU || vid == 0x0000U) continue;
                     if (device_count_ >= MAX_PCI_DEVICES) {
                         kernel_panic("DeviceManager: MAX_PCI_DEVICES exceeded");
@@ -963,60 +920,60 @@ void DeviceManager::init(void* rsdp_virt) {
                     e.dev = dev;
                     e.func = func;
                     e.vendor_id = vid;
-                    e.device_id = cfg_read16(cfg_virt, 0x02);
-                    e.prog_if = cfg_read8(cfg_virt, 0x09);
-                    e.sub_class = cfg_read8(cfg_virt, 0x0A);
-                    e.base_class = cfg_read8(cfg_virt, 0x0B);
-                    e.header_type = cfg_read8(cfg_virt, 0x0E) & 0x7FU;
+                    e.device_id = cfg.read16(0x02);
+                    e.prog_if = cfg.read8(0x09);
+                    e.sub_class = cfg.read8(0x0A);
+                    e.base_class = cfg.read8(0x0B);
+                    e.header_type = cfg.read8(0x0E) & 0x7FU;
                     e.is_bridge = (e.header_type != 0);
                     e.is_multifunction = multi;
-                    e.config_virt = cfg_virt;
+                    e.config_virt = cfg.base;
 
                     // Standard capabilities: PCIe (0x10), MSI (0x05), MSI-X (0x11)
                     std::uint8_t cap_off = 0;
-                    if (find_std_cap(cfg_virt, 0x10, cap_off)) {
+                    if (cfg.find_std_cap(0x10, cap_off)) {
                         e.is_pcie = true;
                         e.pcie_cap_offset = cap_off;
-                        std::uint16_t pcie_caps = cfg_read16(cfg_virt, static_cast<std::uint16_t>(cap_off + 2));
+                        std::uint16_t pcie_caps = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
                         e.device_port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
-                        std::uint32_t dev_caps = cfg_read32(cfg_virt, static_cast<std::uint16_t>(cap_off + 4));
+                        std::uint32_t dev_caps = cfg.read32(static_cast<std::uint16_t>(cap_off + 4));
                         e.has_flr = (dev_caps & (1U << 28)) != 0;
                     }
 
-                    if (find_std_cap(cfg_virt, PCI::CapabilityID_MSI, cap_off)) {
+                    if (cfg.find_std_cap(PCI::CapabilityID_MSI, cap_off)) {
                         e.msi.present = true;
                         e.msi.cap_offset = cap_off;
-                        std::uint16_t mc = cfg_read16(cfg_virt, static_cast<std::uint16_t>(cap_off + 2));
+                        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
                         e.msi.is_64bit = (mc & (1U << 7)) != 0;
                         e.msi.per_vector_mask = (mc & (1U << 8)) != 0;
                         // Disable MSI initially until configured by driver/kernel
-                        cfg_write16(cfg_virt, static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~1U));
+                        cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~1U));
                     }
 
-                    if (find_std_cap(cfg_virt, PCI::CapabilityID_MSIX, cap_off)) {
+                    if (cfg.find_std_cap(PCI::CapabilityID_MSIX, cap_off)) {
                         e.msix.present = true;
                         e.msix.cap_offset = cap_off;
-                        std::uint16_t mc = cfg_read16(cfg_virt, static_cast<std::uint16_t>(cap_off + 2));
+                        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
                         e.msix.num_vectors = static_cast<std::uint16_t>((mc & 0x07FFU) + 1U);
-                        std::uint32_t tbl = cfg_read32(cfg_virt, static_cast<std::uint16_t>(cap_off + 4));
-                        std::uint32_t pba = cfg_read32(cfg_virt, static_cast<std::uint16_t>(cap_off + 8));
+                        std::uint32_t tbl = cfg.read32(static_cast<std::uint16_t>(cap_off + 4));
+                        std::uint32_t pba = cfg.read32(static_cast<std::uint16_t>(cap_off + 8));
                         e.msix.table_bar = static_cast<std::uint8_t>(tbl & 0x7U);
                         e.msix.table_offset = tbl & ~0x7U;
                         e.msix.pba_bar = static_cast<std::uint8_t>(pba & 0x7U);
                         e.msix.pba_offset = pba & ~0x7U;
                         // Disable MSI-X initially
-                        cfg_write16(cfg_virt, static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~(1U << 15)));
+                        cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~(1U << 15)));
                     }
 
                     // PCIe Extended Capabilities: enable ACS (0x000D) and disable ATS (0x000F)
                     configure_pcie_acs_and_ats(e, false);
 
                     if (e.is_bridge) {
-                        e.secondary_bus = cfg_read8(cfg_virt, 0x19);
-                        e.subordinate_bus = cfg_read8(cfg_virt, 0x1A);
+                        e.secondary_bus = cfg.read8(0x19);
+                        e.subordinate_bus = cfg.read8(0x1A);
                         // Ensure bridge Memory Space + Bus Master forwarding is active
-                        std::uint16_t bcmd = cfg_read16(cfg_virt, 0x04);
-                        cfg_write16(cfg_virt, 0x04, static_cast<std::uint16_t>(bcmd | 0x0006U));
+                        std::uint16_t bcmd = cfg.read16(0x04);
+                        cfg.write16(0x04, static_cast<std::uint16_t>(bcmd | 0x0006U));
                     } else {
                         // Cache BARs once at boot while Memory/IO/BME are off, then leave BME=0
                         probe_device_bars(e);
