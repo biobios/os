@@ -7,6 +7,7 @@
 #include "core/DeviceManager.hpp"
 #include "core/VSpace.hpp"
 #include "core/Endpoint.hpp"
+#include "core/Thread.hpp"
 #include "core/CapOperations.hpp"
 #include "core/IRQDispatch.hpp"
 #include "hardware/IOMMU.hpp"
@@ -79,7 +80,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!iopt_node.is_io_pt_shadow() || !iopt_node.is_shadow_node() || iopt_node.is_pt_shadow()) return 245;
         if (iopt_node.pt_shadow_index() != 511 || iopt_node.first_child() != nullptr) return 246;
 
-        // cap_bind_slot guard checks: reject None and non-whitelisted types; verify [15:8] placement
+        // cap_bind_slot guard checks: reject non-matching types; verify [15:8] placement and owner
+        Thread dummy_thread(0);
         Baton dummy_baton;
         dummy_baton.add_ref();
         CNode dummy_cnode(1, nullptr);
@@ -94,15 +96,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         boot_ram.add_ref(); // Keep boot_ram alive when src_ram clears
         init_recv_endpoint_slot(&src_recv, &dummy_ep);
 
-        if (cap_bind_slot(&dst_bind, &src_baton, BindingSlotKind::None, &dummy_baton)) return 188;
-        if (cap_bind_slot(&dst_bind, &src_frame, BindingSlotKind::ThreadVSpace, &dummy_baton)) return 189;
-        if (cap_bind_slot(&dst_bind, &src_cnode, BindingSlotKind::ThreadOwnBaton, &dummy_baton)) return 190;
-        if (cap_bind_slot(&dst_bind, &src_ram, BindingSlotKind::ThreadOwnBaton, &dummy_baton)) return 191;
-        if (cap_bind_slot(&dst_bind, &src_recv, BindingSlotKind::ThreadFaultEp, &dummy_baton)) return 192;
-        if (!cap_bind_slot(&dst_bind, &src_baton, BindingSlotKind::ThreadOwnBaton, &dummy_baton)) return 193;
+        if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_frame, &dummy_thread)) return 189;
+        if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_cnode, &dummy_thread)) return 190;
+        if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_ram, &dummy_thread)) return 191;
+        if (cap_bind_slot<BindingSlotKind::ThreadFaultEp>(&dst_bind, &src_recv, &dummy_thread)) return 192;
+        if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, &dummy_thread)) return 193;
         if (!dst_bind.is_kernel_binding() || dst_bind.binding_kind() != BindingSlotKind::ThreadOwnBaton) return 194;
         if (((dst_bind.flags >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnBaton)) return 195;
-        if (dst_bind.binding_owner() != &dummy_baton) return 196;
+        if (dst_bind.binding_owner_as<BindingSlotKind::ThreadOwnBaton>() != &dummy_thread) return 196;
 
         cdt_remove_and_reparent(&dst_bind);
         cdt_remove_and_reparent(&src_baton);
@@ -483,6 +484,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // -------------------------------------------------------------------------
     {
         test_ram->reset();
+        IommuGroupEntry dummy_group{};
         Capability iopt_root_slot, iopt_l1_slot, dma_frame_slot, bind_iopt_slot;
         IOPageTableObject* iopt_root = test_ram->retype_io_pagetable(2);
         IOPageTableObject* iopt_l1   = test_ram->retype_io_pagetable(1);
@@ -500,7 +502,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (iopt_l1->map_frame(511, &dma_frame_slot, 0, IoMapFrameFlags::WRITE) != 0) return 252;
         if (!(*iopt_root->hw_table())[511].isPresent()) return 253;
         if (!(*iopt_l1->hw_table())[511].isPresent()) return 254;
-        if (!cap_bind_slot(&bind_iopt_slot, &iopt_root_slot, BindingSlotKind::IommuGroupIoas, iopt_root)) return 255;
+        if (!cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&bind_iopt_slot, &iopt_root_slot, &dummy_group)) return 255;
 
         cdt_revoke_subtree(&dma_frame_slot);
         if ((*iopt_l1->hw_table())[511].isPresent()) return 256;

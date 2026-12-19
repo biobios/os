@@ -105,7 +105,7 @@ bool Endpoint::bind_notification(Capability* self_slot, Capability* notif_slot, 
     unbind_notification();
 
     bool ok = !ep_pin.is_null() && !notif_pin.is_null() &&
-              cap_bind_slot(&bound_notif_cslot, &notif_pin, BindingSlotKind::EndpointBoundNotif, this, badge, true);
+              cap_bind_slot<BindingSlotKind::EndpointBoundNotif>(&bound_notif_cslot, &notif_pin, this, badge);
     if (ok && has_send_waiters()) {
         if (Notification* bn = get_bound_notification()) {
             bn->signal(get_bound_badge());

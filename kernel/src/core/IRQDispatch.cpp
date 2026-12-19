@@ -27,7 +27,7 @@ bool IRQHandler::setNotification(Capability* notif_slot, std::uint64_t badge) {
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !notif_pin.is_null() &&
-             cap_bind_slot(&notif_cslot, &notif_pin, BindingSlotKind::IrqNotif, this, badge, true);
+             cap_bind_slot<BindingSlotKind::IrqNotif>(&notif_cslot, &notif_pin, this, badge);
     }
     return ok;
 }

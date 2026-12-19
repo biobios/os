@@ -233,7 +233,6 @@ struct alignas(64) Capability : public CdtNode {
         return is_valid() && rights().has(SlotRights::DUPLICATE);
     }
 
-    void* binding_owner() const;
     template <BindingSlotKind K>
     typename BindingTraits<K>::Owner* binding_owner_as() const;
 
@@ -563,36 +562,6 @@ inline typename BindingTraits<K>::Owner* Capability::binding_owner_as() const {
     using CapData = typename BindingTraits<K>::CapData;
     if (auto p = TypedCap<CapData>::from(this)) {
         return static_cast<typename BindingTraits<K>::Owner*>(p->binding_owner);
-    }
-    return nullptr;
-}
-
-inline void* Capability::binding_owner() const {
-    if (!is_kernel_binding()) {
-        return nullptr;
-    }
-    switch (type()) {
-        case CapType::PageTable:
-        case CapType::VSpace:
-            if (auto p = TypedCap<PageTableData>::from(this)) return p->binding_owner;
-            break;
-        case CapType::IOPageTable:
-            if (auto p = TypedCap<IOPageTableData>::from(this)) return p->binding_owner;
-            break;
-        case CapType::SendEndpoint:
-            if (auto p = TypedCap<SendEndpointData>::from(this)) return p->binding_owner;
-            break;
-        case CapType::Notification:
-            if (auto p = TypedCap<NotificationData>::from(this)) return p->binding_owner;
-            break;
-        case CapType::Baton:
-            if (auto p = TypedCap<BatonData>::from(this)) return p->binding_owner;
-            break;
-        case CapType::IRQHandler:
-            if (auto p = TypedCap<IRQHandlerData>::from(this)) return p->binding_owner;
-            break;
-        default:
-            break;
     }
     return nullptr;
 }

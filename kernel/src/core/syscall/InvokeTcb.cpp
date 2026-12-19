@@ -101,8 +101,8 @@ InvocationOutcome tcb_bind_baton(Capability* target_slot, Thread* target_thread,
         }
 
         if (!target_pin.is_null() && !baton_pin.is_null()) {
-            bound = cap_bind_slot(&target_thread->own_baton_cslot, &baton_pin,
-                                  BindingSlotKind::ThreadOwnBaton, target_thread);
+            bound = cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(
+                &target_thread->own_baton_cslot, &baton_pin, target_thread);
             if (bound) {
                 target_thread->own_baton = new_baton;
                 new_baton->thread = attach_target;
@@ -214,8 +214,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
 
                 if (!target_pin.is_null() && !input_pin.is_null()) {
-                    bound = cap_bind_slot(&target_thread->vspace_cslot, &input_pin,
-                                          BindingSlotKind::ThreadVSpace, target_thread);
+                    bound = cap_bind_slot<BindingSlotKind::ThreadVSpace>(
+                        &target_thread->vspace_cslot, &input_pin, target_thread);
                     if (bound) {
                         target_thread->pml4_phys = target_vspace->getPhysicalPML4();
                     }
@@ -287,8 +287,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
                 if (in.slot) {
                     ok = !target_pin.is_null() && !input_pin.is_null() &&
-                         cap_bind_slot(&target_thread->fault_ep_cslot, &input_pin,
-                                       BindingSlotKind::ThreadFaultEp, target_thread);
+                         cap_bind_slot<BindingSlotKind::ThreadFaultEp>(
+                             &target_thread->fault_ep_cslot, &input_pin, target_thread);
                     if (ok) {
                         target_thread->fault_ep_mask = effective_mask;
                     }
@@ -334,8 +334,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
                 if (in.slot) {
                     ok = !target_pin.is_null() && !input_pin.is_null() &&
-                         cap_bind_slot(&target_thread->fault_notif_cslot, &input_pin,
-                                       BindingSlotKind::ThreadFaultNotif, target_thread, effective_badge, true);
+                         cap_bind_slot<BindingSlotKind::ThreadFaultNotif>(
+                             &target_thread->fault_notif_cslot, &input_pin, target_thread, effective_badge);
                     if (ok && target_thread->state == ThreadState::BlockedOnFault) {
                         target_thread->signal_fault_notif();
                     }
@@ -394,8 +394,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
                 if (in.slot) {
                     ok = !target_pin.is_null() && !input_pin.is_null() &&
-                         cap_bind_slot(&target_thread->sched_notif_cslot, &input_pin,
-                                       BindingSlotKind::ThreadSchedNotif, target_thread, effective_badge, true);
+                         cap_bind_slot<BindingSlotKind::ThreadSchedNotif>(
+                             &target_thread->sched_notif_cslot, &input_pin, target_thread, effective_badge);
                 }
             }
             if (!ok) {

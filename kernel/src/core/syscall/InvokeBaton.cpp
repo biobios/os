@@ -162,7 +162,7 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !baton_pin.is_null() && !notif_pin.is_null() &&
-             cap_bind_slot(&baton->bound_notif_cslot, &notif_pin, BindingSlotKind::BatonBoundNotif, baton, badge, true);
+             cap_bind_slot<BindingSlotKind::BatonBoundNotif>(&baton->bound_notif_cslot, &notif_pin, baton, badge);
         if (ok && baton->dispatch_state() == BatonDispatchState::Ready) {
             baton->signal_bound_notif();
         }

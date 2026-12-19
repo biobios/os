@@ -335,77 +335,81 @@ inline bool cap_derive_temp(Capability* src_slot, Capability* dest_slot) {
 
 // 内部バインディング CSlot への CDT 参加バインドヘルパ
 // 親 Cap の SlotRights::DUPLICATE は不要。末尾 8B (data[24..31]) に所有者ポインタを保持する。
+template <BindingSlotKind K>
 inline bool cap_bind_slot(
     Capability* dest_slot,
     Capability* src_slot,
-    BindingSlotKind kind,
-    void* owner,
-    std::uint64_t badge_override = 0,
-    bool use_badge_override = false
+    typename BindingTraits<K>::Owner* owner
 ) {
-    static_assert(__builtin_offsetof(PageTableData, binding_owner) == 24);
-    static_assert(__builtin_offsetof(IOPageTableData, binding_owner) == 24);
-    static_assert(__builtin_offsetof(SendEndpointData, binding_owner) == 24);
-    static_assert(__builtin_offsetof(NotificationData, binding_owner) == 24);
-    static_assert(__builtin_offsetof(BatonData, binding_owner) == 24);
-    static_assert(__builtin_offsetof(IRQHandlerData, binding_owner) == 24);
+    static_assert(K != BindingSlotKind::None, "BindingSlotKind::None cannot be bound");
+    using Traits  = BindingTraits<K>;
+    using CapData = typename Traits::CapData;
+    static_assert(__builtin_offsetof(CapData, binding_owner) == 24,
+                  "CapData::binding_owner must reside at byte offset 24");
 
-    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) return false;
-    if (kind == BindingSlotKind::None) return false;
-
-    CapType target_type = src_slot->type();
-    if (target_type != CapType::PageTable &&
-        target_type != CapType::VSpace &&
-        target_type != CapType::IOPageTable &&
-        target_type != CapType::SendEndpoint &&
-        target_type != CapType::Notification &&
-        target_type != CapType::Baton &&
-        target_type != CapType::IRQHandler) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
+        return false;
+    }
+    const CapType target_type = src_slot->type();
+    if (!Traits::matches_type(target_type)) {
         return false;
     }
 
     copy_cap_data(dest_slot, src_slot);
     dest_slot->init_header(target_type, CapRights::NONE);
-    dest_slot->set_binding_kind(kind);
+    dest_slot->set_binding_kind(K);
 
-    switch (target_type) {
-        case CapType::PageTable:
-        case CapType::VSpace:
-            if (auto p = TypedCap<PageTableData>::from(dest_slot)) {
-                p->binding_owner = owner;
-            }
-            break;
-        case CapType::IOPageTable:
-            if (auto p = TypedCap<IOPageTableData>::from(dest_slot)) {
-                p->binding_owner = owner;
-            }
-            break;
-        case CapType::SendEndpoint:
-            if (auto p = TypedCap<SendEndpointData>::from(dest_slot)) {
-                p->binding_owner = owner;
-            }
-            break;
-        case CapType::Notification:
-            if (auto n = TypedCap<NotificationData>::from(dest_slot)) {
-                if (use_badge_override && n->badge == 0) {
-                    n->badge = badge_override;
-                }
-                n->binding_owner = owner;
-            }
-            break;
-        case CapType::Baton:
-            if (auto p = TypedCap<BatonData>::from(dest_slot)) {
-                p->binding_owner = owner;
-            }
-            break;
-        case CapType::IRQHandler:
-            if (auto p = TypedCap<IRQHandlerData>::from(dest_slot)) {
-                p->binding_owner = owner;
-            }
-            break;
-        default:
-            break;
+    auto typed = TypedCap<CapData>::from(dest_slot);
+    if (!typed) {
+        dest_slot->clear_without_release();
+        return false;
     }
+    typed->binding_owner = owner;
+
+    acquire_slot_references(dest_slot);
+    cdt_insert_child(src_slot, dest_slot);
+    return true;
+}
+
+// Notification 系バインディング専用: badge 上書き付きオーバーロード
+template <BindingSlotKind K>
+    requires (requires { BindingTraits<K>::allow_badge_override; } &&
+              BindingTraits<K>::allow_badge_override)
+inline bool cap_bind_slot(
+    Capability* dest_slot,
+    Capability* src_slot,
+    typename BindingTraits<K>::Owner* owner,
+    std::uint64_t badge_override
+) {
+    static_assert(K != BindingSlotKind::None, "BindingSlotKind::None cannot be bound");
+    using Traits  = BindingTraits<K>;
+    using CapData = typename Traits::CapData;
+    static_assert(std::is_same_v<CapData, NotificationData>,
+                  "badge_override is only supported for NotificationData bindings");
+    static_assert(__builtin_offsetof(CapData, binding_owner) == 24,
+                  "CapData::binding_owner must reside at byte offset 24");
+
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
+        return false;
+    }
+    const CapType target_type = src_slot->type();
+    if (!Traits::matches_type(target_type)) {
+        return false;
+    }
+
+    copy_cap_data(dest_slot, src_slot);
+    dest_slot->init_header(target_type, CapRights::NONE);
+    dest_slot->set_binding_kind(K);
+
+    auto typed = TypedCap<NotificationData>::from(dest_slot);
+    if (!typed) {
+        dest_slot->clear_without_release();
+        return false;
+    }
+    if (typed->badge == 0) {
+        typed->badge = badge_override;
+    }
+    typed->binding_owner = owner;
 
     acquire_slot_references(dest_slot);
     cdt_insert_child(src_slot, dest_slot);

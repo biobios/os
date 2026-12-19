@@ -504,7 +504,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         }
 
         bind_ok = !irq_pin.is_null() &&
-                  cap_bind_slot(&irq_cslots[msi_idx], &irq_pin, BindingSlotKind::DeviceIrq, this);
+                  cap_bind_slot<BindingSlotKind::DeviceIrq>(&irq_cslots[msi_idx], &irq_pin, this);
     }
 
     if (!bind_ok) {
@@ -725,7 +725,7 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
         }
     }
 
-    if (!ctx_ok || !cap_bind_slot(&ioas_cslot, iopt_slot, BindingSlotKind::IommuGroupIoas, this)) {
+    if (!ctx_ok || !cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&ioas_cslot, iopt_slot, this)) {
         for (std::size_t i = 0; i < alias_done; ++i) {
             const BdfKey& ak = alias_bdfs[i];
             iommu::clear_context_entry(ak.segment, ak.bus, ak.dev, ak.func);
@@ -783,7 +783,7 @@ int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !notif_pin.is_null() &&
-             cap_bind_slot(&fault_notif_cslot, &notif_pin, BindingSlotKind::IommuGroupFaultNotif, this, badge, true);
+             cap_bind_slot<BindingSlotKind::IommuGroupFaultNotif>(&fault_notif_cslot, &notif_pin, this, badge);
     }
     return ok ? 0 : SYS_ERR_INVALID;
 }
