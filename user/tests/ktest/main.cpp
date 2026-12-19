@@ -12,6 +12,14 @@
 #include "../common/test_harness.hpp"
 
 namespace oz {
+[[noreturn]] void kernel_panic(const char* msg) {
+    oz::sys_debug_print("[KTEST PANIC] ");
+    oz::sys_debug_print(msg);
+    oz::sys_debug_print("\n\r");
+    oz::sys_exit(1);
+    for (;;) {}
+}
+void cdt_insert_child(CdtNode* /*parent*/, CdtNode* /*child*/) {}
 void cdt_remove_and_reparent(CdtNode* target) {
     if (target && !target->is_internal_cdt_node()) {
         static_cast<Capability*>(target)->clear_without_release();
@@ -2375,7 +2383,7 @@ static void run_cnode_and_cptr_tests() {
         CNode* cnode = make_test_cnode1(4);
 
         Capability root_slot;
-        init_cnode_slot(&root_slot, cnode, CapRights::ALL);
+        adopt_new_object_slot(&root_slot, nullptr, cnode, CapRights::ALL);
 
         ResolvedSlot res_def = resolve_cslot(root_slot, CPTR_ROOT);
         ResolvedSlot res_exp = resolve_cslot(root_slot, CPTR_ROOT, CapRights::ALL);
@@ -2392,7 +2400,7 @@ static void run_cnode_and_cptr_tests() {
         CNode* cnode = make_test_cnode1(4);
 
         Capability root_slot;
-        init_cnode_slot(&root_slot, cnode, CapRights::ALL);
+        adopt_new_object_slot(&root_slot, nullptr, cnode, CapRights::ALL);
 
         Capability* s5 = cnode->getSlot(5);
         init_frame_slot(s5, 0x10000, 1,
@@ -2417,14 +2425,14 @@ static void run_cnode_and_cptr_tests() {
         CNode* child_cnode = make_test_cnode2(3); // Radix 3 (8 slots)
 
         Capability root_slot;
-        init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
+        adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
 
         // Put child CNode at slot 2 of root CNode with Guard: val=5 (0b101), len=3
         Capability* s2 = root_cnode->getSlot(2);
-        init_cnode_slot(s2, child_cnode,
-                        CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
-                                             ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
-                        0b101, 3);
+        adopt_new_object_slot(s2, nullptr, child_cnode,
+                              CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                                   ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+                              0b101, 3);
 
         // Put Frame cap at slot 6 of child CNode
         Capability* child_s6 = child_cnode->getSlot(6);
@@ -2455,13 +2463,13 @@ static void run_cnode_and_cptr_tests() {
         CNode* child_cnode = make_test_cnode2(3);
 
         Capability root_slot;
-        init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
+        adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
 
         Capability* s2 = root_cnode->getSlot(2);
-        init_cnode_slot(s2, child_cnode,
-                        CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
-                                             ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
-                        0b101, 3);
+        adopt_new_object_slot(s2, nullptr, child_cnode,
+                              CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                                   ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+                              0b101, 3);
 
         // Address with wrong guard 0b000 instead of 0b101
         // (2 << 6) | (0 << 3) | 6 = 134
@@ -2479,7 +2487,7 @@ static void run_cnode_and_cptr_tests() {
         CNode* child_cnode = make_test_cnode2(3);
 
         Capability root_slot;
-        init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
+        adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
 
         // Slot 5 is a Frame (not a CNode)
         Capability* s5 = root_cnode->getSlot(5);
@@ -2492,7 +2500,7 @@ static void run_cnode_and_cptr_tests() {
 
         // Slot 3 is a CNode without READ right
         Capability* s3 = root_cnode->getSlot(3);
-        init_cnode_slot(s3, child_cnode, CapRights::NONE);
+        adopt_new_object_slot(s3, nullptr, child_cnode, CapRights::NONE);
 
         std::uint64_t cptr_no_read = encode_cptr((3 << 3) | 1, 7);
         ResolvedSlot res_no_read = resolve_cslot(root_slot, cptr_no_read);

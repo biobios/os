@@ -89,18 +89,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // cap_bind_slot guard checks: reject non-matching types; verify [15:8] placement and owner
         Thread dummy_thread(0);
         Baton dummy_baton;
-        dummy_baton.add_ref();
         CNode dummy_cnode(1, nullptr);
-        dummy_cnode.add_ref();
         Endpoint dummy_ep;
-        dummy_ep.add_ref();
         Capability src_baton, dst_bind, src_frame, src_cnode, src_ram, src_recv;
-        init_baton_slot(&src_baton, &dummy_baton, CapRights::ALL);
+        mint_object_cap_slot(&src_baton, nullptr, &dummy_baton, CapRights::ALL);
         init_frame_slot(&src_frame, 0x1000, 1, CapRights::ALL);
-        init_cnode_slot(&src_cnode, &dummy_cnode, CapRights::ALL);
-        init_ram_slot(&src_ram, &boot_ram);
-        boot_ram.add_ref(); // Keep boot_ram alive when src_ram clears
-        init_recv_endpoint_slot(&src_recv, &dummy_ep);
+        mint_object_cap_slot(&src_cnode, nullptr, &dummy_cnode, CapRights::ALL);
+        mint_object_cap_slot(&src_ram, nullptr, &boot_ram);
+        mint_recv_endpoint_slot(&src_recv, nullptr, &dummy_ep);
 
         // Compile-time BindingTraits / cap_bind_slot / binding_owner_as negative & positive checks
         auto can_bind_3 = []<BindingSlotKind K, typename OwnerT>(
@@ -308,8 +304,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if ((pt->phys_addr() & 0xFFFULL) != 0) return 52;
 
         Capability pt_cap, pt_cap_copy;
-        init_pagetable_object_slot(&pt_cap, pt, 1, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &pt_cap);
+        adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt, 1, CapRights::ALL);
 
         if (pd->map_child_table(10, &pt_cap) != 0) return 53;
         if (pt->get_ref_count() != 2) return 54;
@@ -353,8 +348,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         // Destroy pd, pt, f_copy via test_ram->reset()
         Capability pd_cap;
-        init_pagetable_object_slot(&pd_cap, pd, 2, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &pd_cap);
+        adopt_new_object_slot(&pd_cap, test_ram->children_root_ptr(), pd, 2, CapRights::ALL);
         test_ram->reset();
         if (!pd_cap.is_null() || !pt_cap_copy.is_null() || !f_copy.is_null()) return 69;
     }
@@ -373,18 +367,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (test_ram->front_offset() == 0) return 71;
 
         Capability n_cap, ep_cap, b_cap, cn_cap, t_cap, pt_cap;
-        init_notification_slot(&n_cap, n1, CapRights::ALL);
-        init_recv_endpoint_slot(&ep_cap, ep1, CapRights::ALL);
-        init_baton_slot(&b_cap, b1, CapRights::ALL);
-        init_cnode_slot(&cn_cap, cn1, CapRights::ALL);
-        init_tcb_slot(&t_cap, t1, CapRights::ALL);
-        init_pagetable_object_slot(&pt_cap, pt1, 1, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &n_cap);
-        cdt_insert_child(test_ram->children_root_ptr(), &ep_cap);
-        cdt_insert_child(test_ram->children_root_ptr(), &b_cap);
-        cdt_insert_child(test_ram->children_root_ptr(), &cn_cap);
-        cdt_insert_child(test_ram->children_root_ptr(), &t_cap);
-        cdt_insert_child(test_ram->children_root_ptr(), &pt_cap);
+        adopt_new_object_slot(&n_cap, test_ram->children_root_ptr(), n1, CapRights::ALL);
+        adopt_new_recv_endpoint_slot(&ep_cap, test_ram->children_root_ptr(), ep1, CapRights::ALL);
+        adopt_new_object_slot(&b_cap, test_ram->children_root_ptr(), b1, CapRights::ALL);
+        adopt_new_object_slot(&cn_cap, test_ram->children_root_ptr(), cn1, CapRights::ALL);
+        adopt_new_object_slot(&t_cap, test_ram->children_root_ptr(), t1, CapRights::ALL);
+        adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt1, 1, CapRights::ALL);
 
         std::uintptr_t fp = 0;
         if (!test_ram->alloc_back_pages(1, fp)) return 72;
@@ -432,10 +420,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (as_thread(cn) != t || as_thread(static_cast<CallNode*>(nullptr)) != nullptr) return 336;
 
         Capability pt_cap, t_cap;
-        init_pagetable_object_slot(&pt_cap, pt4, 4, CapRights::ALL);
-        init_tcb_slot(&t_cap, t, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &pt_cap);
-        cdt_insert_child(test_ram->children_root_ptr(), &t_cap);
+        adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt4, 4, CapRights::ALL);
+        adopt_new_object_slot(&t_cap, test_ram->children_root_ptr(), t, CapRights::ALL);
 
         if (!cap_bind_slot<BindingSlotKind::ThreadVSpace>(&t->vspace_cslot, &pt_cap, t)) return 337;
         if (t->get_pml4_phys() != pt4->phys_addr()) return 338;
@@ -451,10 +437,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // -------------------------------------------------------------------------
     {
         Endpoint ep;
-        ep.add_ref(); // Protect stack object from destroy()
         Capability recv_slot;
-        init_recv_endpoint_slot(&recv_slot, &ep);
-        cdt_insert_child(&root_slot, &recv_slot);
+        mint_recv_endpoint_slot(&recv_slot, &root_slot, &ep);
 
         if (ep.recv_cap_count() != 1) return 91;
         if (ep.send_cap_count() != 0) return 92;
@@ -464,9 +448,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (ep.recv_cap_count() != 2) return 94;
 
         Capability send_slot1;
-        init_send_endpoint_slot(&send_slot1, &ep, CapRights::ALL, 100);
-        ep.add_ref();
-        cdt_insert_child(&recv_slot, &send_slot1);
+        mint_send_endpoint_slot(&send_slot1, &recv_slot, &ep, CapRights::ALL, 100);
         if (ep.send_cap_count() != 1) return 95;
 
         Capability send_child1;
@@ -474,9 +456,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (ep.send_cap_count() != 2) return 97;
 
         Capability send_from_replica;
-        init_send_endpoint_slot(&send_from_replica, &ep, CapRights::ALL, 200);
-        ep.add_ref();
-        cdt_insert_child(&recv_replica, &send_from_replica);
+        mint_send_endpoint_slot(&send_from_replica, &recv_replica, &ep, CapRights::ALL, 200);
         if (ep.send_cap_count() != 3) return 98;
 
         cdt_revoke_subtree(&recv_replica);
@@ -505,21 +485,19 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // 7a. 300-deep serial CNode chain single Delete
         {
             Endpoint sentinel_ep;
-            sentinel_ep.add_ref();
             Capability head_slot;
 
             CNode* prev = test_ram->retype_cnode(1);
             if (!prev) return 200;
-            init_cnode_slot(&head_slot, prev, CapRights::ALL);
-            cdt_insert_child(test_ram->children_root_ptr(), &head_slot);
+            adopt_new_object_slot(&head_slot, test_ram->children_root_ptr(), prev, CapRights::ALL);
 
             for (std::size_t i = 1; i < kChainDepth; ++i) {
                 CNode* next = test_ram->retype_cnode(1);
                 if (!next) return 201;
-                init_cnode_slot(prev->getSlot(0), next, CapRights::ALL);
+                adopt_new_object_slot(prev->getSlot(0), nullptr, next, CapRights::ALL);
                 prev = next;
             }
-            init_recv_endpoint_slot(prev->getSlot(0), &sentinel_ep, CapRights::ALL);
+            mint_recv_endpoint_slot(prev->getSlot(0), nullptr, &sentinel_ep, CapRights::ALL);
             if (sentinel_ep.recv_cap_count() != 1) return 202;
 
             cdt_remove_and_reparent(&head_slot);
@@ -530,22 +508,20 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         test_ram->reset();
         {
             Endpoint sentinel_ep;
-            sentinel_ep.add_ref();
             Capability revoke_root_slot, head_slot;
             init_frame_slot(&revoke_root_slot, 0x20000000, 1, CapRights::ALL);
 
             CNode* prev = test_ram->retype_cnode(1);
             if (!prev) return 210;
-            init_cnode_slot(&head_slot, prev, CapRights::ALL);
-            cdt_insert_child(&revoke_root_slot, &head_slot);
+            adopt_new_object_slot(&head_slot, &revoke_root_slot, prev, CapRights::ALL);
 
             for (std::size_t i = 1; i < kChainDepth; ++i) {
                 CNode* next = test_ram->retype_cnode(1);
                 if (!next) return 211;
-                init_cnode_slot(prev->getSlot(0), next, CapRights::ALL);
+                adopt_new_object_slot(prev->getSlot(0), nullptr, next, CapRights::ALL);
                 prev = next;
             }
-            init_recv_endpoint_slot(prev->getSlot(0), &sentinel_ep, CapRights::ALL);
+            mint_recv_endpoint_slot(prev->getSlot(0), nullptr, &sentinel_ep, CapRights::ALL);
             if (sentinel_ep.recv_cap_count() != 1) return 212;
 
             cdt_revoke_subtree(&revoke_root_slot);
@@ -584,12 +560,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         init_frame_slot(root_in_holder, 0x40000000, 1, CapRights::ALL);
 
         Endpoint sentinel_ep;
-        sentinel_ep.add_ref();
-        init_recv_endpoint_slot(holder_cn->getSlot(1), &sentinel_ep, CapRights::ALL);
+        mint_recv_endpoint_slot(holder_cn->getSlot(1), nullptr, &sentinel_ep, CapRights::ALL);
 
         Capability child_holder_cap;
-        init_cnode_slot(&child_holder_cap, holder_cn, CapRights::ALL);
-        cdt_insert_child(root_in_holder, &child_holder_cap);
+        adopt_new_object_slot(&child_holder_cap, root_in_holder, holder_cn, CapRights::ALL);
 
         cdt_revoke_subtree(root_in_holder);
         if (!child_holder_cap.is_null()) return 231;
@@ -603,19 +577,17 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!sub_ram) return 234;
 
         Endpoint sentinel_ep2;
-        sentinel_ep2.add_ref();
         Capability sub_head_slot;
         CNode* prev = sub_ram->retype_cnode(1);
         if (!prev) return 235;
-        init_cnode_slot(&sub_head_slot, prev, CapRights::ALL);
-        cdt_insert_child(sub_ram->children_root_ptr(), &sub_head_slot);
+        adopt_new_object_slot(&sub_head_slot, sub_ram->children_root_ptr(), prev, CapRights::ALL);
         for (std::size_t i = 1; i < 64; ++i) {
             CNode* next = sub_ram->retype_cnode(1);
             if (!next) return 236;
-            init_cnode_slot(prev->getSlot(0), next, CapRights::ALL);
+            adopt_new_object_slot(prev->getSlot(0), nullptr, next, CapRights::ALL);
             prev = next;
         }
-        init_recv_endpoint_slot(prev->getSlot(0), &sentinel_ep2, CapRights::ALL);
+        mint_recv_endpoint_slot(prev->getSlot(0), nullptr, &sentinel_ep2, CapRights::ALL);
         if (sentinel_ep2.recv_cap_count() != 1) return 237;
 
         sub_ram->reset();
@@ -637,11 +609,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         std::uintptr_t dma_phys = 0;
         if (!iopt_root || !iopt_l1 || !test_ram->alloc_back_pages(1, dma_phys, true)) return 250;
 
-        init_io_pagetable_slot(&iopt_root_slot, iopt_root);
-        init_io_pagetable_slot(&iopt_l1_slot, iopt_l1);
+        adopt_new_object_slot(&iopt_root_slot, test_ram->children_root_ptr(), iopt_root);
+        adopt_new_object_slot(&iopt_l1_slot, test_ram->children_root_ptr(), iopt_l1);
         init_frame_slot(&dma_frame_slot, dma_phys, 1, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &iopt_root_slot);
-        cdt_insert_child(test_ram->children_root_ptr(), &iopt_l1_slot);
         cdt_insert_child(test_ram->children_root_ptr(), &dma_frame_slot);
 
         if (iopt_root->map_child_table(511, &iopt_l1_slot) != 0) return 251;
@@ -722,9 +692,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         PciDeviceEntry dummy_dev{};
         dummy_dev.add_ref(); // ref_count = 1
         Capability pt_bar_cap, bar_frame_cap;
-        init_pagetable_object_slot(&pt_bar_cap, pt_bar, 1, CapRights::ALL);
+        adopt_new_object_slot(&pt_bar_cap, test_ram->children_root_ptr(), pt_bar, 1, CapRights::ALL);
         init_frame_slot(&bar_frame_cap, 0xE0000000ULL, 1, CapRights::ALL, FRAME_FLAG_IS_DEVICE, &dummy_dev); // ref = 2
-        cdt_insert_child(test_ram->children_root_ptr(), &pt_bar_cap);
         cdt_insert_child(test_ram->children_root_ptr(), &bar_frame_cap);
         if (pt_bar->map_frame(7, &bar_frame_cap, 0, MapFrameFlags::WRITABLE) != 0) return 291; // ref = 3
         if (!pt_bar->shadow_slots()[7].has_shadow_owner_device()) return 292;

@@ -187,8 +187,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (level < 1 || level > 4) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 PageTableObject* pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
                 if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_pagetable_object_slot(out.slot, pt, static_cast<std::uint8_t>(level), child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), pt, static_cast<std::uint8_t>(level), child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::IOPageTable) {
                 std::uint64_t level = (arg == 0) ? iommu::pt_levels() : arg;
@@ -197,43 +196,37 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
                 IOPageTableObject* iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
                 if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_io_pagetable_slot(out.slot, iopt, child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), iopt, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::CNode) {
                 if (arg == 0 || arg > MAX_CNODE_SIZE_BITS) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 CNode* cnode = ram->retype_cnode(static_cast<std::uint8_t>(arg));
                 if (!cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_cnode_slot(out.slot, cnode, child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), cnode, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::RecvEndpoint) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 Endpoint* ep = ram->retype_endpoint();
                 if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_recv_endpoint_slot(out.slot, ep, child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_recv_endpoint_slot(out.slot, ram->children_root_ptr(), ep, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::Notification) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 Notification* notif = ram->retype_notification();
                 if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_notification_slot(out.slot, notif, child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), notif, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::Baton) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 Baton* baton = ram->retype_baton();
                 if (!baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_baton_slot(out.slot, baton, child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), baton, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::TCB) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 TCB* tcb = ram->retype_tcb();
                 if (!tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_tcb_slot(out.slot, tcb, child_rights);
-                cdt_insert_child(ram->children_root_ptr(), out.slot);
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), tcb, child_rights);
                 return InvocationOutcome::capAttached();
             }
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));

@@ -145,6 +145,9 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
 } // namespace
 
 void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group, CapRights rights) {
+    if (!slot || !slot->is_null()) {
+        kernel_panic("init_iommu_group_slot: target slot is not null");
+    }
     slot->clear_without_release();
     std::construct_at(reinterpret_cast<IommuGroupData*>(slot->data), IommuGroupData{
         .group = group,
@@ -156,6 +159,9 @@ void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group, CapRights r
 }
 
 void init_device_slot(Capability* slot, PciDeviceEntry* dev, CapRights rights) {
+    if (!slot || !slot->is_null()) {
+        kernel_panic("init_device_slot: target slot is not null");
+    }
     slot->clear_without_release();
     std::construct_at(reinterpret_cast<DeviceData*>(slot->data), DeviceData{
         .device = dev,

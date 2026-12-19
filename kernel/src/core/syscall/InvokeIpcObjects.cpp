@@ -125,10 +125,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            init_send_endpoint_slot(out.slot, ep, req_rights, badge, mode);
-            ep->add_ref();
-
-            cdt_insert_child(resolved.slot, out.slot);
+            mint_send_endpoint_slot(out.slot, resolved.slot, ep, req_rights, badge, mode);
             return InvocationOutcome::capAttached();
         }
 
@@ -163,10 +160,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
 
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = parent_send->mode;
-            init_send_endpoint_slot(out.slot, ep, req_rights, badge, mode);
-            ep->add_ref();
-
-            cdt_insert_child(in.slot, out.slot);
+            mint_send_endpoint_slot(out.slot, in.slot, ep, req_rights, badge, mode);
             return InvocationOutcome::capAttached();
         }
 

@@ -45,7 +45,6 @@ public:
 
     // Recv Waiter 管理
     void add_recv_waiter(Thread* thread);
-    void push_front_recv_waiter(Thread* thread);
     Thread* pop_recv_waiter();
     Thread* peek_recv_waiter() const { return recv_waiter_head; }
     bool remove_recv_waiter(Thread* thread);

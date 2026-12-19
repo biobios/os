@@ -207,9 +207,8 @@ public:
         void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
         auto* child = new (hdr_virt) RamObject(child_phys, actual_pages);
-        init_ram_slot(dest_slot, child, rights);
         cdt_insert_child(&children_root_, child->children_root_ptr());
-        cdt_insert_child(&children_root_, dest_slot);
+        adopt_new_object_slot(dest_slot, &children_root_, child, rights);
         return child;
     }
 

@@ -14,17 +14,50 @@
 
 namespace oz {
 
-void init_recv_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights) {
+namespace {
+
+void assert_adopt_preconditions(Capability* slot, const ObjectHeader* obj) {
+    if (!slot || !slot->is_null()) {
+        kernel_panic("adopt_new_object_slot: target slot is not null");
+    }
+    if (!obj || obj->get_ref_count() != 1) {
+        kernel_panic("adopt_new_object_slot: expected fresh object with ref_count == 1");
+    }
+}
+
+void assert_mint_preconditions(Capability* slot, const ObjectHeader* obj) {
+    if (!slot || !slot->is_null()) {
+        kernel_panic("mint_object_cap_slot: target slot is not null");
+    }
+    if (!obj) {
+        kernel_panic("mint_object_cap_slot: null object");
+    }
+}
+
+void write_tcb_slot(Capability* slot, CdtNode* cdt_parent, TCB* tcb, CapRights rights, std::uint64_t badge) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<TcbData*>(slot->data), TcbData{
+        .tcb = tcb,
+        .badge = badge,
+        .reserved = {0, 0}
+    });
+    slot->init_header(CapType::TCB, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep, CapRights rights) {
     slot->clear_without_release();
     std::construct_at(reinterpret_cast<RecvEndpointData*>(slot->data), RecvEndpointData{
         .endpoint = ep,
         .reserved = {0, 0, 0}
     });
-    if (ep) ep->on_recv_cap_created();
+    ep->on_recv_cap_created();
     slot->init_header(CapType::RecvEndpoint, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
 }
 
-void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, std::uint64_t badge, std::uint64_t mode) {
+void write_send_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep,
+                              CapRights rights, std::uint64_t badge, std::uint64_t mode) {
     slot->clear_without_release();
     std::construct_at(reinterpret_cast<SendEndpointData*>(slot->data), SendEndpointData{
         .endpoint = ep,
@@ -32,12 +65,207 @@ void init_send_endpoint_slot(Capability* slot, Endpoint* ep, CapRights rights, s
         .mode = mode,
         .binding_owner = nullptr
     });
-    if (ep) ep->on_send_cap_created();
+    ep->on_send_cap_created();
     slot->init_header(CapType::SendEndpoint, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                             CapRights rights, std::uint64_t badge) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<NotificationData*>(slot->data), NotificationData{
+        .notification = notif,
+        .badge = badge,
+        .reserved = 0,
+        .binding_owner = nullptr
+    });
+    slot->init_header(CapType::Notification, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_baton_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+                      CapRights rights, std::uint64_t badge) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<BatonData*>(slot->data), BatonData{
+        .baton = baton,
+        .badge = badge,
+        .reserved = 0,
+        .binding_owner = nullptr
+    });
+    slot->init_header(CapType::Baton, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_cnode_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
+                      CapRights rights, std::uint64_t guard_val, std::uint8_t guard_size) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<CNodeData*>(slot->data), CNodeData{
+        .cnode = cnode,
+        .guard_val = guard_val,
+        .guard_size = guard_size,
+        .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
+        .reserved = 0
+    });
+    slot->init_header(CapType::CNode, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_ram_slot(Capability* slot, CdtNode* cdt_parent, RamObject* ram, CapRights rights) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<RamData*>(slot->data), RamData{
+        .ram = ram,
+        .reserved = {0, 0, 0}
+    });
+    slot->init_header(CapType::Ram, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_pagetable_object_slot(Capability* slot, CdtNode* cdt_parent, PageTableObject* pt_obj,
+                                 std::uint8_t level, CapRights rights) {
+    if (pt_obj->level() != level) {
+        kernel_panic("pagetable slot init: level mismatch");
+    }
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<PageTableData*>(slot->data), PageTableData{
+        .self_pt = pt_obj,
+        .reserved = {0, 0},
+        .binding_owner = nullptr
+    });
+    CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
+    slot->init_header(t, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_io_pagetable_slot(Capability* slot, CdtNode* cdt_parent, IOPageTableObject* iopt_obj,
+                             CapRights rights) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<IOPageTableData*>(slot->data), IOPageTableData{
+        .table = iopt_obj,
+        .reserved = {0, 0},
+        .binding_owner = nullptr
+    });
+    slot->init_header(CapType::IOPageTable, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+} // namespace
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, TCB* tcb,
+                           CapRights rights, std::uint64_t badge) {
+    assert_adopt_preconditions(slot, tcb);
+    write_tcb_slot(slot, cdt_parent, tcb, rights, badge);
+}
+
+void adopt_new_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep,
+                                  CapRights rights) {
+    assert_adopt_preconditions(slot, ep);
+    write_recv_endpoint_slot(slot, cdt_parent, ep, rights);
+}
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                           CapRights rights, std::uint64_t badge) {
+    assert_adopt_preconditions(slot, notif);
+    write_notification_slot(slot, cdt_parent, notif, rights, badge);
+}
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+                           CapRights rights, std::uint64_t badge) {
+    assert_adopt_preconditions(slot, baton);
+    write_baton_slot(slot, cdt_parent, baton, rights, badge);
+}
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
+                           CapRights rights, std::uint64_t guard_val, std::uint8_t guard_size) {
+    assert_adopt_preconditions(slot, cnode);
+    write_cnode_slot(slot, cdt_parent, cnode, rights, guard_val, guard_size);
+}
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, RamObject* ram,
+                           CapRights rights) {
+    assert_adopt_preconditions(slot, ram);
+    write_ram_slot(slot, cdt_parent, ram, rights);
+}
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, PageTableObject* pt_obj,
+                           std::uint8_t level, CapRights rights) {
+    assert_adopt_preconditions(slot, pt_obj);
+    write_pagetable_object_slot(slot, cdt_parent, pt_obj, level, rights);
+}
+
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, IOPageTableObject* iopt_obj,
+                           CapRights rights) {
+    assert_adopt_preconditions(slot, iopt_obj);
+    write_io_pagetable_slot(slot, cdt_parent, iopt_obj, rights);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, TCB* tcb,
+                          CapRights rights, std::uint64_t badge) {
+    assert_mint_preconditions(slot, tcb);
+    tcb->add_ref();
+    write_tcb_slot(slot, cdt_parent, tcb, rights, badge);
+}
+
+void mint_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep,
+                             CapRights rights) {
+    assert_mint_preconditions(slot, ep);
+    ep->add_ref();
+    write_recv_endpoint_slot(slot, cdt_parent, ep, rights);
+}
+
+void mint_send_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep,
+                             CapRights rights, std::uint64_t badge, std::uint64_t mode) {
+    assert_mint_preconditions(slot, ep);
+    ep->add_ref();
+    write_send_endpoint_slot(slot, cdt_parent, ep, rights, badge, mode);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                          CapRights rights, std::uint64_t badge) {
+    assert_mint_preconditions(slot, notif);
+    notif->add_ref();
+    write_notification_slot(slot, cdt_parent, notif, rights, badge);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+                          CapRights rights, std::uint64_t badge) {
+    assert_mint_preconditions(slot, baton);
+    baton->add_ref();
+    write_baton_slot(slot, cdt_parent, baton, rights, badge);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
+                          CapRights rights, std::uint64_t guard_val, std::uint8_t guard_size) {
+    assert_mint_preconditions(slot, cnode);
+    cnode->add_ref();
+    write_cnode_slot(slot, cdt_parent, cnode, rights, guard_val, guard_size);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, RamObject* ram,
+                          CapRights rights) {
+    assert_mint_preconditions(slot, ram);
+    ram->add_ref();
+    write_ram_slot(slot, cdt_parent, ram, rights);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, PageTableObject* pt_obj,
+                          std::uint8_t level, CapRights rights) {
+    assert_mint_preconditions(slot, pt_obj);
+    pt_obj->add_ref();
+    write_pagetable_object_slot(slot, cdt_parent, pt_obj, level, rights);
+}
+
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, IOPageTableObject* iopt_obj,
+                          CapRights rights) {
+    assert_mint_preconditions(slot, iopt_obj);
+    iopt_obj->add_ref();
+    write_io_pagetable_slot(slot, cdt_parent, iopt_obj, rights);
 }
 
 void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t page_count,
                      CapRights rights, std::uint32_t frame_flags, PciDeviceEntry* owner_device) {
+    if (!slot || !slot->is_null()) {
+        kernel_panic("init_frame_slot: target slot is not null");
+    }
     slot->clear_without_release();
     std::construct_at(reinterpret_cast<FrameData*>(slot->data), FrameData{
         .phys_base = phys_base,
@@ -51,6 +279,9 @@ void init_frame_slot(Capability* slot, std::uintptr_t phys_base, std::uint32_t p
 }
 
 void init_irq_handler_slot(Capability* slot, std::uint8_t vector, IRQHandler* handler) {
+    if (!slot || !slot->is_null()) {
+        kernel_panic("init_irq_handler_slot: target slot is not null");
+    }
     slot->clear_without_release();
     IRQHandler* h = handler ? handler : &g_irq_handlers[vector];
     std::construct_at(reinterpret_cast<IRQHandlerData*>(slot->data), IRQHandlerData{

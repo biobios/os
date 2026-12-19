@@ -110,15 +110,6 @@ void Endpoint::add_recv_waiter(Thread* thread) {
     }
 }
 
-void Endpoint::push_front_recv_waiter(Thread* thread) {
-    if (!thread) return;
-    thread->next_waiter = recv_waiter_head;
-    recv_waiter_head = thread;
-    if (!recv_waiter_tail) {
-        recv_waiter_tail = thread;
-    }
-}
-
 Thread* Endpoint::pop_recv_waiter() {
     if (!recv_waiter_head) return nullptr;
     Thread* t = recv_waiter_head;

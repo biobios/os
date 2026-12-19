@@ -88,15 +88,13 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                 }
 
-                handler.irq_endpoint.add_ref();
                 CapRights parent_r = resolved.slot->rights();
                 CapRights ep_rights = CapRights::for_recv_endpoint(
                     parent_r.slot,
                     parent_r.comm,
                     ObjectRights::RecvEndpoint::RECV | ObjectRights::RecvEndpoint::BIND_NOTIF
                 );
-                init_recv_endpoint_slot(out.slot, &handler.irq_endpoint, ep_rights);
-                cdt_insert_child(&handler.ep_cap_root, out.slot);
+                mint_recv_endpoint_slot(out.slot, &handler.ep_cap_root, &handler.irq_endpoint, ep_rights);
                 created_ep = true;
 
                 handler.virtual_baton.quantum = budget_us;

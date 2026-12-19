@@ -53,14 +53,13 @@ inline int test_cnode_and_slotref_algorithms() {
     // 3. resolve_cslot permission & slot rights verification
     alignas(64) std::uint8_t root_slots_buf[16 * sizeof(Capability)];
     CNode root_cnode_obj(4, reinterpret_cast<Capability*>(root_slots_buf));
-    root_cnode_obj.add_ref();
     CNode* root_cnode = &root_cnode_obj;
 
     Capability root_slot;
     constexpr CapRights cnode_rw = CapRights::for_cnode(
         SlotRights::NONE, CommRights::NONE,
         ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE);
-    init_cnode_slot(&root_slot, root_cnode, cnode_rw);
+    mint_object_cap_slot(&root_slot, nullptr, root_cnode, cnode_rw);
 
     // Initialize slot 7 in root_cnode
     Capability* s7 = root_cnode->getSlot(7);

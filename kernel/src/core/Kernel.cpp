@@ -146,7 +146,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         kernel_panic("Kernel: failed to allocate init RamObject metadata");
     }
     auto* init_ram = new (ram_meta) RamObject(ut_phys, 16384);
-    init_ram_slot(init_root_cnode->getSlot(CAP_RAM), init_ram);
+    adopt_new_object_slot(init_root_cnode->getSlot(CAP_RAM), nullptr, init_ram);
 
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
@@ -189,7 +189,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
             kernel_panic("Kernel: failed to allocate RamObject metadata");
         }
         auto* region_ram = new (region_meta) RamObject(aligned_base, pages);
-        init_ram_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), region_ram);
+        adopt_new_object_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), nullptr, region_ram);
         ram_count++;
     };
     fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
@@ -285,7 +285,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     sched.base_domain.running_baton = root_baton;
     sched.current_domain = &sched.base_domain;
     root_baton->owner_domain = &sched.base_domain;
-    init_baton_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), root_baton, CapRights::ALL);
+    adopt_new_object_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), nullptr, root_baton, CapRights::ALL);
     cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(
         &init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON), init_thread);
     dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
@@ -299,7 +299,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
         init_irq_handler_slot(irq_cnode->getSlot(v), static_cast<std::uint8_t>(v), &g_irq_handlers[v]);
     }
-    init_cnode_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), irq_cnode, CapRights::ALL);
+    adopt_new_object_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), nullptr, irq_cnode, CapRights::ALL);
     dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
 
 #ifdef OZ_DEBUG
@@ -620,11 +620,11 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     Thread* user_thread = boot_ram.retype_tcb();
     if (!user_thread) return nullptr;
 
-    init_cnode_slot(&user_thread->root_cslot, init_root_cnode, CapRights::ALL);
-    init_tcb_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_thread, CapRights::ALL);
+    adopt_new_object_slot(&user_thread->root_cslot, nullptr, init_root_cnode, CapRights::ALL);
+    adopt_new_object_slot(init_root_cnode->getSlot(CAP_SELF_TCB), nullptr, user_thread, CapRights::ALL);
 
     // Slot 0: VSpace (Level 4 PageTableObject)
-    init_pagetable_object_slot(init_root_cnode->getSlot(0), vspace, 4, CapRights::ALL);
+    adopt_new_object_slot(init_root_cnode->getSlot(0), nullptr, vspace, 4, CapRights::ALL);
     cap_bind_slot<BindingSlotKind::ThreadVSpace>(
         &user_thread->vspace_cslot, init_root_cnode->getSlot(0), user_thread);
 

@@ -62,20 +62,14 @@ DispatchDecision handle_send_endpoint_call(
         send_src_slot = src_res.slot;
     }
 
-    Thread* receiver = ep->pop_recv_waiter();
-
     bool nonblock = is_nonblock(raw_rax) || (ep_cap->mode == static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK));
-    if (nonblock && !receiver) {
+    if (nonblock && !ep->has_recv_waiters()) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK));
         return {cur};
     }
 
     RecvSlotValidation recv_val = validate_recv_slot(cur, recv_cptr);
     if (recv_val.error != 0) {
-        if (receiver) {
-            receiver->blocking_ep = ep;
-            ep->push_front_recv_waiter(receiver);
-        }
         set_ipc_status_only(cur, static_cast<std::uint64_t>(recv_val.error));
         return {cur};
     }
@@ -84,16 +78,14 @@ DispatchDecision handle_send_endpoint_call(
     cur->ipc_send_flags = 0;
     if (cap_mode != IpcSendCapMode::NONE) {
         if (!cap_ipc_derive_slot(send_src_slot, &cur->ipc_send_slot)) {
-            if (receiver) {
-                receiver->blocking_ep = ep;
-                ep->push_front_recv_waiter(receiver);
-            }
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             return {cur};
         }
         cur->ipc_has_send_cap = true;
         cur->ipc_send_flags = (cap_mode == IpcSendCapMode::COPY_REVOKE) ? IPC_SEND_FLAG_AUTOREVOKE : 0;
     }
+
+    Thread* receiver = ep->pop_recv_waiter();
 
     std::uint64_t sender_badge = ep_cap->badge;
     cur->reply_grant_allowed = ep_cap.has_comm_right(CommRights::GRANT) ||
