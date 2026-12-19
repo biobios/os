@@ -48,7 +48,11 @@ enum class BindingSlotKind : std::uint8_t {
     DeviceIrq,
 };
 
-void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* target);
+// 空の完全型プライマリテンプレート（`struct Capability` より前に宣言）
+// BindingSlotKind::None 等はメンバ未定義のため呼び出しはコンパイルエラーになりつつ、
+// `requires` ベースの負のコンパイル時テストでも SFINAE フレンドリに評価できる
+template <BindingSlotKind K>
+struct BindingTraits {};
 
 enum class KernelObjectKind : std::uint8_t {
     RamObject       = 0,
@@ -230,6 +234,8 @@ struct alignas(64) Capability : public CdtNode {
     }
 
     void* binding_owner() const;
+    template <BindingSlotKind K>
+    typename BindingTraits<K>::Owner* binding_owner_as() const;
 
     void clear_without_release() {
         __builtin_memset(data, 0, sizeof(data));
@@ -473,6 +479,93 @@ public:
 
 template <typename DataType>
 using ConstTypedCap = TypedCap<const DataType>;
+
+// `<concepts>` 非依存（`<type_traits>` のみで freestanding 完結）
+template <typename T>
+concept BindingCapData =
+    ValidCapData<T> &&
+    __is_standard_layout(T) &&
+    __is_trivially_copyable(T) &&
+    requires(T& d) {
+        d.binding_owner;
+    } &&
+    std::is_same_v<decltype(T::binding_owner), void*>;
+
+static_assert(BindingCapData<PageTableData> && sizeof(PageTableData) == 32);
+static_assert(BindingCapData<IOPageTableData> && sizeof(IOPageTableData) == 32);
+static_assert(BindingCapData<IRQHandlerData> && sizeof(IRQHandlerData) == 32);
+static_assert(BindingCapData<SendEndpointData> && sizeof(SendEndpointData) == 32);
+static_assert(BindingCapData<NotificationData> && sizeof(NotificationData) == 32);
+static_assert(BindingCapData<BatonData> && sizeof(BatonData) == 32);
+
+template <typename OwnerT, BindingCapData CapDataT, typename TargetT,
+          bool AllowBadgeOverride = false, bool HasReleaseHook = false>
+struct BindingTraitsBase {
+    using Owner   = OwnerT;
+    using CapData = CapDataT;
+    using Target  = TargetT;
+    static constexpr bool allow_badge_override = AllowBadgeOverride;
+    static constexpr bool has_release_hook     = HasReleaseHook;
+
+    static_assert(sizeof(CapDataT) == 32, "Binding CapData must be 32 bytes");
+    static_assert(__builtin_offsetof(CapDataT, binding_owner) == 24,
+                  "CapData::binding_owner must reside at byte offset 24");
+
+    static constexpr bool matches_type(CapType t) {
+        return CapTraits<CapData>::matches(t);
+    }
+    static void on_release(Owner*, Target*) {}
+};
+
+template <> struct BindingTraits<BindingSlotKind::ThreadVSpace>
+    : BindingTraitsBase<Thread, PageTableData, PageTableObject, false, true> {
+    static void on_release(Thread* owner, PageTableObject* target);
+};
+template <> struct BindingTraits<BindingSlotKind::ThreadFaultEp>
+    : BindingTraitsBase<Thread, SendEndpointData, Endpoint, false, true> {
+    static void on_release(Thread* owner, Endpoint* target);
+};
+template <> struct BindingTraits<BindingSlotKind::ThreadFaultNotif>
+    : BindingTraitsBase<Thread, NotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::ThreadSchedNotif>
+    : BindingTraitsBase<Thread, NotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::ThreadOwnBaton>
+    : BindingTraitsBase<Thread, BatonData, Baton, false, true> {
+    static void on_release(Thread* owner, Baton* target);
+};
+template <> struct BindingTraits<BindingSlotKind::NotifParent>
+    : BindingTraitsBase<Notification, NotificationData, Notification, true, true> {
+    static void on_release(Notification* owner, Notification* target);
+};
+template <> struct BindingTraits<BindingSlotKind::EndpointBoundNotif>
+    : BindingTraitsBase<Endpoint, NotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::BatonBoundNotif>
+    : BindingTraitsBase<Baton, NotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::IrqNotif>
+    : BindingTraitsBase<IRQHandler, NotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::IommuGroupIoas>
+    : BindingTraitsBase<IommuGroupEntry, IOPageTableData, IOPageTableObject, false, true> {
+    static void on_release(IommuGroupEntry* owner, IOPageTableObject* target);
+};
+template <> struct BindingTraits<BindingSlotKind::IommuGroupFaultNotif>
+    : BindingTraitsBase<IommuGroupEntry, NotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::DeviceIrq>
+    : BindingTraitsBase<PciDeviceEntry, IRQHandlerData, IRQHandler, false, true> {
+    static void on_release(PciDeviceEntry* owner, IRQHandler* target);
+};
+
+template <BindingSlotKind K>
+inline typename BindingTraits<K>::Owner* Capability::binding_owner_as() const {
+    static_assert(K != BindingSlotKind::None);
+    if (binding_kind() != K) {
+        return nullptr;
+    }
+    using CapData = typename BindingTraits<K>::CapData;
+    if (auto p = TypedCap<CapData>::from(this)) {
+        return static_cast<typename BindingTraits<K>::Owner*>(p->binding_owner);
+    }
+    return nullptr;
+}
 
 inline void* Capability::binding_owner() const {
     if (!is_kernel_binding()) {

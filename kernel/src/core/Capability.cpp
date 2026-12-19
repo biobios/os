@@ -278,6 +278,122 @@ void acquire_slot_references(Capability* slot) {
     }
 }
 
+void BindingTraits<BindingSlotKind::ThreadVSpace>::on_release(Thread* owner, PageTableObject* target) {
+    Thread::on_vspace_cslot_released(owner, target);
+}
+void BindingTraits<BindingSlotKind::ThreadFaultEp>::on_release(Thread* owner, Endpoint* target) {
+    Thread::on_fault_ep_cslot_released(owner, target);
+}
+void BindingTraits<BindingSlotKind::ThreadOwnBaton>::on_release(Thread* owner, Baton* target) {
+    Thread::on_own_baton_cslot_released(owner, target);
+}
+void BindingTraits<BindingSlotKind::NotifParent>::on_release(Notification* owner, Notification* target) {
+    Notification::on_parent_cslot_released(owner, target);
+}
+void BindingTraits<BindingSlotKind::IommuGroupIoas>::on_release(IommuGroupEntry* owner, IOPageTableObject* target) {
+    IommuGroupEntry::on_ioas_cslot_released(owner, target);
+}
+void BindingTraits<BindingSlotKind::DeviceIrq>::on_release(PciDeviceEntry* owner, IRQHandler* target) {
+    PciDeviceEntry::on_irq_cslot_released(owner, target);
+}
+
+namespace {
+
+template <BindingSlotKind K>
+void* extract_verified_binding_owner(const Capability* slot) {
+    if (!BindingTraits<K>::matches_type(slot->type())) {
+        kernel_panic("Capability::release_and_clear: BindingSlotKind/CapType mismatch");
+    }
+    return slot->binding_owner_as<K>();
+}
+
+void* extract_binding_owner_verified(const Capability* slot, BindingSlotKind kind) {
+    switch (kind) {
+        case BindingSlotKind::None:
+            return nullptr;
+        case BindingSlotKind::ThreadVSpace:
+            return extract_verified_binding_owner<BindingSlotKind::ThreadVSpace>(slot);
+        case BindingSlotKind::ThreadFaultEp:
+            return extract_verified_binding_owner<BindingSlotKind::ThreadFaultEp>(slot);
+        case BindingSlotKind::ThreadFaultNotif:
+            return extract_verified_binding_owner<BindingSlotKind::ThreadFaultNotif>(slot);
+        case BindingSlotKind::ThreadSchedNotif:
+            return extract_verified_binding_owner<BindingSlotKind::ThreadSchedNotif>(slot);
+        case BindingSlotKind::ThreadOwnBaton:
+            return extract_verified_binding_owner<BindingSlotKind::ThreadOwnBaton>(slot);
+        case BindingSlotKind::NotifParent:
+            return extract_verified_binding_owner<BindingSlotKind::NotifParent>(slot);
+        case BindingSlotKind::EndpointBoundNotif:
+            return extract_verified_binding_owner<BindingSlotKind::EndpointBoundNotif>(slot);
+        case BindingSlotKind::BatonBoundNotif:
+            return extract_verified_binding_owner<BindingSlotKind::BatonBoundNotif>(slot);
+        case BindingSlotKind::IrqNotif:
+            return extract_verified_binding_owner<BindingSlotKind::IrqNotif>(slot);
+        case BindingSlotKind::IommuGroupIoas:
+            return extract_verified_binding_owner<BindingSlotKind::IommuGroupIoas>(slot);
+        case BindingSlotKind::IommuGroupFaultNotif:
+            return extract_verified_binding_owner<BindingSlotKind::IommuGroupFaultNotif>(slot);
+        case BindingSlotKind::DeviceIrq:
+            return extract_verified_binding_owner<BindingSlotKind::DeviceIrq>(slot);
+    }
+    kernel_panic("Capability::release_and_clear: invalid BindingSlotKind");
+}
+
+template <BindingSlotKind K>
+void dispatch_typed_binding_release([[maybe_unused]] void* raw_owner, [[maybe_unused]] void* raw_target) {
+    using Traits = BindingTraits<K>;
+    if constexpr (Traits::has_release_hook) {
+        Traits::on_release(
+            static_cast<typename Traits::Owner*>(raw_owner),
+            static_cast<typename Traits::Target*>(raw_target));
+    }
+}
+
+void dispatch_binding_cslot_release_internal(BindingSlotKind kind, void* owner, void* target) {
+    switch (kind) {
+        case BindingSlotKind::None:
+            break;
+        case BindingSlotKind::ThreadVSpace:
+            dispatch_typed_binding_release<BindingSlotKind::ThreadVSpace>(owner, target);
+            break;
+        case BindingSlotKind::ThreadFaultEp:
+            dispatch_typed_binding_release<BindingSlotKind::ThreadFaultEp>(owner, target);
+            break;
+        case BindingSlotKind::ThreadFaultNotif:
+            dispatch_typed_binding_release<BindingSlotKind::ThreadFaultNotif>(owner, target);
+            break;
+        case BindingSlotKind::ThreadSchedNotif:
+            dispatch_typed_binding_release<BindingSlotKind::ThreadSchedNotif>(owner, target);
+            break;
+        case BindingSlotKind::ThreadOwnBaton:
+            dispatch_typed_binding_release<BindingSlotKind::ThreadOwnBaton>(owner, target);
+            break;
+        case BindingSlotKind::NotifParent:
+            dispatch_typed_binding_release<BindingSlotKind::NotifParent>(owner, target);
+            break;
+        case BindingSlotKind::EndpointBoundNotif:
+            dispatch_typed_binding_release<BindingSlotKind::EndpointBoundNotif>(owner, target);
+            break;
+        case BindingSlotKind::BatonBoundNotif:
+            dispatch_typed_binding_release<BindingSlotKind::BatonBoundNotif>(owner, target);
+            break;
+        case BindingSlotKind::IrqNotif:
+            dispatch_typed_binding_release<BindingSlotKind::IrqNotif>(owner, target);
+            break;
+        case BindingSlotKind::IommuGroupIoas:
+            dispatch_typed_binding_release<BindingSlotKind::IommuGroupIoas>(owner, target);
+            break;
+        case BindingSlotKind::IommuGroupFaultNotif:
+            dispatch_typed_binding_release<BindingSlotKind::IommuGroupFaultNotif>(owner, target);
+            break;
+        case BindingSlotKind::DeviceIrq:
+            dispatch_typed_binding_release<BindingSlotKind::DeviceIrq>(owner, target);
+            break;
+    }
+}
+
+} // namespace
+
 void Capability::release_and_clear() {
     CapType t = type();
     if (t == CapType::Null) return;
@@ -301,7 +417,7 @@ void Capability::release_and_clear() {
 
     bool is_binding = is_kernel_binding();
     BindingSlotKind bkind = binding_kind();
-    void* bowner = is_binding ? binding_owner() : nullptr;
+    void* bowner = is_binding ? extract_binding_owner_verified(this, bkind) : nullptr;
     void* btarget = nullptr;
 
     RamObject* ram_ptr = nullptr;
@@ -409,7 +525,7 @@ void Capability::release_and_clear() {
     clear_without_release();
 
     if (is_binding && bowner) {
-        dispatch_binding_cslot_release(bkind, bowner, btarget);
+        dispatch_binding_cslot_release_internal(bkind, bowner, btarget);
     }
     if (irq_h) {
         irq_h->on_cap_destroyed();
@@ -438,49 +554,6 @@ void Capability::release_and_clear() {
         iommu_grp_ptr->release_ref();
     } else if (pci_dev_ptr) {
         pci_dev_ptr->release_ref();
-    }
-}
-
-void dispatch_binding_cslot_release(BindingSlotKind kind, void* owner, void* target) {
-    switch (kind) {
-        case BindingSlotKind::NotifParent:
-            Notification::on_parent_cslot_released(
-                static_cast<Notification*>(owner),
-                static_cast<Notification*>(target));
-            break;
-        case BindingSlotKind::ThreadVSpace:
-            Thread::on_vspace_cslot_released(
-                static_cast<Thread*>(owner),
-                static_cast<PageTableObject*>(target));
-            break;
-        case BindingSlotKind::ThreadFaultEp:
-            Thread::on_fault_ep_cslot_released(
-                static_cast<Thread*>(owner),
-                static_cast<Endpoint*>(target));
-            break;
-        case BindingSlotKind::ThreadOwnBaton:
-            Thread::on_own_baton_cslot_released(
-                static_cast<Thread*>(owner),
-                static_cast<Baton*>(target));
-            break;
-        case BindingSlotKind::IommuGroupIoas:
-            IommuGroupEntry::on_ioas_cslot_released(
-                static_cast<IommuGroupEntry*>(owner),
-                static_cast<IOPageTableObject*>(target));
-            break;
-        case BindingSlotKind::DeviceIrq:
-            PciDeviceEntry::on_irq_cslot_released(
-                static_cast<PciDeviceEntry*>(owner),
-                static_cast<IRQHandler*>(target));
-            break;
-        case BindingSlotKind::IommuGroupFaultNotif:
-        case BindingSlotKind::EndpointBoundNotif:
-        case BindingSlotKind::BatonBoundNotif:
-        case BindingSlotKind::IrqNotif:
-        case BindingSlotKind::ThreadFaultNotif:
-        case BindingSlotKind::ThreadSchedNotif:
-        default:
-            break;
     }
 }
 
