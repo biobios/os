@@ -146,8 +146,8 @@ ReplyPhaseResult handle_normal_reply_phase(
             }
         }
         if (!src_res.slot->can_duplicate() ||
-            (!src_res.slot->has_rights(CapRights::GRANT) &&
-             !src_res.slot->has_rights(CapRights::GRANT_REPLY))) {
+            (!src_res.slot->rights().has(CommRights::GRANT) &&
+             !src_res.slot->rights().has(CommRights::GRANT_REPLY))) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             res.early_return = true;
             res.decision = {cur};
@@ -324,14 +324,14 @@ DispatchDecision handle_recv_phase(
     if (ep_res.error != 0) {
         return return_phase2_error(ep_res.error);
     }
-    if (!ep_res.slot || ep_res.slot->type() != CapType::RecvEndpoint) {
+    auto ep_cap = TypedCap<RecvEndpointData>::from(ep_res.slot);
+    if (!ep_cap) {
         return return_phase2_error(SYS_ERR_INVALID_TYPE);
     }
-    if (!ep_res.slot->rights().has_object(ObjectRights::RecvEndpoint::RECV)) {
+    if (!ep_cap.has_right(ObjectRights::RecvEndpoint::RECV)) {
         return return_phase2_error(SYS_ERR_PERM);
     }
-    auto ep_cap = TypedCap<RecvEndpointData>::from(ep_res.slot);
-    if (!ep_cap || !ep_cap->endpoint) {
+    if (!ep_cap->endpoint) {
         return return_phase2_error(SYS_ERR_INVALID);
     }
     ep = ep_cap->endpoint;

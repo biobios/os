@@ -443,14 +443,13 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         return 0;
     }
 
-    if (irq_slot->type() != CapType::IRQHandler) {
+    auto irq_cap = TypedCap<IRQHandlerData>::from(irq_slot);
+    if (!irq_cap) {
         return SYS_ERR_INVALID_TYPE;
     }
-    if (!irq_slot->rights().has_object(ObjectRights::IRQHandler::BIND_MSI)) {
+    if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_MSI)) {
         return SYS_ERR_PERM;
     }
-    auto irq_cap = TypedCap<IRQHandlerData>::from(irq_slot);
-    if (!irq_cap) return SYS_ERR_INVALID;
     std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
     if (!oz::irq::isValidUserVector(vec)) {
         return SYS_ERR_INVALID;
@@ -676,19 +675,18 @@ void IommuGroupEntry::release_ref() {
 }
 
 int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
-    if (!iopt_slot || iopt_slot->type() != CapType::IOPageTable) {
+    auto iopt_cap = TypedCap<IOPageTableData>::from(iopt_slot);
+    if (!iopt_cap) {
         return SYS_ERR_INVALID_TYPE;
     }
     if (!ioas_cslot.is_null()) {
         // Intel VT-d §6.5.2.3: never overwrite a Present Context Entry directly
         return SYS_ERR_BUSY;
     }
-    if (!iopt_slot->rights().has_object(ObjectRights::IOPageTable::BIND_GROUP)) {
+    if (!iopt_cap.has_right(ObjectRights::IOPageTable::BIND_GROUP)) {
         return SYS_ERR_PERM;
     }
-
-    auto iopt_cap = TypedCap<IOPageTableData>::from(iopt_slot);
-    if (!iopt_cap || !iopt_cap->table) return SYS_ERR_INVALID;
+    if (!iopt_cap->table) return SYS_ERR_INVALID;
     IOPageTableObject* iopt = iopt_cap->table;
     if (iopt->level() != iommu::pt_levels()) {
         return SYS_ERR_INVALID;
@@ -755,14 +753,14 @@ int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_
         if (notif_slot->is_null()) {
             return SYS_ERR_INVALID;
         }
-        if (notif_slot->type() != CapType::Notification) {
+        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
+        if (!notif_cap) {
             return SYS_ERR_INVALID_TYPE;
         }
-        if (!notif_slot->rights().has_object(ObjectRights::Notification::WRITE)) {
+        if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) {
             return SYS_ERR_PERM;
         }
-        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
-        if (!notif_cap || !notif_cap->notification) {
+        if (!notif_cap->notification) {
             return SYS_ERR_INVALID;
         }
         if (notif_cap->badge != 0) {

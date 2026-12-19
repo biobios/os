@@ -387,9 +387,12 @@ static_assert(sizeof(PlaceholderData) == 32);
 template <typename T>
 concept ValidCapData = (sizeof(std::remove_const_t<T>) <= 32) && (alignof(std::remove_const_t<T>) <= 8);
 
-template <CapType ExpectedType>
+template <CapType ExpectedType, typename ObjectRightT = void>
 struct CapTraitsBase {
     static constexpr CapType expected_type = ExpectedType;
+    using ObjectRight = ObjectRightT;
+    static_assert(std::is_void_v<ObjectRight> || ObjectRightEnum<ObjectRight>,
+                  "ObjectRight must be void or satisfy ObjectRightEnum");
     static constexpr bool matches(CapType t) {
         return t == ExpectedType;
     }
@@ -398,26 +401,29 @@ struct CapTraitsBase {
 template <typename T>
 struct CapTraits;
 
-template <> struct CapTraits<FrameData>           : CapTraitsBase<CapType::Frame> {};
-template <> struct CapTraits<RamData>             : CapTraitsBase<CapType::Ram> {};
-template <> struct CapTraits<IOPortData>          : CapTraitsBase<CapType::IOPort> {};
-template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHandler> {};
-template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode> {};
-template <> struct CapTraits<TcbData>             : CapTraitsBase<CapType::TCB> {};
-template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvEndpoint> {};
-template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendEndpoint> {};
-template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification> {};
-template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton> {};
-template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder> {};
-template <> struct CapTraits<IOPageTableData>     : CapTraitsBase<CapType::IOPageTable> {};
-template <> struct CapTraits<DeviceControlData>   : CapTraitsBase<CapType::DeviceControl> {};
-template <> struct CapTraits<IommuGroupData>      : CapTraitsBase<CapType::IommuGroup> {};
-template <> struct CapTraits<DeviceData>          : CapTraitsBase<CapType::Device> {};
+template <> struct CapTraits<FrameData>           : CapTraitsBase<CapType::Frame, ObjectRights::Memory> {};
+template <> struct CapTraits<RamData>             : CapTraitsBase<CapType::Ram, ObjectRights::Ram> {};
+template <> struct CapTraits<IOPortData>          : CapTraitsBase<CapType::IOPort, ObjectRights::IOPort> {};
+template <> struct CapTraits<IRQHandlerData>      : CapTraitsBase<CapType::IRQHandler, ObjectRights::IRQHandler> {};
+template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode, ObjectRights::CNode> {};
+template <> struct CapTraits<TcbData>             : CapTraitsBase<CapType::TCB, ObjectRights::Tcb> {};
+template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvEndpoint, ObjectRights::RecvEndpoint> {};
+template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendEndpoint, void> {};
+template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification, ObjectRights::Notification> {};
+template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton, ObjectRights::Baton> {};
+template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder, void> {};
+template <> struct CapTraits<IOPageTableData>     : CapTraitsBase<CapType::IOPageTable, ObjectRights::IOPageTable> {};
+template <> struct CapTraits<DeviceControlData>   : CapTraitsBase<CapType::DeviceControl, void> {};
+template <> struct CapTraits<IommuGroupData>      : CapTraitsBase<CapType::IommuGroup, ObjectRights::IommuGroup> {};
+template <> struct CapTraits<DeviceData>          : CapTraitsBase<CapType::Device, ObjectRights::Device> {};
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致
 template <>
 struct CapTraits<PageTableData> {
     static constexpr CapType expected_type = CapType::PageTable;
+    using ObjectRight = ObjectRights::PageTable;
+    static_assert(std::is_void_v<ObjectRight> || ObjectRightEnum<ObjectRight>,
+                  "ObjectRight must be void or satisfy ObjectRightEnum");
     static constexpr bool matches(CapType t) {
         return t == CapType::PageTable || t == CapType::VSpace;
     }
@@ -431,6 +437,8 @@ private:
     SlotPtr slot_{nullptr};
 
 public:
+    using ObjectRight = typename CapTraits<RawDataType>::ObjectRight;
+
     TypedCap() = default;
     explicit TypedCap(SlotPtr slot) : slot_(slot) {}
 
@@ -474,6 +482,18 @@ public:
     SlotPtr raw_slot() const { return slot_; }
     CapRights rights() const { return slot_->rights(); }
     bool has_rights(CapRights r) const { return slot_->has_rights(r); }
+    bool has_slot_right(SlotRights r) const {
+        return slot_ && slot_->rights().has(r);
+    }
+    bool has_comm_right(CommRights r) const {
+        return slot_ && slot_->rights().has(r);
+    }
+
+    template <typename R = ObjectRight>
+        requires (!std::is_void_v<R> && std::is_same_v<R, ObjectRight>)
+    bool has_right(R r) const {
+        return slot_ && slot_->rights().has_object(r);
+    }
 };
 
 template <typename DataType>
@@ -691,8 +711,10 @@ inline void init_ioport_slot(Capability* slot, std::uint16_t base_port, std::uin
         .port_count = port_count,
         .reserved64 = {0, 0, 0}
     });
-    CapRights r = CapRights(SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::ALL,
-                            static_cast<std::uint16_t>(ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT));
+    CapRights r = CapRights::for_ioport(
+        SlotRights::DUPLICATE | SlotRights::REVOKE,
+        CommRights::ALL,
+        ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
     slot->init_header(CapType::IOPort, r);
 }
 

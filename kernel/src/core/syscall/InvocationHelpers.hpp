@@ -28,7 +28,7 @@ inline InputCapResult resolve_invocation_input_cap(
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
         return {nullptr, SYS_ERR_INVALID};
     }
-    if (!receiver_slot || !receiver_slot->has_rights(CapRights::GRANT)) {
+    if (!receiver_slot || !receiver_slot->rights().has(CommRights::GRANT)) {
         return {nullptr, SYS_ERR_PERM};
     }
     if (args.send_cptr == CPTR_NULL) {
@@ -44,7 +44,7 @@ inline InputCapResult resolve_invocation_input_cap(
     if (res.slot->type() == CapType::Placeholder) {
         return {nullptr, SYS_ERR_INVALID_TYPE};
     }
-    if (!res.slot->can_duplicate() || !res.slot->has_rights(CapRights::GRANT)) {
+    if (!res.slot->can_duplicate() || !res.slot->rights().has(CommRights::GRANT)) {
         return {nullptr, SYS_ERR_PERM};
     }
     return {res.slot, 0};

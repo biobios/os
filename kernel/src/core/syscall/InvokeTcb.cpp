@@ -45,11 +45,10 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, Capability* target_slot, Thread*
 }
 
 InvocationOutcome tcb_bind_baton(Capability* target_slot, Thread* target_thread, Thread* cur_t, Capability* baton_slot) {
-    if (baton_slot->type() != CapType::Baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    if (!baton_slot->rights().has_object(ObjectRights::Baton::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-
     auto baton_cap = TypedCap<BatonData>::from(baton_slot);
-    if (!baton_cap || !baton_cap->baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    if (!baton_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    if (!baton_cap.has_right(ObjectRights::Baton::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+    if (!baton_cap->baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     Baton* new_baton = baton_cap->baton;
 
     Scheduler& sched = Kernel::instance().getScheduler();
@@ -142,7 +141,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (in.slot->type() != CapType::CNode) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
@@ -184,15 +183,15 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (in.slot->type() != CapType::VSpace && in.slot->type() != CapType::PageTable) {
+            if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            auto pt_cap = TypedCap<PageTableData>::from(in.slot);
+            if (!pt_cap) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!in.slot->rights().has_object(ObjectRights::PageTable::BIND_VSPACE)) {
+            if (!pt_cap.has_right(ObjectRights::PageTable::BIND_VSPACE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto pt_cap = TypedCap<PageTableData>::from(in.slot);
-            if (!pt_cap || !pt_cap->self_pt || !pt_cap->self_pt->is_bound() || pt_cap->self_pt->level() != 4) {
+            if (!pt_cap->self_pt || !pt_cap->self_pt->is_bound() || pt_cap->self_pt->level() != 4) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
@@ -231,7 +230,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (args.send_cap_mode != IpcSendCapMode::NONE) {
                 return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             }
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::SET_CONTEXT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::SET_CONTEXT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
@@ -253,7 +252,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::uint32_t effective_mask = 0;
             if (in.slot) {
                 if (in.slot->type() != CapType::SendEndpoint) {
@@ -304,13 +303,13 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::uint64_t effective_badge = args.payload[0];
             if (in.slot) {
-                if (in.slot->type() != CapType::Notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-                if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 auto notif_cap = TypedCap<NotificationData>::from(in.slot);
-                if (!notif_cap || !notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                if (!notif_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+                if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                if (!notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 if (notif_cap->badge != 0) {
                     effective_badge = notif_cap->badge;
                 }
@@ -349,7 +348,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
         case TCBOp::ResumeFault: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::SET_CONTEXT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::SET_CONTEXT)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (target_thread == ctx) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             if (target_thread->state != ThreadState::BlockedOnFault || target_thread->call_next != nullptr) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
@@ -364,13 +363,13 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::uint64_t effective_badge = args.payload[0];
             if (in.slot) {
-                if (in.slot->type() != CapType::Notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-                if (!in.slot->rights().has_object(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 auto notif_cap = TypedCap<NotificationData>::from(in.slot);
-                if (!notif_cap || !notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                if (!notif_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+                if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                if (!notif_cap->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 if (notif_cap->badge != 0) {
                     effective_badge = notif_cap->badge;
                 }
@@ -406,7 +405,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
         case TCBOp::CancelIPC: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::CANCEL_IPC)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::CANCEL_IPC)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (target_thread->state == ThreadState::BlockedOnCall && target_thread->call_next != nullptr) {
                 Thread* cur_t = ctx;
                 std::int64_t err = cut_call_chain_after(target_thread, cur_t);
@@ -435,7 +434,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
         case TCBOp::GetCPUTime: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::READ_STATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::READ_STATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             return InvocationOutcome::payloadOnly(IpcPayload(0, target_thread->total_cpu_tsc));
         }
 
@@ -443,7 +442,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::BIND_BATON)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::BIND_BATON)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             Thread* cur_t = ctx;
             if (!in.slot) {
                 return tcb_unbind_baton(ctx, resolved.slot, target_thread);
@@ -453,7 +452,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
         case TCBOp::GetId: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->rights().has_object(ObjectRights::Tcb::READ_STATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!tcb_cap.has_right(ObjectRights::Tcb::READ_STATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             return InvocationOutcome::payloadOnly(IpcPayload(0, target_thread->id));
         }
 

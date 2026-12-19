@@ -38,7 +38,7 @@ DispatchDecision handle_send_endpoint_call(
     Capability* send_src_slot = nullptr;
 
     if (cap_mode != IpcSendCapMode::NONE) {
-        if (!sender_ep_slot->has_rights(CapRights::GRANT)) {
+        if (!ep_cap.has_comm_right(CommRights::GRANT)) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             return {cur};
         }
@@ -55,7 +55,7 @@ DispatchDecision handle_send_endpoint_call(
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
             return {cur};
         }
-        if (!src_res.slot->can_duplicate() || !src_res.slot->has_rights(CapRights::GRANT)) {
+        if (!src_res.slot->can_duplicate() || !src_res.slot->rights().has(CommRights::GRANT)) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             return {cur};
         }
@@ -96,10 +96,10 @@ DispatchDecision handle_send_endpoint_call(
     }
 
     std::uint64_t sender_badge = ep_cap->badge;
-    cur->reply_grant_allowed = sender_ep_slot->rights().has(CommRights::GRANT) ||
-                               sender_ep_slot->rights().has(CommRights::GRANT_REPLY);
+    cur->reply_grant_allowed = ep_cap.has_comm_right(CommRights::GRANT) ||
+                               ep_cap.has_comm_right(CommRights::GRANT_REPLY);
     cur->ipc_badge = sender_badge;
-    cur->ipc_has_grant = sender_ep_slot->has_rights(CapRights::GRANT);
+    cur->ipc_has_grant = ep_cap.has_comm_right(CommRights::GRANT);
 
     if (recv_val.slot) {
         place_recv_placeholder(cur, recv_val.slot);

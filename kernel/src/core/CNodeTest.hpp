@@ -64,7 +64,9 @@ inline int test_cnode_and_slotref_algorithms() {
 
     // Initialize slot 7 in root_cnode
     Capability* s7 = root_cnode->getSlot(7);
-    init_frame_slot(s7, 0x50000000, 1, CapRights::READ | CapRights::WRITE);
+    init_frame_slot(s7, 0x50000000, 1,
+                    CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                         ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
 
     std::uint64_t target_cptr = encode_cptr(7, 4);
 
@@ -73,8 +75,8 @@ inline int test_cnode_and_slotref_algorithms() {
     if (res.parent_cnode != root_cnode || res.slot != s7) return 5;
     if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) return 5;
     if (res.parent_rights.has(SlotRights::REVOKE)) return 6;
-    if (!res.slot->has_rights(CapRights::READ)) return 7;
-    if (res.slot->has_rights(CapRights::DUPLICATE)) return 7;
+    if (!res.slot->rights().has_object(ObjectRights::Memory::READ)) return 7;
+    if (res.slot->rights().has(SlotRights::DUPLICATE)) return 7;
 
     return 0;
 }

@@ -15,15 +15,14 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     };
 
     if (!cur) return {nullptr};
-    if (!slot || slot->type() != CapType::Baton) {
+    auto baton_cap = TypedCap<BatonData>::from(slot);
+    if (!baton_cap) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
     }
-    if (!slot->rights().has_object(ObjectRights::Baton::USE)) {
+    if (!baton_cap.has_right(ObjectRights::Baton::USE)) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_PERM));
     }
-
-    auto baton_cap = TypedCap<BatonData>::from(slot);
-    if (!baton_cap || !baton_cap->baton) {
+    if (!baton_cap->baton) {
         return fail_self(static_cast<std::uint64_t>(SchedReason::ORPHANED));
     }
     Baton* baton = baton_cap->baton;
@@ -118,26 +117,25 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 }
 
 IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge) {
-    if (!slot || slot->type() != CapType::Baton) {
+    auto baton_cap = TypedCap<BatonData>::from(slot);
+    if (!baton_cap) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
-    if (!slot->rights().has_object(ObjectRights::Baton::BIND_NOTIF)) {
+    if (!baton_cap.has_right(ObjectRights::Baton::BIND_NOTIF)) {
         return IpcPayload(SYS_ERR_PERM);
     }
-
-    auto baton_cap = TypedCap<BatonData>::from(slot);
-    if (!baton_cap || !baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
+    if (!baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
     Baton* baton = baton_cap->baton;
 
     if (notif_slot != nullptr) {
-        if (notif_slot->type() != CapType::Notification) {
+        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
+        if (!notif_cap) {
             return IpcPayload(SYS_ERR_INVALID_TYPE);
         }
-        if (!notif_slot->rights().has_object(ObjectRights::Notification::WRITE)) {
+        if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) {
             return IpcPayload(SYS_ERR_PERM);
         }
-        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
-        if (!notif_cap || !notif_cap->notification) {
+        if (!notif_cap->notification) {
             return IpcPayload(SYS_ERR_INVALID);
         }
         if (notif_cap->badge != 0) {

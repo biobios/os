@@ -24,13 +24,14 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::PageTable::MAP)) {
+            if (!pt_cap.has_right(ObjectRights::PageTable::MAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (in.slot->type() != CapType::Frame) {
+            auto frame_in = TypedCap<FrameData>::from(in.slot);
+            if (!frame_in) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!in.slot->rights().has_object(ObjectRights::Memory::READ)) {
+            if (!frame_in.has_right(ObjectRights::Memory::READ)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
@@ -47,13 +48,14 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::PageTable::MAP)) {
+            if (!pt_cap.has_right(ObjectRights::PageTable::MAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (in.slot->type() != CapType::PageTable && in.slot->type() != CapType::VSpace) {
+            auto child_pt_in = TypedCap<PageTableData>::from(in.slot);
+            if (!child_pt_in) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!in.slot->rights().has_object(ObjectRights::PageTable::MAP)) {
+            if (!child_pt_in.has_right(ObjectRights::PageTable::MAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
@@ -66,7 +68,7 @@ InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolv
 
         case PTOp::Unmap: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->rights().has_object(ObjectRights::PageTable::UNMAP)) {
+            if (!pt_cap.has_right(ObjectRights::PageTable::UNMAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
@@ -100,7 +102,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
+            if (!iopt_cap.has_right(ObjectRights::IOPageTable::MAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             if (in.slot->type() != CapType::Frame) {
@@ -120,13 +122,14 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
+            if (!iopt_cap.has_right(ObjectRights::IOPageTable::MAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (in.slot->type() != CapType::IOPageTable) {
+            auto child_iopt_in = TypedCap<IOPageTableData>::from(in.slot);
+            if (!child_iopt_in) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!in.slot->rights().has_object(ObjectRights::IOPageTable::MAP)) {
+            if (!child_iopt_in.has_right(ObjectRights::IOPageTable::MAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
@@ -139,7 +142,7 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& reso
 
         case IOPTOp::Unmap: {
             if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!resolved.slot->rights().has_object(ObjectRights::IOPageTable::UNMAP)) {
+            if (!iopt_cap.has_right(ObjectRights::IOPageTable::UNMAP)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
@@ -177,7 +180,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Ram::RETYPE)) {
+            if (!ram_cap.has_right(ObjectRights::Ram::RETYPE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             if (args.payload[0] > 0xFFFFFFFFULL) {
@@ -187,7 +190,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             std::uint64_t arg = args.payload[1];
 
             CapRights parent_r = resolved.slot->rights();
-            CapRights child_rights(parent_r.slot, parent_r.comm, CapRights::ALL.object);
+            CapRights child_rights = CapRights::from_parts(parent_r.slot, parent_r.comm, CapRights::ALL.object);
 
             if (type == ObjectType::Frame) {
                 std::uint64_t pages = (arg == 0) ? 1 : arg;
@@ -263,7 +266,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-            if (!resolved.slot->rights().has_object(ObjectRights::Ram::SLICE)) {
+            if (!ram_cap.has_right(ObjectRights::Ram::SLICE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::uint64_t page_count = args.payload[0];
@@ -274,7 +277,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case RamOp::Reset: {
-            if (!resolved.slot->rights().has_object(ObjectRights::Ram::RESET)) {
+            if (!ram_cap.has_right(ObjectRights::Ram::RESET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             ram->reset();
@@ -305,11 +308,11 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
         return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
     }
 
-    if (!resolved.slot->rights().has_object(ObjectRights::Memory::READ) && op != FrameOp::DeriveSubFrame) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-    }
     auto frame = TypedCap<FrameData>::from(resolved.slot);
     if (!frame) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    if (!frame.has_right(ObjectRights::Memory::READ) && op != FrameOp::DeriveSubFrame) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+    }
 
     switch (op) {
         case FrameOp::GetPhys:
@@ -320,8 +323,8 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-            if (!resolved.slot->rights().has(SlotRights::DUPLICATE) ||
-                !resolved.slot->rights().has_object(ObjectRights::Memory::SUB_FRAME)) {
+            if (!frame.has_slot_right(SlotRights::DUPLICATE) ||
+                !frame.has_right(ObjectRights::Memory::SUB_FRAME)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::uint64_t offset_pages = args.payload[0];

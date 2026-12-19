@@ -147,7 +147,8 @@ inline bool cap_derive_slot(
     } else if (receiver->type() == CapType::CNode) {
         // [パターン A: CNode レシーバー]
         // CNode 自身のスロット挿入権限を検証
-        if (!receiver->rights().has_object(ObjectRights::CNode::INSERT)) {
+        auto recv_cnode = TypedCap<CNodeData>::from(receiver);
+        if (!recv_cnode || !recv_cnode.has_right(ObjectRights::CNode::INSERT)) {
             return false;
         }
         // スロット権限および通信権限の単調減少（昇格禁止）を検証
@@ -157,7 +158,7 @@ inline bool cap_derive_slot(
             return false;
         }
         // CNode は ObjectRights を不透明（Opaque）として扱い、親 Cap の型固有権限をそのまま透過継承する
-        final_rights = CapRights(requested_rights.slot, requested_rights.comm, arg1_cap->rights().object);
+        final_rights = CapRights::from_parts(requested_rights.slot, requested_rights.comm, arg1_cap->rights().object);
     } else {
         return false;
     }

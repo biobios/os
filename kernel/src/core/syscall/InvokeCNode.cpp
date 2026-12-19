@@ -33,7 +33,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (out.tier1_err != 0) {
                 return InvocationOutcome::tier1Error(out.tier1_err);
             }
-            if (!resolved.slot->rights().has_object(ObjectRights::CNode::INSERT)) {
+            if (!cnode_cap.has_right(ObjectRights::CNode::INSERT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             auto res_src = resolve_src(args.payload[0]);
@@ -63,7 +63,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (res_src.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res_src.error));
             if (!res_src.slot || res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!res_src.slot->rights().has(SlotRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             CapRights new_rights{};
             if (!parse_cap_rights_arg(args.payload[2], new_rights)) {
@@ -86,7 +86,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (res_src.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res_src.error));
             if (!res_src.slot || res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            if (!res_src.slot->has_rights(CapRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!res_src.slot->rights().has(SlotRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             CapRights new_rights{};
             if (!parse_cap_rights_arg(args.payload[2], new_rights)) {
@@ -129,7 +129,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
             if (!res.slot || res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            if (!res.slot->has_rights(CapRights::REVOKE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!res.slot->rights().has(SlotRights::REVOKE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             cdt_revoke_subtree(res.slot);
             return InvocationOutcome::payloadOnly(IpcPayload(0));

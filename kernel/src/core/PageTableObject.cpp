@@ -100,7 +100,7 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     }
     auto frame = TypedCap<FrameData>::from(frame_slot);
     if (!frame) return static_cast<int>(SYS_ERR_INVALID);
-    if (!frame_slot->has_rights(CapRights::READ)) {
+    if (!frame.has_right(ObjectRights::Memory::READ)) {
         return static_cast<int>(SYS_ERR_PERM);
     }
     if (page_offset >= frame->page_count) return static_cast<int>(SYS_ERR_INVALID);
@@ -111,13 +111,13 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
         return static_cast<int>(SYS_ERR_BUSY);
     }
 
-    if ((req_flags & MapFrameFlags::WRITABLE) && !frame_slot->has_rights(CapRights::WRITE)) {
+    if ((req_flags & MapFrameFlags::WRITABLE) && !frame.has_right(ObjectRights::Memory::WRITE)) {
         return static_cast<int>(SYS_ERR_PERM);
     }
-    if ((req_flags & MapFrameFlags::EXECUTABLE) && !frame_slot->has_rights(CapRights::EXEC)) {
+    if ((req_flags & MapFrameFlags::EXECUTABLE) && !frame.has_right(ObjectRights::Memory::EXECUTE)) {
         return static_cast<int>(SYS_ERR_PERM);
     }
-    if ((req_flags & MapFrameFlags::NO_CACHE) && !frame_slot->has_rights(CapRights::NOCACHE)) {
+    if ((req_flags & MapFrameFlags::NO_CACHE) && !frame.has_right(ObjectRights::Memory::NOCACHE)) {
         return static_cast<int>(SYS_ERR_PERM);
     }
 
@@ -129,7 +129,7 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
         pflags = pflags | PageFlags::NoExecute;
     }
     if ((frame->frame_flags & FRAME_FLAG_IS_DEVICE) ||
-        !frame_slot->has_rights(CapRights::CACHED) ||
+        !frame.has_right(ObjectRights::Memory::CACHED) ||
         (req_flags & MapFrameFlags::NO_CACHE)) {
         pflags = pflags | PageFlags::CacheDisable;
     }

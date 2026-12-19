@@ -81,11 +81,11 @@ int IOPageTableObject::map_frame(std::size_t idx, Capability* frame_slot, std::u
     }
 
     if ((io_map_flags & IoMapFrameFlags::READ) &&
-        !frame_slot->rights().has_object(ObjectRights::Memory::READ)) {
+        !frame.has_right(ObjectRights::Memory::READ)) {
         return SYS_ERR_PERM;
     }
     if ((io_map_flags & IoMapFrameFlags::WRITE) &&
-        !frame_slot->rights().has_object(ObjectRights::Memory::WRITE)) {
+        !frame.has_right(ObjectRights::Memory::WRITE)) {
         return SYS_ERR_PERM;
     }
 
