@@ -214,8 +214,8 @@ static void run_capability_semantics_tests() {
         bool io_dup_ok = (io_dup != oz::INVALID_CAP_ID);
         if (io_dup_ok) oz::sys_cap_delete(io_dup);
 
-        auto no_dup_r = oz::CapRights(oz::SlotRights::REVOKE, oz::CommRights::NONE,
-                                      static_cast<std::uint16_t>(oz::ObjectRights::Memory::READ));
+        auto no_dup_r = oz::CapRights::for_frame(oz::SlotRights::REVOKE, oz::CommRights::NONE,
+                                                 oz::ObjectRights::Memory::READ);
         std::uint32_t f_tmp = oz::sys_frame_alloc(oz::CAP_RAM, 1);
         std::uint32_t f_nodup = oz::sys_cap_mint(f_tmp, static_cast<std::uint32_t>(no_dup_r.raw()));
         std::uint32_t dup_reject = (f_nodup != oz::INVALID_CAP_ID)
@@ -298,7 +298,7 @@ static void run_capability_semantics_tests() {
         std::uint32_t ro_ep0 = 0, ro_ep1 = 0;
         if (oz::sys_endpoint_create(oz::CAP_RAM, &ro_ep0, &ro_ep1,
                                    oz::ChannelMode::CALL_NONBLOCK, oz::ChannelMode::BLOCKING)) {
-            std::uint32_t ro_cap = oz::sys_cap_mint(ro_ep0, static_cast<std::uint32_t>(oz::CapRights::READ));
+            std::uint32_t ro_cap = oz::sys_cap_mint(ro_ep0, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE).raw());
             if (ro_cap != oz::INVALID_CAP_ID) {
                 std::uint32_t escalated = oz::sys_cap_mint(ro_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
                 TEST_REPORT("KTEST", "Cap privilege escalation rejected on mint", escalated == oz::INVALID_CAP_ID);
@@ -360,8 +360,8 @@ static void run_capability_semantics_tests() {
             clear_slot(ep_derived);
 
             // Derive ep_derived with reduced rights (transparent badge copy)
-            oz::CapRights send_rights(oz::SlotRights::DUPLICATE | oz::SlotRights::REVOKE,
-                                      oz::CommRights::GRANT, 0);
+            oz::CapRights send_rights = oz::CapRights::for_endpoint(
+                oz::SlotRights::DUPLICATE | oz::SlotRights::REVOKE, oz::CommRights::GRANT);
             int derive_res = oz::sys_cnode_derive(ep0, ep_derived, static_cast<std::uint32_t>(send_rights));
             bool derive_ok = (derive_res == 0);
 
@@ -466,9 +466,9 @@ static void run_capability_semantics_tests() {
             clear_slot(f_leaf);
 
             // Derive leaf cap: SlotRights has REVOKE, but NOT DUPLICATE
-            auto leaf_rights = oz::CapRights(oz::SlotRights::REVOKE,
-                                             oz::CommRights::ALL,
-                                             static_cast<std::uint16_t>(oz::ObjectRights::Memory::ALL));
+            auto leaf_rights = oz::CapRights::for_frame(oz::SlotRights::REVOKE,
+                                                        oz::CommRights::ALL,
+                                                        oz::ObjectRights::Memory::ALL);
             int leaf_res = oz::sys_cap_derive(f, f, f_leaf, static_cast<std::uint32_t>(leaf_rights));
             bool leaf_created = (leaf_res == 0);
 
@@ -2027,7 +2027,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         if (oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1)) {
             std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_RAM);
             // Mint with READ | REVOKE (no DUPLICATE)
-            std::uint32_t no_dup = oz::sys_cap_mint(notif_cap, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::REVOKE));
+            std::uint32_t no_dup = oz::sys_cap_mint(notif_cap, oz::CapRights::for_notification(oz::SlotRights::REVOKE, oz::CommRights::NONE, oz::ObjectRights::Notification::READ).raw());
             if (no_dup != oz::INVALID_CAP_ID) {
                 oz::IPCMessage send_msg{};
                 send_msg.has_cap = true;
@@ -2395,7 +2395,9 @@ static void run_cnode_and_cptr_tests() {
         init_cnode_slot(&root_slot, cnode, CapRights::ALL);
 
         Capability* s5 = cnode->getSlot(5);
-        init_frame_slot(s5, 0x10000, 1, CapRights::READ | CapRights::WRITE);
+        init_frame_slot(s5, 0x10000, 1,
+                        CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                             ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
 
         std::uint64_t cptr = encode_cptr(5, 4);
         ResolvedSlot res = resolve_cslot(root_slot, cptr);
@@ -2419,11 +2421,16 @@ static void run_cnode_and_cptr_tests() {
 
         // Put child CNode at slot 2 of root CNode with Guard: val=5 (0b101), len=3
         Capability* s2 = root_cnode->getSlot(2);
-        init_cnode_slot(s2, child_cnode, CapRights::READ | CapRights::WRITE, 0b101, 3);
+        init_cnode_slot(s2, child_cnode,
+                        CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                             ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+                        0b101, 3);
 
         // Put Frame cap at slot 6 of child CNode
         Capability* child_s6 = child_cnode->getSlot(6);
-        init_frame_slot(child_s6, 0x20000, 1, CapRights::READ | CapRights::WRITE);
+        init_frame_slot(child_s6, 0x20000, 1,
+                        CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                             ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
 
         // Construct cptr:
         // Root index = 2 (4 bits: 0b0010)
@@ -2436,7 +2443,8 @@ static void run_cnode_and_cptr_tests() {
 
         bool multi_ok = (res.error == 0 && res.parent_cnode == child_cnode &&
                          res.slot == child_s6 && res.slot->type() == CapType::Frame &&
-                         res.parent_rights == (CapRights::READ | CapRights::WRITE));
+                         res.parent_rights == CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                                                   ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT));
 
         TEST_REPORT("KTEST", "resolve_cslot multi-level guard path compression", multi_ok);
     }
@@ -2450,7 +2458,10 @@ static void run_cnode_and_cptr_tests() {
         init_cnode_slot(&root_slot, root_cnode, CapRights::ALL);
 
         Capability* s2 = root_cnode->getSlot(2);
-        init_cnode_slot(s2, child_cnode, CapRights::READ | CapRights::WRITE, 0b101, 3);
+        init_cnode_slot(s2, child_cnode,
+                        CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                             ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+                        0b101, 3);
 
         // Address with wrong guard 0b000 instead of 0b101
         // (2 << 6) | (0 << 3) | 6 = 134
@@ -2521,7 +2532,7 @@ void run_invocation_pipeline_tests() {
             static_cast<std::uint64_t>(oz::CNodeOp::Mint),
             sub_slot2,
             sub_slot1,
-            static_cast<std::uint64_t>(oz::CapRights::WRITE | oz::CapRights::REVOKE),
+            static_cast<std::uint64_t>(oz::CapRights::for_notification(oz::SlotRights::REVOKE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw()),
             0xBEEF
         );
         bool mint_ok = (ret_mint == 0);
@@ -2883,10 +2894,10 @@ void run_step3_ipc_tests() {
         std::uint32_t ep_srv = oz::g_slot_allocator.allocate_one();
         oz::sys_endpoint_create(oz::CAP_RAM, oz::CAP_SELF_CSPACE, ep_cli, oz::CAP_SELF_CSPACE, ep_srv);
 
-        // Mint ep_cli without GRANT (WRITE only)
+        // Mint ep_cli without GRANT
         std::uint32_t ep_no_grant = oz::g_slot_allocator.allocate_one();
         clear_slot(ep_no_grant);
-        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, static_cast<std::uint32_t>(oz::CapRights::WRITE), 0);
+        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, ep_no_grant, ep_cli, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE).raw(), 0);
 
         std::uint32_t notif_slot = oz::g_slot_allocator.allocate_one();
         clear_slot(notif_slot);
@@ -2921,7 +2932,7 @@ void run_step3_ipc_tests() {
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t notif_no_dup = oz::g_slot_allocator.allocate_one();
         clear_slot(notif_no_dup);
-        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, notif_no_dup, notif, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE), 0);
+        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, notif_no_dup, notif, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::READ | oz::ObjectRights::Notification::WRITE).raw(), 0);
 
         std::uint64_t send_cptr = oz::to_root_cptr(notif_no_dup);
         std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
@@ -3141,11 +3152,11 @@ void run_transparent_interception_tests() {
                            oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_proxy_srv_ep = ep_proxy_srv;
 
-    // b) Mint v_tcb with badge 0xCAFEBABE and CapRights::WRITE only (Send-only / Virtual TCB)
+    // b) Mint v_tcb with badge 0xCAFEBABE and no GRANT/Slot rights (Send-only / Virtual TCB)
     std::uint32_t v_tcb = oz::g_slot_allocator.allocate_one();
     clear_slot(v_tcb);
     oz::sys_cap_mint(oz::CAP_SELF_CSPACE, v_tcb, ep_raw_cli,
-                     static_cast<std::uint32_t>(oz::CapRights::WRITE), 0xCAFEBABEULL);
+                     oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE).raw(), 0xCAFEBABEULL);
     // Delete ep_raw_cli so client only holds v_tcb
     oz::sys_cap_delete(ep_raw_cli);
 
@@ -3584,14 +3595,14 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         std::uint32_t node_m = oz::sys_cnode_create(oz::CAP_RAM, 4);
 
         // Mint without READ (only WRITE)
-        std::uint32_t node_no_read = oz::sys_cap_mint(node_m, static_cast<std::uint32_t>(CapRights::WRITE));
+        std::uint32_t node_no_read = oz::sys_cap_mint(node_m, CapRights::for_cnode(SlotRights::NONE, CommRights::NONE, ObjectRights::CNode::INSERT).raw());
         std::uint64_t path_no_read = oz::compose_cptr(node_no_read, 1, 4);
         CapInfo info_perm{};
         std::int64_t res_no_read = oz::CNodeHandle::root().identify(path_no_read, &info_perm);
         bool no_read_rejected = (res_no_read == SYS_ERR_PERM);
 
         // Mint without WRITE (only READ)
-        std::uint32_t node_no_write = oz::sys_cap_mint(node_m, static_cast<std::uint32_t>(CapRights::READ));
+        std::uint32_t node_no_write = oz::sys_cap_mint(node_m, CapRights::for_cnode(SlotRights::NONE, CommRights::NONE, ObjectRights::CNode::LOOKUP).raw());
         std::uint64_t path_no_write = oz::compose_cptr(node_no_write, 2, 4);
         std::uint32_t dummy_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::int64_t res_no_write = oz::sys_invoke(
@@ -4232,7 +4243,7 @@ static void run_state_machine_and_replyrecv_tests() {
 
             oz::sys_cspace_cap_insert(ex_cs, oz::CAP_SELF_TCB, ex_tcb, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cspace_cap_insert(ex_cs, oz::CAP_EXIT_NOTIF, exit_notif,
-                                      static_cast<std::uint32_t>(oz::CapRights::WRITE));
+                                      oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw());
 
             ktest_tcb_configure(ex_tcb, ex_cs, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(sm_sys_exit_worker), stack_va + 16384);
@@ -8314,8 +8325,8 @@ static void run_kernel_invocation_unification_tests() {
 
             std::int64_t r_ret = oz::RamHandle::borrow(h_ram).retype(oz::ObjectType::Frame, 1, s_fr);
             std::int64_t r_cse = oz::RecvEndpointHandle::borrow(h_rep).create_send_endpoint(s_se, oz::CapRights::ALL, 0x321, 0);
-            std::uint32_t d1_rights = oz::CapRights(oz::SlotRights::ALL, oz::CommRights::ALL, oz::CapRights::READ.object).raw();
-            std::uint32_t d2_rights = oz::CapRights(oz::SlotRights::ALL, oz::CommRights::ALL, oz::CapRights::WRITE.object).raw();
+            std::uint32_t d1_rights = oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Notification::READ).raw();
+            std::uint32_t d2_rights = oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Notification::WRITE).raw();
             std::int64_t r_d1  = oz::CapHandle::borrow(h_deriv).derive(s_d1, d1_rights, 0, 0);
             auto res_d2 = oz::sys_invoke_ipc(
                 oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
@@ -9424,8 +9435,8 @@ static void run_code_review_regression_tests() {
         // Medium-5, Low-2, Low-3: !DUPLICATE IOPort, DeriveSendEndpoint CommRights cap, is_same_kernel_object IRQ
         std::uint32_t io_nodup = oz::sys_cap_mint(
             oz::CAP_ROOT_IOPORT,
-            oz::CapRights(oz::SlotRights::REVOKE, oz::CommRights::NONE,
-                          static_cast<std::uint16_t>(oz::ObjectRights::IOPort::PORT_IN | oz::ObjectRights::IOPort::PORT_OUT)).raw());
+            oz::CapRights::for_ioport(oz::SlotRights::REVOKE, oz::CommRights::NONE,
+                                      oz::ObjectRights::IOPort::PORT_IN | oz::ObjectRights::IOPort::PORT_OUT).raw());
         int m5_io = oz::sys_ioport_create(io_nodup, 0x80, 1, oz::CAP_SELF_CSPACE, esc_slot);
         oz::sys_cap_delete(io_nodup);
 
@@ -13214,7 +13225,7 @@ void run_iommu_and_device_capability_tests() {
         std::uint32_t d_grp  = oz::g_slot_allocator.allocate_one();
         std::uint32_t d_dev  = oz::g_slot_allocator.allocate_one();
         int drv1 = oz::sys_cap_derive(iopt, d_iopt, oz::CapRights::for_io_pagetable(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::IOPageTable::MAP).raw());
-        int drv2 = oz::sys_cap_derive(oz::CAP_DEVICE_CONTROL, d_dc, oz::CapRights(oz::SlotRights::NONE, oz::CommRights::NONE, 0).raw());
+        int drv2 = oz::sys_cap_derive(oz::CAP_DEVICE_CONTROL, d_dc, oz::CapRights::for_device_control(oz::SlotRights::NONE, oz::CommRights::NONE).raw());
         int drv3 = oz::sys_cap_derive(grp, d_grp, oz::CapRights::for_iommu_group(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::IommuGroup::BIND_IOAS).raw());
         int drv4 = oz::sys_cap_derive(dev, d_dev, oz::CapRights::for_device(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Device::CONFIG_READ).raw());
 

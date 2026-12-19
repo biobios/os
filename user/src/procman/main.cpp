@@ -325,9 +325,9 @@ static void check_dag_spawn() {
 
             if (has_manifest && manifest.provides_service(oz::ServiceId::CONSOLE)) {
                 oz::sys_endpoint_create(g_procman_work_untyped, &g_cons_send, &g_cons_recv);
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::RECV).raw());
                 if (g_disp_txt_send != 0) {
-                    oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_txt_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_txt_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
                 }
                 g_active_services |= static_cast<std::uint32_t>(oz::ServiceId::CONSOLE);
             } else if (has_manifest && manifest.provides_service(oz::ServiceId::WM)) {
@@ -335,30 +335,30 @@ static void check_dag_spawn() {
                     oz::sys_endpoint_create(g_procman_work_untyped, &g_wm_req_send, &g_wm_req_recv);
                 }
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 0, proc.vspace_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_cmd_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-                oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::DISPLAY), g_disp_cmd_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 4, g_wm_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_cmd_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+                oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::DISPLAY), g_disp_cmd_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 4, g_wm_req_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 5, g_kbd_ring_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 6, g_notif_wm_kbd, static_cast<std::uint32_t>(oz::CapRights::ALL));
                 g_active_services |= static_cast<std::uint32_t>(oz::ServiceId::WM);
             } else { // Shell
                 if (g_cons_send != 0) {
-                    oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-                    oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::STDOUT), g_cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::STDOUT), g_cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
                 }
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 3, CAP_VFS_SEND, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-                oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::ROOT_DIR), CAP_VFS_SEND, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 3, CAP_VFS_SEND, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+                oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::ROOT_DIR), CAP_VFS_SEND, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
                 if (g_disp_cmd_send != 0) {
-                    oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::DISPLAY), g_disp_cmd_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::DISPLAY), g_disp_cmd_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
                 }
                 if (g_wm_req_send != 0) {
-                    oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::WM), g_wm_req_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::WM), g_wm_req_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
                 }
                 std::uint32_t sh_p_send = 0, sh_p_recv = 0;
                 oz::sys_endpoint_create(g_procman_work_untyped, &sh_p_send, &sh_p_recv);
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 6, sh_p_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-                oz::sys_cspace_cap_insert(proc.cspace_cap, 7, sh_p_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 6, sh_p_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+                oz::sys_cspace_cap_insert(proc.cspace_cap, 7, sh_p_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::RECV).raw());
                 oz::sys_cspace_cap_insert(proc.cspace_cap, 5, CAP_SHELL_SHARED_BUF, static_cast<std::uint32_t>(oz::CapRights::ALL));
                 oz::sys_vspace_map_with_pagetables(proc.vspace_cap, child_untyped, CAP_SHELL_SHARED_BUF, 0x300000000000ULL, 0x01, 16uz * 4096);
             }
@@ -484,7 +484,7 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     // Insert badged session cap
     if (session_cap != 0 && session_cap != oz::INVALID_CAP_ID) {
         oz::sys_cspace_cap_insert(proc.cspace_cap, dm_slot, session_cap,
-            static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
+            oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
         oz::sys_cap_delete(session_cap);
     }
 
@@ -492,15 +492,15 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     if (has_manifest && manifest.requires_service(oz::ServiceId::CONSOLE)) {
         std::uint32_t out_cap = g_cons_send ? g_cons_send : CAP_CONSOLE_WRITE;
         oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::STDOUT), out_cap,
-            static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+            oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     }
     if (has_manifest && manifest.requires_service(oz::ServiceId::DISPLAY) && g_disp_cmd_send != 0) {
         oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::DISPLAY), g_disp_cmd_send,
-            static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+            oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     }
     if (has_manifest && manifest.requires_service(oz::ServiceId::WM) && g_wm_req_send != 0) {
         oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::WM), g_wm_req_send,
-            static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+            oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     }
     if (has_manifest && manifest.requires_service(oz::ServiceId::VFS_ROOT)) {
         oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::ROOT_DIR), CAP_VFS_SEND,
@@ -510,12 +510,12 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     if (has_manifest && manifest.provides_service(oz::ServiceId::DISPLAY)) {
         oz::sys_endpoint_create(g_procman_work_untyped, &g_disp_cmd_send, &g_disp_cmd_recv);
         oz::sys_endpoint_create(g_procman_work_untyped, &g_disp_txt_send, &g_disp_txt_recv);
-        oz::sys_cspace_cap_insert(proc.cspace_cap, 1, CAP_CONSOLE_WRITE, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-        oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_txt_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-        oz::sys_cspace_cap_insert(proc.cspace_cap, 3, g_disp_cmd_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
+        oz::sys_cspace_cap_insert(proc.cspace_cap, 1, CAP_CONSOLE_WRITE, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+        oz::sys_cspace_cap_insert(proc.cspace_cap, 2, g_disp_txt_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
+        oz::sys_cspace_cap_insert(proc.cspace_cap, 3, g_disp_cmd_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
         g_active_services |= static_cast<std::uint32_t>(oz::ServiceId::DISPLAY);
     } else if (has_manifest && manifest.provides_service(oz::ServiceId::BLOCK_DEV)) {
-        if (g_cons_send != 0) oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+        if (g_cons_send != 0) oz::sys_cspace_cap_insert(proc.cspace_cap, 1, g_cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
         oz::sys_cspace_cap_insert(proc.cspace_cap, startup_info.find_slot(oz::CapRole::ROOT_DIR), CAP_VFS_SEND, static_cast<std::uint32_t>(oz::CapRights::ALL));
         g_active_services |= static_cast<std::uint32_t>(oz::ServiceId::BLOCK_DEV);
     }
@@ -529,7 +529,7 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
             g_notif_wm_kbd = oz::sys_notification_create(g_procman_work_untyped);
         }
         oz::sys_cspace_cap_insert(proc.cspace_cap, 4, g_kbd_ring_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
-        oz::sys_cspace_cap_insert(proc.cspace_cap, 5, g_notif_wm_kbd, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+        oz::sys_cspace_cap_insert(proc.cspace_cap, 5, g_notif_wm_kbd, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::GRANT, oz::ObjectRights::Notification::WRITE).raw());
         oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     }
 
@@ -548,7 +548,7 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
     std::uint32_t exit_notif = oz::sys_notification_create(g_procman_work_untyped);
     if (exit_notif != oz::INVALID_CAP_ID) {
         oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_EXIT_NOTIF, exit_notif,
-                                  static_cast<std::uint32_t>(oz::CapRights::WRITE));
+                                  oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw());
     }
 
     // Register with Sched
@@ -899,23 +899,23 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             // 6. Insert capabilities into child's CSpace
             if (child_stdin_slot != 0 && g_session.stdin_cap != 0) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, child_stdin_slot, g_session.stdin_cap,
-                    static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
+                    oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
             }
             if (child_stdout_slot != 0 && actual_stdout_cap != 0) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, child_stdout_slot, actual_stdout_cap,
-                    static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
+                    oz::CapRights::for_endpoint(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT).raw());
             }
             if (child_wm_slot != 0) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, child_wm_slot, CAP_WM_SEND,
-                    static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
+                    oz::CapRights::for_endpoint(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT).raw());
             }
             if (child_display_slot != 0) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, child_display_slot, CAP_DISPLAY_SEND,
-                    static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
+                    oz::CapRights::for_endpoint(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT).raw());
             }
             if (child_vfs_slot != 0) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, child_vfs_slot, CAP_VFS_SEND,
-                    static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
+                    oz::CapRights::for_endpoint(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT).raw());
             }
 
             // If child needs RAM for mapping (e.g. Surface FrameCap), allocate and insert
@@ -930,14 +930,14 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             std::uint32_t cur_del_slot = next_slot - g_session.num_delegated;
             for (std::size_t d = 0; d < g_session.num_delegated; ++d) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, cur_del_slot++, g_session.delegated[d].cap,
-                    static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
+                    oz::CapRights::ALL.raw());
             }
 
             // 7. Create exit notification
             std::uint32_t exit_notif = oz::sys_notification_create(g_procman_work_untyped);
             if (exit_notif != oz::INVALID_CAP_ID) {
                 oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_EXIT_NOTIF, exit_notif,
-                                          static_cast<std::uint32_t>(oz::CapRights::WRITE));
+                                          oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw());
             }
 
             // 8. Register in ProcessTable

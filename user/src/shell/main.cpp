@@ -870,7 +870,7 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
         oz::sys_debug_print("[Shell] ERROR: Failed to create GUI input Notification; falling back to Non-GUI mode\n\r");
         return false;
     }
-    std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+    std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::GRANT, oz::ObjectRights::Notification::WRITE).raw());
     if (notif_send == 0 || notif_send == oz::INVALID_CAP_ID) {
         oz::sys_cap_delete(g_notif_gui_input);
         g_notif_gui_input = 0;

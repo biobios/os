@@ -76,11 +76,11 @@ extern "C" void _start() {
             std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
             std::uint32_t notif_wm_kbd = oz::sys_notification_create(oz::CAP_RAM);
 
-            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 1, key_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 1, key_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 3, irq_handler, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cap_delete(irq_handler);
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 4, kbd_ring_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
-            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 5, notif_wm_kbd, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 5, notif_wm_kbd, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::GRANT, oz::ObjectRights::Notification::WRITE).raw());
             std::uint32_t xhci_ram = oz::sys_ram_slice(oz::CAP_RAM, 1024);
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, oz::CAP_RAM, xhci_ram, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cap_delete(xhci_ram);

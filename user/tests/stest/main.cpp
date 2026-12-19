@@ -116,7 +116,7 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
     oz::sys_endpoint_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
 
     // Slot 2: sched IPC recv, Slot 3: sched notif, Slot 240: RAM
-    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 2, sched_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 2, sched_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 3, sched_notif, static_cast<std::uint32_t>(oz::CapRights::ALL));
     std::uint32_t child_ut = oz::sys_ram_slice(oz::CAP_RAM, (1024 * 1024) / 4096);
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_RAM, child_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));

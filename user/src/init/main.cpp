@@ -83,8 +83,8 @@ extern "C" void _start() {
     std::uint32_t memman_reply_send = 0, memman_reply_recv = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &memman_reply_send, &memman_reply_recv);
 
-    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, memman_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 3, memman_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, memman_req_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
+    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 3, memman_reply_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     oz::sys_debug_print("[Init] MemMan pre-configured.\n\r");
 
     // =========================================================================
@@ -112,8 +112,8 @@ extern "C" void _start() {
     std::uint32_t shell_client_pt_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
     std::uint32_t procman_client_pt_cap = oz::sys_alloc_shared_pt(oz::CAP_RAM, 16, 0x01);
 
-    oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 4, vfs_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-    oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 6, vfs_procman_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+    oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 4, vfs_req_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
+    oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 6, vfs_procman_reply_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, 231, shell_client_pt_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(vfs_proc.cspace_cap, oz::CAP_RAM, vfs_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(vfs_ram);
@@ -138,7 +138,7 @@ extern "C" void _start() {
     std::uint32_t drivman_send = 0, drivman_recv = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &drivman_send, &drivman_recv);
 
-    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 2, drivman_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
+    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 2, drivman_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 3, drivman_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_RAM, drivman_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(drivman_ram);
@@ -186,12 +186,12 @@ extern "C" void _start() {
     std::uint32_t procman_reply_send = 0, procman_reply_recv = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &procman_reply_send, &procman_reply_recv);
 
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 2, procman_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 3, procman_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 4, memman_req_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 5, memman_reply_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 2, procman_req_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
+    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 3, procman_reply_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 4, memman_req_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 5, memman_reply_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::RECV).raw());
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 6, vfs_req_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 7, procman_vfs_reply_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 7, procman_vfs_reply_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::RECV).raw());
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 8, procman_client_pt_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 11, drivman_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 12, sched_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
@@ -225,7 +225,7 @@ extern "C" void _start() {
         oz::sys_exit(1);
     }
 
-    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 2, sched_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 2, sched_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 3, sched_notif, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_mem_slot, mem_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_vfs_slot, vfs_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));

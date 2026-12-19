@@ -510,8 +510,8 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                 }
             } else if (res_type == 4) { // IOMMU_GROUP
                 if (dev->iommu_group_cap != oz::INVALID_CAP_ID) {
-                    oz::CapRights child_r(oz::SlotRights::DUPLICATE, oz::CommRights::ALL,
-                                          static_cast<std::uint16_t>(oz::ObjectRights::IommuGroup::ALL));
+                    oz::CapRights child_r = oz::CapRights::for_iommu_group(
+                        oz::SlotRights::DUPLICATE, oz::CommRights::ALL, oz::ObjectRights::IommuGroup::ALL);
                     if (oz::sys_cap_copy(TEMP_XFER_SLOT, dev->iommu_group_cap, child_r.raw()) == 0) {
                         resp.data[0] = 0;
                         resp.has_cap = true;
@@ -524,8 +524,8 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                 }
             } else if (res_type == 5) { // DEVICE
                 if (dev->device_cap != oz::INVALID_CAP_ID) {
-                    oz::CapRights child_r(oz::SlotRights::DUPLICATE, oz::CommRights::ALL,
-                                          static_cast<std::uint16_t>(oz::ObjectRights::Device::ALL));
+                    oz::CapRights child_r = oz::CapRights::for_device(
+                        oz::SlotRights::DUPLICATE, oz::CommRights::ALL, oz::ObjectRights::Device::ALL);
                     if (oz::sys_cap_copy(TEMP_XFER_SLOT, dev->device_cap, child_r.raw()) == 0) {
                         resp.data[0] = 0;
                         resp.has_cap = true;

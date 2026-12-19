@@ -63,11 +63,11 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
             for (std::size_t i = 0; i < startup_info.num_caps; ++i) {
                 if (startup_info.caps[i].role == oz::CapRole::STDOUT) {
                     oz::sys_cspace_cap_insert(test_proc.cspace_cap, startup_info.caps[i].slot, dummy_stdout_send,
-                                              static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+                                              oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
                 }
             }
             oz::sys_cspace_cap_insert(test_proc.cspace_cap, delegated_slot, test_file_send,
-                                      static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
+                                      oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
 
             // Bind baton and run sandboxed process to completion
             std::uint32_t test_baton = oz::sys_baton_create(oz::CAP_RAM);
@@ -110,8 +110,8 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
     TEST_REPORT("SANDBOX", "Spawn sandboxed cat with FileCap", cat_proc.success);
 
     if (cat_proc.success) {
-        oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-        oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 2, dummy_file_send, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::WRITE | oz::CapRights::GRANT));
+        oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 1, cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+        oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 2, dummy_file_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
 
         std::uint32_t cat_baton = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(cat_proc.tcb_cap, cat_baton);

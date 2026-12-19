@@ -61,9 +61,9 @@ extern "C" void _start() {
     std::uint32_t mem_reply_send = 0, mem_reply_recv = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &mem_reply_send, &mem_reply_recv);
 
-    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, mem_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 3, mem_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
+    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 1, cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 2, mem_req_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
+    oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 3, mem_reply_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     std::uint32_t mem_ut = oz::sys_ram_slice(oz::CAP_RAM, (16 * 1024 * 1024) / 4096);
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, oz::CAP_RAM, mem_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(mem_ut);
@@ -123,13 +123,13 @@ extern "C" void _start() {
 
             // ProcMan CSpace layout:
             // 1: Console, 2: ProcReq Recv, 3: ProcReply Send, 4: MemSend, 5: MemRecv, 6: VFSSend, 7: VFSRecv, 8: VFS SharedBuf
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 1, cons_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 2, proc_req_recv, static_cast<std::uint32_t>(oz::CapRights::READ | oz::CapRights::GRANT_REPLY));
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 3, proc_reply_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 4, mem_req_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT));
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 5, mem_reply_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 6, dummy_vfs_send, static_cast<std::uint32_t>(oz::CapRights::WRITE | oz::CapRights::GRANT | oz::CapRights::DUPLICATE));
-            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 7, dummy_vfs_recv, static_cast<std::uint32_t>(oz::CapRights::READ));
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 1, cons_send, oz::CapRights::for_endpoint(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT).raw());
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 2, proc_req_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 3, proc_reply_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 4, mem_req_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 5, mem_reply_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::RECV).raw());
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 6, dummy_vfs_send, oz::CapRights::for_endpoint(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT).raw());
+            oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 7, dummy_vfs_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::RECV).raw());
             oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 8, dummy_shared_buf, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
             init_coroutine(procman_proc.tcb_cap);
