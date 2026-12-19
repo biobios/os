@@ -637,8 +637,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         std::uintptr_t dma_phys = 0;
         if (!iopt_root || !iopt_l1 || !test_ram->alloc_back_pages(1, dma_phys, true)) return 250;
 
-        init_io_pagetable_slot(&iopt_root_slot, iopt_root, 2);
-        init_io_pagetable_slot(&iopt_l1_slot, iopt_l1, 1);
+        init_io_pagetable_slot(&iopt_root_slot, iopt_root);
+        init_io_pagetable_slot(&iopt_l1_slot, iopt_l1);
         init_frame_slot(&dma_frame_slot, dma_phys, 1, CapRights::ALL);
         cdt_insert_child(test_ram->children_root_ptr(), &iopt_root_slot);
         cdt_insert_child(test_ram->children_root_ptr(), &iopt_l1_slot);

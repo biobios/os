@@ -6,156 +6,133 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || (resolved.slot->type() != CapType::PageTable && resolved.slot->type() != CapType::VSpace)) {
+namespace {
+
+struct CpuPtTraits {
+    using ObjectType = PageTableObject;
+    using CapData    = PageTableData;
+    using OpEnum     = PTOp;
+
+    static constexpr auto MAP_RIGHT   = ObjectRights::PageTable::MAP;
+    static constexpr auto UNMAP_RIGHT = ObjectRights::PageTable::UNMAP;
+
+    static constexpr bool is_valid_cap_type(CapType t) {
+        return CapTraits<CapData>::matches(t);
+    }
+    static ObjectType* extract_obj(TypedCap<CapData> cap) {
+        return cap->self_pt;
+    }
+};
+
+struct IoPtTraits {
+    using ObjectType = IOPageTableObject;
+    using CapData    = IOPageTableData;
+    using OpEnum     = IOPTOp;
+
+    static constexpr auto MAP_RIGHT   = ObjectRights::IOPageTable::MAP;
+    static constexpr auto UNMAP_RIGHT = ObjectRights::IOPageTable::UNMAP;
+
+    static constexpr bool is_valid_cap_type(CapType t) {
+        return CapTraits<CapData>::matches(t);
+    }
+    static ObjectType* extract_obj(TypedCap<CapData> cap) {
+        return cap->table;
+    }
+};
+
+template <typename Traits>
+InvocationOutcome dispatch_table_invocation(
+    Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (!resolved.slot || !Traits::is_valid_cap_type(resolved.slot->type())) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto pt_cap = TypedCap<PageTableData>::from(resolved.slot);
-    if (!pt_cap || !pt_cap->self_pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto* pt_obj = pt_cap->self_pt;
+    auto cap = TypedCap<typename Traits::CapData>::from(resolved.slot);
+    if (!cap) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+    typename Traits::ObjectType* obj = Traits::extract_obj(cap);
+    if (!obj) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
 
-    auto op = static_cast<PTOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) op = PTOp::Derive;
+    auto op = static_cast<typename Traits::OpEnum>(args.op);
+    if (args.op == GENERIC_OP_DERIVE) {
+        op = Traits::OpEnum::Derive;
+    }
     switch (op) {
-        case PTOp::Derive:
+        case Traits::OpEnum::Derive:
             return handle_object_derive(ctx, resolved.slot, args);
 
-        case PTOp::MapFrame: {
+        case Traits::OpEnum::MapFrame: {
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!pt_cap.has_right(ObjectRights::PageTable::MAP)) {
+            if (!cap.has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto frame_in = TypedCap<FrameData>::from(in.slot);
-            if (!frame_in) {
+            if (!TypedCap<FrameData>::from(in.slot)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!frame_in.has_right(ObjectRights::Memory::READ)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
             std::size_t index = 0;
-            if (!pt_obj->validate_index(args.payload[0], index)) {
+            if (!obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            std::uint64_t page_offset = args.payload[1];
-            std::uint64_t req_flags = args.payload[2];
-            int res = pt_obj->map_frame(index, in.slot, page_offset, req_flags);
+            int res = obj->map_frame(index, in.slot, args.payload[1], args.payload[2]);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
-        case PTOp::MapTable: {
+        case Traits::OpEnum::MapTable: {
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!pt_cap.has_right(ObjectRights::PageTable::MAP)) {
+            if (!cap.has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto child_pt_in = TypedCap<PageTableData>::from(in.slot);
-            if (!child_pt_in) {
+            auto child_in = TypedCap<typename Traits::CapData>::from(in.slot);
+            if (!child_in) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!child_pt_in.has_right(ObjectRights::PageTable::MAP)) {
+            if (!child_in.has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!pt_obj->validate_index(args.payload[0], index)) {
+            if (!obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            int res = pt_obj->map_child_table(index, in.slot);
+            int res = obj->map_child_table(index, in.slot);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
-        case PTOp::Unmap: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!pt_cap.has_right(ObjectRights::PageTable::UNMAP)) {
+        case Traits::OpEnum::Unmap: {
+            if (args.send_cap_mode != IpcSendCapMode::NONE) {
+                return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            }
+            if (!cap.has_right(Traits::UNMAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
-            if (!pt_obj->validate_index(args.payload[0], index)) {
+            if (!obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            return InvocationOutcome::payloadOnly(IpcPayload(pt_obj->unmap_entry(index)));
+            return InvocationOutcome::payloadOnly(IpcPayload(obj->unmap_entry(index)));
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            if (args.send_cap_mode != IpcSendCapMode::NONE) {
+                return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+            }
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }
 
+}  // namespace
+
+InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    return dispatch_table_invocation<CpuPtTraits>(ctx, resolved, args);
+}
+
 InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::IOPageTable) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto iopt_cap = TypedCap<IOPageTableData>::from(resolved.slot);
-    if (!iopt_cap || !iopt_cap->table) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto* iopt_obj = iopt_cap->table;
-
-    auto op = static_cast<IOPTOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) op = IOPTOp::Derive;
-    switch (op) {
-        case IOPTOp::Derive:
-            return handle_object_derive(ctx, resolved.slot, args);
-
-        case IOPTOp::MapFrame: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
-            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
-
-            if (!iopt_cap.has_right(ObjectRights::IOPageTable::MAP)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            if (in.slot->type() != CapType::Frame) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            }
-            std::size_t index = 0;
-            if (!iopt_obj->validate_index(args.payload[0], index)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
-            std::uint64_t page_offset  = args.payload[1];
-            std::uint64_t io_map_flags = args.payload[2];
-            int res = iopt_obj->map_frame(index, in.slot, page_offset, io_map_flags);
-            return InvocationOutcome::payloadOnly(IpcPayload(res));
-        }
-
-        case IOPTOp::MapTable: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
-            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
-
-            if (!iopt_cap.has_right(ObjectRights::IOPageTable::MAP)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            auto child_iopt_in = TypedCap<IOPageTableData>::from(in.slot);
-            if (!child_iopt_in) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            }
-            if (!child_iopt_in.has_right(ObjectRights::IOPageTable::MAP)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            std::size_t index = 0;
-            if (!iopt_obj->validate_index(args.payload[0], index)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
-            int res = iopt_obj->map_child_table(index, in.slot);
-            return InvocationOutcome::payloadOnly(IpcPayload(res));
-        }
-
-        case IOPTOp::Unmap: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            if (!iopt_cap.has_right(ObjectRights::IOPageTable::UNMAP)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            std::size_t index = 0;
-            if (!iopt_obj->validate_index(args.payload[0], index)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
-            return InvocationOutcome::payloadOnly(IpcPayload(iopt_obj->unmap_entry(index)));
-        }
-
-        default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+    return dispatch_table_invocation<IoPtTraits>(ctx, resolved, args);
 }
 
 InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
@@ -220,7 +197,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
                 IOPageTableObject* iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
                 if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                init_io_pagetable_slot(out.slot, iopt, static_cast<std::uint8_t>(level), child_rights);
+                init_io_pagetable_slot(out.slot, iopt, child_rights);
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::CNode) {

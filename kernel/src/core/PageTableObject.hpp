@@ -32,7 +32,6 @@ public:
     }
 
     std::uint8_t level() const { return level_; }
-    bool is_bound() const { return true; }
 
     Body* body() const {
         return std::launder(reinterpret_cast<Body*>(hw_phys_ + DIRECT_MAP_OFFSET));

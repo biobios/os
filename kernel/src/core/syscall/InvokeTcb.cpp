@@ -208,7 +208,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!pt_cap.has_right(ObjectRights::PageTable::BIND_VSPACE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (!pt_cap->self_pt || !pt_cap->self_pt->is_bound() || pt_cap->self_pt->level() != 4) {
+            if (!pt_cap->self_pt || pt_cap->self_pt->level() != 4) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);

@@ -1,4 +1,5 @@
 #include "core/syscall/InvocationHelpers.hpp"
+#include "core/IOPageTableObject.hpp"
 #include "core/KernelUtils.hpp"
 
 namespace oz {
@@ -180,7 +181,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 size = 4096;
             } else if (res.slot->type() == CapType::IOPageTable) {
                 if (auto iopt = TypedCap<IOPageTableData>::from(res.slot)) {
-                    level = iopt->level;
+                    if (iopt->table) level = iopt->table->level();
                 }
                 size = 4096;
             } else if (res.slot->type() == CapType::Ram) {

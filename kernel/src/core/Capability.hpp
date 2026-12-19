@@ -304,8 +304,7 @@ static_assert(__builtin_offsetof(PageTableData, binding_owner) == 24);
 
 struct IOPageTableData {
     IOPageTableObject* table;         // [0..7]
-    std::uint8_t       level;         // [8] (1..4)
-    std::uint8_t       reserved[15];  // [9..23]
+    std::uint64_t      reserved[2];   // [8..23]
     void*              binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
 static_assert(sizeof(IOPageTableData) == 32);
@@ -724,13 +723,12 @@ inline void init_pagetable_object_slot(Capability* slot, PageTableObject* pt_obj
     slot->init_header(t, rights);
 }
 
-inline void init_io_pagetable_slot(Capability* slot, IOPageTableObject* iopt_obj, std::uint8_t level,
+inline void init_io_pagetable_slot(Capability* slot, IOPageTableObject* iopt_obj,
                                    CapRights rights = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL)) {
     slot->clear_without_release();
     std::construct_at(reinterpret_cast<IOPageTableData*>(slot->data), IOPageTableData{
         .table = iopt_obj,
-        .level = level,
-        .reserved = {},
+        .reserved = {0, 0},
         .binding_owner = nullptr
     });
     slot->init_header(CapType::IOPageTable, rights);
