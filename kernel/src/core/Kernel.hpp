@@ -9,7 +9,6 @@
 #include "memory/AddressSpace.hpp"
 #include "memory/FrameManager.hpp"
 #include "memory/PageTable.hpp"
-#include "memory/PageTableManager.hpp"
 
 namespace oz {
 
@@ -24,7 +23,6 @@ public:
     void run();
 
     KernelAddressSpace& getKernelSpace() { return kernel_space; }
-    PageTableManager& getPageTableManager() { return pt_manager; }
     x86_64::FrameManager& getFrameManager() { return fm; }
     Scheduler& getScheduler() { return scheduler; }
 
@@ -37,7 +35,6 @@ private:
     void setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
 
     x86_64::FrameManager fm;
-    PageTableManager pt_manager;
     KernelAddressSpace kernel_space;
     Scheduler scheduler;
     oz_boot::PlatformInfo* platform_info_;

@@ -58,7 +58,6 @@ Kernel& Kernel::instance() {
 
 Kernel::Kernel(oz_boot::PlatformInfo* platformInfo)
     : fm(&platformInfo->memory_map, oz::paging::x86_64::page_sizes[0])
-    , pt_manager(getMasterPML4())
     , kernel_space(getMasterPML4(), createPhysicalAddress<PageTable>(reinterpret_cast<std::uintptr_t>(getMasterPML4()) - oz::KERNEL_VIRT_OFFSET))
     , scheduler()
     , platform_info_(platformInfo)
@@ -430,6 +429,77 @@ void Kernel::run() {
     dispatch_to_user(init_thread);
 }
 
+namespace {
+
+struct BootPageLookup {
+    std::uintptr_t phys_addr{0};
+    PageFlags      flags{PageFlags::None};
+    bool           present{false};
+};
+
+// Boot-only helpers operating on a newly allocated PML4 not yet loaded into CR3 (no invlpg needed).
+PageTable* boot_resolve_or_alloc_pt(PageTable* pml4, RamObject& boot_ram, std::uintptr_t vaddr) {
+    if (!pml4 || vaddr >= USER_SPACE_LIMIT) {
+        return nullptr;
+    }
+    const std::size_t indices[3] = {
+        paging::pml4Index(vaddr),
+        paging::pdptIndex(vaddr),
+        paging::pdIndex(vaddr),
+    };
+    PageTable* cur = pml4;
+    for (std::size_t step = 0; step < 3; ++step) {
+        PageTableEntry& entry = (*cur)[indices[step]];
+        if (!entry.isPresent()) {
+            auto* child = boot_ram.retype_pagetable(static_cast<std::uint8_t>(3 - step));
+            if (!child) {
+                return nullptr;
+            }
+            entry.set(child->phys_addr(), PageFlags::Present | PageFlags::Writable | PageFlags::User);
+        } else if (step > 0 && entry.isHuge()) {
+            return nullptr;
+        }
+        cur = std::launder(reinterpret_cast<PageTable*>(entry.getAddress() + DIRECT_MAP_OFFSET));
+    }
+    return cur;
+}
+
+BootPageLookup boot_lookup_user_page(PageTable* pml4, std::uintptr_t vaddr) {
+    if (!pml4 || vaddr >= USER_SPACE_LIMIT) {
+        return {};
+    }
+    const std::size_t indices[3] = {
+        paging::pml4Index(vaddr),
+        paging::pdptIndex(vaddr),
+        paging::pdIndex(vaddr),
+    };
+    PageTable* cur = pml4;
+    for (std::size_t step = 0; step < 3; ++step) {
+        const PageTableEntry& entry = (*cur)[indices[step]];
+        if (!entry.isPresent() || (step > 0 && entry.isHuge())) {
+            return {};
+        }
+        cur = std::launder(reinterpret_cast<PageTable*>(entry.getAddress() + DIRECT_MAP_OFFSET));
+    }
+    const PageTableEntry& leaf = (*cur)[paging::ptIndex(vaddr)];
+    if (!leaf.isPresent()) {
+        return {};
+    }
+    return {leaf.getAddress(), leaf.getFlags(), true};
+}
+
+bool boot_map_user_page(PageTable* pml4, RamObject& boot_ram,
+                        std::uintptr_t vaddr, std::uintptr_t paddr, PageFlags flags) {
+    PageTable* pt = boot_resolve_or_alloc_pt(pml4, boot_ram, vaddr);
+    if (!pt) {
+        return false;
+    }
+    (*pt)[paging::ptIndex(vaddr)].set(paddr, flags | PageFlags::Present | PageFlags::User);
+    return true;
+}
+
+}  // namespace
+
 Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size) {
     if (!file_buf || file_size < sizeof(elf::Elf64_Ehdr)) {
         return nullptr;
@@ -456,28 +526,7 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
 
     VSpace* vspace = boot_ram.retype_pagetable(4);
     if (!vspace) return nullptr;
-    std::uintptr_t init_pml4_phys = vspace->phys_addr();
-
-    auto user_as = ProcessAddressSpace::createFromPhysical(
-        createPhysicalAddress<PageTable>(init_pml4_phys), kernel_space);
-    if (!user_as.isValid()) return nullptr;
-
-    auto ensure_pt = [&](std::uintptr_t vaddr) -> bool {
-        for (std::uint8_t lvl = 3; lvl >= 1; --lvl) {
-            std::uint8_t missing = user_as.getMissingTableLevel(vaddr);
-            if (missing == PageTableManager::TABLE_LEVEL_HUGE_CONFLICT) {
-                return false;
-            }
-            if (missing == lvl) {
-                PageTableObject* pt = boot_ram.retype_pagetable(lvl);
-                if (!pt) return false;
-                if (!user_as.installPageTable(vaddr, createPhysicalAddress<PageTable>(pt->phys_addr()), lvl)) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    };
+    PageTable* pml4 = vspace->hw_table();
 
     std::uintptr_t entry_point = ehdr.e_entry;
 
@@ -504,34 +553,36 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
         }
         std::uint64_t map_size = (memsz + vaddr_offset + 0xFFFULL) & ~0xFFFULL;
 
-        MemoryFlags seg_flags = MemoryFlags::Present | MemoryFlags::User;
-        if (phdr.p_flags & elf::PF_W) seg_flags = seg_flags | MemoryFlags::Writable;
-        if (phdr.p_flags & elf::PF_X) seg_flags = seg_flags | MemoryFlags::Executable;
+        PageFlags seg_flags = PageFlags::Present | PageFlags::User;
+        if (phdr.p_flags & elf::PF_W) {
+            seg_flags |= PageFlags::Writable;
+        }
+        if (!(phdr.p_flags & elf::PF_X)) {
+            seg_flags |= PageFlags::NoExecute;
+        }
 
         for (std::uint64_t p = 0; p < map_size; p += 4096) {
             std::uintptr_t page_vaddr = vaddr_aligned + p;
             if (page_vaddr >= USER_SPACE_LIMIT) return nullptr;
 
-            if (!ensure_pt(page_vaddr)) return nullptr;
-
             std::uintptr_t paddr = 0;
             void* virt_ptr = nullptr;
-            auto existing = user_as.lookupUserPage(page_vaddr);
+            auto existing = boot_lookup_user_page(pml4, page_vaddr);
             if (existing.present) {
                 paddr = existing.phys_addr;
                 virt_ptr = phys_to_virt(createPhysicalAddress<void>(paddr));
-                MemoryFlags merged_flags = seg_flags;
-                if ((existing.flags & PageFlags::Writable) != PageFlags::None) {
-                    merged_flags = merged_flags | MemoryFlags::Writable;
+                PageFlags merged_flags = PageFlags::Present | PageFlags::User;
+                if (((existing.flags | seg_flags) & PageFlags::Writable) != PageFlags::None) {
+                    merged_flags |= PageFlags::Writable;
                 }
-                if ((existing.flags & PageFlags::NoExecute) == PageFlags::None) {
-                    merged_flags = merged_flags | MemoryFlags::Executable;
+                if (((existing.flags & seg_flags) & PageFlags::NoExecute) != PageFlags::None) {
+                    merged_flags |= PageFlags::NoExecute;
                 }
-                if (!user_as.mapUser(page_vaddr, paddr, merged_flags)) return nullptr;
+                if (!boot_map_user_page(pml4, boot_ram, page_vaddr, paddr, merged_flags)) return nullptr;
             } else {
                 virt_ptr = boot_ram.alloc_back_pages(1, paddr, true);
                 if (!virt_ptr) return nullptr;
-                if (!user_as.mapUser(page_vaddr, paddr, seg_flags)) return nullptr;
+                if (!boot_map_user_page(pml4, boot_ram, page_vaddr, paddr, seg_flags)) return nullptr;
             }
 
             std::uint64_t page_vaddr_start = page_vaddr;
@@ -558,9 +609,10 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     if (!stack_mem0 || !stack_mem1) return nullptr;
 
     std::uintptr_t stack_virt = 0x700000000000 - 8192;
-    if (!ensure_pt(stack_virt)) return nullptr;
-    user_as.mapUser(stack_virt, stack_phys0, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
-    user_as.mapUser(stack_virt + 4096, stack_phys1, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
+    constexpr PageFlags stack_flags =
+        PageFlags::Present | PageFlags::Writable | PageFlags::User | PageFlags::NoExecute;
+    if (!boot_map_user_page(pml4, boot_ram, stack_virt, stack_phys0, stack_flags)) return nullptr;
+    if (!boot_map_user_page(pml4, boot_ram, stack_virt + 4096, stack_phys1, stack_flags)) return nullptr;
 
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
