@@ -141,6 +141,86 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         cdt_remove_and_reparent(&src_cnode);
         cdt_remove_and_reparent(&src_ram);
         cdt_remove_and_reparent(&src_recv);
+
+        // Compile-time ObjectRightEnum, CapRights, and TypedCap::has_right checks
+        static_assert(ObjectRightEnum<ObjectRights::Memory>);
+        static_assert(ObjectRightEnum<ObjectRights::PageTable>);
+        static_assert(ObjectRightEnum<ObjectRights::IOPageTable>);
+        static_assert(ObjectRightEnum<ObjectRights::Tcb>);
+        static_assert(ObjectRightEnum<ObjectRights::CNode>);
+        static_assert(ObjectRightEnum<ObjectRights::Ram>);
+        static_assert(ObjectRightEnum<ObjectRights::IOPort>);
+        static_assert(ObjectRightEnum<ObjectRights::Baton>);
+        static_assert(ObjectRightEnum<ObjectRights::Notification>);
+        static_assert(ObjectRightEnum<ObjectRights::IRQHandler>);
+        static_assert(ObjectRightEnum<ObjectRights::RecvEndpoint>);
+        static_assert(ObjectRightEnum<ObjectRights::IommuGroup>);
+        static_assert(ObjectRightEnum<ObjectRights::Device>);
+
+        static_assert(!ObjectRightEnum<SlotRights>);
+        static_assert(!ObjectRightEnum<CommRights>);
+        static_assert(!ObjectRightEnum<std::uint16_t>);
+        static_assert(!ObjectRightEnum<int>);
+        static_assert(!ObjectRightEnum<CapType>);
+        static_assert(!ObjectRightEnum<void>);
+
+        constexpr auto io_rw = ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT;
+        static_assert((io_rw & ObjectRights::IOPort::PORT_IN) == ObjectRights::IOPort::PORT_IN);
+        static_assert((io_rw & ~ObjectRights::IOPort::PORT_IN) == ObjectRights::IOPort::PORT_OUT);
+        auto can_or = []<typename A, typename B>(A*, B*) consteval -> bool {
+            return requires(A a, B b) { a | b; };
+        };
+        static_assert(!can_or(static_cast<ObjectRights::Memory*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+
+        static_assert(!std::is_constructible<CapRights, SlotRights, CommRights, std::uint16_t>::value);
+        auto can_has_object = []<typename T>(T*) consteval -> bool {
+            return requires(CapRights r, T v) { r.has_object(v); };
+        };
+        static_assert(!can_has_object(static_cast<std::uint16_t*>(nullptr)));
+        static_assert(can_has_object(static_cast<ObjectRights::IOPort*>(nullptr)));
+
+        constexpr CapRights io_rights = CapRights::for_ioport(
+            SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::GRANT, io_rw);
+        static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_IN));
+        static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_OUT));
+        constexpr CapRights dc_rights = CapRights::for_device_control(SlotRights::REVOKE, CommRights::NONE);
+        static_assert(dc_rights.object == 0 && dc_rights.has(SlotRights::REVOKE));
+        constexpr CapRights made_rights = CapRights::make(SlotRights::NONE, CommRights::GRANT, ObjectRights::Baton::USE);
+        static_assert(made_rights.has_object(ObjectRights::Baton::USE));
+        constexpr CapRights parts_rights = CapRights::from_parts(SlotRights::NONE, CommRights::NONE, 0x0005);
+        static_assert(parts_rights.has_object(ObjectRights::Memory::READ | ObjectRights::Memory::EXECUTE));
+
+        auto can_has_right = []<typename CapT, typename RightT>(CapT*, RightT*) consteval -> bool {
+            return requires(CapT cap, RightT r) {
+                cap.has_right(r);
+            };
+        };
+
+        static_assert(can_has_right(static_cast<TypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(can_has_right(static_cast<ConstTypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(can_has_right(static_cast<TypedCap<IOPortData>*>(nullptr), static_cast<ObjectRights::IOPort*>(nullptr)));
+        static_assert(!can_has_right(static_cast<TypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+        static_assert(!can_has_right(static_cast<TypedCap<FrameData>*>(nullptr), static_cast<std::uint16_t*>(nullptr)));
+        static_assert(!can_has_right(static_cast<ConstTypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+        static_assert(!can_has_right(static_cast<TypedCap<SendEndpointData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!can_has_right(static_cast<TypedCap<SendEndpointData>*>(nullptr), static_cast<ObjectRights::RecvEndpoint*>(nullptr)));
+        static_assert(!can_has_right(static_cast<TypedCap<PlaceholderData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!can_has_right(static_cast<TypedCap<DeviceControlData>*>(nullptr), static_cast<ObjectRights::Device*>(nullptr)));
+
+        static_assert(requires(TypedCap<SendEndpointData> ep) {
+            ep.has_slot_right(SlotRights::DUPLICATE);
+            ep.has_comm_right(CommRights::GRANT);
+        });
+
+        Capability io_slot;
+        init_ioport_slot(&io_slot, 0x3F8, 8);
+        auto io_cap = TypedCap<IOPortData>::from(&io_slot);
+        if (!io_cap) return 328;
+        if (!io_cap.has_right(ObjectRights::IOPort::PORT_IN) || !io_cap.has_right(ObjectRights::IOPort::PORT_OUT)) return 329;
+        if (!io_cap.has_slot_right(SlotRights::DUPLICATE | SlotRights::REVOKE) || !io_cap.has_comm_right(CommRights::GRANT)) return 330;
+        TypedCap<FrameData> empty_frame{};
+        if (empty_frame.has_right(ObjectRights::Memory::READ)) return 331;
+        cdt_remove_and_reparent(&io_slot);
     }
 
     Capability test_ram_slot;
