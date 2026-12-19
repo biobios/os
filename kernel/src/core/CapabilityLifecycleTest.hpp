@@ -12,6 +12,8 @@
 #include "core/IRQDispatch.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
+#include "memory/IFrameManager.hpp"
+#include "utils/Unaligned.hpp"
 #include "utils/utils.hpp"
 #include <oz/Result.hpp>
 #include <bit>
@@ -882,6 +884,118 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             cdt_remove_and_reparent(&irq_cap);
             test_ram->reset();
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 12: Ownership APIs, Notif binding validation, Fault IPC guard, UB/type hardening
+    // -------------------------------------------------------------------------
+    {
+        // 12a. adopt_new_object_slot vs mint_object_cap_slot / mint_*_endpoint_slot
+        test_ram->reset();
+        Notification* n_owned = test_ram->retype_notification();
+        if (!n_owned) return 340;
+        Capability adopt_slot, mint_slot;
+        adopt_new_object_slot(&adopt_slot, test_ram->children_root_ptr(), n_owned,
+                              CapRights::for_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::Notification::ALL));
+        if (n_owned->get_ref_count() != 1 || adopt_slot.parent() != test_ram->children_root_ptr()) return 341;
+        mint_object_cap_slot(&mint_slot, &adopt_slot, n_owned,
+                             CapRights::for_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::Notification::WRITE), 0x10);
+        if (n_owned->get_ref_count() != 2 || mint_slot.parent() != &adopt_slot) return 342;
+
+        Endpoint ep_owned;
+        Capability ep_recv_slot, ep_send_slot;
+        mint_recv_endpoint_slot(&ep_recv_slot, &adopt_slot, &ep_owned);
+        if (ep_owned.get_ref_count() != 2 || ep_owned.recv_cap_count() != 1) return 343;
+        mint_send_endpoint_slot(&ep_send_slot, &ep_recv_slot, &ep_owned, CapRights::ALL, 7);
+        if (ep_owned.get_ref_count() != 3 || ep_owned.send_cap_count() != 1) return 344;
+        cdt_remove_and_reparent(&ep_send_slot);
+        cdt_remove_and_reparent(&ep_recv_slot);
+        if (ep_owned.get_ref_count() != 1 || ep_owned.recv_cap_count() != 0 || ep_owned.send_cap_count() != 0) return 345;
+
+        // 12b. validate_notification_binding
+        auto v_null = validate_notification_binding(nullptr, 0);
+        if (v_null.error != 0 || v_null.notification != nullptr || v_null.effective_badge != 0) return 346;
+        Capability empty_slot, non_notif_slot, ro_notif_slot;
+        if (validate_notification_binding(&empty_slot, 1).error != SYS_ERR_INVALID) return 347;
+        init_frame_slot(&non_notif_slot, 0x5000, 1, CapRights::ALL);
+        if (validate_notification_binding(&non_notif_slot, 1).error != SYS_ERR_INVALID_TYPE) return 348;
+        mint_object_cap_slot(&ro_notif_slot, &adopt_slot, n_owned,
+                             CapRights::for_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::Notification::READ));
+        if (validate_notification_binding(&ro_notif_slot, 1).error != SYS_ERR_PERM) return 349;
+        if (validate_notification_binding(&adopt_slot, 0).error != SYS_ERR_INVALID) return 350;
+        if (validate_notification_binding(&adopt_slot, 0x3, true).error != SYS_ERR_INVALID) return 351;
+        auto v_oh = validate_notification_binding(&adopt_slot, 0x8, true);
+        if (v_oh.error != 0 || v_oh.notification != n_owned || v_oh.effective_badge != 0x8) return 352;
+        auto v_override = validate_notification_binding(&mint_slot, 0x2);
+        if (v_override.error != 0 || v_override.notification != n_owned || v_override.effective_badge != 0x10) return 353;
+
+        cdt_remove_and_reparent(&ro_notif_slot);
+        cdt_remove_and_reparent(&mint_slot);
+        cdt_remove_and_reparent(&adopt_slot);
+        test_ram->reset();
+
+        // 12c. Thread::is_in_fault_ipc() & set_invocation_result_words() guard
+        Thread ft(0);
+        ft.trap_frame.trap_num = 14;
+        ft.trap_frame.rax = 0xDEAD;
+        ft.trap_frame.rsi = 0xBEEF;
+        if (!ft.is_in_fault_ipc()) return 354;
+        set_invocation_result_words(&ft, 0x11, 0x22);
+        if (ft.trap_frame.rax != 0xDEAD || ft.trap_frame.rsi != 0xBEEF) return 355;
+        ft.trap_frame.trap_num = TRAP_NUM_SYSCALL;
+        if (ft.is_in_fault_ipc()) return 356;
+        set_invocation_result_words(&ft, 0x11, 0x22);
+        if (ft.trap_frame.rax != 0 || ft.trap_frame.rsi != 0x11 || ft.trap_frame.rdx != 0x22) return 357;
+
+        // 12d. PageBlock conversion constraint & BootBumpEntry metadata
+        static_assert(std::is_convertible_v<PageBlock<BootBumpEntry>, PageBlock<>>);
+        static_assert(!std::is_convertible_v<PageBlock<>, PageBlock<BootBumpEntry>>);
+        static_assert(!std::is_convertible_v<PageBlock<BootBumpEntry>, PageBlock<BuddyFreeListEntry>>);
+        static_assert(!std::is_convertible_v<PageBlock<BuddyFreeListEntry>, PageBlock<BootBumpEntry>>);
+        PageFrameDescriptor pfd{};
+        pfd.ownerType = PageOwnerType::BOOT_BUMP;
+        std::construct_at(reinterpret_cast<BootBumpEntry*>(pfd.ownerData), BootBumpEntry{0x1234000ULL});
+        PageBlock<> blk(&pfd);
+        auto typed_bump = blk.withMetadata<BootBumpEntry>();
+        if (!typed_bump || typed_bump[0].phys_addr != 0x1234000ULL) return 358;
+        if (blk.withMetadata<BuddyFreeListEntry>()) return 359;
+
+        // 12e. CallNode::virtual_irq_owner & IRQHandler::from_virtual_root
+        static_assert(sizeof(CallNode) == 40);
+        IRQHandler irq_test;
+        if (!irq_test.virtual_root.is_virtual_irq()) return 360;
+        if (IRQHandler::from_virtual_root(&irq_test.virtual_root) != &irq_test) return 361;
+        if (IRQHandler::from_virtual_root(static_cast<CallNode*>(&ft)) != nullptr) return 362;
+        if (IRQHandler::from_virtual_root(nullptr) != nullptr) return 363;
+
+        // 12f. Unaligned volatile compound-assignment guard
+        auto can_assign = []<typename U>(U*) consteval -> bool {
+            return requires(U u, std::uint64_t v) { u = v; };
+        };
+        auto can_convert = []<typename U>(U*) consteval -> bool {
+            return requires(U u) { static_cast<std::uint64_t>(u); };
+        };
+        auto can_or_eq = []<typename U>(U*) consteval -> bool {
+            return requires(U u, std::uint64_t v) { u |= v; };
+        };
+        auto can_and_eq = []<typename U>(U*) consteval -> bool {
+            return requires(U u, std::uint64_t v) { u &= v; };
+        };
+        using U64 = Unaligned<std::uint64_t, Aligned4>;
+        static_assert(can_assign(static_cast<U64*>(nullptr)));
+        static_assert(can_convert(static_cast<U64*>(nullptr)));
+        static_assert(can_or_eq(static_cast<U64*>(nullptr)));
+        static_assert(can_and_eq(static_cast<U64*>(nullptr)));
+        static_assert(can_assign(static_cast<volatile U64*>(nullptr)));
+        static_assert(can_convert(static_cast<volatile U64*>(nullptr)));
+        static_assert(!can_or_eq(static_cast<volatile U64*>(nullptr)));
+        static_assert(!can_and_eq(static_cast<volatile U64*>(nullptr)));
+
+        // 12g. Freestanding std::optional<std::uint16_t> (without .value())
+        std::optional<std::uint16_t> empty_opt = std::nullopt;
+        if (empty_opt || empty_opt.has_value() || empty_opt.value_or(7U) != 7U) return 364;
+        std::optional<std::uint16_t> set_opt = static_cast<std::uint16_t>(42U);
+        if (!set_opt || !set_opt.has_value() || *set_opt != 42U || set_opt.value_or(7U) != 42U) return 365;
     }
 
     // Reclaim test_ram slice cleanly
