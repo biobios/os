@@ -124,8 +124,9 @@ void initCpuLocal() {
     cpu.in_idle = false;
     oz::x86_64::setKernelStack(tf_end);
 
-    std::uint64_t target_cr3 = (next->pml4_phys.get() != 0)
-                                   ? (next->pml4_phys.get() & ~0xFFFULL)
+    std::uintptr_t pml4 = next->get_pml4_phys();
+    std::uint64_t target_cr3 = (pml4 != 0)
+                                   ? (pml4 & ~0xFFFULL)
                                    : cpu.kernel_cr3;
     std::uint64_t current_cr3 = oz::x86_64::readCR3() & ~0xFFFULL;
     if (current_cr3 != target_cr3) {

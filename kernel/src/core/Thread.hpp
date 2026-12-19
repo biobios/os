@@ -8,16 +8,13 @@
 #include "core/CNode.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Baton.hpp"
-#include "memory/IFrameManager.hpp"
-#include "memory/PageTable.hpp"
-#include "memory/Address.hpp"
+#include "core/PageTableObject.hpp"
 
 namespace oz {
 
 class Endpoint;
 class Notification;
 class IRQHandler;
-class PageTableObject;
 class Thread;
 struct DispatchDecision;
 
@@ -59,11 +56,10 @@ struct CallNode {
     CallNode* call_next{nullptr};    // Downstream callee node (replaces pending_server)
 };
 
-class alignas(64) Thread : public PhysicalAddressProvider, public CallNode {
+class alignas(64) Thread : public CallNode {
 public:
     std::uint64_t id{0};
     ThreadState state{ThreadState::Runnable};
-    PhysicalAddress<PageTable> pml4_phys;
     void* user_data{nullptr};
     void (*cleanup)(void*){nullptr};
 
@@ -105,6 +101,11 @@ public:
     bool          ipc_has_grant{false};
     bool          ipc_has_send_cap{false};
     std::uint8_t  ipc_send_flags{0};
+
+    inline std::uintptr_t get_pml4_phys() const {
+        auto cap = TypedCap<PageTableData>::from(&vspace_cslot);
+        return (cap && cap->self_pt) ? cap->self_pt->phys_addr() : 0;
+    }
 
     inline Endpoint* get_fault_ep() const {
         auto cap = TypedCap<SendEndpointData>::from(&fault_ep_cslot);
@@ -195,10 +196,6 @@ public:
     Capability sched_notif_cslot{};
     Capability own_baton_cslot{};
 
-    inline void clear_pml4_cache() {
-        pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
-    }
-
     inline void detach_own_baton_cslot() {
         own_baton = nullptr;
         if (!own_baton_cslot.is_null()) {
@@ -215,8 +212,7 @@ public:
     bool cancel_ipc_raw();
     bool cancel_ipc();
 
-    explicit Thread(std::uint64_t id,
-                    PhysicalAddress<PageTable> pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>());
+    explicit Thread(std::uint64_t id);
     ~Thread();
 };
 

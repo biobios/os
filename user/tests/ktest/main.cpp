@@ -11770,7 +11770,7 @@ static void run_empty_vspace_execution_tests() {
     {
         bool zero_rip_ok = false, custom_rip_ok = false;
 
-        // (1a) Fresh TCB without SetVSpace or SetContext (rip=0, pml4_phys=0)
+        // (1a) Fresh TCB without SetVSpace or SetContext (rip=0, vspace_cslot=Null)
         {
             std::uint32_t fep_c = 0, fep_s = 0;
             oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
@@ -11907,7 +11907,7 @@ static void run_empty_vspace_execution_tests() {
                     self_evicted && recovered);
     }
 
-    // 3. BlockedOnFault with pml4_phys == 0 allows ResumeFault(0) and re-faults on re-Switch
+    // 3. BlockedOnFault with vspace_cslot == Null allows ResumeFault(0) and re-faults on re-Switch
     {
         std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);

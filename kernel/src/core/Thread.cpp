@@ -125,8 +125,8 @@ void dump_threads() {
     }
 }
 
-Thread::Thread(std::uint64_t id, PhysicalAddress<PageTable> pml4_phys)
-    : id(id), state(ThreadState::Runnable), pml4_phys(pml4_phys) {
+Thread::Thread(std::uint64_t id)
+    : id(id), state(ThreadState::Runnable) {
     init_user_context(0, 0);
     register_thread(this);
 }
@@ -534,8 +534,7 @@ Thread::~Thread() {
 
     unbind_thread_from_all_batons(this);
 
-    // キャッシュを先行クリアして内部 CSlot 解放フックの再入退避を防ぐ
-    this->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
+    // 内部 CSlot 解放前にフォールトマスクをクリア
     this->fault_ep_mask = 0;
     if (!own_baton_cslot.is_null()) {
         cdt_remove_and_reparent(&own_baton_cslot);
@@ -561,10 +560,8 @@ Thread::~Thread() {
 void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     if (!t || !old_pt) return;
     std::uintptr_t my_phys = old_pt->phys_addr();
-    if (t->pml4_phys.get() != my_phys) return;
-
-    t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
-    if ((x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {
+    if (t == get_cpu_local().current_thread &&
+        (x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {
         Kernel::instance().getKernelSpace().activate();
     }
 }

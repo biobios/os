@@ -9,7 +9,7 @@
 
 namespace oz {
 
-class PageTableObject : public ObjectHeader, public PhysicalAddressProvider {
+class PageTableObject : public ObjectHeader {
 public:
     static constexpr std::size_t    BODY_PAGES    = 5;         // 20 KiB (5 pages)
     static constexpr std::uintptr_t BODY_SIZE     = 0x5000ULL; // 20 KiB
@@ -55,12 +55,7 @@ public:
         return true;
     }
 
-    void evict_pml4_from_threads_and_cr3();
-
-    // VSpace 互換用アクセサ
-    PhysicalAddress<PageTable> getPhysicalPML4() const {
-        return createPhysicalAddress<PageTable>(phys_addr());
-    }
+    void evict_pml4_from_cr3();
 };
 
 static_assert(sizeof(PageTableObject) == 32, "PageTableObject header must be 32 bytes");

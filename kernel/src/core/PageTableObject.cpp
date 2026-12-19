@@ -1,7 +1,6 @@
 #include "core/PageTableObject.hpp"
 #include <oz/SyscallNumbers.hpp>
 #include "core/DeviceManager.hpp"
-#include "core/Thread.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/IRQHandler.hpp"
@@ -39,7 +38,7 @@ PageTableObject::PageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
 
 PageTableObject::~PageTableObject() {
     if (level_ == 4) {
-        evict_pml4_from_threads_and_cr3();
+        evict_pml4_from_cr3();
     }
     std::size_t limit = (level_ == 4) ? 256 : 512;
     CdtNode* shadows = shadow_slots();
@@ -51,13 +50,8 @@ PageTableObject::~PageTableObject() {
     hw_table()->clear();
 }
 
-void PageTableObject::evict_pml4_from_threads_and_cr3() {
+void PageTableObject::evict_pml4_from_cr3() {
     std::uintptr_t my_phys = phys_addr();
-    for_each_registered_thread([my_phys](Thread* t) {
-        if (t && t->pml4_phys.get() == my_phys) {
-            t->pml4_phys = PhysicalAddressProvider::nullPhysicalAddress<PageTable>();
-        }
-    });
     if ((x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {
         Kernel::instance().getKernelSpace().activate();
     }

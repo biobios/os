@@ -562,10 +562,6 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     if (!ensure_pt(stack_virt)) return nullptr;
     user_as.mapUser(stack_virt, stack_phys0, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
     user_as.mapUser(stack_virt + 4096, stack_phys1, MemoryFlags::Present | MemoryFlags::Writable | MemoryFlags::User);
-    
-    void* as_mem = boot_ram.alloc_front(sizeof(ProcessAddressSpace), alignof(ProcessAddressSpace));
-    auto* as_obj = as_mem ? new (as_mem) ProcessAddressSpace(std::move(user_as)) : nullptr;
-    if (!as_obj) return nullptr;
 
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
@@ -582,7 +578,6 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     cap_bind_slot<BindingSlotKind::ThreadVSpace>(
         &user_thread->vspace_cslot, init_root_cnode->getSlot(0), user_thread);
 
-    user_thread->pml4_phys = as_obj->getArchContext().getPhysicalPML4();
     user_thread->trap_frame = TrapFrame{};
     user_thread->trap_frame.rip = entry_point;
     user_thread->trap_frame.cs = USER_CS_SELECTOR;

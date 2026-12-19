@@ -198,8 +198,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
-            auto* target_vspace = static_cast<VSpace*>(pt_cap->self_pt);
-
             bool bound = false;
             {
                 Capability target_pin;
@@ -207,7 +205,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cap_derive_temp(resolved.slot, &target_pin);
                 cap_derive_temp(in.slot, &input_pin);
 
-                target_thread->clear_pml4_cache();
                 if (!target_thread->vspace_cslot.is_null()) {
                     cdt_remove_and_reparent(&target_thread->vspace_cslot);
                 }
@@ -215,9 +212,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (!target_pin.is_null() && !input_pin.is_null()) {
                     bound = cap_bind_slot<BindingSlotKind::ThreadVSpace>(
                         &target_thread->vspace_cslot, &input_pin, target_thread);
-                    if (bound) {
-                        target_thread->pml4_phys = target_vspace->getPhysicalPML4();
-                    }
                 }
             }
             if (!bound) {
