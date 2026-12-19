@@ -96,14 +96,45 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         boot_ram.add_ref(); // Keep boot_ram alive when src_ram clears
         init_recv_endpoint_slot(&src_recv, &dummy_ep);
 
+        // Compile-time BindingTraits / cap_bind_slot / binding_owner_as negative & positive checks
+        auto can_bind_3 = []<BindingSlotKind K, typename OwnerT>(
+            std::integral_constant<BindingSlotKind, K>, OwnerT*) consteval -> bool {
+            return requires(Capability* d, Capability* s, OwnerT* o) {
+                cap_bind_slot<K>(d, s, o);
+            };
+        };
+        auto can_bind_4 = []<BindingSlotKind K, typename OwnerT>(
+            std::integral_constant<BindingSlotKind, K>, OwnerT*) consteval -> bool {
+            return requires(Capability* d, Capability* s, OwnerT* o, std::uint64_t badge) {
+                cap_bind_slot<K>(d, s, o, badge);
+            };
+        };
+        auto can_get_owner = []<BindingSlotKind K>(
+            std::integral_constant<BindingSlotKind, K>) consteval -> bool {
+            return requires(const Capability* c) {
+                c->template binding_owner_as<K>();
+            };
+        };
+
+        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::None>{}, static_cast<Thread*>(nullptr)));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::None>{}));
+        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}, static_cast<Baton*>(nullptr)));
+        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupIoas>{}, static_cast<IOPageTableObject*>(nullptr)));
+        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadVSpace>{}, static_cast<Thread*>(nullptr)));
+        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}, static_cast<Thread*>(nullptr)));
+        static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
+
+        if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_baton, &dummy_thread)) return 188;
         if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_frame, &dummy_thread)) return 189;
         if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_cnode, &dummy_thread)) return 190;
         if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_ram, &dummy_thread)) return 191;
         if (cap_bind_slot<BindingSlotKind::ThreadFaultEp>(&dst_bind, &src_recv, &dummy_thread)) return 192;
+        if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, static_cast<Thread*>(nullptr))) return 197;
         if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, &dummy_thread)) return 193;
         if (!dst_bind.is_kernel_binding() || dst_bind.binding_kind() != BindingSlotKind::ThreadOwnBaton) return 194;
         if (((dst_bind.flags >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnBaton)) return 195;
         if (dst_bind.binding_owner_as<BindingSlotKind::ThreadOwnBaton>() != &dummy_thread) return 196;
+        if (dst_bind.binding_owner_as<BindingSlotKind::ThreadVSpace>() != nullptr) return 198;
 
         cdt_remove_and_reparent(&dst_bind);
         cdt_remove_and_reparent(&src_baton);
@@ -503,6 +534,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!(*iopt_root->hw_table())[511].isPresent()) return 253;
         if (!(*iopt_l1->hw_table())[511].isPresent()) return 254;
         if (!cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&bind_iopt_slot, &iopt_root_slot, &dummy_group)) return 255;
+        if (bind_iopt_slot.binding_owner_as<BindingSlotKind::IommuGroupIoas>() != &dummy_group) return 327;
 
         cdt_revoke_subtree(&dma_frame_slot);
         if ((*iopt_l1->hw_table())[511].isPresent()) return 256;
