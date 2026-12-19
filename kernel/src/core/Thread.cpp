@@ -292,7 +292,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             }
             if (call_b && call_b->state == BatonState::WAIT_RETURN) {
                 if (call_b->thread != nullptr && call_b->thread != t &&
-                    call_b->thread->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+                    !call_b->thread->is_in_fault_ipc()) {
                     set_baton_switch_result(call_b->thread, SchedReason::ORPHANED, 0);
                 }
                 caller_node->call_next = nullptr;
@@ -354,7 +354,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         }
         if (caller) {
             consume_or_release_recv_placeholder(caller);
-            if (caller->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (!caller->is_in_fault_ipc()) {
                 set_ipc_status_only(caller, static_cast<std::uint64_t>(SYS_ERR_CANCELLED));
                 oz::unblock_thread_raw(caller);
             } else {
@@ -606,7 +606,7 @@ void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
     t->fault_ep_mask = 0;
     if (!old_ep) return;
     if (t->state == ThreadState::BlockedOnCall && t->blocking_ep == old_ep &&
-        t->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+        t->is_in_fault_ipc()) {
         old_ep->remove_send_waiter(t);
         t->blocking_ep = nullptr;
         enter_blocked_on_fault_from_ipc_cancel(t);

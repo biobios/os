@@ -227,7 +227,7 @@ ReplyPhaseResult handle_normal_reply_phase(
 bool try_rendezvous_send_waiter(
     Thread* cur,
     Endpoint* ep,
-    const RecvSlotValidation& recv_val,
+    const OutputSlotResult& recv_val,
     const ReplyPhaseResult& p1,
     std::uint64_t now,
     const OwnBatonNotifyGuard& own_guard,
@@ -237,7 +237,7 @@ bool try_rendezvous_send_waiter(
     while (Thread* sender = ep->pop_send_waiter()) {
         sender->blocking_ep = nullptr;
 
-        bool is_fault_sender = (sender->trap_frame.trap_num != TRAP_NUM_SYSCALL);
+        bool is_fault_sender = sender->is_in_fault_ipc();
         if (!is_fault_sender && sender->ipc_has_send_cap && sender->ipc_send_slot.is_null()) {
             consume_or_release_recv_placeholder(sender);
             sender->ipc_has_send_cap = false;
@@ -336,9 +336,9 @@ DispatchDecision handle_recv_phase(
     }
     ep = ep_cap->endpoint;
 
-    RecvSlotValidation recv_val = validate_recv_slot(cur, recv_cptr);
-    if (recv_val.error != 0) {
-        return return_phase2_error(recv_val.error);
+    OutputSlotResult recv_val = validate_recv_slot(cur, recv_cptr);
+    if (recv_val.tier1_err != 0) {
+        return return_phase2_error(recv_val.tier1_err);
     }
 
     if (IRQHandler* irq = ep->owner_irq_handler()) {

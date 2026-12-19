@@ -2,9 +2,34 @@
 
 #include "core/Capability.hpp"
 #include "core/Endpoint.hpp"
+#include <oz/ErrorCodes.hpp>
 #include <memory>
 
 namespace oz {
+
+struct NotifBindingValidation {
+    Notification* notification{nullptr};
+    std::uint64_t effective_badge{0};
+    int           error{0};
+};
+
+// notif_slot != nullptr 時の共通検証（型・WRITE 権限・有効ポインタ・badge 解決・badge != 0）
+[[nodiscard]] inline NotifBindingValidation validate_notification_binding(
+    Capability* notif_slot, std::uint64_t user_badge, bool require_one_hot = false) {
+    if (!notif_slot) return {nullptr, 0, 0};
+    if (notif_slot->is_null()) return {nullptr, 0, SYS_ERR_INVALID};
+    if (notif_slot->type() != CapType::Notification) return {nullptr, 0, SYS_ERR_INVALID_TYPE};
+    if (!notif_slot->rights().has_object(ObjectRights::Notification::WRITE)) {
+        return {nullptr, 0, SYS_ERR_PERM};
+    }
+    auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
+    if (!notif_cap || !notif_cap->notification) return {nullptr, 0, SYS_ERR_INVALID};
+
+    std::uint64_t badge = (notif_cap->badge != 0) ? notif_cap->badge : user_badge;
+    if (badge == 0) return {nullptr, 0, SYS_ERR_INVALID};
+    if (require_one_hot && (badge & (badge - 1)) != 0) return {nullptr, 0, SYS_ERR_INVALID};
+    return {notif_cap->notification, badge, 0};
+}
 
 void acquire_slot_references(Capability* slot);
 inline void copy_cap_data(Capability* dest_slot, const Capability* src_slot);

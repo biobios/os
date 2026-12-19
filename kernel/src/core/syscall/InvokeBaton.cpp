@@ -127,24 +127,11 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     if (!baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
     Baton* baton = baton_cap->baton;
 
-    if (notif_slot != nullptr) {
-        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
-        if (!notif_cap) {
-            return IpcPayload(SYS_ERR_INVALID_TYPE);
-        }
-        if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) {
-            return IpcPayload(SYS_ERR_PERM);
-        }
-        if (!notif_cap->notification) {
-            return IpcPayload(SYS_ERR_INVALID);
-        }
-        if (notif_cap->badge != 0) {
-            badge = notif_cap->badge;
-        }
-        if (badge == 0) {
-            return IpcPayload(SYS_ERR_INVALID);
-        }
+    auto notif_val = validate_notification_binding(notif_slot, badge);
+    if (notif_val.error != 0) {
+        return IpcPayload(notif_val.error);
     }
+    badge = notif_val.effective_badge;
 
     Capability baton_pin;
     Capability notif_pin;
@@ -177,13 +164,14 @@ InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& res
     if (!baton_cap || !baton_cap->baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
 
     auto op = static_cast<BatonOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) op = BatonOp::Derive;
+    if (args.op == GENERIC_OP_DERIVE || op == BatonOp::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
     switch (op) {
-        case BatonOp::Derive:
-            return handle_object_derive(ctx, resolved.slot, args);
-
         case BatonOp::Switch:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::dispatch(sys_baton_switch_handler(ctx, resolved.slot, args.payload[0]));
 
         case BatonOp::BindNotif: {
@@ -194,7 +182,6 @@ InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& res
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }

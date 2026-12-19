@@ -713,27 +713,11 @@ int IommuGroupEntry::unbind_ioas() {
 }
 
 int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_t badge) {
-    if (notif_slot != nullptr) {
-        if (notif_slot->is_null()) {
-            return SYS_ERR_INVALID;
-        }
-        auto notif_cap = TypedCap<NotificationData>::from(notif_slot);
-        if (!notif_cap) {
-            return SYS_ERR_INVALID_TYPE;
-        }
-        if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) {
-            return SYS_ERR_PERM;
-        }
-        if (!notif_cap->notification) {
-            return SYS_ERR_INVALID;
-        }
-        if (notif_cap->badge != 0) {
-            badge = notif_cap->badge;
-        }
-        if (badge == 0) {
-            return SYS_ERR_INVALID;
-        }
+    auto notif_val = validate_notification_binding(notif_slot, badge);
+    if (notif_val.error != 0) {
+        return notif_val.error;
     }
+    badge = notif_val.effective_badge;
 
     Capability notif_pin;
     if (notif_slot != nullptr) {

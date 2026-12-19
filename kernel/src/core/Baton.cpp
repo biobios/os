@@ -128,7 +128,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         root->state = BatonState::IDLE;
         if (root->thread) {
             Thread* rt = root->thread;
-            if (rt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (!rt->is_in_fault_ipc()) {
                 set_baton_switch_result(rt, reason, detail);
             }
         }
@@ -138,7 +138,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         root->tail_baton = prev;
         if (prev->thread) {
             Thread* pt = prev->thread;
-            if (pt->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+            if (!pt->is_in_fault_ipc()) {
                 set_baton_switch_result(pt, reason, detail);
             }
         }

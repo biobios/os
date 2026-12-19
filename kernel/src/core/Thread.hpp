@@ -89,6 +89,10 @@ public:
 
     bool has_baton() const { return get_active_baton() != nullptr; }
 
+    bool is_in_fault_ipc() const {
+        return trap_frame.trap_num != TRAP_NUM_SYSCALL;
+    }
+
     // IPC reply authorization & Phase 2 continuation state
     bool reply_grant_allowed{false};
     bool ipc_reply_completed{false};
@@ -307,7 +311,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,
                                         std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
                                         std::uint64_t d5 = 0) {
-    if (!t) return;
+    if (!t || t->is_in_fault_ipc()) return;
     t->trap_frame.rax = 0;
     t->trap_frame.rdi = 0;
     t->trap_frame.rsi = d0;
@@ -323,13 +327,13 @@ inline void set_baton_switch_result(Thread* caller, SchedReason reason, std::uin
 }
 
 inline void orphan_baton_waiter(Thread* t) {
-    if (t != nullptr && t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+    if (t != nullptr && !t->is_in_fault_ipc()) {
         set_baton_switch_result(t, SchedReason::ORPHANED, 0);
     }
 }
 
 inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
-    if (!dst || dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+    if (!dst || dst->is_in_fault_ipc()) {
         return; // Protect user registers of Fault IPC waiter
     }
     dst->trap_frame.rax = rax_status;
@@ -345,7 +349,7 @@ inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<i
     if (!dst) return;
     bool apply_offset = dst->ipc_reply_completed;
     dst->ipc_reply_completed = false;
-    if (dst->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+    if (!dst->is_in_fault_ipc()) {
         int code = apply_offset ? make_recv_phase_error(base_err) : base_err;
         dst->trap_frame.rax = static_cast<std::uint64_t>(static_cast<std::int64_t>(code));
     } else {

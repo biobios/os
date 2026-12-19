@@ -11,8 +11,8 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
     if (args.op == GENERIC_OP_DERIVE) {
         return handle_object_derive(ctx, resolved.slot, args);
     }
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    if (auto err = require_no_input_cap(args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
     }
     auto cnode_cap = TypedCap<CNodeData>::from(resolved.slot);
     if (!cnode_cap || !cnode_cap->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));

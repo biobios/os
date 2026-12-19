@@ -148,7 +148,7 @@ void Scheduler::detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std:
 
     // 3. Deliver switch result to V_IRQ's current handler thread if waiting in BatonOp::Switch
     Thread* h_t = v_irq->thread;
-    if (h_t && h_t->trap_frame.trap_num == TRAP_NUM_SYSCALL) {
+    if (h_t && !h_t->is_in_fault_ipc()) {
         set_baton_switch_result(h_t, reason, detail_rdx);
     }
 

@@ -17,43 +17,29 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
     IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vector];
 
     auto op = static_cast<IRQOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) op = IRQOp::Derive;
+    if (args.op == GENERIC_OP_DERIVE || op == IRQOp::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
     switch (op) {
-        case IRQOp::Derive:
-            return handle_object_derive(ctx, resolved.slot, args);
-
         case IRQOp::SetNotification: {
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!irq_cap.has_right(ObjectRights::IRQHandler::SET_NOTIFICATION)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            std::uint64_t badge = args.payload[0];
-            if (in.slot != nullptr) {
-                auto notif_cap = TypedCap<NotificationData>::from(in.slot);
-                if (!notif_cap) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-                }
-                if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-                }
-                if (!notif_cap->notification) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
-                if (notif_cap->badge != 0) {
-                    badge = notif_cap->badge;
-                }
-                if (badge == 0) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
+            auto notif_val = validate_notification_binding(in.slot, args.payload[0]);
+            if (notif_val.error != 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            if (!handler.setNotification(in.slot, badge)) {
+            if (!handler.setNotification(in.slot, notif_val.effective_badge)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         case IRQOp::ConfigureBudget: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             auto out = resolve_invocation_output_slot(ctx, args, false);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
@@ -123,7 +109,6 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case IRQOp::Trigger: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!irq_cap.has_right(ObjectRights::IRQHandler::TRIGGER)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -135,7 +120,6 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }
@@ -154,8 +138,8 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
     if (args.op == GENERIC_OP_DERIVE || op == IOPortOp::Derive) {
         return handle_object_derive(ctx, resolved.slot, args);
     }
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    if (auto err = require_no_input_cap(args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
         case IOPortOp::Create: {
@@ -250,8 +234,8 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const Resolved
     if (args.op == GENERIC_OP_DERIVE || op == DeviceControlOp::Derive) {
         return handle_object_derive(ctx, resolved.slot, args);
     }
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    if (auto err = require_no_input_cap(args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
     }
 
     DeviceManager& dm = DeviceManager::instance();
@@ -327,6 +311,9 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
     if (args.op == GENERIC_OP_DERIVE || op == IommuGroupOp::Derive) {
         return handle_object_derive(ctx, resolved.slot, args);
     }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
 
     switch (op) {
         case IommuGroupOp::BindIOAS: {
@@ -341,7 +328,6 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
         }
 
         case IommuGroupOp::UnbindIOAS: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!grp_cap.has_right(ObjectRights::IommuGroup::BIND_IOAS)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -349,7 +335,6 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
         }
 
         case IommuGroupOp::CreateDevice: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
@@ -389,7 +374,6 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
         }
 
         case IommuGroupOp::GetLastFault: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!grp_cap.has_right(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -400,7 +384,6 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }
@@ -417,10 +400,12 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
     if (args.op == GENERIC_OP_DERIVE || op == DeviceOp::Derive) {
         return handle_object_derive(ctx, resolved.slot, args);
     }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
 
     switch (op) {
         case DeviceOp::SetBusMaster: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!dev_cap.has_right(ObjectRights::Device::BUS_MASTER)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -440,7 +425,6 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         case DeviceOp::DeriveBarFrame: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
@@ -454,7 +438,6 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         case DeviceOp::ReadConfig: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!dev_cap.has_right(ObjectRights::Device::CONFIG_READ)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -468,7 +451,6 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         case DeviceOp::WriteConfig: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!dev_cap.has_right(ObjectRights::Device::CONFIG_WRITE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -482,7 +464,6 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         case DeviceOp::Reset: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!dev_cap.has_right(ObjectRights::Device::RESET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -504,7 +485,6 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }

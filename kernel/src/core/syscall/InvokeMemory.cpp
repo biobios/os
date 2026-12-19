@@ -56,13 +56,13 @@ InvocationOutcome dispatch_table_invocation(
     }
 
     auto op = static_cast<typename Traits::OpEnum>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) {
-        op = Traits::OpEnum::Derive;
+    if (args.op == GENERIC_OP_DERIVE || op == Traits::OpEnum::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
-        case Traits::OpEnum::Derive:
-            return handle_object_derive(ctx, resolved.slot, args);
-
         case Traits::OpEnum::MapFrame: {
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
@@ -104,9 +104,6 @@ InvocationOutcome dispatch_table_invocation(
         }
 
         case Traits::OpEnum::Unmap: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) {
-                return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            }
             if (!cap.has_right(Traits::UNMAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -118,9 +115,6 @@ InvocationOutcome dispatch_table_invocation(
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) {
-                return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
-            }
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }
@@ -148,8 +142,8 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
         return handle_object_derive(ctx, resolved.slot, args);
     }
 
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    if (auto err = require_no_input_cap(args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
     }
 
     switch (op) {
@@ -274,8 +268,8 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
         return handle_object_derive(ctx, resolved.slot, args);
     }
 
-    if (args.send_cap_mode != IpcSendCapMode::NONE) {
-        return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
+    if (auto err = require_no_input_cap(args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
     }
 
     auto frame = TypedCap<FrameData>::from(resolved.slot);

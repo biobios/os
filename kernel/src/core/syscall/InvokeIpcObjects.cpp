@@ -13,13 +13,14 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
     auto* notif = notif_cap->notification;
 
     auto op = static_cast<NotifOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE) op = NotifOp::Derive;
+    if (args.op == GENERIC_OP_DERIVE || op == NotifOp::Derive) {
+        return handle_object_derive(ctx, resolved.slot, args);
+    }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
     switch (op) {
-        case NotifOp::Derive:
-            return handle_object_derive(ctx, resolved.slot, args);
-
         case NotifOp::Signal: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::uint64_t badge = (notif_cap->badge != 0) ? notif_cap->badge : args.payload[0];
             notif->signal(badge);
@@ -27,7 +28,6 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
         }
 
         case NotifOp::Wait: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!notif_cap.has_right(ObjectRights::Notification::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
             Thread* current = ctx;
@@ -42,7 +42,6 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
         }
 
         case NotifOp::Poll: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!notif_cap.has_right(ObjectRights::Notification::READ)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (!notif->has_signals()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(SYS_ERR_WOULDBLOCK)));
@@ -56,30 +55,21 @@ InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& res
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto parent_notif_cap = TypedCap<NotificationData>::from(in.slot);
-            if (!parent_notif_cap) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            auto notif_val = validate_notification_binding(in.slot, args.payload[0], true);
+            if (notif_val.error != 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            if (!parent_notif_cap.has_right(ObjectRights::Notification::WRITE)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            if (!parent_notif_cap->notification) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
-            std::uint64_t badge = (parent_notif_cap->badge != 0) ? parent_notif_cap->badge : args.payload[0];
-            int res = notif->bind_parent(resolved.slot, in.slot, badge);
+            int res = notif->bind_parent(resolved.slot, in.slot, notif_val.effective_badge);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
         case NotifOp::UnbindParent: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!notif_cap.has_right(ObjectRights::Notification::WRITE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             notif->unbind_parent();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }
@@ -99,9 +89,11 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
     }
 
     auto op = static_cast<RecvEndpointOp>(args.op);
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
     switch (op) {
         case RecvEndpointOp::CreateSendEndpoint: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
@@ -171,26 +163,17 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             if (!recv_cap.has_right(ObjectRights::RecvEndpoint::BIND_NOTIF)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto notif_data = TypedCap<NotificationData>::from(in.slot);
-            if (!notif_data) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            auto notif_val = validate_notification_binding(in.slot, args.payload[0]);
+            if (notif_val.error != 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            if (!notif_data.has_right(ObjectRights::Notification::WRITE)) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            }
-            if (!notif_data->notification) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            std::uint64_t badge = (notif_data->badge != 0) ? notif_data->badge : args.payload[0];
-            if (badge == 0) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
-            if (!ep->bind_notification(resolved.slot, in.slot, badge)) {
+            if (!ep->bind_notification(resolved.slot, in.slot, notif_val.effective_badge)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         case RecvEndpointOp::UnbindNotification: {
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             if (!recv_cap.has_right(ObjectRights::RecvEndpoint::BIND_NOTIF)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -199,7 +182,6 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
         }
 
         default:
-            if (args.send_cap_mode != IpcSendCapMode::NONE) return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 }

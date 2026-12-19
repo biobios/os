@@ -69,7 +69,7 @@ inline constexpr std::uintptr_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
 
 inline void set_invocation_result(Thread* t, const IpcPayload& p,
                                   bool cap_attached = false, bool force_zero_r12 = false) {
-    if (!t) return;
+    if (!t || t->is_in_fault_ipc()) return;
     t->trap_frame.rax = cap_attached ? IPC_FLAG_ATTACH_CAP : 0ULL;
     t->trap_frame.rdi = 0;
     t->trap_frame.rsi = p.data[0];
@@ -84,7 +84,7 @@ inline void set_ipc_message_result(Thread* dst, std::uint64_t rax_status,
                                    std::uint64_t badge_rdi, const IpcPayload& payload) {
     if (!dst) return;
     dst->ipc_reply_completed = false;
-    if (dst->trap_frame.trap_num != TRAP_NUM_SYSCALL) {
+    if (dst->is_in_fault_ipc()) {
         return; // Protect user registers of Fault IPC waiter
     }
     dst->trap_frame.rax = rax_status;

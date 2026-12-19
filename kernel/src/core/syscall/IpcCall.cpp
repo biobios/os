@@ -68,9 +68,9 @@ DispatchDecision handle_send_endpoint_call(
         return {cur};
     }
 
-    RecvSlotValidation recv_val = validate_recv_slot(cur, recv_cptr);
-    if (recv_val.error != 0) {
-        set_ipc_status_only(cur, static_cast<std::uint64_t>(recv_val.error));
+    OutputSlotResult recv_val = validate_recv_slot(cur, recv_cptr);
+    if (recv_val.tier1_err != 0) {
+        set_ipc_status_only(cur, static_cast<std::uint64_t>(recv_val.tier1_err));
         return {cur};
     }
 

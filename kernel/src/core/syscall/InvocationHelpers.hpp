@@ -55,16 +55,70 @@ struct OutputSlotResult {
     int tier1_err{0};
 };
 
-// Pre-validates r13 output CSlot before any object-side side effects.
-inline OutputSlotResult resolve_invocation_output_slot(
-    Thread* ctx, const InvocationArgs& args, bool required) {
-    if (args.recv_cptr == CPTR_NULL) {
+[[nodiscard]] inline int require_no_input_cap(const InvocationArgs& args) {
+    return (args.send_cap_mode != IpcSendCapMode::NONE)
+               ? static_cast<int>(SYS_ERR_INVALID)
+               : 0;
+}
+
+constexpr bool op_accepts_input_cap(NotifOp op) {
+    return op == NotifOp::BindParent;
+}
+
+constexpr bool op_accepts_input_cap(RecvEndpointOp op) {
+    return op == RecvEndpointOp::DeriveSendEndpoint ||
+           op == RecvEndpointOp::BindNotification;
+}
+
+constexpr bool op_accepts_input_cap(BatonOp op) {
+    return op == BatonOp::BindNotif;
+}
+
+constexpr bool op_accepts_input_cap(IRQOp op) {
+    return op == IRQOp::SetNotification;
+}
+
+constexpr bool op_accepts_input_cap(IommuGroupOp op) {
+    return op == IommuGroupOp::BindIOAS ||
+           op == IommuGroupOp::SetFaultNotification;
+}
+
+constexpr bool op_accepts_input_cap(DeviceOp op) {
+    return op == DeviceOp::ConfigureMsi;
+}
+
+constexpr bool op_accepts_input_cap(PTOp op) {
+    return op == PTOp::MapFrame || op == PTOp::MapTable;
+}
+
+constexpr bool op_accepts_input_cap(IOPTOp op) {
+    return op == IOPTOp::MapFrame || op == IOPTOp::MapTable;
+}
+
+constexpr bool op_accepts_input_cap(TCBOp op) {
+    return op == TCBOp::SetCSpace ||
+           op == TCBOp::SetVSpace ||
+           op == TCBOp::SetFaultEp ||
+           op == TCBOp::SetFaultNotif ||
+           op == TCBOp::BindSchedNotif ||
+           op == TCBOp::BindBaton;
+}
+
+template <typename OpEnum>
+[[nodiscard]] inline int require_no_input_cap_unless_accepted(OpEnum op, const InvocationArgs& args) {
+    return op_accepts_input_cap(op) ? 0 : require_no_input_cap(args);
+}
+
+// Pre-validates r13 output/recv CSlot before any object-side side effects.
+[[nodiscard]] inline OutputSlotResult validate_recv_slot(
+    Thread* t, std::uint64_t recv_cptr, bool required = false) {
+    if (recv_cptr == CPTR_NULL) {
         if (required) {
             return {nullptr, SYS_ERR_INVALID_CPTR};
         }
         return {nullptr, 0};
     }
-    ResolvedSlot res = resolve_cslot(ctx, args.recv_cptr);
+    ResolvedSlot res = resolve_cslot(t, recv_cptr);
     if (res.error != 0) {
         return {nullptr, res.error};
     }
@@ -78,6 +132,11 @@ inline OutputSlotResult resolve_invocation_output_slot(
         return {nullptr, SYS_ERR_SLOT_OCCUPIED};
     }
     return {res.slot, 0};
+}
+
+[[nodiscard]] inline OutputSlotResult resolve_invocation_output_slot(
+    Thread* ctx, const InvocationArgs& args, bool required) {
+    return validate_recv_slot(ctx, args.recv_cptr, required);
 }
 
 inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
@@ -113,31 +172,6 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
     return InvocationOutcome::capAttached();
-}
-
-struct RecvSlotValidation {
-    Capability* slot{nullptr};
-    int         error{0};
-};
-
-inline RecvSlotValidation validate_recv_slot(Thread* t, std::uint64_t recv_cptr) {
-    if (recv_cptr == CPTR_NULL) {
-        return {nullptr, 0};
-    }
-    ResolvedSlot res = resolve_cslot(t, recv_cptr);
-    if (res.error != 0) {
-        return {nullptr, res.error};
-    }
-    if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
-        return {nullptr, SYS_ERR_PERM};
-    }
-    if (!res.slot) {
-        return {nullptr, SYS_ERR_INVALID_CPTR};
-    }
-    if (!res.slot->is_null()) {
-        return {nullptr, SYS_ERR_SLOT_OCCUPIED};
-    }
-    return {res.slot, 0};
 }
 
 } // namespace oz
