@@ -427,7 +427,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
     }
 
     // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding
-    int irte_idx = -1;
+    std::optional<std::uint16_t> irte_idx = std::nullopt;
     std::uint64_t msg_addr = 0;
     std::uint32_t msg_data = 0;
     std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
@@ -435,7 +435,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
 
     if (iommu::is_enabled()) {
         irte_idx = iommu::allocate_irte(segment, sid, vec, apic_id, false);
-        if (irte_idx < 0) {
+        if (!irte_idx) {
             return SYS_ERR_NO_SLOTS;
         }
         // Synchronously flush Interrupt Entry Cache so IRTE is visible before MSI fires
@@ -443,7 +443,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         iommu::flush_iotlb_if_pending();
 
         // Remappable Interrupt Format (Intel VT-d §5.1.2.2): SHV=0, IntFmt=1 (bit 4)
-        std::uint32_t handle = static_cast<std::uint32_t>(irte_idx);
+        std::uint32_t handle = static_cast<std::uint32_t>(*irte_idx);
         msg_addr = 0xFEE00000ULL
                  | (1ULL << 4)
                  | (static_cast<std::uint64_t>(handle & 0x7FFFU) << 5)
@@ -467,8 +467,8 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
     }
 
     if (!bind_ok) {
-        if (irte_idx >= 0) {
-            iommu::free_irte(segment, sid, irte_idx);
+        if (irte_idx) {
+            iommu::free_irte(segment, sid, *irte_idx);
             iommu::flush_iotlb_if_pending();
         }
         return SYS_ERR_INVALID;
@@ -571,9 +571,9 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
                             static_cast<std::uint16_t>(mc & ~1U));
             }
 
-            if (dev->irte_indices[i] >= 0) {
-                iommu::free_irte(dev->segment, dev->effective_source_id(), dev->irte_indices[i]);
-                dev->irte_indices[i] = -1;
+            if (dev->irte_indices[i]) {
+                iommu::free_irte(dev->segment, dev->effective_source_id(), *dev->irte_indices[i]);
+                dev->irte_indices[i] = std::nullopt;
             }
         }
     }

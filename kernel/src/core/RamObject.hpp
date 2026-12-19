@@ -105,7 +105,7 @@ public:
         return (tail_offset_ > front_offset_) ? ((tail_offset_ - front_offset_) / 4096ULL) : 0;
     }
 
-    void* alloc_front(std::size_t bytes, std::size_t align, bool zero_mem = true) {
+    [[nodiscard]] void* alloc_front(std::size_t bytes, std::size_t align, bool zero_mem = true) {
         if (bytes == 0 || align == 0 || (align & (align - 1)) != 0 || align > 4096) return nullptr;
         std::size_t aligned = 0;
         if (!align_up_checked(front_offset_, align, aligned)) return nullptr;
@@ -120,7 +120,7 @@ public:
         return virt;
     }
 
-    void* alloc_back_pages(std::size_t pages, std::uintptr_t& out_phys, bool zero_mem = true) {
+    [[nodiscard]] void* alloc_back_pages(std::size_t pages, std::uintptr_t& out_phys, bool zero_mem = true) {
         if (pages == 0 || pages > remaining_pages()) return nullptr;
         std::size_t req_bytes = pages * 4096ULL;
         tail_offset_ -= req_bytes;
@@ -132,15 +132,15 @@ public:
         return virt;
     }
 
-    PageTableObject* retype_pagetable(std::uint8_t level) {
+    [[nodiscard]] PageTableObject* retype_pagetable(std::uint8_t level) {
         return retype_pt_object<PageTableObject>(level, 4);
     }
 
-    IOPageTableObject* retype_io_pagetable(std::uint8_t level) {
+    [[nodiscard]] IOPageTableObject* retype_io_pagetable(std::uint8_t level) {
         return retype_pt_object<IOPageTableObject>(level, iommu::pt_levels());
     }
 
-    CNode* retype_cnode(std::uint8_t size_bits) {
+    [[nodiscard]] CNode* retype_cnode(std::uint8_t size_bits) {
         if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) return nullptr;
         std::size_t slot_count = 1ULL << size_bits;
         if (slot_count > (SIZE_MAX / sizeof(Capability))) return nullptr;
@@ -163,32 +163,32 @@ public:
         return new (hdr_virt) CNode(size_bits, reinterpret_cast<Capability*>(arr_virt));
     }
 
-    Endpoint* retype_endpoint() {
+    [[nodiscard]] Endpoint* retype_endpoint() {
         void* mem = alloc_front(sizeof(Endpoint), alignof(Endpoint), true);
         if (!mem) return nullptr;
         return new (mem) Endpoint();
     }
 
-    Notification* retype_notification() {
+    [[nodiscard]] Notification* retype_notification() {
         void* mem = alloc_front(sizeof(Notification), alignof(Notification), true);
         if (!mem) return nullptr;
         return new (mem) Notification();
     }
 
-    Baton* retype_baton() {
+    [[nodiscard]] Baton* retype_baton() {
         void* mem = alloc_front(sizeof(Baton), alignof(Baton), true);
         if (!mem) return nullptr;
         return new (mem) Baton();
     }
 
-    Thread* retype_tcb() {
+    [[nodiscard]] Thread* retype_tcb() {
         void* mem = alloc_front(sizeof(Thread), alignof(Thread), true);
         if (!mem) return nullptr;
         return new (mem) Thread(Kernel::instance().getScheduler().allocateThreadId());
     }
 
-    RamObject* slice(std::size_t req_pages, Capability* dest_slot,
-                     CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
+    [[nodiscard]] RamObject* slice(std::size_t req_pages, Capability* dest_slot,
+                                   CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
         if (!dest_slot || !dest_slot->is_null()) return nullptr;
 
         std::size_t hdr_off = 0;

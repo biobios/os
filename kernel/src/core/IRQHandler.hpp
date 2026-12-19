@@ -151,7 +151,7 @@ public:
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
     // Bind Notification and badge (for budget-exhaustion signaling)
-    bool setNotification(Capability* notif_slot, std::uint64_t badge);
+    [[nodiscard]] bool setNotification(Capability* notif_slot, std::uint64_t badge);
 
     void notifyBudgetExhausted() {
         if (auto cap = TypedCap<NotificationData>::from(&notif_cslot)) {
@@ -162,7 +162,7 @@ public:
     }
 
     // Register / unregister this handler with the kernel interrupt system
-    bool registerHandler() {
+    [[nodiscard]] bool registerHandler() {
         if (is_registered_) return true;
         if (oz::irq::registerHandler(vector, this)) {
             is_registered_ = true;

@@ -61,7 +61,7 @@ public:
     }
     std::uint32_t get_depth() const { return depth_; }
 
-    int bind_parent(Capability* self_slot, Capability* parent_slot, std::uint64_t badge);
+    [[nodiscard]] int bind_parent(Capability* self_slot, Capability* parent_slot, std::uint64_t badge);
     int unbind_parent();
     void teardown();
     static void on_parent_cslot_released(Notification* child, Notification* old_parent);

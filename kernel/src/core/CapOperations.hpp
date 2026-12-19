@@ -128,7 +128,7 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
     return false;
 }
 
-inline bool cap_derive_slot(
+[[nodiscard]] inline bool cap_derive_slot(
     Capability* receiver,
     Capability* arg1_cap,
     Capability* dest_slot,
@@ -228,7 +228,7 @@ inline bool cap_derive_slot(
     return true;
 }
 
-inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false) {
+[[nodiscard]] inline bool cap_copy_slot(Capability* dest_slot, Capability* src_slot, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false) {
     if (!src_slot || src_slot->type() == CapType::Placeholder) return false;
     if (requested_rights == CapRights::ALL) {
         requested_rights = src_slot->rights();
@@ -340,7 +340,7 @@ inline void copy_cap_data(Capability* dest_slot, const Capability* src_slot) {
 }
 
 // 事前権限検証済みの IPC 転送用内部派生ヘルパー（receiver チェック不要）
-inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
+[[nodiscard]] inline bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     if (!src_slot || src_slot->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
     if (src_slot->type() == CapType::Placeholder) return false;
@@ -362,7 +362,7 @@ inline bool cap_derive_temp(Capability* src_slot, Capability* dest_slot) {
 // 内部バインディング CSlot への CDT 参加バインドヘルパ
 // 親 Cap の SlotRights::DUPLICATE は不要。末尾 8B (data[24..31]) に所有者ポインタを保持する。
 template <BindingSlotKind K>
-inline bool cap_bind_slot(
+[[nodiscard]] inline bool cap_bind_slot(
     Capability* dest_slot,
     Capability* src_slot,
     typename BindingTraits<K>::Owner* owner
@@ -401,7 +401,7 @@ inline bool cap_bind_slot(
 template <BindingSlotKind K>
     requires (requires { BindingTraits<K>::allow_badge_override; } &&
               BindingTraits<K>::allow_badge_override)
-inline bool cap_bind_slot(
+[[nodiscard]] inline bool cap_bind_slot(
     Capability* dest_slot,
     Capability* src_slot,
     typename BindingTraits<K>::Owner* owner,

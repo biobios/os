@@ -2,6 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
 
 namespace oz {
 
@@ -39,7 +44,7 @@ std::uintptr_t drhd_mmio_base(std::size_t idx);
 std::size_t drhd_mmio_size(std::size_t idx);
 
 // Domain ID pool & deferred return (freed only after QI Wait completes).
-std::uint16_t allocate_domain_id();
+[[nodiscard]] std::optional<std::uint16_t> allocate_domain_id();
 void defer_free_domain_id(std::uint16_t did);
 
 // Deferred invalidation flags & synchronous flush at user-exit / idle boundaries.
@@ -65,9 +70,9 @@ bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev
 void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
 
 // Interrupt Remapping Table Entry (IRTE) management.
-int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
-                  std::uint8_t vector, std::uint8_t apic_id, bool trigger_level);
-void free_irte(std::uint16_t segment, std::uint16_t source_id, int irte_index);
+[[nodiscard]] std::optional<std::uint16_t> allocate_irte(std::uint16_t segment, std::uint16_t source_id,
+                                                         std::uint8_t vector, std::uint8_t apic_id, bool trigger_level);
+void free_irte(std::uint16_t segment, std::uint16_t source_id, std::uint16_t irte_index);
 
 // Primary Fault interrupt handling (called from vector IOMMU_FAULT_VECTOR).
 void handle_fault_interrupt();

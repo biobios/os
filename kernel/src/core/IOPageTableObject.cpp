@@ -125,9 +125,9 @@ int IOPageTableObject::unmap_entry(std::size_t idx) {
 bool IOPageTableObject::acquire_domain_id_for_bind() {
     if (bound_group_count_ == 0) {
         if (iommu::is_enabled()) {
-            std::uint16_t did = iommu::allocate_domain_id();
-            if (did == 0) return false;
-            domain_id_ = did;
+            auto did = iommu::allocate_domain_id();
+            if (!did) return false;
+            domain_id_ = *did;
         } else {
             domain_id_ = 1;
         }

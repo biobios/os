@@ -86,11 +86,11 @@ public:
         return true;
     }
 
-    int map_child_table(std::size_t idx, Capability* child_slot);
-    int map_frame(std::size_t idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags);
-    int unmap_entry(std::size_t idx);
+    [[nodiscard]] int map_child_table(std::size_t idx, Capability* child_slot);
+    [[nodiscard]] int map_frame(std::size_t idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags);
+    [[nodiscard]] int unmap_entry(std::size_t idx);
 
-    bool acquire_domain_id_for_bind();
+    [[nodiscard]] bool acquire_domain_id_for_bind();
     void release_domain_id_for_unbind();
 };
 

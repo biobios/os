@@ -2,6 +2,11 @@
 
 #include <cstdint>
 #include <cstddef>
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
 #include "core/Capability.hpp"
 #include "core/IOPageTableObject.hpp"
 
@@ -83,7 +88,7 @@ struct PciDeviceEntry {
     MsiInfo        msi{};
 
     Capability     irq_cslots[MAX_DEVICE_IRQS]{};
-    int            irte_indices[MAX_DEVICE_IRQS]{-1, -1, -1, -1};
+    std::optional<std::uint16_t> irte_indices[MAX_DEVICE_IRQS]{};
     bool           irq_active[MAX_DEVICE_IRQS]{};
 
     IommuGroupEntry* group{nullptr};
@@ -119,7 +124,7 @@ struct PciDeviceEntry {
     int  derive_bar_frame(std::size_t bar_idx, Capability* device_slot, Capability* dst_slot);
     int  read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const;
     int  write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val);
-    int  configure_msi(std::size_t msi_idx, Capability* irq_slot);
+    [[nodiscard]] int configure_msi(std::size_t msi_idx, Capability* irq_slot);
 
     static void on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq);
 };
@@ -148,9 +153,9 @@ struct IommuGroupEntry {
     void add_ref();
     void release_ref();
 
-    int bind_ioas(Capability* iopt_slot);
+    [[nodiscard]] int bind_ioas(Capability* iopt_slot);
     int unbind_ioas();
-    int set_fault_notification(Capability* notif_slot, std::uint64_t badge);
+    [[nodiscard]] int set_fault_notification(Capability* notif_slot, std::uint64_t badge);
     void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
     static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);

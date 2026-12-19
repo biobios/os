@@ -249,7 +249,9 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     }
 
     // 7. Setup Self CNode capability (Slot 245)
-    cap_copy_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), &init_thread->root_cslot, CapRights::ALL);
+    if (!cap_copy_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), &init_thread->root_cslot, CapRights::ALL)) {
+        kernel_panic("Kernel: failed to copy CAP_SELF_CNODE");
+    }
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
     // 8. Setup FrameBuffer Multi-page Device Frame capability (Slot 246)
@@ -286,8 +288,10 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     sched.current_domain = &sched.base_domain;
     root_baton->owner_domain = &sched.base_domain;
     adopt_new_object_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), nullptr, root_baton, CapRights::ALL);
-    cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(
-        &init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON), init_thread);
+    if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(
+            &init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON), init_thread)) {
+        kernel_panic("Kernel: failed to bind root baton");
+    }
     dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
 
     // 11. Setup Root IRQ sub-CNode capability (Slot 249)
@@ -625,8 +629,10 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
 
     // Slot 0: VSpace (Level 4 PageTableObject)
     adopt_new_object_slot(init_root_cnode->getSlot(0), nullptr, vspace, 4, CapRights::ALL);
-    cap_bind_slot<BindingSlotKind::ThreadVSpace>(
-        &user_thread->vspace_cslot, init_root_cnode->getSlot(0), user_thread);
+    if (!cap_bind_slot<BindingSlotKind::ThreadVSpace>(
+            &user_thread->vspace_cslot, init_root_cnode->getSlot(0), user_thread)) {
+        return nullptr;
+    }
 
     user_thread->trap_frame = TrapFrame{};
     user_thread->trap_frame.rip = entry_point;

@@ -760,7 +760,7 @@ std::size_t drhd_mmio_size(std::size_t idx) {
     return (idx < g_drhd_count) ? g_drhds[idx].mmio_size : 0;
 }
 
-std::uint16_t allocate_domain_id() {
+std::optional<std::uint16_t> allocate_domain_id() {
     for (std::uint16_t did = 1; did < g_max_domains; ++did) {
         std::size_t w = did / 64;
         std::size_t b = did % 64;
@@ -769,7 +769,7 @@ std::uint16_t allocate_domain_id() {
             return did;
         }
     }
-    return 0;
+    return std::nullopt;
 }
 
 void defer_free_domain_id(std::uint16_t did) {
@@ -888,14 +888,14 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
     mark_iotlb_flush_pending();
 }
 
-int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
-                  std::uint8_t vector, std::uint8_t apic_id, bool trigger_level) {
-    if (!g_iommu_enabled) return -1;
+std::optional<std::uint16_t> allocate_irte(std::uint16_t segment, std::uint16_t source_id,
+                                            std::uint8_t vector, std::uint8_t apic_id, bool trigger_level) {
+    if (!g_iommu_enabled) return std::nullopt;
     std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
     std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
     std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
     DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
-    if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return -1;
+    if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return std::nullopt;
 
     for (std::size_t idx = 0; idx < IRTE_COUNT; ++idx) {
         std::size_t w = idx / 64;
@@ -915,14 +915,14 @@ int allocate_irte(std::uint16_t segment, std::uint16_t source_id,
             clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
             flush_write_buffer(*u);
             mark_iec_flush_pending();
-            return static_cast<int>(idx);
+            return static_cast<std::uint16_t>(idx);
         }
     }
-    return -1;
+    return std::nullopt;
 }
 
-void free_irte(std::uint16_t segment, std::uint16_t source_id, int irte_index) {
-    if (!g_iommu_enabled || irte_index < 0 || irte_index >= static_cast<int>(IRTE_COUNT)) return;
+void free_irte(std::uint16_t segment, std::uint16_t source_id, std::uint16_t irte_index) {
+    if (!g_iommu_enabled || irte_index >= IRTE_COUNT) return;
     std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
     std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
     std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
