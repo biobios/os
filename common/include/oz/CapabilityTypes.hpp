@@ -96,7 +96,7 @@ namespace ObjectRights {
     // CNode
     enum class CNode : std::uint16_t {
         NONE   = 0,
-        LOOKUP = 1 << 0, // 階層 CNode の走査・参照許可（旧 CapRights::READ 互換ビット）
+        LOOKUP = 1 << 0, // 階層 CNode の走査・参照許可
         INSERT = 1 << 1, // 空スロットへの Cap 挿入許可（Copy / Mint / Derive / IPC Recv / Retype）
         REMOVE = 1 << 2, // スロットからの Cap 削除・移動許可（Delete / Move / Swap / IPC CopyDelete）
         REVOKE = 1 << 3, // 配下スロットの操作用（将来拡張）
@@ -217,9 +217,6 @@ struct CapRights {
           comm(static_cast<CommRights>((val >> 8) & 0xFF)),
           object(static_cast<std::uint16_t>((val >> 16) & 0xFFFF)) {}
 
-    constexpr CapRights(SlotRights s, CommRights c, std::uint16_t obj = 0)
-        : slot(s), comm(c), object(obj) {}
-
     constexpr std::uint32_t raw() const {
         return static_cast<std::uint32_t>(slot) |
                (static_cast<std::uint32_t>(comm) << 8) |
@@ -319,46 +316,24 @@ struct CapRights {
     static const CapRights NONE;
     static const CapRights DUPLICATE;
     static const CapRights REVOKE;
-    static const CapRights DERIVE;
 
     static const CapRights GRANT;
     static const CapRights GRANT_REPLY;
 
-    static const CapRights READ;
-    static const CapRights WRITE;
-    static const CapRights EXEC;
-    static const CapRights CACHED;
-    static const CapRights NOCACHE;
-    static const CapRights SUB_FRAME;
-    static const CapRights IN;
-    static const CapRights OUT;
-    static const CapRights BIND;
-    static const CapRights ACK_WAIT;
-    static const CapRights USE;
-
     static const CapRights ALL;
+
+private:
+    constexpr CapRights(SlotRights s, CommRights c, std::uint16_t obj = 0)
+        : slot(s), comm(c), object(obj) {}
 };
 
 // 互換用静的定数の実体
 inline constexpr CapRights CapRights::NONE{SlotRights::NONE, CommRights::NONE, 0};
 inline constexpr CapRights CapRights::DUPLICATE{SlotRights::DUPLICATE, CommRights::NONE, 0};
 inline constexpr CapRights CapRights::REVOKE{SlotRights::REVOKE, CommRights::NONE, 0};
-inline constexpr CapRights CapRights::DERIVE{SlotRights::DUPLICATE, CommRights::NONE, 0};
 
 inline constexpr CapRights CapRights::GRANT{SlotRights::NONE, CommRights::GRANT, 0};
 inline constexpr CapRights CapRights::GRANT_REPLY{SlotRights::NONE, CommRights::GRANT_REPLY, 0};
-
-inline constexpr CapRights CapRights::READ{SlotRights::NONE, CommRights::NONE, 1 << 0};
-inline constexpr CapRights CapRights::WRITE{SlotRights::NONE, CommRights::NONE, 1 << 1};
-inline constexpr CapRights CapRights::EXEC{SlotRights::NONE, CommRights::NONE, 1 << 2};
-inline constexpr CapRights CapRights::CACHED{SlotRights::NONE, CommRights::NONE, 1 << 3};
-inline constexpr CapRights CapRights::NOCACHE{SlotRights::NONE, CommRights::NONE, 1 << 4};
-inline constexpr CapRights CapRights::SUB_FRAME{SlotRights::NONE, CommRights::NONE, 1 << 5};
-inline constexpr CapRights CapRights::IN{SlotRights::NONE, CommRights::NONE, 1 << 0};
-inline constexpr CapRights CapRights::OUT{SlotRights::NONE, CommRights::NONE, 1 << 1};
-inline constexpr CapRights CapRights::BIND{SlotRights::NONE, CommRights::NONE, 1 << 2};
-inline constexpr CapRights CapRights::ACK_WAIT{SlotRights::NONE, CommRights::NONE, 1 << 3};
-inline constexpr CapRights CapRights::USE{SlotRights::NONE, CommRights::NONE, 1 << 5}; // 互換用
 
 inline constexpr CapRights CapRights::ALL{SlotRights::ALL, CommRights::ALL, 0xFFFF};
 
