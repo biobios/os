@@ -34,6 +34,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
     static_assert(sizeof(DeviceData) == 32, "DeviceData must be 32 bytes");
 
+    static_assert(std::is_same_v<TCB, Thread>, "TCB must be an alias of Thread");
+
     // Verify ObjectHeader base offset == 0 for all 7 kernel object types
     {
         auto check_base = []<typename T>(T*) -> bool {
@@ -409,6 +411,35 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         test_ram->reset();
         if (!one_page_cap.is_null() || test_ram->front_offset() != 0 || test_ram->remaining_pages() != 32) return 83;
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 5b: Unified TCB/Thread layout, CallNode multiple inheritance & get_pml4_phys
+    // -------------------------------------------------------------------------
+    {
+        Thread* t = test_ram->retype_tcb();
+        PageTableObject* pt4 = test_ram->retype_pagetable(4);
+        if (!t || !pt4) return 332;
+        if (t->kind() != KernelObjectKind::TCB || t->get_ref_count() != 1) return 333;
+        if (t->get_pml4_phys() != 0) return 334;
+
+        CallNode* cn = static_cast<CallNode*>(t);
+        if (reinterpret_cast<std::uintptr_t>(cn) == reinterpret_cast<std::uintptr_t>(t)) return 335;
+        if (as_thread(cn) != t || as_thread(static_cast<CallNode*>(nullptr)) != nullptr) return 336;
+
+        Capability pt_cap, t_cap;
+        init_pagetable_object_slot(&pt_cap, pt4, 4, CapRights::ALL);
+        init_tcb_slot(&t_cap, t, CapRights::ALL);
+        cdt_insert_child(test_ram->children_root_ptr(), &pt_cap);
+        cdt_insert_child(test_ram->children_root_ptr(), &t_cap);
+
+        if (!cap_bind_slot<BindingSlotKind::ThreadVSpace>(&t->vspace_cslot, &pt_cap, t)) return 337;
+        if (t->get_pml4_phys() != pt4->phys_addr()) return 338;
+
+        cdt_remove_and_reparent(&t->vspace_cslot);
+        if (t->get_pml4_phys() != 0) return 339;
+
+        test_ram->reset();
     }
 
     // -------------------------------------------------------------------------
