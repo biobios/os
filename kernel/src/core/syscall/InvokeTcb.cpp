@@ -1,5 +1,5 @@
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/TCB.hpp"
+#include "core/Thread.hpp"
 #include "core/Baton.hpp"
 #include "core/Scheduler.hpp"
 #include "core/Kernel.hpp"
@@ -8,6 +8,25 @@
 namespace oz {
 
 namespace {
+
+std::int64_t validate_tcb_reconfig_guards(Thread* t) {
+    if (!t) return SYS_ERR_INVALID;
+    if (t == oz::get_current_context()) {
+        return SYS_ERR_BUSY;
+    }
+    if (t->call_prev != nullptr || t->call_next != nullptr) {
+        return SYS_ERR_BUSY;
+    }
+    Baton* active_b = t->get_active_baton();
+    if (active_b && (active_b->is_in_chain() || active_b->state == BatonState::WAIT_START)) {
+        return SYS_ERR_BUSY;
+    }
+    if (t->state != ThreadState::Runnable &&
+        t->state != ThreadState::BlockedOnFault) {
+        return SYS_ERR_INVALID_STATE;
+    }
+    return 0;
+}
 
 bool is_chain_or_frozen(const Baton* b) {
     return b->state == BatonState::RUNNING ||
@@ -130,9 +149,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
     }
     auto tcb_cap = TypedCap<TcbData>::from(resolved.slot);
     if (!tcb_cap || !tcb_cap->tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto* target_tcb = tcb_cap->tcb;
-    auto* target_thread = target_tcb->getThread();
-    if (!target_thread) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    Thread* target_thread = tcb_cap->tcb;
 
     auto op = static_cast<TCBOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE) op = TCBOp::Derive;

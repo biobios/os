@@ -17,7 +17,6 @@
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/PageTableObject.hpp"
-#include "core/TCB.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"

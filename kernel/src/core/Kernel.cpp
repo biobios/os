@@ -14,7 +14,6 @@
 #include "core/IRQHandler.hpp"
 #include "core/Syscall.hpp"
 #include "core/syscall/SyscallCommon.hpp"
-#include "core/TCB.hpp"
 #include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
 #include "core/DeviceManager.hpp"
@@ -566,12 +565,11 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
 
-    TCB* user_tcb = boot_ram.retype_tcb();
-    if (!user_tcb) return nullptr;
-    Thread* user_thread = user_tcb->getThread();
+    Thread* user_thread = boot_ram.retype_tcb();
+    if (!user_thread) return nullptr;
 
     init_cnode_slot(&user_thread->root_cslot, init_root_cnode, CapRights::ALL);
-    init_tcb_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_tcb, CapRights::ALL);
+    init_tcb_slot(init_root_cnode->getSlot(CAP_SELF_TCB), user_thread, CapRights::ALL);
 
     // Slot 0: VSpace (Level 4 PageTableObject)
     init_pagetable_object_slot(init_root_cnode->getSlot(0), vspace, 4, CapRights::ALL);

@@ -56,7 +56,7 @@ struct CallNode {
     CallNode* call_next{nullptr};    // Downstream callee node (replaces pending_server)
 };
 
-class alignas(64) Thread : public CallNode {
+class alignas(64) Thread : public ObjectHeader, public CallNode {
 public:
     std::uint64_t id{0};
     ThreadState state{ThreadState::Runnable};
@@ -214,6 +214,12 @@ public:
 
     explicit Thread(std::uint64_t id);
     ~Thread();
+
+    void release() {
+        if (release_ref()) {
+            release_dead_object(this);
+        }
+    }
 };
 
 inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
@@ -229,6 +235,11 @@ inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
     return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
 }
 
+static_assert(alignof(Thread) == 64, "Thread must be 64-byte aligned");
+static_assert((alignof(Thread) % alignof(TrapFrame)) == 0,
+              "Thread alignment must satisfy TrapFrame alignment");
+static_assert(alignof(Thread) <= 4096, "Thread alignment must not exceed 4 KiB");
+static_assert(!__is_polymorphic(Thread), "Thread/TCB must be non-polymorphic");
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 static_assert((__builtin_offsetof(Thread, fpu_state) % 16) == 0,

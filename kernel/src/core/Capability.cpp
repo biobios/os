@@ -9,7 +9,6 @@
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/Thread.hpp"
-#include "core/TCB.hpp"
 #include "core/DeviceManager.hpp"
 #include <memory>
 
@@ -132,7 +131,7 @@ static void destroy_dead_object(ObjectHeader* obj) {
             std::destroy_at(static_cast<Baton*>(obj));
             break;
         case KernelObjectKind::TCB:
-            std::destroy_at(static_cast<TCB*>(obj));
+            std::destroy_at(static_cast<Thread*>(obj));
             break;
     }
 }

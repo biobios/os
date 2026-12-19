@@ -19,7 +19,7 @@ class Thread;
 struct IommuGroupEntry;
 struct PciDeviceEntry;
 #ifndef OZ_TESTING_KERNEL_CNODE
-class TCB;
+using TCB = Thread;
 class Notification;
 class Baton;
 #endif

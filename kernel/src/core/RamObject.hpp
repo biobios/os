@@ -9,7 +9,6 @@
 #include "core/Notification.hpp"
 #include "core/Baton.hpp"
 #include "core/Thread.hpp"
-#include "core/TCB.hpp"
 #include "core/Kernel.hpp"
 #include "memory/Address.hpp"
 #include <cstdint>
@@ -21,40 +20,6 @@
 #endif
 
 namespace oz {
-
-// Standard-layout TCB + Thread memory block (no per-thread kernel stack).
-// Keeping tcb_storage at offset 0 guarantees block base == TCB*.
-struct TcbBlockLayout {
-    alignas(TCB)    std::uint8_t tcb_storage[sizeof(TCB)];
-    alignas(Thread) std::uint8_t thread_storage[sizeof(Thread)];
-};
-
-inline constexpr std::size_t TCB_BLOCK_SIZE    = sizeof(TcbBlockLayout);
-inline constexpr std::size_t TCB_BLOCK_ALIGN   = alignof(TcbBlockLayout);
-inline constexpr std::size_t TCB_THREAD_OFFSET = __builtin_offsetof(TcbBlockLayout, thread_storage);
-
-static_assert(__is_standard_layout(TcbBlockLayout));
-static_assert(__builtin_offsetof(TcbBlockLayout, tcb_storage) == 0);
-static_assert((TCB_BLOCK_ALIGN % alignof(TrapFrame)) == 0);
-static_assert((TCB_THREAD_OFFSET % alignof(Thread)) == 0);
-static_assert(TCB_BLOCK_ALIGN <= 4096, "TcbBlockLayout alignment must not exceed 4 KiB");
-
-namespace detail {
-
-inline TCB* construct_tcb_in_block(void* block_mem) {
-    if (!block_mem) return nullptr;
-    auto* base = reinterpret_cast<std::uint8_t*>(block_mem);
-    void* tcb_mem = base;
-    void* thread_mem = base + TCB_THREAD_OFFSET;
-
-    Thread* thread = new (thread_mem) Thread(
-        Kernel::instance().getScheduler().allocateThreadId()
-    );
-
-    return new (tcb_mem) TCB(thread);
-}
-
-} // namespace detail
 
 // ===========================================================================
 // RamObject (両端バンプ物理メモリ領域 & CDT コンテナ)
@@ -234,10 +199,10 @@ public:
         return new (mem) Baton();
     }
 
-    TCB* retype_tcb() {
-        void* mem = alloc_front(TCB_BLOCK_SIZE, TCB_BLOCK_ALIGN, true);
+    Thread* retype_tcb() {
+        void* mem = alloc_front(sizeof(Thread), alignof(Thread), true);
         if (!mem) return nullptr;
-        return detail::construct_tcb_in_block(mem);
+        return new (mem) Thread(Kernel::instance().getScheduler().allocateThreadId());
     }
 
     RamObject* slice(std::size_t req_pages, Capability* dest_slot,

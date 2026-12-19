@@ -126,7 +126,7 @@ void dump_threads() {
 }
 
 Thread::Thread(std::uint64_t id)
-    : id(id), state(ThreadState::Runnable) {
+    : ObjectHeader(KernelObjectKind::TCB), id(id), state(ThreadState::Runnable) {
     init_user_context(0, 0);
     register_thread(this);
 }
