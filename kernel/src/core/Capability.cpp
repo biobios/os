@@ -416,18 +416,12 @@ void Capability::release_and_clear() {
     void* bowner = is_binding ? extract_binding_owner_verified(this, bkind) : nullptr;
     void* btarget = nullptr;
 
-    RamObject* ram_ptr = nullptr;
-    PageTableObject* pt_ptr = nullptr;
-    IOPageTableObject* iopt_ptr = nullptr;
-    CNode* cnode_ptr = nullptr;
-    Endpoint* recv_ep = nullptr;
-    Endpoint* send_ep = nullptr;
-    Notification* notif_ptr = nullptr;
-    Baton* baton_ptr = nullptr;
-    TCB* tcb_ptr = nullptr;
-    IRQHandler* irq_h = nullptr;
-    IommuGroupEntry* iommu_grp_ptr = nullptr;
-    PciDeviceEntry* pci_dev_ptr = nullptr;
+    ObjectHeader*    obj_to_release = nullptr;
+    Endpoint*        recv_ep_notify = nullptr;
+    Endpoint*        send_ep_notify = nullptr;
+    IRQHandler*      irq_h          = nullptr;
+    IommuGroupEntry* iommu_grp_ptr  = nullptr;
+    PciDeviceEntry*  pci_dev_ptr    = nullptr;
 
     switch (t) {
         case CapType::Null:
@@ -462,53 +456,55 @@ void Capability::release_and_clear() {
             break;
         case CapType::Ram:
             if (auto r = TypedCap<RamData>::from(this)) {
-                ram_ptr = r->ram;
+                obj_to_release = r->ram;
             }
             break;
         case CapType::PageTable:
         case CapType::VSpace:
             if (auto pt = TypedCap<PageTableData>::from(this)) {
-                pt_ptr = pt->self_pt;
-                if (is_binding) btarget = pt_ptr;
+                obj_to_release = pt->self_pt;
+                if (is_binding) btarget = pt->self_pt;
             }
             break;
         case CapType::IOPageTable:
             if (auto iopt = TypedCap<IOPageTableData>::from(this)) {
-                iopt_ptr = iopt->table;
-                if (is_binding) btarget = iopt_ptr;
+                obj_to_release = iopt->table;
+                if (is_binding) btarget = iopt->table;
             }
             break;
         case CapType::RecvEndpoint:
             if (auto recv = TypedCap<RecvEndpointData>::from(this)) {
-                recv_ep = recv->endpoint;
+                recv_ep_notify = recv->endpoint;
+                obj_to_release = recv->endpoint;
             }
             break;
         case CapType::SendEndpoint:
             if (auto send = TypedCap<SendEndpointData>::from(this)) {
-                send_ep = send->endpoint;
-                if (is_binding) btarget = send_ep;
+                send_ep_notify = send->endpoint;
+                obj_to_release = send->endpoint;
+                if (is_binding) btarget = send->endpoint;
             }
             break;
         case CapType::Notification:
             if (auto n = TypedCap<NotificationData>::from(this)) {
-                notif_ptr = n->notification;
-                if (is_binding) btarget = notif_ptr;
+                obj_to_release = n->notification;
+                if (is_binding) btarget = n->notification;
             }
             break;
         case CapType::Baton:
             if (auto b = TypedCap<BatonData>::from(this)) {
-                baton_ptr = b->baton;
-                if (is_binding) btarget = baton_ptr;
+                obj_to_release = b->baton;
+                if (is_binding) btarget = b->baton;
             }
             break;
         case CapType::TCB:
             if (auto tc = TypedCap<TcbData>::from(this)) {
-                tcb_ptr = tc->tcb;
+                obj_to_release = tc->tcb;
             }
             break;
         case CapType::CNode:
             if (auto cn = TypedCap<CNodeData>::from(this)) {
-                cnode_ptr = cn->cnode;
+                obj_to_release = cn->cnode;
             }
             break;
         case CapType::PtShadow:
@@ -526,26 +522,14 @@ void Capability::release_and_clear() {
     if (irq_h) {
         irq_h->on_cap_destroyed();
     }
-    if (recv_ep) {
-        recv_ep->on_recv_cap_destroyed();
-        recv_ep->release();
-    } else if (send_ep) {
-        send_ep->on_send_cap_destroyed();
-        send_ep->release();
-    } else if (ram_ptr) {
-        ram_ptr->release();
-    } else if (pt_ptr) {
-        pt_ptr->release();
-    } else if (iopt_ptr) {
-        iopt_ptr->release();
-    } else if (notif_ptr) {
-        notif_ptr->release();
-    } else if (baton_ptr) {
-        baton_ptr->release();
-    } else if (tcb_ptr) {
-        tcb_ptr->release();
-    } else if (cnode_ptr) {
-        cnode_ptr->release();
+    if (recv_ep_notify) {
+        recv_ep_notify->on_recv_cap_destroyed();
+    } else if (send_ep_notify) {
+        send_ep_notify->on_send_cap_destroyed();
+    }
+
+    if (obj_to_release) {
+        obj_to_release->release();
     } else if (iommu_grp_ptr) {
         iommu_grp_ptr->release_ref();
     } else if (pci_dev_ptr) {

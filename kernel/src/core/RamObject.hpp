@@ -90,12 +90,6 @@ public:
         }
     }
 
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
-
     CdtNode* children_root_ptr() { return &children_root_; }
     std::uintptr_t phys_base() const { return phys_base_; }
     std::size_t total_bytes() const { return total_bytes_; }

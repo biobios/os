@@ -56,12 +56,6 @@ public:
             std::destroy_at(&slots_[i]);
         }
     }
-
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
 };
 static_assert(sizeof(CNode) == 32, "CNode header must be exactly 32 bytes");
 static_assert(alignof(CNode) >= 8, "CNode must be at least 8-byte aligned");

@@ -31,10 +31,6 @@ private:
     void*       hw_owner_ctx_{nullptr};
     std::size_t hw_owner_idx_{0};
 
-    // Function pointers for interrupt management (set by Kernel.hpp)
-    bool (*register_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
-    void (*unregister_fn_)(std::uint8_t vector, IRQHandler* handler){nullptr};
-
     std::uint32_t cap_ref_count_{0};           // Number of live IRQHandler capabilities
     bool initialized_{false};
     bool is_registered_{false};
@@ -174,25 +170,16 @@ public:
     // Register / unregister this handler with the kernel interrupt system
     bool registerHandler() {
         if (is_registered_) return true;
-        bool ok = false;
-        if (register_fn_) {
-            ok = register_fn_(vector, this);
-        } else {
-            ok = oz::irq::registerHandler(vector, this);
-        }
-        if (ok) {
+        if (oz::irq::registerHandler(vector, this)) {
             is_registered_ = true;
+            return true;
         }
-        return ok;
+        return false;
     }
 
     bool unregisterHandler() {
         if (!is_registered_) return false;
-        if (unregister_fn_) {
-            unregister_fn_(vector, this);
-        } else {
-            oz::irq::unregisterHandler(vector, this);
-        }
+        oz::irq::unregisterHandler(vector, this);
         is_registered_ = false;
         return true;
     }

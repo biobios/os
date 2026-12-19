@@ -25,12 +25,6 @@ public:
     explicit PageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1);
     ~PageTableObject();
 
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
-
     std::uint8_t level() const { return level_; }
 
     Body* body() const {

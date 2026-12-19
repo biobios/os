@@ -28,21 +28,11 @@ private:
     std::uint32_t recv_cap_count_{0};
     std::uint32_t send_cap_count_{0};
 
-    // グローバル管理 intrusive list
-    Endpoint* reg_prev_{nullptr};
-    Endpoint* reg_next_{nullptr};
-
     alignas(64) Capability bound_notif_cslot{};
 
 public:
     Endpoint();
     ~Endpoint();
-
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
 
     // キャパビリティライフサイクル通知
     void on_recv_cap_created() { recv_cap_count_++; }

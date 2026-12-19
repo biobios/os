@@ -61,12 +61,6 @@ public:
     Baton();
     ~Baton();
 
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
-
     void detach_from_execution();
 
     inline void resetCartesian() {

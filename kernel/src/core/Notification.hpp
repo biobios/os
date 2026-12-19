@@ -31,12 +31,6 @@ public:
     Notification();
     ~Notification();
 
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
-
     void signal(std::uint64_t badge);
 
     std::uint64_t poll();

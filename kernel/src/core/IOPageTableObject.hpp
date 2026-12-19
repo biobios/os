@@ -61,12 +61,6 @@ public:
     explicit IOPageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1);
     ~IOPageTableObject();
 
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
-
     std::uint8_t level() const { return level_; }
     std::uint16_t domain_id() const { return domain_id_; }
     std::uint32_t bound_group_count() const { return bound_group_count_; }

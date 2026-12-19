@@ -7,30 +7,10 @@
 
 namespace oz {
 
-static Endpoint* s_endpoint_list_head = nullptr;
-
 Endpoint::Endpoint()
-    : ObjectHeader(KernelObjectKind::Endpoint) {
-    reg_prev_ = nullptr;
-    reg_next_ = s_endpoint_list_head;
-    if (s_endpoint_list_head) {
-        s_endpoint_list_head->reg_prev_ = this;
-    }
-    s_endpoint_list_head = this;
-}
+    : ObjectHeader(KernelObjectKind::Endpoint) {}
 
 Endpoint::~Endpoint() {
-    if (reg_prev_) {
-        reg_prev_->reg_next_ = reg_next_;
-    } else if (s_endpoint_list_head == this) {
-        s_endpoint_list_head = reg_next_;
-    }
-    if (reg_next_) {
-        reg_next_->reg_prev_ = reg_prev_;
-    }
-    reg_prev_ = nullptr;
-    reg_next_ = nullptr;
-
     unbind_notification();
 
     while (Thread* t = pop_recv_waiter()) {

@@ -82,6 +82,11 @@ struct ObjectHeader {
         if (ref_count_ == 0) kernel_panic("ObjectHeader: ref_count underflow");
         return --ref_count_ == 0;
     }
+    void release() {
+        if (release_ref()) {
+            release_dead_object(this);
+        }
+    }
     std::uint32_t get_ref_count() const { return ref_count_; }
 };
 static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");

@@ -211,12 +211,6 @@ public:
 
     explicit Thread(std::uint64_t id);
     ~Thread();
-
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
 };
 
 inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
