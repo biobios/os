@@ -18,6 +18,7 @@ enum class PageOwnerType : std::uint8_t {
     KMALLOCATOR = 3,
     USER_ANON = 4,
     OTHER = 5,
+    BOOT_BUMP = 6,
 };
 
 class DescriptorFlags : public ::utils::FlagClass<std::uint8_t, DescriptorFlags> {
@@ -54,6 +55,14 @@ struct BuddyFreeListEntry {
 
 static_assert(sizeof(BuddyFreeListEntry) <= sizeof(PageFrameDescriptor::ownerData));
 
+struct BootBumpEntry {
+    static constexpr PageOwnerType OWNER_TYPE = PageOwnerType::BOOT_BUMP;
+    std::uintptr_t phys_addr;
+};
+
+static_assert(sizeof(BootBumpEntry) <= sizeof(PageFrameDescriptor::ownerData));
+static_assert(alignof(PageFrameDescriptor) % alignof(BootBumpEntry) == 0);
+
 template <PageOwnerType OwnerType>
 class PageOwnerBase {
 public:
@@ -71,6 +80,8 @@ concept page_block_metadata =
     (alignof(PageFrameDescriptor) % alignof(Metadata) == 0) &&
     page_owner<Metadata>;
 
+static_assert(page_block_metadata<BootBumpEntry>);
+
 template <typename MetadataType = std::monostate>
 class PageBlock {
 private:
@@ -85,6 +96,8 @@ public:
     explicit constexpr PageBlock(PageFrameDescriptor* pfd) : pfd(pfd) {}
 
     template <typename OtherMeta>
+        requires (std::same_as<MetadataType, std::monostate> &&
+                  !std::same_as<OtherMeta, std::monostate>)
     constexpr PageBlock(const PageBlock<OtherMeta>& other) : pfd(other.pfd) {}
 
     const PageFrameDescriptor* operator->() const {
@@ -146,8 +159,6 @@ template <typename FrameManager>
 concept frame_manager = requires(FrameManager fm, std::uint8_t level, PageBlock<> block, PageFrameDescriptor* pfd, PhysicalAddress<void> phys) {
     { fm.FRAME_SIZE } -> std::convertible_to<std::size_t>;
     { fm.allocateBlock(level) } -> std::same_as<PageBlock<>>;
-    { fm.freeBlock(block) } -> std::same_as<void>;
-    { fm.freeBlock(pfd) } -> std::same_as<void>;
     { fm.getPhysicalAddress(block) } -> std::same_as<PhysicalAddress<void>>;
     { fm.getPhysicalAddress(pfd) } -> std::same_as<PhysicalAddress<void>>;
     { fm.getDescriptor(phys) } -> std::same_as<PageFrameDescriptor*>;

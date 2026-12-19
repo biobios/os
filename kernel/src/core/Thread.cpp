@@ -162,7 +162,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
     Baton* b = get_call_chain_baton(s);
     Thread* leaf = as_thread(find_call_leaf(s));
 
-    if (s->is_virtual_irq) {
+    if (s->is_virtual_irq()) {
         CallNode* child = s->call_next;
         s->call_next = nullptr;
         s->call_root = nullptr;
@@ -285,7 +285,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (t->call_prev != nullptr) {
         CallNode* caller_node = t->call_prev;
         Baton* call_b = get_call_chain_baton(t);
-        if (caller_node->is_virtual_irq) {
+        if (caller_node->is_virtual_irq()) {
             IRQHandler* irq = IRQHandler::from_virtual_root(caller_node);
             if (irq && irq->inflight_handler == t) {
                 irq->inflight_handler = nullptr;

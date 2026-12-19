@@ -427,7 +427,7 @@ DispatchDecision handle_reply_recv_internal(
             }
         }
 
-        if (prev_node != nullptr && prev_node->is_virtual_irq) {
+        if (prev_node != nullptr && prev_node->is_virtual_irq()) {
             p1 = handle_irq_reply_phase(cur, prev_node, b_baton, cap_mode, now);
             if (p1.early_return) {
                 return p1.decision;

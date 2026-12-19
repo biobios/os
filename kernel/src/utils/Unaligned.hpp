@@ -53,7 +53,7 @@ struct Unaligned {
     }
 
     template <typename Self>
-        requires (!std::is_const_v<Self>)
+        requires std::is_same_v<Self, std::remove_cv_t<Self>>
     constexpr Self& operator|=(this Self& self, T val) {
         for (auto i = 0uz; i < num_elements; ++i) {
             self.data[i] |= static_cast<data_t>(val >> (i * alignment * 8));
@@ -62,7 +62,7 @@ struct Unaligned {
     }
     
     template <typename Self>
-        requires (!std::is_const_v<Self>)
+        requires std::is_same_v<Self, std::remove_cv_t<Self>>
     constexpr Self& operator&=(this Self& self, T val) {
         for (auto i = 0uz; i < num_elements; ++i) {
             self.data[i] &= static_cast<data_t>(val >> (i * alignment * 8));

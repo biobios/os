@@ -82,7 +82,7 @@ DispatchDecision Scheduler::pushIrqDomain(
     cartesianPush(dom->cartesian_root, nullptr, v_irq);
     dom->running_baton = v_irq;
 
-    irq->virtual_root.is_virtual_irq = true;
+    irq->virtual_root.virtual_irq_owner = irq;
     irq->virtual_root.own_baton = v_irq;
     irq->virtual_root.call_root = &irq->virtual_root;
     irq->virtual_root.call_prev = nullptr;

@@ -49,12 +49,15 @@ struct alignas(16) FpuState {
 static_assert(sizeof(FpuState) == 512 && alignof(FpuState) == 16);
 
 struct CallNode {
-    bool      is_virtual_irq{false}; // false: real Thread / true: future R_IRQ
-    Baton*    own_baton{nullptr};    // Own baton (set via TCBOp::BindBaton)
-    CallNode* call_root{nullptr};    // Call chain root (nullptr when not in chain)
-    CallNode* call_prev{nullptr};    // Upstream caller node (replaces reply_target)
-    CallNode* call_next{nullptr};    // Downstream callee node (replaces pending_server)
+    IRQHandler* virtual_irq_owner{nullptr}; // nullptr: real Thread / non-null: virtual R_IRQ owner
+    Baton*      own_baton{nullptr};           // Own baton (set via TCBOp::BindBaton)
+    CallNode*   call_root{nullptr};           // Call chain root (nullptr when not in chain)
+    CallNode*   call_prev{nullptr};           // Upstream caller node (replaces reply_target)
+    CallNode*   call_next{nullptr};           // Downstream callee node (replaces pending_server)
+
+    bool is_virtual_irq() const { return virtual_irq_owner != nullptr; }
 };
+static_assert(sizeof(CallNode) == 40, "CallNode size must remain 40 bytes");
 
 class alignas(64) Thread : public ObjectHeader, public CallNode {
 public:
@@ -282,12 +285,12 @@ inline void cleanup_ipc_send_slot(Thread* tcb) {
 }
 
 inline Thread* as_thread(CallNode* n) {
-    if (!n || n->is_virtual_irq) return nullptr;
+    if (!n || n->is_virtual_irq()) return nullptr;
     return static_cast<Thread*>(n);
 }
 
 inline const Thread* as_thread(const CallNode* n) {
-    if (!n || n->is_virtual_irq) return nullptr;
+    if (!n || n->is_virtual_irq()) return nullptr;
     return static_cast<const Thread*>(n);
 }
 

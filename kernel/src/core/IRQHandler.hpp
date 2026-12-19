@@ -22,7 +22,7 @@ public:
     Endpoint     irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
     Baton        virtual_baton{};              // Embedded virtual IRQ baton
     Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
-    CallNode     virtual_root{};               // Virtual root R_IRQ (is_virtual_irq = true, own_baton = &virtual_baton)
+    CallNode     virtual_root{};               // Virtual root R_IRQ (virtual_irq_owner = this, own_baton = &virtual_baton)
     BatonDomain  domain{};                     // Embedded execution domain for this IRQ
 
 private:
@@ -42,7 +42,7 @@ public:
 
     IRQHandler() {
         initialized_ = true;
-        virtual_root.is_virtual_irq = true;
+        virtual_root.virtual_irq_owner = this;
         virtual_root.own_baton = &virtual_baton;
         domain = BatonDomain{};
         domain.root_baton = &virtual_baton;
@@ -88,7 +88,7 @@ public:
         hw_mask_fn_ = nullptr;
         hw_owner_ctx_ = nullptr;
         hw_owner_idx_ = 0;
-        virtual_root.is_virtual_irq = true;
+        virtual_root.virtual_irq_owner = this;
         virtual_root.own_baton = &virtual_baton;
         domain = BatonDomain{};
         domain.root_baton = &virtual_baton;
@@ -101,13 +101,7 @@ public:
     }
 
     static IRQHandler* from_virtual_root(CallNode* n) {
-        if (!n || !n->is_virtual_irq) return nullptr;
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Winvalid-offsetof"
-        constexpr std::size_t kOffset = __builtin_offsetof(IRQHandler, virtual_root);
-#pragma GCC diagnostic pop
-        return reinterpret_cast<IRQHandler*>(
-            reinterpret_cast<std::uintptr_t>(n) - kOffset);
+        return n ? n->virtual_irq_owner : nullptr;
     }
 
     std::uint8_t get_vector() const { return vector; }

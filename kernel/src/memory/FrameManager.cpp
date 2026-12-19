@@ -3,6 +3,7 @@
 #include "utils/utils.hpp"
 #include <bit>
 #include <cstring>
+#include <memory>
 
 #ifndef SIZE_MAX
 #define SIZE_MAX (~static_cast<std::size_t>(0))
@@ -118,9 +119,9 @@ PageFrameDescriptor* FrameManager::allocatePages(std::size_t frame_length) {
 
     PageFrameDescriptor* pfd = &boot_descriptors_[desc_alloc_count_++];
     pfd->level = 0;
-    pfd->ownerType = PageOwnerType::FRAME_MANAGER;
+    pfd->ownerType = PageOwnerType::BOOT_BUMP;
     pfd->flags = DescriptorFlags::NONE;
-    __builtin_memcpy(pfd->ownerData, &alloc_phys, sizeof(alloc_phys));
+    std::construct_at(reinterpret_cast<BootBumpEntry*>(pfd->ownerData), BootBumpEntry{alloc_phys});
     return pfd;
 }
 
@@ -155,20 +156,10 @@ PageBlock<> FrameManager::allocateBlock(std::uint8_t level) {
 
     PageFrameDescriptor* pfd = &boot_descriptors_[desc_alloc_count_++];
     pfd->level = level;
-    pfd->ownerType = PageOwnerType::FRAME_MANAGER;
+    pfd->ownerType = PageOwnerType::BOOT_BUMP;
     pfd->flags = DescriptorFlags::HEAD;
-    __builtin_memcpy(pfd->ownerData, &alloc_phys, sizeof(alloc_phys));
+    std::construct_at(reinterpret_cast<BootBumpEntry*>(pfd->ownerData), BootBumpEntry{alloc_phys});
     return PageBlock<>{pfd};
-}
-
-void FrameManager::freeBlock(PageBlock<> /*block*/) {
-    // Zero-policy: Kernel does not free boot memory; memory reclamation is managed via UntypedMemory/user space.
-}
-
-void FrameManager::freeBlock(PageFrameDescriptor* /*pfd*/) {
-}
-
-void FrameManager::freePages(PageFrameDescriptor* /*returnedFrame*/, std::size_t /*frame_length*/) {
 }
 
 PhysicalAddress<void> FrameManager::getPhysicalAddress(PageBlock<> block) const {
@@ -177,17 +168,18 @@ PhysicalAddress<void> FrameManager::getPhysicalAddress(PageBlock<> block) const 
 }
 
 PhysicalAddress<void> FrameManager::getPhysicalAddress(const PageFrameDescriptor* pfd) const {
-    if (!pfd) return nullPhysicalAddress<void>();
-    std::uintptr_t phys = 0;
-    __builtin_memcpy(&phys, pfd->ownerData, sizeof(phys));
-    return createPhysicalAddress<void>(phys);
+    if (!pfd || pfd->ownerType != PageOwnerType::BOOT_BUMP) return nullPhysicalAddress<void>();
+    BootBumpEntry entry{};
+    __builtin_memcpy(&entry, pfd->ownerData, sizeof(entry));
+    return createPhysicalAddress<void>(entry.phys_addr);
 }
 
 PageFrameDescriptor* FrameManager::getDescriptor(PhysicalAddress<void> phys) const {
     for (std::size_t i = 0; i < desc_alloc_count_; ++i) {
-        std::uintptr_t stored = 0;
-        __builtin_memcpy(&stored, boot_descriptors_[i].ownerData, sizeof(stored));
-        if (stored == phys.get()) {
+        if (boot_descriptors_[i].ownerType != PageOwnerType::BOOT_BUMP) continue;
+        BootBumpEntry entry{};
+        __builtin_memcpy(&entry, boot_descriptors_[i].ownerData, sizeof(entry));
+        if (entry.phys_addr == phys.get()) {
             return const_cast<PageFrameDescriptor*>(&boot_descriptors_[i]);
         }
     }

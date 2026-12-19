@@ -55,15 +55,12 @@ public:
     FrameManager(oz_boot::BootMemoryMap* memmap, std::size_t frame_size);
 
     PageBlock<> allocateBlock(std::uint8_t level);
-    void freeBlock(PageBlock<> block);
-    void freeBlock(PageFrameDescriptor* pfd);
 
     PhysicalAddress<void> getPhysicalAddress(PageBlock<> block) const;
     PhysicalAddress<void> getPhysicalAddress(const PageFrameDescriptor* pfd) const;
     PageFrameDescriptor* getDescriptor(PhysicalAddress<void> phys) const;
 
     PageFrameDescriptor* allocatePages(std::size_t frame_length);
-    void freePages(PageFrameDescriptor* returnedFrame, std::size_t frame_length);
 
     std::size_t getTotalPageCount() const { return total_page_count_; }
     PageFrameDescriptor* getDescriptorArray() const { return const_cast<PageFrameDescriptor*>(boot_descriptors_); }
