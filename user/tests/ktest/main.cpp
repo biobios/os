@@ -4868,7 +4868,7 @@ static void cr_echo_reply_worker() {
     std::uint64_t rep_rax = oz::pack_ipc_ctrl(oz::Syscall::Reply, false,
                                               has_sc ? oz::IpcSendCapMode::COPY : oz::IpcSendCapMode::NONE);
     oz::sys_invoke_ipc(rep_rax, 0, 0xBEEF, 0, 0, 0, 0, send_c, 0);
-    oz::sys_park();
+    worker_exit();
 }
 
 void run_cnode_and_endpoint_rights_tests() {
@@ -5071,13 +5071,13 @@ static void ts_srv_borrowed_worker() {
     oz::IPCMessage req{}, rep{};
     oz::sys_recv(g_ts_ep_srv, &req);
     // While running on client's borrowed_sched:
-    // 1. BindSchedNode(other, borrowed_sched) must return SYS_ERR_BUSY (no Rebind-and-Switch)
-    g_ts_srv_bind_borrowed_res = oz::sys_tcb_bind_sched_node(g_ts_other_tcb, g_ts_borrowed_sched);
-    // 2. Configure(self, ...) must return SYS_ERR_BUSY
+    // 1. Configure(self, ...) must still return SYS_ERR_BUSY
     std::uint32_t self_tcb = current_worker_tcb_cap();
     g_ts_srv_self_cfg_res = oz::sys_tcb_configure(
         self_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
-        reinterpret_cast<std::uint64_t>(ts_srv_borrowed_worker), 0x700410004000ULL);
+        reinterpret_cast<std::uint64_t>(ts_srv_borrowed_worker), 0x700411004000ULL);
+    // 2. BindSchedNode(other, borrowed_sched) succeeds (0) and immediately switches to other_tcb
+    g_ts_srv_bind_borrowed_res = oz::sys_tcb_bind_sched_node(g_ts_other_tcb, g_ts_borrowed_sched);
     g_ts_srv_checked = true;
     while (g_ts_spin_for_idle) {
         __asm__ volatile("pause");
@@ -5126,7 +5126,7 @@ static void ts_reconfig_v2_worker() {
 void run_tcb_configure_and_bind_sched_safety_tests() {
     oz::sys_debug_print("\n\r--- 18. TCBOp::Configure Atomicity & BindSchedNode Safety Tests ---\n\r");
 
-    // 1. Borrowed sched protection (running on borrowed_sched rejects BindSchedNode, IDLE rebind via call_root succeeds)
+    // 1. Borrowed sched dynamic rebind (Issue 0112: non-self RUNNING & IDLE rebind succeed; Configure(self) still BUSY)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
@@ -5134,6 +5134,7 @@ void run_tcb_configure_and_bind_sched_safety_tests() {
         g_ts_ep_srv = ep_s;
 
         std::uint32_t other_tcb = ktest_make_worker(ts_reconfig_v2_worker, 0x700410000000ULL);
+        std::uint32_t other2_tcb = ktest_make_worker(ts_reconfig_v2_worker, 0x700418000000ULL);
         g_ts_other_tcb = other_tcb;
 
         std::uint32_t srv_tcb = ktest_make_worker(ts_srv_borrowed_worker, 0x700411000000ULL);
@@ -5146,15 +5147,25 @@ void run_tcb_configure_and_bind_sched_safety_tests() {
         g_ts_borrowed_sched = cli_bat;
         oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
 
-        g_ts_srv_bind_borrowed_res = 0;
+        g_ts_srv_bind_borrowed_res = -1;
         g_ts_srv_self_cfg_res = 0;
         g_ts_srv_checked = false;
         g_ts_restarted_ok = false;
         g_ts_spin_for_idle = true;
-        SchedResult sw_to = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 10000); // times out -> cli_bat is IDLE while borrowed by srv
-        std::int64_t idle_bind_res = oz::sys_tcb_bind_sched_node(other_tcb, cli_bat);
-        SchedResult sw_other = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
+        // First switch: srv hits Configure(self)==BUSY, then BindSchedNode(other, cli_bat) switches to other_tcb
+        SchedResult sw_rebind = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
+        bool running_rebind_ok = (sw_rebind.reason == SchedReason::ORPHANED &&
+                                  g_ts_restarted_ok &&
+                                  !g_ts_srv_checked &&
+                                  g_ts_srv_self_cfg_res == oz::SYS_ERR_BUSY);
+
+        // Rebind cli_bat back to cli_tcb so srv resumes, records BindSchedNode==0, and times out
         std::int64_t rebind_cli_res = oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+        g_ts_restarted_ok = false;
+        SchedResult sw_to = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 10000); // times out -> cli_bat is WAIT_START while borrowed by srv
+        std::int64_t idle_bind_res = oz::sys_tcb_bind_sched_node(other2_tcb, cli_bat);
+        SchedResult sw_other = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
+        std::int64_t rebind_cli_res2 = oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
         g_ts_spin_for_idle = false;
         SchedResult sw_done = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
 
@@ -5162,20 +5173,22 @@ void run_tcb_configure_and_bind_sched_safety_tests() {
         oz::sys_cap_delete(cli_bat);
         oz::sys_cap_delete(srv_tcb);
         oz::sys_cap_delete(srv_bat);
+        oz::sys_cap_delete(other2_tcb);
         oz::sys_cap_delete(other_tcb);
         oz::sys_cap_delete(ep_c);
         oz::sys_cap_delete(ep_s);
 
-        TEST_REPORT("KTEST", "Borrowed sched (running rejects BindSchedNode/Configure, IDLE rebind via call_root succeeds & resumes)",
+        TEST_REPORT("KTEST", "Borrowed sched (non-self RUNNING & IDLE rebind succeed; Configure(self) still BUSY)",
+                    running_rebind_ok &&
+                    rebind_cli_res == 0 &&
                     sw_to.reason == SchedReason::TIMEOUT &&
                     g_ts_srv_checked &&
+                    g_ts_srv_bind_borrowed_res == 0 &&
                     idle_bind_res == 0 &&
                     sw_other.reason == SchedReason::ORPHANED &&
                     g_ts_restarted_ok &&
-                    rebind_cli_res == 0 &&
-                    sw_done.reason == SchedReason::ORPHANED &&
-                    g_ts_srv_bind_borrowed_res == oz::SYS_ERR_BUSY &&
-                    g_ts_srv_self_cfg_res == oz::SYS_ERR_BUSY);
+                    rebind_cli_res2 == 0 &&
+                    sw_done.reason == SchedReason::ORPHANED);
     }
 
     // 2. Rebind-and-Switch succeeds on empty-VSpace target (#PF -> BLOCKED) & unwinds Blocked target with BLOCKED
@@ -6559,7 +6572,7 @@ static void abi_6word_echo_worker() {
     rep.r12 = 0xFFFFULL;
     oz::sys_raw_ipc(&rep);
     g_abi_reply_r12_preserved = (rep.rax == 0 && rep.r12 == 0xFFFFULL);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void abi_cap64_receiver_worker() {
@@ -6583,26 +6596,26 @@ static void abi_cap64_receiver_worker() {
     if (rep.r12 != 0x123456789ABCDEF0ULL) {
         g_abi_reply_r12_preserved = false;
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static void abi_phase2_client_worker() {
     oz::IPCMessage req{}, rep{};
     req.data[0] = 0x4242ULL;
     oz::sys_call(g_abi_ep_cli, &req, &rep);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void abi_phase2_async_cancel_server_worker() {
     oz::IPCMessage req{};
     if (oz::sys_reply_and_recv(g_abi_ep_srv, nullptr, &req, 0) != 0) {
-        oz::sys_park();
+        worker_exit();
     }
     oz::IPCMessage ok_rep{};
     ok_rep.data[0] = 0x9999ULL;
     // Completes Phase 1 Reply to client, then blocks on Recv with ipc_reply_completed == true
     g_abi_p2_cancel_err = oz::sys_reply_and_recv(g_abi_ep_srv, &ok_rep, &req, 0);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void run_ipc_64bit_cptr_abi_tests() {
@@ -6816,7 +6829,7 @@ static void ph_recv_with_slot_worker() {
                                 0, 0, 0, 0, 0, 0, g_ph_recv_cptr);
     g_ph_worker_res = r.code;
     g_ph_worker_ok = (r.code == 0 && !r.has_cap && r.rsi == 0x5151ULL);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_call_exit_worker() {
@@ -6829,12 +6842,12 @@ static void ph_replyrecv_phase2_occupied_worker() {
     auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv);
     if (r1.code != 0) {
         g_ph_worker_res = r1.code;
-        oz::sys_park();
+        worker_exit();
     }
     auto r2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::ReplyRecv), g_ph_ep_srv,
                                  0x6262ULL, 0, 0, 0, 0, 0, g_ph_recv_cptr);
     g_ph_worker_res = r2.code;
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_call_with_slot_worker() {
@@ -6842,7 +6855,7 @@ static void ph_call_with_slot_worker() {
                                 0x7171ULL, 0, 0, 0, 0, 0, g_ph_recv_cptr);
     g_ph_worker_res = r.code;
     g_ph_worker_ok = (r.code == 0 && !r.has_cap && r.rsi == 0x8181ULL);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_call_cap_with_slot_worker() {
@@ -6851,14 +6864,14 @@ static void ph_call_cap_with_slot_worker() {
         g_ph_ep_cli, 0x9191ULL, 0, 0, 0, 0,
         oz::to_root_cptr(g_ph_extra_cap), g_ph_recv_cptr);
     g_ph_worker_res = r.code;
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_midcall_delete_server_worker() {
     auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ph_ep_srv);
     if (r1.code != 0) {
         g_ph_worker_res = r1.code;
-        oz::sys_park();
+        worker_exit();
     }
     // Check client's slot is Placeholder right now, then externally delete it mid-Call!
     oz::CapInfo ph_info{};
@@ -6874,7 +6887,7 @@ static void ph_midcall_delete_server_worker() {
         oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
         0, 0xA1A1ULL, 0, 0, 0, 0, oz::to_root_cptr(g_ph_extra_cap), 0);
     g_ph_worker_res = r2.code;
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_capless_recv_and_reply_worker() {
@@ -6887,7 +6900,7 @@ static void ph_capless_recv_and_reply_worker() {
     } else {
         g_ph_worker_res = r.code ? r.code : -1;
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static volatile std::uint64_t g_ph_pf_addr = 0;
@@ -6907,14 +6920,14 @@ static void ph_pf_pager_worker() {
         g_ph_worker_ok = (oz::sys_cap_identify(g_ph_recv_slot, &dummy) != 0);
         oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_pf_faulting_worker() {
     volatile std::uint32_t* p = reinterpret_cast<volatile std::uint32_t*>(PH_FAULT_VA);
     *p = 0xDEADC0DEu;
     g_ph_worker_res2 = (*p == 0xDEADC0DEu) ? 1 : -1;
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ph_busy_server_hold_worker() {
@@ -6922,7 +6935,7 @@ static void ph_busy_server_hold_worker() {
     g_ph_worker_res2 = r.code;
     // Wait until destroyed mid-Call by parent
     oz::sys_notification_wait(g_ph_extra_cap, nullptr);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void run_ipc_recv_placeholder_tests() {
@@ -7452,7 +7465,7 @@ static void run_ipc_recv_placeholder_tests() {
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, bat, 50000); // Blocks in Recv with Placeholder at sub_cn[5]
 
             oz::sys_cap_delete(sub_cn); // ~CNode() triggers release_and_clear() on Placeholder -> wakes with -3
-            ktest_switch(oz::CAP_ROOT_SCHED_NODE, bat, 50000); // Let woken worker run to sys_park() cleanly without UAF
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, bat, 50000); // Let woken worker run to worker_exit() cleanly without UAF
 
             cnode_destroy_ok = (g_ph_worker_res == oz::SYS_ERR_CANCELLED);
 
@@ -7508,7 +7521,7 @@ static void ct_call_copy_verify_worker() {
                                  0, 0, 0, 0, 0, 0, 0);
     g_ct_ok = g_ct_ok && (r3.code == 0 && !r3.has_cap && r3.rsi == 0x3333ULL);
     oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0x303ULL);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_reply_mode_server_worker() {
@@ -7525,14 +7538,14 @@ static void ct_reply_mode_server_worker() {
                              0, 0xA2ULL, 0, 0, 0, 0, g_ct_send_cptr, 0).code
         : -1;
     g_ct_ok = (rep1 == 0 && rep2 == 0);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_replyrecv_reuse_server_worker() {
     auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
     if (r1.code != 0) {
         g_ct_res = r1.code;
-        oz::sys_park();
+        worker_exit();
     }
     // Reply(COPY_DELETE) on g_ct_send_cptr AND Phase 2 Recv into the EXACT SAME g_ct_send_cptr!
     auto r2 = oz::sys_invoke_ipc(
@@ -7543,14 +7556,14 @@ static void ct_replyrecv_reuse_server_worker() {
         g_ct_ok = (ktest_notif_signal(g_ct_send_cptr, 0x77ULL) == 0);
     }
     oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xB2ULL);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_reply_cpdel_perm_err_worker() {
     auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv), g_ct_ep_srv);
     if (r1.code != 0) {
         g_ct_res = r1.code;
-        oz::sys_park();
+        worker_exit();
     }
     // Attempt Reply(COPY_DELETE) on slot lacking REMOVE (either CPTR_ROOT or read-only CNode child)
     auto r_bad = oz::sys_invoke_ipc(
@@ -7560,7 +7573,7 @@ static void ct_reply_cpdel_perm_err_worker() {
     // Server sched must be preserved, so normal Reply now succeeds
     auto r_ok = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xC1ULL);
     g_ct_ok = (r_ok.code == 0);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_malicious_server_worker() {
@@ -7598,7 +7611,7 @@ static void ct_malicious_server_worker() {
     } else {
         oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_cnode_pass_server_worker() {
@@ -7622,7 +7635,7 @@ static void ct_cnode_pass_server_worker() {
                        oz::to_root_cptr(g_ct_stash_slot), sub4, oz::CapRights::ALL.raw());
     }
     oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xE2ULL);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_self_tcb_copydelete_server_worker() {
@@ -7633,7 +7646,7 @@ static void ct_self_tcb_copydelete_server_worker() {
             oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
             0, 0xDEAD5E1FULL, 0, 0, 0, 0, g_ct_send_cptr, 0);
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_client_call_refuse_cap_worker() {
@@ -7653,7 +7666,7 @@ static void ct_delete_client_server_worker() {
             0, 0xDEAD0C11ULL, 0, 0, 0, 0, g_ct_send_cptr, 0);
         g_ct_ok = (rep.code == 0);
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_stash_and_die_server_worker() {
@@ -7666,7 +7679,7 @@ static void ct_stash_and_die_server_worker() {
     }
     // Wait on hold notification until destroyed mid-Call
     oz::sys_notification_wait(g_ct_hold_notif, nullptr);
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_pin_cnode_server_worker() {
@@ -7692,7 +7705,7 @@ static void ct_irq_roundtrip_worker() {
     } else {
         oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0);
     }
-    oz::sys_park();
+    worker_exit();
 }
 
 static void ct_highlevel_server_worker() {
@@ -7707,7 +7720,7 @@ static void ct_highlevel_server_worker() {
         return oz::ipc::ServerReply::from_response(0x88ULL).with_cap(tmp_cptr, true);
     });
     g_ct_res = 0;
-    oz::sys_park();
+    worker_exit();
 }
 
 static void run_ipc_cap_transfer_semantics_tests() {
@@ -12518,7 +12531,7 @@ static void run_irq_sched_domain_unification_tests() {
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7B);
         g_idu_irq_cap = irq;
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 250000);
         g_idu_stop = false;
         g_idu_h1_count = 0;
 
@@ -15863,6 +15876,677 @@ static void run_sched_node_switch_abi_and_stateless_pull_tests() {
     }
 }
 
+// =============================================================================
+// 42. Issue 0112: All-State Dynamic Rebind & Unbind of TCB-Owned SchedNode
+// =============================================================================
+static volatile bool g_i112_r1_spin = true;
+static volatile bool g_i112_r1_ok = false;
+static std::uint32_t g_i112_a_cap = 0;
+static std::uint32_t g_i112_b_cap = 0;
+static std::uint32_t g_i112_target_tcb = 0;
+static std::uint32_t g_i112_target_tcb2 = 0;
+static std::uint32_t g_i112_target_sched = 0;
+static volatile std::int64_t g_i112_op_ret = -999;
+static volatile bool g_i112_flag1 = false;
+static volatile bool g_i112_flag2 = false;
+static volatile bool g_i112_flag3 = false;
+static volatile bool g_i112_spin = false;
+static oz::SchedNodeStateInfo g_i112_st_snap{};
+static volatile std::size_t g_i112_order_len = 0;
+static volatile int g_i112_order[4]{};
+static std::uint32_t g_i112_ep_c = 0;
+static std::uint32_t g_i112_ep_s = 0;
+static std::uint32_t g_i112_irq = 0;
+static std::uint32_t g_i112_irq_ep = 0;
+static volatile std::int64_t g_i112_rc_ctx_wr = 0;
+static volatile std::int64_t g_i112_rc_vs_wr = 0;
+static volatile std::int64_t g_i112_rc_cs_wr = 0;
+static volatile std::int64_t g_i112_rc_ctx_run = 0;
+static volatile std::int64_t g_i112_rc_vs_run = 0;
+static volatile std::int64_t g_i112_rc_cs_run = 0;
+
+static void i112_reg_sentinel_worker() {
+    std::uint64_t out_rax = 0, out_rdi = 0, out_rsi = 0;
+    std::uint64_t out_rdx = 0, out_rbx = 0, out_r12 = 0;
+    volatile bool* spin_ptr = &g_i112_r1_spin;
+    __asm__ volatile(
+        "movq $0x1111222233334444, %%rax\n\t"
+        "movq $0x5555666677778888, %%rdi\n\t"
+        "movq $0x9999AAAABBBBCCCC, %%rsi\n\t"
+        "movq $0xDDDDEEEEFFFF0001, %%rdx\n\t"
+        "movq $0x13579BDF2468ACE0, %%rbx\n\t"
+        "movq $0xFEDCBA9876543210, %%r12\n\t"
+        "1:\n\t"
+        "cmpb $0, (%[spin])\n\t"
+        "jne 1b\n\t"
+        "movq %%rax, %[o_rax]\n\t"
+        "movq %%rdi, %[o_rdi]\n\t"
+        "movq %%rsi, %[o_rsi]\n\t"
+        "movq %%rdx, %[o_rdx]\n\t"
+        "movq %%rbx, %[o_rbx]\n\t"
+        "movq %%r12, %[o_r12]\n\t"
+        : [o_rax] "=m"(out_rax), [o_rdi] "=m"(out_rdi), [o_rsi] "=m"(out_rsi),
+          [o_rdx] "=m"(out_rdx), [o_rbx] "=m"(out_rbx), [o_r12] "=m"(out_r12)
+        : [spin] "r"(spin_ptr)
+        : "rax", "rdi", "rsi", "rdx", "rbx", "r12", "cc", "memory");
+    g_i112_r1_ok = (out_rax == 0x1111222233334444ULL &&
+                    out_rdi == 0x5555666677778888ULL &&
+                    out_rsi == 0x9999AAAABBBBCCCCULL &&
+                    out_rdx == 0xDDDDEEEEFFFF0001ULL &&
+                    out_rbx == 0x13579BDF2468ACE0ULL &&
+                    out_r12 == 0xFEDCBA9876543210ULL);
+    worker_exit();
+}
+
+static void i112_parent_switch_worker() {
+    oz::sys_sched_node_switch(g_i112_a_cap, g_i112_b_cap, 40000);
+    g_i112_flag1 = true;
+    worker_exit();
+}
+
+static void i112_child_rebind_parent_worker() {
+    oz::sys_sched_node_get_state(g_i112_a_cap, &g_i112_st_snap);
+    g_i112_op_ret = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, g_i112_a_cap);
+    oz::sys_sched_node_get_state(g_i112_a_cap, &g_i112_st_snap);
+    g_i112_r1_spin = false;
+    worker_exit();
+}
+
+static void i112_order_1_worker() {
+    std::size_t idx = g_i112_order_len;
+    if (idx < 4) {
+        g_i112_order[idx] = 1;
+        g_i112_order_len = idx + 1;
+    }
+    worker_exit();
+}
+
+static void i112_order_2_worker() {
+    std::size_t idx = g_i112_order_len;
+    if (idx < 4) {
+        g_i112_order[idx] = 2;
+        g_i112_order_len = idx + 1;
+    }
+    worker_exit();
+}
+
+static void i112_order_3_worker() {
+    std::size_t idx = g_i112_order_len;
+    if (idx < 4) {
+        g_i112_order[idx] = 3;
+        g_i112_order_len = idx + 1;
+    }
+    worker_exit();
+}
+
+static void i112_flag2_worker() {
+    g_i112_flag2 = true;
+    worker_exit();
+}
+
+static void i112_child_rebind_root_worker() {
+    oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &g_i112_st_snap);
+    g_i112_op_ret = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, oz::CAP_ROOT_SCHED_NODE);
+    worker_exit();
+}
+
+static void i112_root_alt_worker() {
+    g_i112_flag2 = true;
+    oz::sys_tcb_bind_sched_node(oz::CAP_SELF_TCB, oz::CAP_ROOT_SCHED_NODE);
+    g_i112_flag3 = true;
+    worker_exit();
+}
+
+static void i112_self_to_parent_worker() {
+    std::int64_t r = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, g_i112_a_cap);
+    g_i112_op_ret = r;
+    oz::sys_sched_node_get_state(g_i112_a_cap, &g_i112_st_snap);
+    g_i112_flag2 = true;
+    worker_exit();
+}
+
+static void i112_reconfig_guard_worker() {
+    g_i112_rc_ctx_wr = oz::sys_tcb_set_context(
+        g_i112_target_tcb, reinterpret_cast<std::uint64_t>(i112_flag2_worker), 0x700F69004000ULL);
+    g_i112_rc_vs_wr = oz::sys_tcb_set_vspace(g_i112_target_tcb, oz::CAP_SELF_VSPACE);
+    g_i112_rc_cs_wr = oz::sys_tcb_set_cspace(g_i112_target_tcb, oz::CAP_SELF_CSPACE);
+    g_i112_rc_ctx_run = oz::sys_tcb_set_context(
+        g_i112_target_tcb2, reinterpret_cast<std::uint64_t>(i112_flag2_worker), 0x700F6A004000ULL);
+    g_i112_rc_vs_run = oz::sys_tcb_set_vspace(g_i112_target_tcb2, oz::CAP_SELF_VSPACE);
+    g_i112_rc_cs_run = oz::sys_tcb_set_cspace(g_i112_target_tcb2, oz::CAP_SELF_CSPACE);
+    worker_exit();
+}
+
+static void i112_child_unbind_parent_worker() {
+    g_i112_op_ret = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, 0);
+    oz::sys_sched_node_get_state(g_i112_a_cap, &g_i112_st_snap);
+    worker_exit();
+}
+
+static void i112_cli_call_worker() {
+    oz::IPCMessage req{}, rep{};
+    oz::sys_call(g_i112_ep_c, &req, &rep);
+    g_i112_flag1 = true;
+    worker_exit();
+}
+
+static void i112_srv_rebind_cli_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_i112_ep_s, &req) == 0) {
+        g_i112_op_ret = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, g_i112_target_sched);
+        g_i112_flag2 = true;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void i112_srv_spin_then_reply_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_recv(g_i112_ep_s, &req) == 0) {
+        g_i112_flag2 = true;
+        while (g_i112_spin) {
+            __asm__ volatile("pause");
+        }
+        oz::sys_reply(&rep);
+    }
+    g_i112_flag3 = true;
+    worker_exit();
+}
+
+static void i112_irq_trigger_worker() {
+    oz::sys_irq_trigger(g_i112_irq);
+    for (int i = 0; i < 200000; ++i) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+    g_i112_flag1 = true;
+    worker_exit();
+}
+
+static void i112_irq_rebind_handler() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_i112_irq_ep, &msg) == 0) {
+        g_i112_op_ret = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, g_i112_target_sched);
+        oz::sys_reply_and_recv(g_i112_irq_ep, &rep, &msg);
+    }
+    worker_exit();
+}
+
+void run_tcb_sched_node_dynamic_rebind_tests() {
+    oz::sys_debug_print("\n\r--- [TCB SchedNode All-State Dynamic Rebind Tests (Issue 0112)] ---\n\r");
+
+    // [1/6] WAIT_RETURN dynamic rebind, register preservation & RemainingTime preservation
+    {
+        g_i112_r1_spin = true;
+        g_i112_r1_ok = false;
+        g_i112_flag1 = false;
+        g_i112_op_ret = -999;
+        g_i112_st_snap = oz::SchedNodeStateInfo{};
+
+        std::uint32_t t_new = ktest_make_worker(i112_reg_sentinel_worker, 0x700F60000000ULL);
+        std::uint32_t temp_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_new, temp_b);
+        SchedResult r_pre = ktest_switch(oz::CAP_ROOT_SCHED_NODE, temp_b, 5000);
+
+        std::uint32_t t_a = ktest_make_worker(i112_parent_switch_worker, 0x700F61000000ULL);
+        std::uint32_t t_b = ktest_make_worker(i112_child_rebind_parent_worker, 0x700F62000000ULL);
+        std::uint32_t a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_i112_a_cap = a;
+        g_i112_b_cap = b;
+        g_i112_target_tcb = t_new;
+        oz::sys_tcb_bind_sched_node(t_a, a);
+        oz::sys_tcb_bind_sched_node(t_b, b);
+
+        std::int64_t sw_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 80000);
+        oz::SchedNodeStateInfo temp_st{}, a_post{};
+        oz::sys_sched_node_get_state(temp_b, &temp_st);
+        oz::sys_sched_node_get_state(a, &a_post);
+
+        bool ok = (r_pre.reason == SchedReason::TIMEOUT &&
+                   sw_res == 0 &&
+                   g_i112_op_ret == 0 &&
+                   g_i112_st_snap.state == oz::SchedNodeState::WAIT_RETURN &&
+                   g_i112_st_snap.has_callee && g_i112_st_snap.has_tcb &&
+                   g_i112_st_snap.remaining_us > 0 &&
+                   g_i112_r1_ok &&
+                   !g_i112_flag1 &&
+                   !temp_st.has_tcb &&
+                   !a_post.has_tcb && !a_post.has_callee);
+
+        oz::sys_cap_delete(b);
+        oz::sys_cap_delete(a);
+        oz::sys_cap_delete(temp_b);
+        oz::sys_cap_delete(t_b);
+        oz::sys_cap_delete(t_a);
+        oz::sys_cap_delete(t_new);
+
+        TEST_REPORT("KTEST", "Issue112 [1/6] WAIT_RETURN rebind preserves registers & RemainingTime", ok);
+    }
+
+    // [2/6] Frozen WAIT_START subchain rebind (tail, mid, root), Doorbell & unbind/rebind
+    {
+        g_i112_order_len = 0;
+        for (int i = 0; i < 4; ++i) g_i112_order[i] = 0;
+        std::uint32_t f_root = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t f_mid = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t f_tail = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t notif_f = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_sched_node_switch(f_mid, f_tail, 50000);
+        oz::sys_sched_node_switch(f_root, f_mid, 50000);
+        ktest_bind_sched_node_notif(f_root, notif_f, 0x1122ULL);
+
+        std::uint64_t sig = 0;
+        bool pre_silent = (oz::sys_notification_poll(notif_f, &sig) == oz::SYS_ERR_WOULDBLOCK);
+
+        std::uint32_t t_tail = ktest_make_worker(i112_order_1_worker, 0x700F63000000ULL);
+        std::uint32_t t_mid = ktest_make_worker(i112_order_2_worker, 0x700F64000000ULL);
+        std::uint32_t t_root = ktest_make_worker(i112_order_3_worker, 0x700F65000000ULL);
+
+        int b_tail = oz::sys_tcb_bind_sched_node(t_tail, f_tail);
+        bool tail_sig = (oz::sys_notification_poll(notif_f, &sig) == 0 && sig == 0x1122ULL);
+        int b_mid = oz::sys_tcb_bind_sched_node(t_mid, f_mid);
+        int b_root = oz::sys_tcb_bind_sched_node(t_root, f_root);
+        oz::SchedNodeStateInfo fr_st{}, fm_st{};
+        oz::sys_sched_node_get_state(f_root, &fr_st);
+        oz::sys_sched_node_get_state(f_mid, &fm_st);
+
+        std::int64_t run_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, f_root, 100000);
+        bool order_ok = (g_i112_order_len == 3 &&
+                         g_i112_order[0] == 1 && g_i112_order[1] == 2 && g_i112_order[2] == 3);
+
+        // Unbind & rebind frozen tail
+        g_i112_flag2 = false;
+        std::uint32_t f2_root = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t f2_tail = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t notif_f2 = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t t_tail2 = ktest_make_worker(i112_order_1_worker, 0x700F66000000ULL);
+        std::uint32_t t_tail3 = ktest_make_worker(i112_flag2_worker, 0x700F67000000ULL);
+        oz::sys_tcb_bind_sched_node(t_tail2, f2_tail);
+        oz::sys_sched_node_switch(f2_root, f2_tail, 50000);
+        ktest_bind_sched_node_notif(f2_root, notif_f2, 0x1123ULL);
+        oz::sys_notification_poll(notif_f2, &sig);
+
+        int unb_tail = oz::sys_tcb_bind_sched_node(t_tail2, 0);
+        oz::SchedNodeStateInfo f2_unb{}, f2_t_unb{};
+        oz::sys_sched_node_get_state(f2_root, &f2_unb);
+        oz::sys_sched_node_get_state(f2_tail, &f2_t_unb);
+        bool unb_silent = (oz::sys_notification_poll(notif_f2, &sig) == oz::SYS_ERR_WOULDBLOCK);
+        int reb_tail = oz::sys_tcb_bind_sched_node(t_tail3, f2_tail);
+        bool reb_sig = (oz::sys_notification_poll(notif_f2, &sig) == 0 && sig == 0x1123ULL);
+        std::int64_t run2 = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, f2_root, 50000);
+
+        oz::sys_cap_delete(t_tail3);
+        oz::sys_cap_delete(t_tail2);
+        oz::sys_cap_delete(notif_f2);
+        oz::sys_cap_delete(f2_tail);
+        oz::sys_cap_delete(f2_root);
+        oz::sys_cap_delete(t_root);
+        oz::sys_cap_delete(t_mid);
+        oz::sys_cap_delete(t_tail);
+        oz::sys_cap_delete(notif_f);
+        oz::sys_cap_delete(f_tail);
+        oz::sys_cap_delete(f_mid);
+        oz::sys_cap_delete(f_root);
+
+        TEST_REPORT("KTEST", "Issue112 [2/6] Frozen WAIT_START subchain rebind, Doorbell & unbind/rebind",
+                    pre_silent && b_tail == 0 && tail_sig && b_mid == 0 && b_root == 0 &&
+                    fr_st.has_callee && fm_st.has_callee && fr_st.has_tcb && fm_st.has_tcb &&
+                    run_res == 0 && order_ok &&
+                    unb_tail == 0 && f2_unb.has_callee &&
+                    f2_unb.dispatch_state == oz::SchedNodeDispatchState::Unready &&
+                    !f2_t_unb.has_tcb && unb_silent && reb_tail == 0 && reb_sig &&
+                    run2 == 0 && g_i112_flag2);
+    }
+
+    // [3/6] Root SchedNode WAIT_RETURN/RUNNING rebind, running-to-parent rebind & reconfig guards
+    {
+        // 3a. Root WAIT_RETURN -> root_alt_tcb -> RUNNING Root back to ktest
+        g_i112_flag2 = false;
+        g_i112_flag3 = false;
+        g_i112_op_ret = -999;
+        g_i112_st_snap = oz::SchedNodeStateInfo{};
+        std::uint32_t root_alt = ktest_make_worker(i112_root_alt_worker, 0x700F68000000ULL);
+        std::uint32_t child_tcb = ktest_make_worker(i112_child_rebind_root_worker, 0x700F69000000ULL);
+        std::uint32_t child_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_i112_target_tcb = root_alt;
+        oz::sys_tcb_bind_sched_node(child_tcb, child_b);
+        std::int64_t r3a = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, child_b, 50000);
+        bool ok_3a = (r3a == 0 &&
+                      g_i112_st_snap.state == oz::SchedNodeState::WAIT_RETURN &&
+                      g_i112_op_ret == 0 &&
+                      g_i112_flag2 && !g_i112_flag3);
+        oz::sys_cap_delete(child_b);
+        oz::sys_cap_delete(child_tcb);
+        oz::sys_cap_delete(root_alt);
+
+        // 3b. Running child rebinding itself to its own WAIT_RETURN parent
+        g_i112_flag1 = false;
+        g_i112_flag2 = false;
+        g_i112_op_ret = -999;
+        g_i112_st_snap = oz::SchedNodeStateInfo{};
+        std::uint32_t t_a = ktest_make_worker(i112_parent_switch_worker, 0x700F6A000000ULL);
+        std::uint32_t t_b = ktest_make_worker(i112_self_to_parent_worker, 0x700F6B000000ULL);
+        std::uint32_t a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_i112_a_cap = a;
+        g_i112_b_cap = b;
+        g_i112_target_tcb = t_b;
+        oz::sys_tcb_bind_sched_node(t_a, a);
+        oz::sys_tcb_bind_sched_node(t_b, b);
+        std::int64_t r3b = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+        bool ok_3b = (r3b == 0 &&
+                      g_i112_op_ret == 0 &&
+                      g_i112_st_snap.state == oz::SchedNodeState::RUNNING &&
+                      g_i112_flag2 && !g_i112_flag1);
+        oz::sys_cap_delete(b);
+        oz::sys_cap_delete(a);
+        oz::sys_cap_delete(t_b);
+        oz::sys_cap_delete(t_a);
+
+        // 3c. SetContext / SetVSpace / SetCSpace on WAIT_RETURN & RUNNING threads still return SYS_ERR_BUSY
+        g_i112_rc_ctx_wr = 0;
+        g_i112_rc_vs_wr = 0;
+        g_i112_rc_cs_wr = 0;
+        g_i112_rc_ctx_run = 0;
+        g_i112_rc_vs_run = 0;
+        g_i112_rc_cs_run = 0;
+        std::uint32_t t_wr = ktest_make_worker(i112_parent_switch_worker, 0x700F6C000000ULL);
+        std::uint32_t t_run = ktest_make_worker(i112_reconfig_guard_worker, 0x700F6D000000ULL);
+        std::uint32_t a_wr = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_wr = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_i112_a_cap = a_wr;
+        g_i112_b_cap = b_wr;
+        g_i112_target_tcb = t_wr;
+        g_i112_target_tcb2 = t_run;
+        oz::sys_tcb_bind_sched_node(t_wr, a_wr);
+        oz::sys_tcb_bind_sched_node(t_run, b_wr);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a_wr, 50000);
+        bool ok_3c = (g_i112_rc_ctx_wr == oz::SYS_ERR_BUSY &&
+                      g_i112_rc_vs_wr == oz::SYS_ERR_BUSY &&
+                      g_i112_rc_cs_wr == oz::SYS_ERR_BUSY &&
+                      g_i112_rc_ctx_run == oz::SYS_ERR_BUSY &&
+                      g_i112_rc_vs_run == oz::SYS_ERR_BUSY &&
+                      g_i112_rc_cs_run == oz::SYS_ERR_BUSY);
+        oz::sys_cap_delete(b_wr);
+        oz::sys_cap_delete(a_wr);
+        oz::sys_cap_delete(t_run);
+        oz::sys_cap_delete(t_wr);
+
+        TEST_REPORT("KTEST", "Issue112 [3/6] Root rebind, running-to-parent rebind & reconfig BUSY guards",
+                    ok_3a && ok_3b && ok_3c);
+    }
+
+    // [4/6] WAIT_RETURN & non-self RUNNING unbind (CAP_NULL) and safe unwind
+    {
+        // 4a. WAIT_RETURN unbind
+        g_i112_flag1 = false;
+        g_i112_op_ret = -999;
+        g_i112_st_snap = oz::SchedNodeStateInfo{};
+        std::uint32_t t_a = ktest_make_worker(i112_parent_switch_worker, 0x700F6E000000ULL);
+        std::uint32_t t_b = ktest_make_worker(i112_child_unbind_parent_worker, 0x700F6F000000ULL);
+        std::uint32_t a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t notif_a = oz::sys_notification_create(oz::CAP_RAM);
+        g_i112_a_cap = a;
+        g_i112_b_cap = b;
+        g_i112_target_tcb = t_a;
+        oz::sys_tcb_bind_sched_node(t_a, a);
+        oz::sys_tcb_bind_sched_node(t_b, b);
+        ktest_bind_sched_node_notif(a, notif_a, 0x1124ULL);
+        std::uint64_t sig = 0;
+        oz::sys_notification_poll(notif_a, &sig);
+
+        std::int64_t r4a = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+        int poll_a = oz::sys_notification_poll(notif_a, &sig);
+        oz::SchedNodeStateInfo a_post{};
+        oz::sys_sched_node_get_state(a, &a_post);
+        bool ok_4a = (r4a == 0 && g_i112_op_ret == 0 &&
+                      g_i112_st_snap.state == oz::SchedNodeState::WAIT_RETURN &&
+                      !g_i112_st_snap.has_tcb && g_i112_st_snap.has_callee &&
+                      !g_i112_flag1 && poll_a == 0 && sig == 0x1124ULL &&
+                      !a_post.has_tcb && !a_post.has_callee);
+        oz::sys_cap_delete(notif_a);
+        oz::sys_cap_delete(b);
+        oz::sys_cap_delete(a);
+        oz::sys_cap_delete(t_b);
+        oz::sys_cap_delete(t_a);
+
+        // 4b. Non-self RUNNING unbind (borrowed call-chain root)
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_i112_ep_c, &g_i112_ep_s);
+        g_i112_flag1 = false;
+        g_i112_flag2 = false;
+        g_i112_op_ret = -999;
+        g_i112_target_sched = 0;
+        std::uint32_t s_tcb = ktest_make_worker(i112_srv_rebind_cli_worker, 0x700F70000000ULL);
+        std::uint32_t c_tcb = ktest_make_worker(i112_cli_call_worker, 0x700F71000000ULL);
+        std::uint32_t b_s = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_i112_target_tcb = c_tcb;
+        oz::sys_tcb_bind_sched_node(s_tcb, b_s);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b_s, 50000); // s waits in Recv
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
+        SchedResult r4b_unb = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c, 50000);
+        bool mid_flag2_false = !g_i112_flag2;
+        int reb_c2 = oz::sys_tcb_bind_sched_node(c_tcb, b_c2);
+        SchedResult r4b_fin = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c2, 50000);
+        bool ok_4b = (r4b_unb.reason == SchedReason::ORPHANED &&
+                      mid_flag2_false && reb_c2 == 0 &&
+                      r4b_fin.reason == SchedReason::ORPHANED &&
+                      g_i112_op_ret == 0 && g_i112_flag2 && g_i112_flag1);
+        oz::sys_cap_delete(b_c2);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(b_s);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(s_tcb);
+        oz::sys_cap_delete(g_i112_ep_s);
+        oz::sys_cap_delete(g_i112_ep_c);
+
+        TEST_REPORT("KTEST", "Issue112 [4/6] WAIT_RETURN & non-self RUNNING unbind unwind safely",
+                    ok_4a && ok_4b);
+    }
+
+    // [5/6] IPC Call Chain root rebind, WAIT_RETURN active-sched mismatch guard & dormant own_sched fix
+    {
+        // 5a. Call chain root rebind from RUNNING B_c to WAIT_START B_new (fires Doorbell)
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_i112_ep_c, &g_i112_ep_s);
+        g_i112_flag1 = false;
+        g_i112_flag2 = false;
+        g_i112_op_ret = -999;
+        std::uint32_t s_tcb = ktest_make_worker(i112_srv_rebind_cli_worker, 0x700F72000000ULL);
+        std::uint32_t c_tcb = ktest_make_worker(i112_cli_call_worker, 0x700F73000000ULL);
+        std::uint32_t b_s = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_new = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t n_new = oz::sys_notification_create(oz::CAP_RAM);
+        ktest_bind_sched_node_notif(b_new, n_new, 0x1125ULL);
+        std::uint64_t sig = 0;
+        bool n_pre_silent = (oz::sys_notification_poll(n_new, &sig) == oz::SYS_ERR_WOULDBLOCK);
+        g_i112_target_tcb = c_tcb;
+        g_i112_target_sched = b_new;
+        oz::sys_tcb_bind_sched_node(s_tcb, b_s);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b_s, 50000);
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
+        SchedResult r5a_1 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c, 50000);
+        bool n_fired = (oz::sys_notification_poll(n_new, &sig) == 0 && sig == 0x1125ULL);
+        oz::SchedNodeStateInfo bn_st{};
+        oz::sys_sched_node_get_state(b_new, &bn_st);
+        SchedResult r5a_2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_new, 50000);
+        bool ok_5a = (n_pre_silent && r5a_1.reason == SchedReason::ORPHANED &&
+                      n_fired && bn_st.has_tcb &&
+                      r5a_2.reason == SchedReason::ORPHANED &&
+                      g_i112_op_ret == 0 && g_i112_flag2 && g_i112_flag1);
+        oz::sys_cap_delete(n_new);
+        oz::sys_cap_delete(b_new);
+        oz::sys_cap_delete(b_c);
+        oz::sys_cap_delete(b_s);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(s_tcb);
+        oz::sys_cap_delete(g_i112_ep_s);
+        oz::sys_cap_delete(g_i112_ep_c);
+
+        // 5b. WAIT_RETURN active-sched mismatch guard (S active on B_c, bound onto WAIT_RETURN A)
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_i112_ep_c, &g_i112_ep_s);
+        g_i112_flag1 = false;
+        g_i112_flag2 = false;
+        g_i112_flag3 = false;
+        g_i112_spin = true;
+        g_i112_op_ret = -999;
+        std::uint32_t s5b = ktest_make_worker(i112_srv_spin_then_reply_worker, 0x700F74000000ULL);
+        std::uint32_t c5b = ktest_make_worker(i112_cli_call_worker, 0x700F75000000ULL);
+        std::uint32_t b_s5b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c5b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s5b, b_s5b);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b_s5b, 50000);
+        oz::sys_tcb_bind_sched_node(c5b, b_c5b);
+        SchedResult r5b_to = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c5b, 10000); // C->S paused on b_c5b
+
+        std::uint32_t ta5b = ktest_make_worker(i112_parent_switch_worker, 0x700F76000000ULL);
+        std::uint32_t tb5b = ktest_make_worker(i112_child_rebind_parent_worker, 0x700F77000000ULL);
+        std::uint32_t a5b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b5b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t na5b = oz::sys_notification_create(oz::CAP_RAM);
+        g_i112_a_cap = a5b;
+        g_i112_b_cap = b5b;
+        g_i112_target_tcb = s5b;
+        oz::sys_tcb_bind_sched_node(ta5b, a5b);
+        oz::sys_tcb_bind_sched_node(tb5b, b5b);
+        ktest_bind_sched_node_notif(a5b, na5b, 0x1126ULL);
+        oz::sys_notification_poll(na5b, &sig);
+
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a5b, 50000);
+        oz::SchedNodeStateInfo a5b_mid{};
+        oz::sys_sched_node_get_state(a5b, &a5b_mid);
+        oz::sys_notification_poll(na5b, &sig); // drain unwind doorbell
+        bool mismatch_skipped = (r5b_to.reason == SchedReason::TIMEOUT &&
+                                 g_i112_flag2 && g_i112_op_ret == 0 &&
+                                 !g_i112_flag1 && !g_i112_flag3 &&
+                                 a5b_mid.state == oz::SchedNodeState::WAIT_START &&
+                                 a5b_mid.has_tcb &&
+                                 a5b_mid.dispatch_state == oz::SchedNodeDispatchState::Unready);
+        g_i112_spin = false;
+        SchedResult r5b_c = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c5b, 50000);
+        bool a5b_ready_sig = (oz::sys_notification_poll(na5b, &sig) == 0 && sig == 0x1126ULL);
+        SchedResult r5b_a = ktest_switch(oz::CAP_ROOT_SCHED_NODE, a5b, 50000);
+        bool ok_5b = (mismatch_skipped && r5b_c.reason == SchedReason::ORPHANED &&
+                      g_i112_flag1 && a5b_ready_sig &&
+                      r5b_a.reason == SchedReason::ORPHANED && g_i112_flag3);
+
+        oz::sys_cap_delete(na5b);
+        oz::sys_cap_delete(b5b);
+        oz::sys_cap_delete(a5b);
+        oz::sys_cap_delete(tb5b);
+        oz::sys_cap_delete(ta5b);
+        oz::sys_cap_delete(b_c5b);
+        oz::sys_cap_delete(b_s5b);
+        oz::sys_cap_delete(c5b);
+        oz::sys_cap_delete(s5b);
+        oz::sys_cap_delete(g_i112_ep_s);
+        oz::sys_cap_delete(g_i112_ep_c);
+
+        // 5c. Dual-ownership regression: S owns dormant B_s while callee of C; rebinding B_s to X detaches S
+        oz::sys_endpoint_create(oz::CAP_RAM, &g_i112_ep_c, &g_i112_ep_s);
+        g_i112_flag1 = false;
+        g_i112_flag2 = false;
+        g_i112_flag3 = false;
+        g_i112_spin = true;
+        std::uint32_t s5c = ktest_make_worker(i112_srv_spin_then_reply_worker, 0x700F78000000ULL);
+        std::uint32_t c5c = ktest_make_worker(i112_cli_call_worker, 0x700F79000000ULL);
+        std::uint32_t x5c = ktest_make_worker(i112_flag2_worker, 0x700F7A000000ULL);
+        std::uint32_t b_s5c = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c5c = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s5c, b_s5c);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b_s5c, 50000);
+        oz::sys_tcb_bind_sched_node(c5c, b_c5c);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c5c, 10000); // C->S paused; b_s5c dormant on S (S->call_root == C)
+        int bx = oz::sys_tcb_bind_sched_node(x5c, b_s5c);
+        g_i112_flag2 = false;
+        int unb_s = oz::sys_tcb_bind_sched_node(s5c, 0);
+        oz::SchedNodeStateInfo bs_st{};
+        oz::sys_sched_node_get_state(b_s5c, &bs_st);
+        SchedResult r5c_x = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_s5c, 50000);
+        g_i112_spin = false;
+        SchedResult r5c_fin = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c5c, 50000);
+        bool ok_5c = (bx == 0 && unb_s == 0 && bs_st.has_tcb &&
+                      r5c_x.reason == SchedReason::ORPHANED && g_i112_flag2 &&
+                      r5c_fin.reason == SchedReason::ORPHANED && g_i112_flag1 && !g_i112_flag3);
+
+        oz::sys_cap_delete(b_c5c);
+        oz::sys_cap_delete(b_s5c);
+        oz::sys_cap_delete(x5c);
+        oz::sys_cap_delete(c5c);
+        oz::sys_cap_delete(s5c);
+        oz::sys_cap_delete(g_i112_ep_s);
+        oz::sys_cap_delete(g_i112_ep_c);
+
+        TEST_REPORT("KTEST", "Issue112 [5/6] Call-chain rebind, WAIT_RETURN mismatch guard & dormant own_sched fix",
+                    ok_5a && ok_5b && ok_5c);
+    }
+
+    // [6/6] Paused-domain IRQ dynamic rebind/unbind & IRQ ReplyRecv self-rebind safety
+    {
+        auto run_irq_case = [&](std::uint8_t vec, int mode) -> bool {
+            std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, vec);
+            g_i112_irq = irq;
+            g_i112_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            g_i112_flag1 = false;
+            g_i112_flag2 = false;
+            g_i112_op_ret = -999;
+
+            std::uint32_t t1 = ktest_make_worker(i112_irq_trigger_worker, 0x700F7B000000ULL);
+            std::uint32_t t2 = ktest_make_worker(i112_flag2_worker, 0x700F7C000000ULL);
+            std::uint32_t h_tcb = ktest_make_worker(i112_irq_rebind_handler, 0x700F7D000000ULL);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+
+            oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // h waits in Recv(irq_ep)
+
+            if (mode == 0) {
+                g_i112_target_tcb = t2;
+                g_i112_target_sched = b;
+            } else if (mode == 1) {
+                g_i112_target_tcb = t1;
+                g_i112_target_sched = 0;
+            } else {
+                g_i112_target_tcb = h_tcb;
+                g_i112_target_sched = b;
+            }
+
+            oz::sys_tcb_bind_sched_node(t1, b);
+            std::int64_t sw = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
+            oz::SchedNodeStateInfo b_st{};
+            oz::sys_sched_node_get_state(b, &b_st);
+
+            bool ok = false;
+            if (mode == 0) {
+                ok = (sw == 0 && g_i112_op_ret == 0 && g_i112_flag2 && !g_i112_flag1 && !b_st.has_tcb);
+            } else if (mode == 1) {
+                ok = (sw == 0 && g_i112_op_ret == 0 && !g_i112_flag1 && !b_st.has_tcb);
+            } else {
+                ok = (sw == 0 && g_i112_op_ret == 0 && !g_i112_flag1 &&
+                      b_st.has_tcb && b_st.dispatch_state == oz::SchedNodeDispatchState::Unready);
+            }
+
+            oz::sys_irq_configure_budget(irq, 0, 0);
+            oz::sys_cap_delete(b_h);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(h_tcb);
+            oz::sys_cap_delete(t2);
+            oz::sys_cap_delete(t1);
+            oz::sys_cap_delete(irq);
+            return ok;
+        };
+
+        bool ok_6a = run_irq_case(0xA0, 0);
+        bool ok_6b = run_irq_case(0xA1, 1);
+        bool ok_6c = run_irq_case(0xA2, 2);
+
+        TEST_REPORT("KTEST", "Issue112 [6/6] Paused-domain IRQ rebind/unbind & ReplyRecv self-rebind safety",
+                    ok_6a && ok_6b && ok_6c);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -15914,6 +16598,7 @@ extern "C" void _start() {
     oz::ktest::run_pull_state_query_tests();
     oz::ktest::run_sched_node_3state_and_revoke_tests();
     oz::ktest::run_sched_node_switch_abi_and_stateless_pull_tests();
+    oz::ktest::run_tcb_sched_node_dynamic_rebind_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
