@@ -38,13 +38,13 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     if (!current_baton) current_baton = sched.current_domain->running_baton;
 
     std::size_t caller_depth = 0;
-    for (Baton* p = current_baton; p != nullptr && caller_depth <= 32; p = p->caller_baton) {
+    for (Baton* p = current_baton; p != nullptr && caller_depth <= 32; p = p->get_caller()) {
         ++caller_depth;
     }
     std::size_t sub_depth = 1;
-    if (baton->state == BatonState::WAIT_START) {
+    if (baton->get_state() == BatonState::WAIT_START) {
         sub_depth = 0;
-        for (Baton* s = baton; s != nullptr && sub_depth <= 32; s = s->callee_baton) {
+        for (Baton* s = baton; s != nullptr && sub_depth <= 32; s = s->get_callee()) {
             ++sub_depth;
         }
     }
@@ -54,13 +54,13 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 
     Thread* target = baton->thread;
 
-    if (baton->state == BatonState::WAIT_START) {
+    if (baton->get_state() == BatonState::WAIT_START) {
         if (quantum_us == 0 && !baton->has_budget()) {
             return fail_self(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
         }
 
         // 3. WAIT_START: validate tail_baton / actual_target
-        Baton* true_target = baton->tail_baton ? baton->tail_baton : baton;
+        Baton* true_target = baton->get_tail() ? baton->get_tail() : baton;
         Thread* actual_target = true_target->thread;
         if (actual_target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
@@ -92,7 +92,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     std::uint64_t now = oz::x86_64::rdtsc();
     sched.chargeAndPause(cur, now);
 
-    if (baton->state == BatonState::WAIT_START) {
+    if (baton->get_state() == BatonState::WAIT_START) {
         sched.spliceFrozenSubchain(current_baton, baton);
         return sched.resolveCurrentDispatch(nullptr, nullptr, {});
     }

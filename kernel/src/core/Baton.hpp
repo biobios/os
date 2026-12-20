@@ -9,6 +9,7 @@ namespace oz {
 class Thread;
 class Notification;
 struct BatonDomain;
+struct BatonChainLocation;
 
 enum class ThreadState : std::uint8_t;
 
@@ -19,6 +20,20 @@ enum class BatonDispatchState : std::uint8_t {
 };
 
 class Baton : public ObjectHeader {
+    friend class Scheduler;
+    friend struct BatonDomain;
+    friend void cartesianPushDown(Baton* node);
+    friend void cartesianPushDownPathTo(Baton* node);
+    friend void cartesianPush(Baton*& root, Baton* running, Baton* target);
+    friend void cartesianPopLeaf(Baton*& root, Baton* leaf);
+    friend Baton* cartesianSplitAt(Baton*& root, Baton* expired, std::uint64_t elapsed);
+    friend Baton* cartesianZipMerge(Baton* left_tree, Baton* right_tree);
+    friend BatonChainLocation locate_baton_chain(Baton* b);
+    friend Baton* find_frozen_root(Baton* b);
+    friend void remove_from_frozen_cartesian(Baton* root, Baton* target);
+    friend void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint64_t detail);
+    friend int test_cartesian_tree_algorithms();
+
 public:
     // --- タイムスライス・仮想時間 ---
     std::uint64_t quantum{0};                    // 直近スイッチ時に明示指定されたクォンタム (us)
@@ -27,6 +42,19 @@ public:
         std::uint64_t budget;                    // 既存コード互換用エイリアス
     };
     std::uint64_t last_sync_tsc{0};              // 最終同期TSC
+    std::uint64_t subchain_consumed_offset{0};   // 分断中累積消費時間 (デバッグ・復帰検証用)
+
+    // --- バインド情報 ---
+    Thread* thread{nullptr};                     // 紐づくスレッド
+
+    // Global registry intrusive list
+    Baton* reg_prev_{nullptr};
+    Baton* reg_next_{nullptr};
+
+    bool is_infinite{false};                     // ルートバトン専用: 無限仮想時間フラグ
+
+private:
+    BatonState state{BatonState::IDLE};          // バトン状態マシン
 
     // --- 委譲チェーン (Call Stack) ポインタ ---
     Baton* caller_baton{nullptr};                // 呼出元バトン (親方向)
@@ -41,27 +69,9 @@ public:
     // --- 中断サブチェーン管理 & 遅延評価タグ ---
     Baton* sub_min_baton{nullptr};               // 配下サブチェーンの最短ノードキャッシュ
     std::uint64_t lazy_delta{0};                 // 部分木に未適用の遅延減算タグ (Push-Down用 ★O(1)分断)
-    std::uint64_t subchain_consumed_offset{0};   // 分断中累積消費時間 (デバッグ・復帰検証用)
 
-    // --- バインド情報 ---
-    Thread* thread{nullptr};                     // 紐づくスレッド
-    BatonState state{BatonState::IDLE};          // バトン状態マシン
-    bool is_infinite{false};                     // ルートバトン専用: 無限仮想時間フラグ
-
-    // --- Metadata & Notification ---
+    // --- Metadata ---
     BatonDomain* owner_domain{nullptr};          // Top-most baton (caller_baton == nullptr) owning domain
-
-    // Global registry intrusive list
-    Baton* reg_prev_{nullptr};
-    Baton* reg_next_{nullptr};
-
-    // CDT-participating bound notification CSlot
-    alignas(64) Capability bound_notif_cslot{};
-
-    Baton();
-    ~Baton();
-
-    void detach_from_execution();
 
     inline void resetCartesian() {
         cartesian_parent = nullptr;
@@ -69,6 +79,22 @@ public:
         cartesian_right = nullptr;
         lazy_delta = 0;
     }
+
+public:
+    // CDT-participating bound notification CSlot
+    alignas(64) Capability bound_notif_cslot{};
+
+    Baton();
+    ~Baton();
+
+    BatonState get_state() const { return state; }
+    Baton* get_caller() const { return caller_baton; }
+    Baton* get_callee() const { return callee_baton; }
+    Baton* get_tail() const { return tail_baton; }
+    BatonDomain* get_owner_domain() const { return owner_domain; }
+    std::uint64_t get_lazy_delta() const { return lazy_delta; }
+
+    void detach_from_execution();
 
     inline void detach_chain_links_to_idle() {
         resetCartesian();

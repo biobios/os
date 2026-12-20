@@ -53,7 +53,7 @@ void IRQHandler::unregisterAndReset() {
                                    : virtual_baton.thread;
             sched->chargeAndPause(charge_t, now);
         }
-        if (virtual_baton.callee_baton != nullptr) {
+        if (virtual_baton.get_callee() != nullptr) {
             sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
         } else {
             domain.pop_leaf(&virtual_baton, /*orphan_thread=*/true);

@@ -176,10 +176,10 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
                                b != nullptr && sched != nullptr &&
                                sched->current_domain->running_baton == b);
     if (b != nullptr) {
-        if (b->state == BatonState::WAIT_RETURN || b->state == BatonState::WAIT_START) {
+        if (b->get_state() == BatonState::WAIT_RETURN || b->get_state() == BatonState::WAIT_START) {
             return SYS_ERR_BUSY;
         }
-        if (b->state == BatonState::RUNNING && !self_leaf_handback) {
+        if (b->get_state() == BatonState::RUNNING && !self_leaf_handback) {
             return SYS_ERR_BUSY;
         }
     }
@@ -233,7 +233,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
                     handled_running_baton = true;
                 } else if (res.status == LeafDetachStatus::NotLeaf) {
-                    if ((call_b->state == BatonState::WAIT_RETURN || call_b->state == BatonState::WAIT_START) &&
+                    if ((call_b->get_state() == BatonState::WAIT_RETURN || call_b->get_state() == BatonState::WAIT_START) &&
                         call_b->thread != t) {
                         orphan_baton_waiter(call_b->thread);
                     }
@@ -256,7 +256,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             if (irq && irq->inflight_handler == t) {
                 irq->inflight_handler = nullptr;
             }
-            if (call_b && call_b->state == BatonState::WAIT_RETURN) {
+            if (call_b && call_b->get_state() == BatonState::WAIT_RETURN) {
                 if (call_b->thread != nullptr && call_b->thread != t &&
                     !call_b->thread->is_in_fault_ipc()) {
                     set_baton_switch_result(call_b->thread, SchedReason::ORPHANED, 0);
@@ -492,7 +492,7 @@ void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
 void Thread::on_own_baton_cslot_released(Thread* t, Baton* old_baton) {
     if (!t || !old_baton) return;
     if (t->own_baton != old_baton) return;
-    if (old_baton->state != BatonState::IDLE) {
+    if (old_baton->get_state() != BatonState::IDLE) {
         old_baton->detach_from_execution();
         t->own_baton = nullptr;
     } else {

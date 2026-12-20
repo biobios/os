@@ -18,7 +18,7 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
         return SYS_ERR_BUSY;
     }
     Baton* active_b = t->get_active_baton();
-    if (active_b && (active_b->is_in_chain() || active_b->state == BatonState::WAIT_START)) {
+    if (active_b && (active_b->is_in_chain() || active_b->get_state() == BatonState::WAIT_START)) {
         return SYS_ERR_BUSY;
     }
     if (t->state != ThreadState::Runnable &&
@@ -29,9 +29,9 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
 }
 
 bool is_chain_or_frozen(const Baton* b) {
-    return b->state == BatonState::RUNNING ||
-           b->state == BatonState::WAIT_RETURN ||
-           b->state == BatonState::WAIT_START;
+    return b->get_state() == BatonState::RUNNING ||
+           b->get_state() == BatonState::WAIT_RETURN ||
+           b->get_state() == BatonState::WAIT_START;
 }
 
 InvocationOutcome tcb_unbind_baton(Thread* ctx, Capability* target_slot, Thread* target_thread) {
@@ -41,13 +41,13 @@ InvocationOutcome tcb_unbind_baton(Thread* ctx, Capability* target_slot, Thread*
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
     if (old_own) {
-        if (old_own->state == BatonState::WAIT_RETURN || old_own->state == BatonState::WAIT_START) {
+        if (old_own->get_state() == BatonState::WAIT_RETURN || old_own->get_state() == BatonState::WAIT_START) {
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
         }
         bool was_self_active = (target_thread == ctx &&
                                 target_thread->get_active_baton() == old_own &&
                                 sched.current_domain->running_baton == old_own);
-        if (old_own->state == BatonState::RUNNING && !was_self_active) {
+        if (old_own->get_state() == BatonState::RUNNING && !was_self_active) {
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
         }
 
