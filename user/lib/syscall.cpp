@@ -815,47 +815,34 @@ int sys_sched_node_bind_notification(std::uint32_t sched_cap, std::uint32_t noti
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_sched_node_get_state(std::uint32_t sched_cap, SchedNodeStateInfo* out_info, bool peek) {
-    const std::uint64_t flags = peek ? SchedNodeGetStateFlags::PEEK : SchedNodeGetStateFlags::NONE;
+int sys_sched_node_get_state(std::uint32_t sched_cap, SchedNodeStateInfo* out_info) {
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               root_slot_cptr(sched_cap),
                               static_cast<std::uint64_t>(SchedNodeOp::GetState),
-                              flags);
+                              0);
     if (res.code < 0) return static_cast<int>(res.code);
     if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
     if (out_info) {
-        out_info->state              = unpack_sched_node_state(res.rdx);
-        out_info->dispatch_state     = unpack_sched_node_dispatch_state(res.rdx);
-        out_info->is_infinite        = unpack_sched_node_is_infinite(res.rdx);
-        out_info->remaining_us       = res.r10;
-        out_info->last_unwind_reason = static_cast<SchedReason>(res.r8);
-        out_info->last_unwind_detail = res.r9;
+        out_info->state          = unpack_sched_node_state(res.rdx);
+        out_info->dispatch_state = unpack_sched_node_dispatch_state(res.rdx);
+        out_info->is_infinite    = unpack_sched_node_is_infinite(res.rdx);
+        out_info->has_callee     = unpack_sched_node_has_callee(res.rdx);
+        out_info->has_tcb        = unpack_sched_node_has_tcb(res.rdx);
+        out_info->remaining_us   = res.r10;
     }
     return 0;
 }
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
-SchedResult sys_sched_node_switch(std::uint32_t target_sched_cap, std::uint64_t time_limit_us) {
-    IpcRegs regs{};
-    regs.rax = pack_ipc_ctrl(Syscall::Call);
-    regs.rdi = root_slot_cptr(target_sched_cap);
-    regs.rsi = static_cast<std::uint64_t>(SchedNodeOp::Switch);
-    regs.rdx = time_limit_us;
-    sys_raw_ipc(&regs);
-
-    SchedResult res;
-    if (static_cast<std::int64_t>(regs.rax) < 0) {
-        res.reason = static_cast<SchedReason>(regs.rax);
-        res.detail = 0;
-    } else {
-        res.reason = static_cast<SchedReason>(regs.rsi);
-        res.detail = regs.rdx;
-    }
-    return res;
+std::int64_t sys_sched_node_switch(std::uint32_t caller_sched_cap, std::uint32_t callee_sched_cap, std::uint64_t time_limit_us) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                              root_slot_cptr(caller_sched_cap),
+                              static_cast<std::uint64_t>(SchedNodeOp::Switch),
+                              time_limit_us,
+                              0, 0, 0,
+                              root_slot_cptr(callee_sched_cap),
+                              0);
+    return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
 }
-
-#pragma GCC diagnostic pop
 
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot) {
     std::uint64_t dest_cptr = (dest_slot != 0 && dest_slot != INVALID_CAP_ID) ? root_slot_cptr(dest_slot) : 0;

@@ -750,8 +750,10 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     oz::sys_tcb_bind_sched_node(worker_tcb, worker_sched);
-    oz::SchedResult w_res = oz::sys_sched_node_switch(worker_sched, 10000);
-    if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
+    std::int64_t w_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, worker_sched, 10000);
+    oz::SchedNodeStateInfo w_st{};
+    if (w_res == 0 && oz::sys_sched_node_get_state(worker_sched, &w_st) == 0 &&
+        w_st.dispatch_state == oz::SchedNodeDispatchState::Unready) {
         oz::sys_debug_print("[Display] Console worker initialized and passive.\n\r");
     }
     oz::sys_cap_delete(worker_sched);

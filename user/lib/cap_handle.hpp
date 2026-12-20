@@ -971,23 +971,18 @@ public:
         return SchedNodeHandle(encode_cptr(slot, 12), true);
     }
 
-    SchedResult switch_to(std::uint64_t time_limit_us = 0) const {
-        IpcRegs regs{};
-        regs.rax = pack_ipc_ctrl(Syscall::Call);
-        regs.rdi = to_root_cptr(cptr_);
-        regs.rsi = static_cast<std::uint64_t>(SchedNodeOp::Switch);
-        regs.rdx = time_limit_us;
-        sys_raw_ipc(&regs);
-
-        SchedResult res{};
-        if (static_cast<std::int64_t>(regs.rax) < 0) {
-            res.reason = static_cast<SchedReason>(regs.rax);
-            res.detail = 0;
-        } else {
-            res.reason = static_cast<SchedReason>(regs.rsi);
-            res.detail = regs.rdx;
+    std::int64_t switch_to(std::uint64_t callee_cptr, std::uint64_t time_limit_us = 0) const {
+        if (callee_cptr == CPTR_NULL || callee_cptr == INVALID_CAP_ID) {
+            return SYS_ERR_INVALID_CPTR;
         }
-        return res;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(SchedNodeOp::Switch),
+                                  time_limit_us,
+                                  0, 0, 0,
+                                  to_root_cptr(callee_cptr),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
@@ -1002,21 +997,20 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t get_state(SchedNodeStateInfo* out_info, bool peek = false) const {
-        const std::uint64_t flags = peek ? SchedNodeGetStateFlags::PEEK : SchedNodeGetStateFlags::NONE;
+    std::int64_t get_state(SchedNodeStateInfo* out_info) const {
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                                   cptr_,
                                   static_cast<std::uint64_t>(SchedNodeOp::GetState),
-                                  flags);
+                                  0);
         if (res.code < 0) return res.code;
         if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
         if (out_info) {
-            out_info->state              = unpack_sched_node_state(res.rdx);
-            out_info->dispatch_state     = unpack_sched_node_dispatch_state(res.rdx);
-            out_info->is_infinite        = unpack_sched_node_is_infinite(res.rdx);
-            out_info->remaining_us       = res.r10;
-            out_info->last_unwind_reason = static_cast<SchedReason>(res.r8);
-            out_info->last_unwind_detail = res.r9;
+            out_info->state          = unpack_sched_node_state(res.rdx);
+            out_info->dispatch_state = unpack_sched_node_dispatch_state(res.rdx);
+            out_info->is_infinite    = unpack_sched_node_is_infinite(res.rdx);
+            out_info->has_callee     = unpack_sched_node_has_callee(res.rdx);
+            out_info->has_tcb        = unpack_sched_node_has_tcb(res.rdx);
+            out_info->remaining_us   = res.r10;
         }
         return 0;
     }

@@ -212,10 +212,18 @@ extern "C" void _start() {
         oz::sys_exit(1);
     }
 
+    std::uint32_t drivman_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(drivman_proc.tcb_cap, drivman_sched);
+    oz::sys_cspace_cap_insert(
+        drivman_proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, drivman_sched,
+        oz::CapRights::for_sched_node(
+            oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+            oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw());
+
     oz::ProcessStartupInfo sched_startup_info{};
     std::uint32_t tcb_mem_slot = sched_startup_info.alloc_and_add_cap(oz::CapRole::CUSTOM, "tcb:memman");
     std::uint32_t tcb_vfs_slot = sched_startup_info.alloc_and_add_cap(oz::CapRole::CUSTOM, "tcb:vfs");
-    std::uint32_t tcb_dm_slot  = sched_startup_info.alloc_and_add_cap(oz::CapRole::CUSTOM, "tcb:drivman");
+    std::uint32_t sched_dm_slot = sched_startup_info.alloc_and_add_cap(oz::CapRole::CUSTOM, "sched:drivman");
     std::uint32_t tcb_pm_slot  = sched_startup_info.alloc_and_add_cap(oz::CapRole::CUSTOM, "tcb:procman");
 
     auto sched_proc = oz::loader::spawn_process(
@@ -231,11 +239,13 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, 3, sched_notif, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_mem_slot, mem_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_vfs_slot, vfs_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_dm_slot, drivman_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, sched_dm_slot, drivman_sched, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cap_delete(drivman_sched);
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_pm_slot, procman_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_RAM, sched_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(sched_ram);
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, oz::CAP_ROOT_SCHED_NODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] Sched configured with pre-wired Core 5 TCBs.\n\r");
 
     // Delegate remaining primary RAM (Slot 240) to MemMan

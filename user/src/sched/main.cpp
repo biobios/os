@@ -201,7 +201,12 @@ static void sched_ipc_worker() {
     oz::IPCMessage resp{};
     std::uint32_t recv_slot = oz::g_slot_allocator.allocate_one();
     while (true) {
-        int res = oz::sys_reply_recv(CAP_SCHED_RECV, has_reply ? &resp : nullptr, &req, recv_slot);
+        std::uint32_t reply_flags = (has_reply && resp.has_cap) ? oz::IPC_FLAG_CAP_COPY_DELETE : 0;
+        std::uint32_t sent_temp_cap = (has_reply && resp.has_cap) ? resp.transferred_cap : oz::INVALID_CAP_ID;
+        int res = oz::sys_reply_and_recv(CAP_SCHED_RECV, has_reply ? &resp : nullptr, &req, reply_flags, recv_slot);
+        if (sent_temp_cap != oz::INVALID_CAP_ID) {
+            oz::g_slot_allocator.free(sent_temp_cap);
+        }
         if (res != 0) {
             has_reply = false;
             continue;
@@ -225,7 +230,23 @@ static void sched_ipc_worker() {
                 if (sched_node != oz::INVALID_CAP_ID) {
                     oz::sys_tcb_bind_sched_node(cap, sched_node);
                     std::size_t idx = add_sched_node(sched_node, priority, budget, cap);
-                    resp.data[0] = (idx < MAX_SCHED_NODES) ? 0 : 1;
+                    if (idx < MAX_SCHED_NODES) {
+                        resp.data[0] = 0;
+                        std::uint32_t temp_slot = oz::g_slot_allocator.allocate_one();
+                        if (temp_slot != oz::INVALID_CAP_ID) {
+                            auto delegate_rights = oz::CapRights::for_sched_node(
+                                oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+                                oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+                            if (oz::sys_cap_copy(temp_slot, sched_node, delegate_rights) == 0) {
+                                resp.transferred_cap = temp_slot;
+                                resp.has_cap = true;
+                            } else {
+                                oz::g_slot_allocator.free(temp_slot);
+                            }
+                        }
+                    } else {
+                        resp.data[0] = 1;
+                    }
                 } else {
                     resp.data[0] = 1;
                 }
@@ -239,9 +260,19 @@ static void sched_ipc_worker() {
             if (sched_node != oz::INVALID_CAP_ID) {
                 std::size_t idx = add_sched_node(sched_node, priority, budget, oz::INVALID_CAP_ID);
                 if (idx < MAX_SCHED_NODES) {
-                    resp.data[0] = 0;
-                    resp.transferred_cap = sched_node;
-                    resp.has_cap = true;
+                    std::uint32_t temp_slot = oz::g_slot_allocator.allocate_one();
+                    if (temp_slot != oz::INVALID_CAP_ID &&
+                        oz::sys_cap_copy(temp_slot, sched_node, static_cast<std::uint32_t>(oz::CapRights::ALL.raw())) == 0) {
+                        resp.data[0] = 0;
+                        resp.transferred_cap = temp_slot;
+                        resp.has_cap = true;
+                    } else {
+                        if (temp_slot != oz::INVALID_CAP_ID) {
+                            oz::g_slot_allocator.free(temp_slot);
+                        }
+                        remove_sched_node_by_slot(idx);
+                        resp.data[0] = 1;
+                    }
                 } else {
                     free_sched_node(sched_node);
                     resp.data[0] = 1;
@@ -267,41 +298,8 @@ static void sched_ipc_worker() {
         } else if (cmd == oz::ipc::SchedCmd::GET_SCHED_INFO) {
             resp.data[0] = 0;
             resp.data[1] = g_active_count;
-        } else if (cmd == oz::ipc::SchedCmd::REGISTER_IRQ_HANDLER) {
-            if (req.has_cap) {
-                std::uint64_t budget_us = req.data[2] ? req.data[2] : 5000;
-                std::uint32_t sched_node = alloc_sched_node();
-                oz::sys_tcb_bind_sched_node(req.transferred_cap, sched_node);
-
-                // Register handler block for replenishment tracking
-                std::size_t h_idx = MAX_IRQ_HANDLERS;
-                for (std::size_t i = 0; i < MAX_IRQ_HANDLERS; ++i) {
-                    if (!g_irq_handlers[i].in_use) {
-                        h_idx = i;
-                        break;
-                    }
-                }
-                if (h_idx < MAX_IRQ_HANDLERS) {
-                    std::uint64_t badge = (1ULL << (50 + h_idx));
-                    g_irq_handlers[h_idx].in_use = true;
-                    g_irq_handlers[h_idx].tcb_cap = req.transferred_cap;
-                    g_irq_handlers[h_idx].sched_cap = sched_node;
-                    g_irq_handlers[h_idx].budget_us = budget_us;
-                    g_irq_handlers[h_idx].badge = badge;
-                    g_irq_handlers[h_idx].consecutive_timeouts = 0;
-                }
-
-                resp.data[0] = 0;
-
-                // Run handler once to let it initialize and enter reservation wait (sys_irq_wait)
-                oz::SchedResult init_res = oz::sys_sched_node_switch(sched_node, budget_us);
-                if (static_cast<std::int64_t>(init_res.reason) < 0) {
-                    resp.data[0] = 1;
-                }
-            } else {
-                resp.data[0] = 1;
-            }
         } else {
+            // Includes currently unused REGISTER_IRQ_HANDLER passive-worker registration.
             resp.data[0] = 1;
         }
         has_reply = true;
@@ -317,13 +315,17 @@ static void process_woken_mask(std::uint64_t woken_mask) {
             oz::sys_debug_print("[Sched] IRQ Handler budget exhausted. Resuming handler on own_sched...\n\r");
 
             // Resume interrupted IRQ handler from its interrupted rip
-            oz::SchedResult res = oz::sys_sched_node_switch(g_irq_handlers[i].sched_cap, g_irq_handlers[i].budget_us);
-            oz::sys_debug_print("[Sched] Replenishment sched_node_switch returned reason=");
-            print_dec(static_cast<std::uint64_t>(res.reason));
+            std::int64_t sw_res = oz::sys_sched_node_switch(
+                oz::CAP_ROOT_SCHED_NODE, g_irq_handlers[i].sched_cap, g_irq_handlers[i].budget_us);
+            oz::SchedNodeStateInfo st{};
+            int st_res = (sw_res == 0) ? oz::sys_sched_node_get_state(g_irq_handlers[i].sched_cap, &st) : -1;
+            oz::sys_debug_print("[Sched] Replenishment sched_node_switch status=");
+            print_dec(static_cast<std::uint64_t>(sw_res));
+            oz::sys_debug_print(" remaining_us=");
+            print_dec(st_res == 0 ? st.remaining_us : 0);
             oz::sys_debug_print("\n\r");
 
-            // Handle SchedReason::TIMEOUT return reason
-            if (res.reason == oz::SchedReason::TIMEOUT) {
+            if (st_res == 0 && st.remaining_us == 0) {
                 g_irq_handlers[i].consecutive_timeouts++;
                 oz::sys_debug_print("[Sched] WARNING: IRQ handler timed out again on re-execution! consecutive=");
                 print_dec(g_irq_handlers[i].consecutive_timeouts);
@@ -375,6 +377,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         for (std::size_t i = 0; i < info->num_caps; ++i) {
             const auto& cap = info->caps[i];
             if (cap.role == oz::CapRole::CUSTOM &&
+                cap.name[0] == 's' && cap.name[1] == 'c' && cap.name[2] == 'h' &&
+                cap.name[3] == 'e' && cap.name[4] == 'd' && cap.name[5] == ':') {
+                add_sched_node(cap.slot, 1, 50000);
+                oz::sys_debug_print("[Sched] Pre-wired Core 5 SchedNode registered: ");
+                oz::sys_debug_print(cap.name);
+                oz::sys_debug_print("\n\r");
+            } else if (cap.role == oz::CapRole::CUSTOM &&
                 cap.name[0] == 't' && cap.name[1] == 'c' && cap.name[2] == 'b' && cap.name[3] == ':') {
                 std::uint32_t sched_node = alloc_sched_node();
                 if (sched_node != oz::INVALID_CAP_ID) {
@@ -399,8 +408,10 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     // Initial hand-off to let worker reach sys_reply_recv and unbind
     std::uint32_t worker_sched = alloc_sched_node();
     oz::sys_tcb_bind_sched_node(worker_tcb, worker_sched);
-    oz::SchedResult w_res = oz::sys_sched_node_switch(worker_sched, 10000);
-    if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
+    std::int64_t w_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, worker_sched, 10000);
+    oz::SchedNodeStateInfo w_st{};
+    if (w_res == 0 && oz::sys_sched_node_get_state(worker_sched, &w_st) == 0 &&
+        w_st.dispatch_state == oz::SchedNodeDispatchState::Unready) {
         oz::sys_debug_print("[Sched] IPC worker initialized and passive.\n\r");
     }
     free_sched_node(worker_sched);
@@ -435,7 +446,9 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         std::size_t slot = next_idx % SCHED_NODES_PER_GROUP;
 
         // 4. Inject time and switch to target sched_node (Pure SchedNode Model)
-        oz::SchedResult res = oz::sys_sched_node_switch(target.sched_cap, target.time_slice_us);
+        std::int64_t sw_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, target.sched_cap, target.time_slice_us);
+        oz::SchedNodeStateInfo st{};
+        int st_res = (sw_res == 0) ? oz::sys_sched_node_get_state(target.sched_cap, &st) : -1;
 
         oz::sys_debug_print("[Sched] sched_node_switch slot=");
         print_dec(next_idx);
@@ -445,52 +458,28 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             oz::sys_debug_print(", tid=");
             print_dec(target.bound_thread_id);
         }
-        oz::sys_debug_print(" returned reason=");
-        print_dec(static_cast<std::uint64_t>(res.reason));
+        oz::sys_debug_print(" status=");
+        print_dec(static_cast<std::uint64_t>(sw_res));
+        if (st_res == 0) {
+            oz::sys_debug_print(" disp=");
+            print_dec(static_cast<std::uint64_t>(st.dispatch_state));
+            oz::sys_debug_print(" rem=");
+            print_dec(st.remaining_us);
+        }
         oz::sys_debug_print("\n\r");
 
-        // 5. Account consumed microseconds (unless PREEMPTED, where irq_vector contains vector)
-        if (res.reason != oz::SchedReason::PREEMPTED) {
-            target.total_cycles += res.consumed_us;
+        // 5. Pull stateless state & account consumed microseconds
+        if (sw_res != 0 || st_res != 0) {
+            target.is_ready = false;
+            g_ready_bitmaps[g] &= ~(1ULL << slot);
+            continue;
         }
-
-        // 6. Handle return reason
-        switch (res.reason) {
-            case oz::SchedReason::TIMEOUT:
-                // Timeslice expired: still ready, round-robin continue (replenish next turn)
-                break;
-            case oz::SchedReason::BLOCKED: {
-                // Blocked on IPC/Notification: mark unready until notified
-                target.is_ready = false;
-                g_ready_bitmaps[g] &= ~(1ULL << slot);
-                break;
-            }
-            case oz::SchedReason::PREEMPTED: {
-                // Preempted by hardware interrupt handler timeout (Clean Unwind)
-                std::uint64_t irq_vector = res.irq_vector;
-                oz::sys_debug_print("[Sched] Handled PREEMPTED: IRQ handler timed out on vector ");
-                print_dec(irq_vector);
-                oz::sys_debug_print("\n\r");
-                // The interrupted sched_node target remains Ready in scheduler queue
-                break;
-            }
-            case oz::SchedReason::ORPHANED: {
-                // Target thread became passive, parked (sys_exit -> sys_park), or unlinked sched_node
-                // Keep sched_node non-ready; Sched reclaims it on UNREGISTER_THREAD when ProcMan reaps
-                oz::sys_debug_print("[Sched] SchedNode unlinked/orphaned on slot=");
-                print_dec(next_idx);
-                oz::sys_debug_print("\n\r");
-                target.is_ready = false;
-                g_ready_bitmaps[g] &= ~(1ULL << slot);
-                break;
-            }
-            default: {
-                if (static_cast<std::int64_t>(res.reason) < 0) {
-                    target.is_ready = false;
-                    g_ready_bitmaps[g] &= ~(1ULL << slot);
-                }
-                break;
-            }
+        if (target.time_slice_us >= st.remaining_us) {
+            target.total_cycles += (target.time_slice_us - st.remaining_us);
+        }
+        if (st.dispatch_state != oz::SchedNodeDispatchState::Ready) {
+            target.is_ready = false;
+            g_ready_bitmaps[g] &= ~(1ULL << slot);
         }
     }
 }

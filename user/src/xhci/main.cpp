@@ -263,7 +263,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     g_irq_recv_ep.store(init_ep);
 
     // Initial hand-off on own_sched to enter Recv(g_irq_recv_ep)
-    oz::sys_sched_node_switch(own_sched, 100000);
+    oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 100000);
 
     // Notify DrivMan that device is online
     if (drivman_cap != 0) {
@@ -288,7 +288,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
             std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
             g_irq_recv_ep.store(new_ep);
-            oz::sys_sched_node_switch(own_sched, 100000);
+            oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 100000);
         }
     }
 }

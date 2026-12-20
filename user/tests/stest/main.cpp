@@ -157,7 +157,11 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
 
     std::uint32_t sched_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     oz::sys_tcb_bind_sched_node(sched_proc.tcb_cap, sched_sched);
-    oz::sys_sched_node_switch(sched_sched, 100000);
+    auto self_sched_rights = oz::CapRights::for_sched_node(
+        oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+        oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, sched_sched, self_sched_rights);
+    oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, sched_sched, 100000);
 
     // Test thread registration IPC
     std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);

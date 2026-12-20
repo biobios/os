@@ -382,7 +382,14 @@ static void check_dag_spawn() {
                     reg_msg.has_cap = true;
                     reg_msg.transferred_cap = tcb_copy_slot;
                     oz::IPCMessage reg_resp{};
-                    oz::sys_call(g_sched_cap, &reg_msg, &reg_resp);
+                    if (oz::sys_call_recv_cap(g_sched_cap, &reg_msg, &reg_resp) && reg_resp.has_cap) {
+                        auto self_sched_rights = oz::CapRights::for_sched_node(
+                            oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+                            oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+                        oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, reg_resp.transferred_cap, self_sched_rights);
+                        oz::sys_cap_delete(reg_resp.transferred_cap);
+                        oz::g_slot_allocator.free(reg_resp.transferred_cap);
+                    }
                 }
                 oz::sys_cap_delete(tcb_copy_slot);
                 oz::g_slot_allocator.free(tcb_copy_slot);
@@ -566,7 +573,14 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
                 reg_msg.has_cap = true;
                 reg_msg.transferred_cap = tcb_copy_slot;
                 oz::IPCMessage reg_resp{};
-                oz::sys_call(g_sched_cap, &reg_msg, &reg_resp);
+                if (oz::sys_call_recv_cap(g_sched_cap, &reg_msg, &reg_resp) && reg_resp.has_cap) {
+                    auto self_sched_rights = oz::CapRights::for_sched_node(
+                        oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+                        oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+                    oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, reg_resp.transferred_cap, self_sched_rights);
+                    oz::sys_cap_delete(reg_resp.transferred_cap);
+                    oz::g_slot_allocator.free(reg_resp.transferred_cap);
+                }
             }
             oz::sys_cap_delete(tcb_copy_slot);
             oz::g_slot_allocator.free(tcb_copy_slot);
@@ -977,7 +991,14 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                         reg_msg.has_cap = true;
                         reg_msg.transferred_cap = s_tcb_slot;
                         oz::IPCMessage reg_resp{};
-                        oz::sys_call(sched_cap, &reg_msg, &reg_resp);
+                        if (oz::sys_call_recv_cap(sched_cap, &reg_msg, &reg_resp) && reg_resp.has_cap) {
+                            auto self_sched_rights = oz::CapRights::for_sched_node(
+                                oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+                                oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+                            oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, reg_resp.transferred_cap, self_sched_rights);
+                            oz::sys_cap_delete(reg_resp.transferred_cap);
+                            oz::g_slot_allocator.free(reg_resp.transferred_cap);
+                        }
                     }
                     oz::sys_cap_delete(s_tcb_slot);
                     oz::g_slot_allocator.free(s_tcb_slot);

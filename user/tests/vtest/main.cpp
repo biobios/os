@@ -174,7 +174,7 @@ extern "C" void _start() {
     auto init_coroutine = [&](std::uint32_t tcb_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
         oz::sys_tcb_bind_sched_node(tcb_cap, init_sched);
-        oz::sys_sched_node_switch(init_sched, 1000000);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, init_sched, 1000000);
     };
 
     // Dummy console endpoints

@@ -183,11 +183,8 @@ inline int sys_tcb_unbind_sched_node(std::uint32_t tcb_cap) {
     return sys_tcb_bind_sched_node(tcb_cap, 0);
 }
 int sys_sched_node_bind_notification(std::uint32_t sched_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
-int sys_sched_node_get_state(std::uint32_t sched_cap, SchedNodeStateInfo* out_info, bool peek = false);
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
-SchedResult sys_sched_node_switch(std::uint32_t target_sched_cap, std::uint64_t time_limit_us = 0);
-#pragma GCC diagnostic pop
+int sys_sched_node_get_state(std::uint32_t sched_cap, SchedNodeStateInfo* out_info);
+std::int64_t sys_sched_node_switch(std::uint32_t caller_sched_cap, std::uint32_t callee_sched_cap, std::uint64_t time_limit_us = 0);
 [[noreturn]] inline void sys_sched_node_exit(int exit_code) {
     sys_exit(exit_code);
     while (true) {}

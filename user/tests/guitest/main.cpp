@@ -229,12 +229,16 @@ extern "C" void _start() {
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::guitest::INITRD_VADDR + boot_info->initrd_offset);
 
-    std::uint32_t init_sched = oz::sys_sched_node_create(oz::CAP_RAM);
-
-    auto init_coroutine = [&](std::uint32_t tcb_cap) {
+    auto self_sched_rights = oz::CapRights::for_sched_node(
+        oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+        oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+    auto init_coroutine = [&](std::uint32_t tcb_cap, std::uint32_t cspace_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
-        oz::sys_tcb_bind_sched_node(tcb_cap, init_sched);
-        oz::sys_sched_node_switch(init_sched, 1000000);
+        std::uint32_t srv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(tcb_cap, srv_sched);
+        oz::sys_cspace_cap_insert(cspace_cap, oz::CAP_ROOT_SCHED_NODE, srv_sched, self_sched_rights);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, srv_sched, 1000000);
+        oz::sys_cap_delete(srv_sched);
     };
 
     std::uint32_t cons_send = 0, cons_recv = 0;
@@ -265,7 +269,7 @@ extern "C" void _start() {
     oz::sys_cap_delete(disp_ut);
     oz::sys_cspace_cap_insert(disp_proc.cspace_cap, oz::CAP_FRAMEBUFFER, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL));
 
-    init_coroutine(disp_proc.tcb_cap);
+    init_coroutine(disp_proc.tcb_cap, disp_proc.cspace_cap);
 
     // Send FrameBuffer info
     oz::IPCMessage config_msg{};
@@ -306,7 +310,7 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(wm_proc.cspace_cap, oz::CAP_RAM, wm_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(wm_ut);
 
-    init_coroutine(wm_proc.tcb_cap);
+    init_coroutine(wm_proc.tcb_cap, wm_proc.cspace_cap);
 
     // Run Tests
     oz::guitest::run_display_tests(disp_cmd_send);

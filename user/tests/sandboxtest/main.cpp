@@ -73,8 +73,13 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
             std::uint32_t test_sched = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(test_proc.tcb_cap, test_sched);
 
-            oz::SchedResult res = oz::sys_sched_node_switch(test_sched, 100000);
-            bool clean_exit = (res.reason == oz::SchedReason::ORPHANED);
+            std::int64_t sw_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, test_sched, 100000);
+            oz::SchedNodeStateInfo st{};
+            int st_res = oz::sys_sched_node_get_state(test_sched, &st);
+            bool clean_exit = (sw_res == 0 && st_res == 0 &&
+                               st.state == oz::SchedNodeState::WAIT_START &&
+                               st.dispatch_state == oz::SchedNodeDispatchState::Unready &&
+                               !st.has_tcb);
             TEST_REPORT("SANDBOX", "manifest_test execution and self-check clean exit (0)", clean_exit);
 
             oz::sys_cap_delete(test_sched);
@@ -117,8 +122,12 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
         oz::sys_tcb_bind_sched_node(cat_proc.tcb_cap, cat_sched);
 
         // Run cat: since dummy_file_send has no responses, cat will attempt to read and exit/terminate
-        oz::SchedResult res = oz::sys_sched_node_switch(cat_sched, 100000);
-        bool cat_ran = (res.reason != oz::SchedReason::TIMEOUT && res.reason != oz::SchedReason::NONE);
+        std::int64_t sw_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, cat_sched, 100000);
+        oz::SchedNodeStateInfo st{};
+        int st_res = oz::sys_sched_node_get_state(cat_sched, &st);
+        bool cat_ran = (sw_res == 0 && st_res == 0 &&
+                        st.state == oz::SchedNodeState::WAIT_START &&
+                        st.dispatch_state == oz::SchedNodeDispatchState::Unready);
         TEST_REPORT("SANDBOX", "Sandboxed cat executed under restricted CSpace", cat_ran);
 
         oz::sys_cap_delete(cat_sched);

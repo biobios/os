@@ -97,9 +97,16 @@ extern "C" void _start() {
             // Bind sched and dispatch xhci driver
             std::uint32_t xhci_sched = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(xhci_proc.tcb_cap, xhci_sched);
+            auto self_sched_rights = oz::CapRights::for_sched_node(
+                oz::SlotRights::DUPLICATE, oz::CommRights::GRANT,
+                oz::ObjectRights::SchedNode::USE | oz::ObjectRights::SchedNode::READ_STATE).raw();
+            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, xhci_sched, self_sched_rights);
 
-            oz::SchedResult res = oz::sys_sched_node_switch(xhci_sched, 100000);
-            TEST_REPORT("XHCITEST", "xHCI driver initialization executed cleanly", res.reason != oz::SchedReason::TIMEOUT);
+            std::int64_t sw_res = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, xhci_sched, 100000);
+            oz::SchedNodeStateInfo st{};
+            int st_res = oz::sys_sched_node_get_state(xhci_sched, &st);
+            TEST_REPORT("XHCITEST", "xHCI driver initialization executed cleanly",
+                        sw_res == 0 && st_res == 0 && st.remaining_us > 0);
         }
     }
 
