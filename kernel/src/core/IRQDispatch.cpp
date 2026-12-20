@@ -43,41 +43,25 @@ void IRQHandler::unregisterAndReset() {
 
     Scheduler* sched = g_scheduler_ptr;
     if (is_domain_active() && sched) {
-        if (sched->current_domain == &domain) {
-            std::uint64_t now = oz::x86_64::rdtsc();
+        const bool is_current = (sched->current_domain == &domain);
+        std::uint64_t now = 0;
+        if (is_current) {
+            now = oz::x86_64::rdtsc();
             CpuLocal& cpu = get_cpu_local();
             Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                    ? cpu.current_thread
                                    : virtual_baton.thread;
-            sched->chargeActiveChain(charge_t, now);
-            if (charge_t) {
-                charge_t->last_switched_in = 0;
-            }
-            if (virtual_baton.callee_baton != nullptr) {
-                sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
-            } else {
-                cartesianPopLeaf(domain.cartesian_root, &virtual_baton);
-                virtual_baton.owner_domain = nullptr;
-                virtual_baton.caller_baton = nullptr;
-                virtual_baton.callee_baton = nullptr;
-                virtual_baton.thread = nullptr;
-                virtual_baton.state = BatonState::IDLE;
-                domain.running_baton = nullptr;
-            }
+            sched->chargeAndPause(charge_t, now);
+        }
+        if (virtual_baton.callee_baton != nullptr) {
+            sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
+        } else {
+            domain.pop_leaf(&virtual_baton, /*orphan_thread=*/true);
+        }
+        if (is_current) {
             Thread* next = sched->finishAndPopIrqDomain(&domain, false, now);
             sched->pending_destruction_decision = {next};
         } else {
-            if (virtual_baton.callee_baton != nullptr) {
-                sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
-            } else {
-                cartesianPopLeaf(domain.cartesian_root, &virtual_baton);
-                virtual_baton.owner_domain = nullptr;
-                virtual_baton.caller_baton = nullptr;
-                virtual_baton.callee_baton = nullptr;
-                virtual_baton.thread = nullptr;
-                virtual_baton.state = BatonState::IDLE;
-                domain.running_baton = nullptr;
-            }
             if (virtual_root.call_next != nullptr) {
                 cut_call_chain_after(&virtual_root, nullptr);
             }
@@ -88,20 +72,8 @@ void IRQHandler::unregisterAndReset() {
     }
 
     inflight_handler = nullptr;
-    virtual_baton.remaining = 0;
-    virtual_baton.quantum = 0;
-    virtual_baton.resetCartesian();
-    virtual_baton.owner_domain = nullptr;
-    virtual_baton.caller_baton = nullptr;
-    virtual_baton.callee_baton = nullptr;
-    virtual_baton.tail_baton = nullptr;
-    virtual_baton.sub_min_baton = nullptr;
-    virtual_baton.thread = nullptr;
-    virtual_baton.state = BatonState::IDLE;
-    domain.prev_domain = nullptr;
-    domain.cartesian_root = nullptr;
-    domain.running_baton = nullptr;
-    domain.fractional_tsc = 0;
+    virtual_baton.reset_to_idle(/*clear_budget=*/true);
+    domain.reset_runtime_state();
     domain.root_baton = &virtual_baton;
     domain.owner_irq = this;
     virtual_root.call_next = nullptr;

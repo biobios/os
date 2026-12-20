@@ -70,6 +70,31 @@ public:
         lazy_delta = 0;
     }
 
+    inline void detach_chain_links_to_idle() {
+        resetCartesian();
+        owner_domain  = nullptr;
+        caller_baton  = nullptr;
+        callee_baton  = nullptr;
+        tail_baton    = nullptr;
+        sub_min_baton = nullptr;
+        state         = BatonState::IDLE;
+    }
+
+    inline void reset_to_idle(bool clear_budget = false) {
+        detach_chain_links_to_idle();
+        thread = nullptr;
+        if (clear_budget) {
+            remaining = 0;
+            quantum   = 0;
+        }
+    }
+
+    inline void set_budget(std::uint64_t budget_us) {
+        quantum    = budget_us;
+        remaining  = budget_us;
+        lazy_delta = 0;
+    }
+
     inline std::uint64_t get_effective_remaining() const {
         if (is_infinite) return ~0ULL;
         return (remaining > lazy_delta) ? (remaining - lazy_delta) : 0;

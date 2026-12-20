@@ -167,8 +167,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
         s->call_next = nullptr;
         s->call_root = nullptr;
         if (b) {
-            b->thread = nullptr;
-            b->state = BatonState::IDLE;
+            b->reset_to_idle(/*clear_budget=*/false);
         }
         promote_call_subchain(child);
         return 0;
@@ -233,10 +232,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                     Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                            ? cpu.current_thread
                                            : (leaf ? leaf : t);
-                    std::uint64_t consumed_us = sched->chargeActiveChain(charge_t, now);
-                    if (charge_t) {
-                        charge_t->last_switched_in = 0;
-                    }
+                    std::uint64_t consumed_us = sched->chargeAndPause(charge_t, now);
                     cartesianPopLeaf(loc.domain->cartesian_root, call_b);
                     Baton* caller_b = call_b->caller_baton;
                     if (caller_b == nullptr) {
@@ -403,8 +399,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 if (safe_caller && safe_caller->is_dispatchable()) {
                     CpuLocal& cpu = get_cpu_local();
                     if (t == cpu.current_thread && t->last_switched_in != 0) {
-                        sched->chargeActiveChain(t, now);
-                        t->last_switched_in = 0;
+                        sched->chargeAndPause(t, now);
                     }
                     sched->pending_destruction_decision = {safe_caller};
                 } else {
@@ -478,10 +473,7 @@ Thread::~Thread() {
             if (b && loc.domain == sched->current_domain && loc.domain->running_baton == b) {
                 std::uint64_t now = oz::x86_64::rdtsc();
                 Thread* charge_t = (is_self && this->last_switched_in != 0) ? this : nullptr;
-                std::uint64_t consumed_us = sched->chargeActiveChain(charge_t, now);
-                if (charge_t) {
-                    charge_t->last_switched_in = 0;
-                }
+                std::uint64_t consumed_us = sched->chargeAndPause(charge_t, now);
                 cartesianPopLeaf(loc.domain->cartesian_root, b);
                 b->state = BatonState::IDLE;
                 Baton* caller_b = b->caller_baton;

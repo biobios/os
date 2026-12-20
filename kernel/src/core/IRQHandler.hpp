@@ -67,17 +67,7 @@ public:
             ep_cap_root.clear_without_release();
             notif_cslot.clear_without_release();
             virtual_root = CallNode{};
-            virtual_baton.remaining = 0;
-            virtual_baton.quantum = 0;
-            virtual_baton.lazy_delta = 0;
-            virtual_baton.resetCartesian();
-            virtual_baton.owner_domain = nullptr;
-            virtual_baton.caller_baton = nullptr;
-            virtual_baton.callee_baton = nullptr;
-            virtual_baton.tail_baton = nullptr;
-            virtual_baton.sub_min_baton = nullptr;
-            virtual_baton.thread = nullptr;
-            virtual_baton.state = BatonState::IDLE;
+            virtual_baton.reset_to_idle(/*clear_budget=*/true);
         }
         vector = vec;
         inflight_handler = nullptr;

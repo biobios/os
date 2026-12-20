@@ -56,9 +56,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             }
 
             if (budget_us == 0) {
-                handler.virtual_baton.remaining = 0;
-                handler.virtual_baton.quantum = 0;
-                handler.virtual_baton.lazy_delta = 0;
+                handler.virtual_baton.set_budget(0);
                 handler.mask();
                 handler.clearPending();
                 cdt_revoke_children(&handler.ep_cap_root);
@@ -83,9 +81,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 mint_recv_endpoint_slot(out.slot, &handler.ep_cap_root, &handler.irq_endpoint, ep_rights);
                 created_ep = true;
 
-                handler.virtual_baton.quantum = budget_us;
-                handler.virtual_baton.remaining = budget_us;
-                handler.virtual_baton.lazy_delta = 0;
+                handler.virtual_baton.set_budget(budget_us);
                 if (handler.inflight_handler == nullptr) {
                     handler.unmask();
                 }
@@ -93,9 +89,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (out.slot != nullptr) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                 }
-                handler.virtual_baton.quantum = budget_us;
-                handler.virtual_baton.remaining = budget_us;
-                handler.virtual_baton.lazy_delta = 0;
+                handler.virtual_baton.set_budget(budget_us);
             }
 
             if (handler.hasPending() && handler.inflight_handler == nullptr &&

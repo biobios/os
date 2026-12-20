@@ -86,32 +86,18 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     }
 
     if (quantum_us > 0) {
-        baton->quantum = quantum_us;
-        baton->remaining = quantum_us;
-        baton->lazy_delta = 0;
+        baton->set_budget(quantum_us);
     }
 
     std::uint64_t now = oz::x86_64::rdtsc();
-    sched.chargeActiveChain(cur, now);
-    cur->last_switched_in = 0;
+    sched.chargeAndPause(cur, now);
 
     if (baton->state == BatonState::WAIT_START) {
         sched.spliceFrozenSubchain(current_baton, baton);
         return sched.resolveCurrentDispatch(nullptr, nullptr, {});
     }
 
-    baton->caller_baton = current_baton;
-    if (current_baton) {
-        current_baton->callee_baton = baton;
-        current_baton->state = BatonState::WAIT_RETURN;
-        baton->owner_domain = nullptr;
-    } else {
-        baton->owner_domain = sched.current_domain;
-    }
-
-    baton->state = BatonState::RUNNING;
-    cartesianPush(sched.current_domain->cartesian_root, current_baton, baton);
-    sched.current_domain->running_baton = baton;
+    sched.current_domain->push_leaf(current_baton, baton);
     sched.rearmLapicTimerFromCartesianRoot();
     return {target};
 }

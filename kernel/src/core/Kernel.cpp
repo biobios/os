@@ -279,18 +279,14 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         kernel_panic("Kernel: failed to allocate root baton");
     }
     root_baton->is_infinite = true;
-    root_baton->remaining = ~0ULL;
-    root_baton->quantum = ~0ULL;
+    root_baton->set_budget(~0ULL);
     root_baton->thread = init_thread;
-    root_baton->state = BatonState::RUNNING;
     init_thread->own_baton = root_baton;
     Scheduler& sched = Kernel::instance().getScheduler();
     sched.base_domain = BatonDomain{};
     sched.base_domain.root_baton = root_baton;
-    sched.base_domain.cartesian_root = root_baton;
-    sched.base_domain.running_baton = root_baton;
     sched.current_domain = &sched.base_domain;
-    root_baton->owner_domain = &sched.base_domain;
+    sched.base_domain.push_leaf(nullptr, root_baton);
     adopt_new_object_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), nullptr, root_baton, CapRights::ALL);
     if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(
             &init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON), init_thread)) {

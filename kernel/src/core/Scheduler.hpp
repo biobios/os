@@ -38,7 +38,7 @@ public:
     }
 
     void rearmLapicTimerFromCartesianRoot();
-    std::uint64_t chargeActiveChain(Thread* cur, std::uint64_t now);
+    std::uint64_t chargeAndPause(Thread* cur, std::uint64_t now);
 
     Thread* unwindToValidCaller(Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0, std::uint64_t now = 0);
     Thread* popBatonAndReturnToCaller(

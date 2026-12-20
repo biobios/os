@@ -61,9 +61,8 @@ void initCpuLocal() {
         if (prev && prev->last_switched_in != 0) {
             if (now == 0) now = oz::x86_64::rdtsc();
             std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
-            Kernel::instance().getScheduler().chargeActiveChain(prev, now);
+            Kernel::instance().getScheduler().chargeAndPause(prev, now);
             prev->last_consumed_tsc = slice;
-            prev->last_switched_in = 0;
         }
     };
 

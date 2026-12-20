@@ -59,8 +59,7 @@ ReplyPhaseResult handle_irq_reply_phase(
     Scheduler& sched = Kernel::instance().getScheduler();
     IRQHandler* irq = IRQHandler::from_virtual_root(prev_node);
 
-    sched.chargeActiveChain(cur, now);
-    cur->last_switched_in = 0;
+    sched.chargeAndPause(cur, now);
     if (b_baton) {
         cartesianPushDownPathTo(b_baton);
     }

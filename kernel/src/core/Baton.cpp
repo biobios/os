@@ -178,13 +178,7 @@ void Baton::detach_from_execution() {
             if (node->state == BatonState::WAIT_RETURN) {
                 orphan_baton_waiter(node->thread);
             }
-            node->resetCartesian();
-            node->owner_domain = nullptr;
-            node->caller_baton = nullptr;
-            node->callee_baton = nullptr;
-            node->tail_baton = nullptr;
-            node->sub_min_baton = nullptr;
-            node->state = BatonState::IDLE;
+            node->detach_chain_links_to_idle();
             if (node->dispatch_state() == BatonDispatchState::Ready) {
                 node->signal_bound_notif();
             }
@@ -221,10 +215,7 @@ void Baton::detach_from_execution() {
                 Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                        ? cpu.current_thread
                                        : thread;
-                consumed_us = sched.chargeActiveChain(charge_t, now);
-                if (charge_t) {
-                    charge_t->last_switched_in = 0;
-                }
+                consumed_us = sched.chargeAndPause(charge_t, now);
             }
 
             bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
@@ -284,13 +275,7 @@ void Baton::detach_from_execution() {
         }
     }
 
-    owner_domain = nullptr;
-    thread = nullptr;
-    caller_baton = nullptr;
-    callee_baton = nullptr;
-    tail_baton = nullptr;
-    sub_min_baton = nullptr;
-    state = BatonState::IDLE;
+    reset_to_idle(/*clear_budget=*/false);
 }
 
 Baton::~Baton() {
