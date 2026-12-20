@@ -86,7 +86,7 @@ void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev) {
 
     auto is_valid_parent_thread = [](const SchedNode* p) -> bool {
         if (!p || !p->thread) return false;
-        return p->thread->is_dispatchable();
+        return p->thread->is_dispatchable() && p->thread->get_active_sched() == p;
     };
 
     while (prev != nullptr && prev != root) {
@@ -94,7 +94,7 @@ void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev) {
             break;
         }
         Thread* pt = prev->thread;
-        if (pt && !pt->is_blocked()) {
+        if (pt && !pt->is_blocked() && pt->get_active_sched() == prev) {
             kernel_panic("SchedNode: non-dispatchable thread is not blocked");
         }
         prev->signal_bound_notif();

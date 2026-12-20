@@ -28,62 +28,30 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     return 0;
 }
 
-bool is_chain_or_frozen(const SchedNode* b) {
-    return b->is_in_chain() || b->is_frozen_root();
-}
-
-InvocationOutcome tcb_unbind_sched_node(Thread* ctx, Capability* target_slot, Thread* target_thread) {
-    Scheduler& sched = Kernel::instance().getScheduler();
+InvocationOutcome tcb_unbind_sched_node(Capability* target_slot, Thread* target_thread) {
     SchedNode* old_own = target_thread->own_sched;
     if (!old_own && target_thread->own_sched_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
-    if (old_own) {
-        if (old_own->get_state() == SchedNodeState::WAIT_RETURN || old_own->is_frozen_root()) {
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-        }
-        bool was_self_active = (target_thread == ctx &&
-                                target_thread->get_active_sched() == old_own &&
-                                sched.current_domain->running_sched == old_own);
-        if (old_own->get_state() == SchedNodeState::RUNNING && !was_self_active) {
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-        }
-
-        Capability target_pin;
-        cap_derive_temp(target_slot, &target_pin);
-        old_own->thread = nullptr;
-        target_thread->detach_own_sched_cslot();
-        return InvocationOutcome::payloadOnly(IpcPayload(0));
-    }
     Capability target_pin;
     cap_derive_temp(target_slot, &target_pin);
+    if (old_own) {
+        old_own->thread = nullptr;
+    }
     target_thread->detach_own_sched_cslot();
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-InvocationOutcome tcb_bind_sched_node(Capability* target_slot, Thread* target_thread, Thread* cur_t, Capability* sched_slot) {
+InvocationOutcome tcb_bind_sched_node(Capability* target_slot, Thread* target_thread, Capability* sched_slot) {
     auto sched_cap = TypedCap<SchedNodeData>::from(sched_slot);
     if (!sched_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
     if (!sched_cap->sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     SchedNode* new_sched = sched_cap->sched_node;
 
-    Scheduler& sched = Kernel::instance().getScheduler();
-    bool is_rebind_switch = (
-        cur_t != nullptr &&
-        cur_t->call_prev == nullptr &&
-        cur_t->own_sched == new_sched &&
-        sched.current_domain->running_sched == new_sched
-    );
-
-    if (!is_rebind_switch && is_chain_or_frozen(new_sched)) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-    }
-    if (target_thread->own_sched != nullptr && target_thread->own_sched != new_sched &&
-        is_chain_or_frozen(target_thread->own_sched)) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-    }
-
+    // Binding own_sched on a call-chain callee (call_prev != nullptr) is permitted;
+    // its get_active_sched() remains call_root->own_sched until Reply/CancelIPC, so
+    // dispatch/unwind paths treat new_sched as non-dispatchable (BLOCKED) until then.
     Thread* attach_target = target_thread->is_call_root()
                                 ? as_thread(find_call_leaf(target_thread))
                                 : target_thread;
@@ -95,40 +63,54 @@ InvocationOutcome tcb_bind_sched_node(Capability* target_slot, Thread* target_th
         cap_derive_temp(target_slot, &target_pin);
         cap_derive_temp(sched_slot, &sched_pin);
 
-        SchedNodeNotifyTx tx(new_sched);
+        // Capture notify root/state without holding a live SchedNodeNotifyTx across detach,
+        // since detaching target_thread->own_sched may destroy a frozen-root ancestor.
+        SchedNode* before_notify_node = resolve_notify_sched_node(new_sched);
+        SchedNodeDispatchState before_notify_state =
+            before_notify_node ? before_notify_node->dispatch_state()
+                               : SchedNodeDispatchState::Unready;
+
         if (new_sched->thread) {
             Thread* holder = new_sched->thread;
-            Thread* prev_owner = (holder->call_root != nullptr) ? as_thread(holder->call_root) : holder;
-            if (prev_owner && prev_owner != target_thread && prev_owner->own_sched == new_sched) {
+            Thread* prev_owner = nullptr;
+            if (holder->own_sched == new_sched) {
+                prev_owner = holder;
+            } else if (holder->call_root != nullptr) {
+                Thread* root_t = as_thread(holder->call_root);
+                if (root_t && root_t->own_sched == new_sched) {
+                    prev_owner = root_t;
+                }
+            }
+            if (prev_owner && prev_owner != target_thread) {
                 new_sched->thread = nullptr;
                 prev_owner->detach_own_sched_cslot();
             }
         }
 
         if (!target_pin.is_null()) {
-            if (target_thread->own_sched && target_thread->own_sched != new_sched) {
+            if (target_thread->own_sched) {
                 target_thread->own_sched->thread = nullptr;
             }
             target_thread->detach_own_sched_cslot();
         }
 
-        if (sched_pin.is_null()) {
-            tx.cancel();
-        }
-
         if (!target_pin.is_null() && !sched_pin.is_null()) {
+            SchedNode* notify_node = resolve_notify_sched_node(new_sched);
+            SchedNodeDispatchState notify_before =
+                (notify_node == before_notify_node)
+                    ? before_notify_state
+                    : (notify_node ? notify_node->dispatch_state()
+                                   : SchedNodeDispatchState::Unready);
             bound = cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(
                 &target_thread->own_sched_cslot, &sched_pin, target_thread);
             if (bound) {
                 target_thread->own_sched = new_sched;
                 new_sched->thread = attach_target;
-            }
-        }
-
-        if (is_rebind_switch && !bound) {
-            if (!sched_pin.is_null() && new_sched->thread == cur_t &&
-                (get_cpu_local().current_thread != cur_t || cur_t->own_sched == nullptr)) {
-                new_sched->thread = nullptr;
+                if (notify_node &&
+                    notify_before == SchedNodeDispatchState::Unready &&
+                    notify_node->dispatch_state() == SchedNodeDispatchState::Ready) {
+                    notify_node->signal_bound_notif();
+                }
             }
         }
     }
@@ -411,11 +393,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::BIND_SCHED_NODE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            Thread* cur_t = ctx;
             if (!in.slot) {
-                return tcb_unbind_sched_node(ctx, resolved.slot, target_thread);
+                return tcb_unbind_sched_node(resolved.slot, target_thread);
             }
-            return tcb_bind_sched_node(resolved.slot, target_thread, cur_t, in.slot);
+            return tcb_bind_sched_node(resolved.slot, target_thread, in.slot);
         }
 
         case TCBOp::GetId: {

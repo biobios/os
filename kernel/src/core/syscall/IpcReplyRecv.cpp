@@ -283,7 +283,9 @@ bool try_rendezvous_send_waiter(
 
         if (p1.relinquished) {
             own_guard.commit_if_alive();
-            out_decision = p1.next_dec;
+            out_decision = (p1.next_dec.next == cur)
+                ? sched.resolveCurrentDispatch(nullptr, nullptr, {})
+                : p1.next_dec;
             return true;
         }
         Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, UnwindReason::Blocked, now);
@@ -379,6 +381,9 @@ DispatchDecision handle_recv_phase(
     }
     if (p1.relinquished) {
         own_guard.commit_if_alive();
+        if (p1.next_dec.next == cur) {
+            return sched.resolveCurrentDispatch(nullptr, nullptr, {});
+        }
         return p1.next_dec;
     }
     Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, UnwindReason::Blocked, now);

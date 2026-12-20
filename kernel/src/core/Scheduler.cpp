@@ -202,7 +202,7 @@ Thread* Scheduler::unwindDomain(
             reason = UnwindReason::Timeout;
             continue;
         }
-        if (c && c->is_dispatchable()) {
+        if (c && c->is_dispatchable() && c->get_active_sched() == caller_s) {
             if (is_current) {
                 rearmLapicTimerFromCartesianRoot();
                 return c;
@@ -214,7 +214,7 @@ Thread* Scheduler::unwindDomain(
         UnwindReason next_reason = UnwindReason::Orphaned;
         if (!c) {
             next_reason = UnwindReason::Orphaned;
-        } else if (c->is_blocked()) {
+        } else if (c->is_blocked() || c->get_active_sched() != caller_s) {
             next_reason = UnwindReason::Blocked;
         } else {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
@@ -338,17 +338,18 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
     if (cand && cand->is_dispatchable() &&
         dom->running_sched != nullptr &&
         dom->running_sched == cand->get_active_sched() &&
-        dom->running_sched->thread == cand) {
+        dom->running_sched->thread == cand &&
+        (!dom->cartesian_root || dom->cartesian_root->has_remaining_time())) {
         rearmLapicTimerFromCartesianRoot();
         return pending;
     }
 
     if (dom->running_sched) {
         SchedNode* rb = dom->running_sched;
+        if (cpu.current_thread && cpu.current_thread->last_switched_in != 0) {
+            (void)chargeAndPause(cpu.current_thread, oz::x86_64::rdtsc());
+        }
         if (dom->cartesian_root && !dom->cartesian_root->has_remaining_time()) {
-            if (cpu.current_thread && cpu.current_thread->last_switched_in != 0) {
-                (void)chargeAndPause(cpu.current_thread, oz::x86_64::rdtsc());
-            }
             SchedNode* expired = dom->cartesian_root;
             if (expired == rb) {
                 expired->remaining_us = 0;
@@ -374,10 +375,6 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
         if (rb_t && rb_t->is_dispatchable() && rb_t->get_active_sched() == rb) {
             rearmLapicTimerFromCartesianRoot();
             return {rb_t};
-        }
-        std::uint64_t now = oz::x86_64::rdtsc();
-        if (cpu.current_thread && cpu.current_thread->last_switched_in != 0) {
-            (void)chargeAndPause(cpu.current_thread, now);
         }
         SchedNode* caller_s = dom->pop_leaf(rb, /*orphan_thread=*/false);
         UnwindReason reason = UnwindReason::Orphaned;
