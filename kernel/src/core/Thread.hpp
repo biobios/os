@@ -106,9 +106,9 @@ public:
     bool          ipc_has_send_cap{false};
     std::uint8_t  ipc_send_flags{0};
 
-    inline std::uintptr_t get_pml4_phys() const {
+    inline PhysFrame get_pml4_phys() const {
         auto cap = TypedCap<PageTableData>::from(&vspace_cslot);
-        return (cap && cap->self_pt) ? cap->self_pt->phys_addr() : 0;
+        return (cap && cap->self_pt) ? cap->self_pt->phys_addr() : PhysFrame::null();
     }
 
     inline Endpoint* get_fault_ep() const {

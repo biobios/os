@@ -156,11 +156,11 @@ public:
 };
 
 template <typename FrameManager>
-concept frame_manager = requires(FrameManager fm, std::uint8_t level, PageBlock<> block, PageFrameDescriptor* pfd, PhysicalAddress<void> phys) {
+concept frame_manager = requires(FrameManager fm, std::uint8_t level, PageBlock<> block, PageFrameDescriptor* pfd, PhysFrame phys) {
     { fm.FRAME_SIZE } -> std::convertible_to<std::size_t>;
     { fm.allocateBlock(level) } -> std::same_as<PageBlock<>>;
-    { fm.getPhysicalAddress(block) } -> std::same_as<PhysicalAddress<void>>;
-    { fm.getPhysicalAddress(pfd) } -> std::same_as<PhysicalAddress<void>>;
+    { fm.getPhysicalAddress(block) } -> std::same_as<PhysFrame>;
+    { fm.getPhysicalAddress(pfd) } -> std::same_as<PhysFrame>;
     { fm.getDescriptor(phys) } -> std::same_as<PageFrameDescriptor*>;
 };
 

@@ -58,7 +58,7 @@ Kernel& Kernel::instance() {
 
 Kernel::Kernel(oz_boot::PlatformInfo* platformInfo)
     : fm(&platformInfo->memory_map, oz::paging::x86_64::page_sizes[0])
-    , kernel_space(getMasterPML4(), createPhysicalAddress<PageTable>(reinterpret_cast<std::uintptr_t>(getMasterPML4()) - oz::KERNEL_VIRT_OFFSET))
+    , kernel_space(getMasterPML4(), PhysFrame::from_checked(kernel_virt_to_phys(getMasterPML4())))
     , scheduler()
     , platform_info_(platformInfo)
 {
@@ -140,7 +140,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     if (!ut_block) {
         kernel_panic("Kernel: failed to allocate init 64MB RAM block");
     }
-    std::uintptr_t ut_phys = fm.getPhysicalAddress(ut_block).get();
+    PhysFrame ut_phys = fm.getPhysicalAddress(ut_block);
     void* ram_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
     if (!ram_meta) {
         kernel_panic("Kernel: failed to allocate init RamObject metadata");
@@ -159,11 +159,11 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     if (!pfd) {
         kernel_panic("Kernel: failed to allocate BootInfo frame");
     }
-    std::uint64_t bootinfo_phys = fm.getPhysicalAddress(pfd).get();
+    PhysFrame bootinfo_phys = fm.getPhysicalAddress(pfd);
     if (!bootinfo_phys) {
         kernel_panic("Kernel: invalid BootInfo physical address");
     }
-    void* bootinfo_raw = phys_to_virt(createPhysicalAddress<void>(bootinfo_phys));
+    void* bootinfo_raw = phys_to_virt(bootinfo_phys);
     __builtin_memset(bootinfo_raw, 0, 4096);
     oz::BootInfo* bootinfo_virt = std::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
     bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
@@ -188,7 +188,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         if (!region_meta) {
             kernel_panic("Kernel: failed to allocate RamObject metadata");
         }
-        auto* region_ram = new (region_meta) RamObject(aligned_base, pages);
+        auto* region_ram = new (region_meta) RamObject(PhysFrame::from_raw_checked(aligned_base), pages);
         adopt_new_object_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), nullptr, region_ram);
         ram_count++;
     };
@@ -225,7 +225,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         bootinfo_virt->ram_cap_start = ram_start_slot;
         bootinfo_virt->ram_cap_count = ram_count;
 
-        init_frame_slot(init_root_cnode->getSlot(CAP_BOOTINFO), bootinfo_phys, 1, CapRights::ALL, 0);
+        init_frame_slot(init_root_cnode->getSlot(CAP_BOOTINFO), bootinfo_phys.raw(), 1, CapRights::ALL, 0);
         dprint("[Kernel] BootInfo capability created.\n\r");
     }
 
@@ -363,8 +363,8 @@ void Kernel::remapKernelWX() {
         if (!pt_pfd) {
             kernel_panic("Kernel::remapKernelWX: failed to allocate 4 KiB PT");
         }
-        std::uintptr_t pt_phys = fm.getPhysicalAddress(pt_pfd).get();
-        void* pt_virt_raw = phys_to_virt(createPhysicalAddress<void>(pt_phys));
+        PhysFrame pt_phys = fm.getPhysicalAddress(pt_pfd);
+        void* pt_virt_raw = phys_to_virt(pt_phys);
         __builtin_memset(pt_virt_raw, 0, 4096);
         PageTable* pt = std::construct_at(reinterpret_cast<PageTable*>(pt_virt_raw));
 
@@ -410,7 +410,7 @@ void Kernel::run() {
     if (!boot_ut_block) {
         kernel_panic("Kernel: failed to allocate boot_ram block");
     }
-    std::uintptr_t boot_ut_phys = fm.getPhysicalAddress(boot_ut_block).get();
+    PhysFrame boot_ut_phys = fm.getPhysicalAddress(boot_ut_block);
     RamObject boot_ram(boot_ut_phys, 1024);
 
     // Phase 1 IOMMU initialization (VT-d DMA translation + IRTE default-deny)
@@ -574,7 +574,7 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
             auto existing = boot_lookup_user_page(pml4, page_vaddr);
             if (existing.present) {
                 paddr = existing.phys_addr;
-                virt_ptr = phys_to_virt(createPhysicalAddress<void>(paddr));
+                virt_ptr = phys_to_virt(PhysAddr::from_raw(paddr));
                 PageFlags merged_flags = PageFlags::Present | PageFlags::User;
                 if (((existing.flags | seg_flags) & PageFlags::Writable) != PageFlags::None) {
                     merged_flags |= PageFlags::Writable;
@@ -584,8 +584,10 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
                 }
                 if (!boot_map_user_page(pml4, boot_ram, page_vaddr, paddr, merged_flags)) return nullptr;
             } else {
-                virt_ptr = boot_ram.alloc_back_pages(1, paddr, true);
+                PhysFrame pframe{};
+                virt_ptr = boot_ram.alloc_back_pages(1, pframe, true);
                 if (!virt_ptr) return nullptr;
+                paddr = pframe.raw();
                 if (!boot_map_user_page(pml4, boot_ram, page_vaddr, paddr, seg_flags)) return nullptr;
             }
 
@@ -606,17 +608,17 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
         }
     }
 
-    std::uintptr_t stack_phys0 = 0;
+    PhysFrame stack_phys0{};
     void* stack_mem0 = boot_ram.alloc_back_pages(1, stack_phys0, true);
-    std::uintptr_t stack_phys1 = 0;
+    PhysFrame stack_phys1{};
     void* stack_mem1 = boot_ram.alloc_back_pages(1, stack_phys1, true);
     if (!stack_mem0 || !stack_mem1) return nullptr;
 
     std::uintptr_t stack_virt = 0x700000000000 - 8192;
     constexpr PageFlags stack_flags =
         PageFlags::Present | PageFlags::Writable | PageFlags::User | PageFlags::NoExecute;
-    if (!boot_map_user_page(pml4, boot_ram, stack_virt, stack_phys0, stack_flags)) return nullptr;
-    if (!boot_map_user_page(pml4, boot_ram, stack_virt + 4096, stack_phys1, stack_flags)) return nullptr;
+    if (!boot_map_user_page(pml4, boot_ram, stack_virt, stack_phys0.raw(), stack_flags)) return nullptr;
+    if (!boot_map_user_page(pml4, boot_ram, stack_virt + 4096, stack_phys1.raw(), stack_flags)) return nullptr;
 
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;

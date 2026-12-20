@@ -668,7 +668,7 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
         PciDeviceEntry* bdf_ent = context_bdfs[i];
         if (bdf_ent) {
             if (!iommu::set_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func,
-                                          iopt->phys_addr(), iopt->domain_id())) {
+                                          iopt->phys_addr().raw(), iopt->domain_id())) {
                 ctx_ok = false;
                 break;
             }
@@ -679,7 +679,7 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
         for (std::size_t i = 0; i < alias_bdf_count; ++i) {
             const BdfKey& ak = alias_bdfs[i];
             if (!iommu::set_context_entry(ak.segment, ak.bus, ak.dev, ak.func,
-                                          iopt->phys_addr(), iopt->domain_id())) {
+                                          iopt->phys_addr().raw(), iopt->domain_id())) {
                 ctx_ok = false;
                 break;
             }

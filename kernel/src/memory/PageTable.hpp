@@ -82,6 +82,16 @@ struct PageTableEntry {
     constexpr std::uintptr_t getAddress() const volatile {
         return value & PHYSICAL_ADDRESS_MASK;
     }
+    constexpr PhysFrame getFrame() const noexcept {
+        PhysFrame out{};
+        (void)PhysFrame::try_from_raw(value & PHYSICAL_ADDRESS_MASK, out);
+        return out;
+    }
+    constexpr PhysFrame getFrame() const volatile noexcept {
+        PhysFrame out{};
+        (void)PhysFrame::try_from_raw(value & PHYSICAL_ADDRESS_MASK, out);
+        return out;
+    }
 
     constexpr PageFlags getFlags() const {
         return static_cast<PageFlags>(value & FLAGS_MASK);
@@ -97,13 +107,11 @@ struct PageTableEntry {
         value = (value & ~PHYSICAL_ADDRESS_MASK) | (phys_addr & PHYSICAL_ADDRESS_MASK);
     }
 
-    template <typename T>
-    constexpr void setAddress(PhysicalAddress<T> phys_addr) {
-        setAddress(phys_addr.get());
+    constexpr void setAddress(PhysFrame frame) noexcept {
+        setAddress(frame.raw());
     }
-    template <typename T>
-    constexpr void setAddress(PhysicalAddress<T> phys_addr) volatile {
-        setAddress(phys_addr.get());
+    constexpr void setAddress(PhysFrame frame) volatile noexcept {
+        setAddress(frame.raw());
     }
 
     constexpr void setFlags(PageFlags flags) {
@@ -127,13 +135,11 @@ struct PageTableEntry {
         value = (phys_addr & PHYSICAL_ADDRESS_MASK) | static_cast<std::uint64_t>(flags);
     }
 
-    template <typename T>
-    constexpr void set(PhysicalAddress<T> phys_addr, PageFlags flags) {
-        set(phys_addr.get(), flags);
+    constexpr void set(PhysFrame frame, PageFlags flags) noexcept {
+        set(frame.raw(), flags);
     }
-    template <typename T>
-    constexpr void set(PhysicalAddress<T> phys_addr, PageFlags flags) volatile {
-        set(phys_addr.get(), flags);
+    constexpr void set(PhysFrame frame, PageFlags flags) volatile noexcept {
+        set(frame.raw(), flags);
     }
 
     constexpr void clear() {
@@ -193,24 +199,40 @@ using PageDirectory = PageTable;
 using PT = PageTable;
 
 namespace paging {
-    constexpr std::size_t pml4Index(std::uintptr_t virt_addr) {
-        return (virt_addr >> 39) & 0x1FF;
+    constexpr std::size_t pml4Index(VirtAddr virt_addr) noexcept {
+        return virt_addr.pml4_index();
+    }
+    constexpr std::size_t pdptIndex(VirtAddr virt_addr) noexcept {
+        return virt_addr.pdpt_index();
+    }
+    constexpr std::size_t pdIndex(VirtAddr virt_addr) noexcept {
+        return virt_addr.pd_index();
+    }
+    constexpr std::size_t ptIndex(VirtAddr virt_addr) noexcept {
+        return virt_addr.pt_index();
+    }
+    constexpr std::size_t pageOffset(VirtAddr virt_addr) noexcept {
+        return virt_addr.page_offset();
     }
 
-    constexpr std::size_t pdptIndex(std::uintptr_t virt_addr) {
-        return (virt_addr >> 30) & 0x1FF;
+    constexpr std::size_t pml4Index(std::uintptr_t virt_addr) noexcept {
+        return pml4Index(VirtAddr::from_raw(virt_addr));
     }
 
-    constexpr std::size_t pdIndex(std::uintptr_t virt_addr) {
-        return (virt_addr >> 21) & 0x1FF;
+    constexpr std::size_t pdptIndex(std::uintptr_t virt_addr) noexcept {
+        return pdptIndex(VirtAddr::from_raw(virt_addr));
     }
 
-    constexpr std::size_t ptIndex(std::uintptr_t virt_addr) {
-        return (virt_addr >> 12) & 0x1FF;
+    constexpr std::size_t pdIndex(std::uintptr_t virt_addr) noexcept {
+        return pdIndex(VirtAddr::from_raw(virt_addr));
     }
 
-    constexpr std::size_t pageOffset(std::uintptr_t virt_addr) {
-        return virt_addr & 0xFFF;
+    constexpr std::size_t ptIndex(std::uintptr_t virt_addr) noexcept {
+        return ptIndex(VirtAddr::from_raw(virt_addr));
+    }
+
+    constexpr std::size_t pageOffset(std::uintptr_t virt_addr) noexcept {
+        return pageOffset(VirtAddr::from_raw(virt_addr));
     }
 } // namespace paging
 

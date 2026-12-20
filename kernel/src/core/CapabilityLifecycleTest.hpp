@@ -273,9 +273,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!sub_ram) return 30;
         if (!cap_copy_slot(&sub_cap2, &sub_cap1, CapRights::ALL)) return 31;
 
-        std::uintptr_t fphys = 0;
+        PhysFrame fphys{};
         if (!sub_ram->alloc_back_pages(1, fphys)) return 32;
-        init_frame_slot(&frame_in_sub, fphys, 1, CapRights::ALL);
+        init_frame_slot(&frame_in_sub, fphys.raw(), 1, CapRights::ALL);
         cdt_insert_child(sub_ram->children_root_ptr(), &frame_in_sub);
 
         // Delete original sub_cap1: sub_ram stays alive via sub_cap2
@@ -302,8 +302,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         PageTableObject* pd = test_ram->retype_pagetable(2);
         PageTableObject* pt = test_ram->retype_pagetable(1);
         if (!pd || !pt) return 50;
-        if ((pd->phys_addr() & 0xFFFULL) != 0) return 51;
-        if ((pt->phys_addr() & 0xFFFULL) != 0) return 52;
+        if ((pd->phys_addr().raw() & PAGE_MASK) != 0) return 51;
+        if ((pt->phys_addr().raw() & PAGE_MASK) != 0) return 52;
 
         Capability pt_cap, pt_cap_copy;
         adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt, 1, CapRights::ALL);
@@ -322,14 +322,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         // Map a multi-page frame at offset 1
         Capability f_orig, f_copy;
-        std::uintptr_t fp = 0;
+        PhysFrame fp{};
         if (!test_ram->alloc_back_pages(2, fp)) return 58;
-        init_frame_slot(&f_orig, fp, 2, CapRights::ALL);
+        init_frame_slot(&f_orig, fp.raw(), 2, CapRights::ALL);
         cdt_insert_child(test_ram->children_root_ptr(), &f_orig);
 
         if (pt->map_frame(3, &f_orig, 1, 0x01) != 0) return 59;
         if (!(*pt->hw_table())[3].isPresent()) return 60;
-        if ((*pt->hw_table())[3].getAddress() != fp + 4096) return 61;
+        if ((*pt->hw_table())[3].getAddress() != fp.raw() + PAGE_SIZE) return 61;
         if (!pt->shadow_slots()[3].is_pt_shadow()) return 161;
         if (pt->shadow_slots()[3].pt_shadow_index() != 3) return 162;
 
@@ -376,10 +376,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         adopt_new_object_slot(&t_cap, test_ram->children_root_ptr(), t1, CapRights::ALL);
         adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt1, 1, CapRights::ALL);
 
-        std::uintptr_t fp = 0;
+        PhysFrame fp{};
         if (!test_ram->alloc_back_pages(1, fp)) return 72;
         Capability fr_cap;
-        init_frame_slot(&fr_cap, fp, 1, CapRights::ALL);
+        init_frame_slot(&fr_cap, fp.raw(), 1, CapRights::ALL);
         cdt_insert_child(test_ram->children_root_ptr(), &fr_cap);
         // front_offset_ < 4096 (1 page), back used 5 (PT) + 1 (Frame) = 6 pages -> remaining = 25 pages
         if (test_ram->remaining_pages() != 25) return 73;
@@ -390,7 +390,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (test_ram->front_offset() != 0 || test_ram->remaining_pages() != 32) return 75;
 
         // Overflow & 1-page Slice(0) non-pollution boundary checks
-        std::uintptr_t dummy_phys = 0;
+        PhysFrame dummy_phys{};
         if (test_ram->alloc_back_pages(1ULL << 52, dummy_phys) != nullptr) return 76;
         Capability dummy_slot;
         if (test_ram->slice(1ULL << 52, &dummy_slot) != nullptr) return 77;
@@ -415,7 +415,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         PageTableObject* pt4 = test_ram->retype_pagetable(4);
         if (!t || !pt4) return 332;
         if (t->kind() != KernelObjectKind::TCB || t->get_ref_count() != 1) return 333;
-        if (t->get_pml4_phys() != 0) return 334;
+        if (t->get_pml4_phys() != PhysFrame::null()) return 334;
 
         CallNode* cn = static_cast<CallNode*>(t);
         if (reinterpret_cast<std::uintptr_t>(cn) == reinterpret_cast<std::uintptr_t>(t)) return 335;
@@ -429,7 +429,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (t->get_pml4_phys() != pt4->phys_addr()) return 338;
 
         cdt_remove_and_reparent(&t->vspace_cslot);
-        if (t->get_pml4_phys() != 0) return 339;
+        if (t->get_pml4_phys() != PhysFrame::null()) return 339;
 
         test_ram->reset();
     }
@@ -608,12 +608,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         Capability iopt_root_slot, iopt_l1_slot, dma_frame_slot, bind_iopt_slot;
         IOPageTableObject* iopt_root = test_ram->retype_io_pagetable(2);
         IOPageTableObject* iopt_l1   = test_ram->retype_io_pagetable(1);
-        std::uintptr_t dma_phys = 0;
+        PhysFrame dma_phys{};
         if (!iopt_root || !iopt_l1 || !test_ram->alloc_back_pages(1, dma_phys, true)) return 250;
 
         adopt_new_object_slot(&iopt_root_slot, test_ram->children_root_ptr(), iopt_root);
         adopt_new_object_slot(&iopt_l1_slot, test_ram->children_root_ptr(), iopt_l1);
-        init_frame_slot(&dma_frame_slot, dma_phys, 1, CapRights::ALL);
+        init_frame_slot(&dma_frame_slot, dma_phys.raw(), 1, CapRights::ALL);
         cdt_insert_child(test_ram->children_root_ptr(), &dma_frame_slot);
 
         if (iopt_root->map_child_table(511, &iopt_l1_slot) != 0) return 251;
@@ -815,7 +815,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // 11f. PciDeviceEntry FLR state machine, ACS re-enable, ATS disable & IRQHandler exclusive MSI bind
         {
             test_ram->reset();
-            std::uintptr_t cfg_phys = 0;
+            PhysFrame cfg_phys{};
             void* cfg_ptr = test_ram->alloc_back_pages(1, cfg_phys, true);
             if (!cfg_ptr) return 315;
             auto cfg_virt = reinterpret_cast<std::uintptr_t>(cfg_ptr);

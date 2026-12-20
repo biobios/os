@@ -162,24 +162,24 @@ PageBlock<> FrameManager::allocateBlock(std::uint8_t level) {
     return PageBlock<>{pfd};
 }
 
-PhysicalAddress<void> FrameManager::getPhysicalAddress(PageBlock<> block) const {
-    if (!block) return nullPhysicalAddress<void>();
+PhysFrame FrameManager::getPhysicalAddress(PageBlock<> block) const {
+    if (!block) return PhysFrame::null();
     return getPhysicalAddress(block.getDescriptor());
 }
 
-PhysicalAddress<void> FrameManager::getPhysicalAddress(const PageFrameDescriptor* pfd) const {
-    if (!pfd || pfd->ownerType != PageOwnerType::BOOT_BUMP) return nullPhysicalAddress<void>();
+PhysFrame FrameManager::getPhysicalAddress(const PageFrameDescriptor* pfd) const {
+    if (!pfd || pfd->ownerType != PageOwnerType::BOOT_BUMP) return PhysFrame::null();
     BootBumpEntry entry{};
     __builtin_memcpy(&entry, pfd->ownerData, sizeof(entry));
-    return createPhysicalAddress<void>(entry.phys_addr);
+    return PhysFrame::from_raw_checked(entry.phys_addr);
 }
 
-PageFrameDescriptor* FrameManager::getDescriptor(PhysicalAddress<void> phys) const {
+PageFrameDescriptor* FrameManager::getDescriptor(PhysFrame phys) const {
     for (std::size_t i = 0; i < desc_alloc_count_; ++i) {
         if (boot_descriptors_[i].ownerType != PageOwnerType::BOOT_BUMP) continue;
         BootBumpEntry entry{};
         __builtin_memcpy(&entry, boot_descriptors_[i].ownerData, sizeof(entry));
-        if (entry.phys_addr == phys.get()) {
+        if (entry.phys_addr == phys.raw()) {
             return const_cast<PageFrameDescriptor*>(&boot_descriptors_[i]);
         }
     }

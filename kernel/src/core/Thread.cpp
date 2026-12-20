@@ -559,9 +559,9 @@ Thread::~Thread() {
 
 void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     if (!t || !old_pt) return;
-    std::uintptr_t my_phys = old_pt->phys_addr();
+    PhysFrame my_phys = old_pt->phys_addr();
     if (t == get_cpu_local().current_thread &&
-        (x86_64::readCR3() & ~0xFFFULL) == (my_phys & ~0xFFFULL)) {
+        (x86_64::readCR3() & ~PAGE_MASK) == my_phys.raw()) {
         Kernel::instance().getKernelSpace().activate();
     }
 }

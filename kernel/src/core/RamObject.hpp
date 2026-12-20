@@ -27,11 +27,11 @@ namespace oz {
 // ===========================================================================
 class RamObject : public ObjectHeader {
 private:
-    CdtNode        children_root_{};  // 32B: CapType::RamRoot
-    std::uintptr_t phys_base_{0};     //  8B: 4 KiB アライン済み開始物理アドレス
-    std::size_t    total_bytes_{0};   //  8B: 総サイズ（4 KiB 倍数）
-    std::size_t    front_offset_{0};  //  8B: 先頭側使用済みバイト数
-    std::size_t    tail_offset_{0};   //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
+    CdtNode     children_root_{};  // 32B: CapType::RamRoot
+    PhysFrame   phys_base_{};      //  8B: 4 KiB アライン済み開始物理ページフレーム
+    std::size_t total_bytes_{0};   //  8B: 総サイズ（4 KiB 倍数）
+    std::size_t front_offset_{0};  //  8B: 先頭側使用済みバイト数
+    std::size_t tail_offset_{0};   //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
 
     static constexpr bool align_up_checked(std::size_t val, std::size_t align, std::size_t& out) {
         if (align == 0 || (align & (align - 1)) != 0) return false;
@@ -56,9 +56,9 @@ private:
         std::size_t body_bytes = PtObj::BODY_PAGES * 4096ULL;
         tail_offset_ -= body_bytes;
 
-        std::uintptr_t body_phys = phys_base_ + tail_offset_;
-        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
-        void* body_virt = reinterpret_cast<void*>(body_phys + DIRECT_MAP_OFFSET);
+        PhysFrame body_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+        void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
+        void* body_virt = phys_to_virt(body_phys);
         __builtin_memset(hdr_virt, 0, sizeof(PtObj));
         __builtin_memset(body_virt, 0, body_bytes);
         return std::construct_at(reinterpret_cast<PtObj*>(hdr_virt), body_phys, level);
@@ -68,17 +68,16 @@ public:
     RamObject() : ObjectHeader(KernelObjectKind::RamObject) {
         children_root_.init_internal_node(CapType::RamRoot);
     }
-    RamObject(std::uintptr_t phys_base, std::size_t page_count)
+    RamObject(PhysFrame phys_base, std::size_t page_count)
         : ObjectHeader(KernelObjectKind::RamObject),
           phys_base_(phys_base),
-          total_bytes_(page_count * 4096ULL),
+          total_bytes_((page_count <= SIZE_MAX / PAGE_SIZE) ? (page_count * PAGE_SIZE) : 0),
           front_offset_(0),
           tail_offset_(total_bytes_) {
-        if ((phys_base & 0xFFFULL) != 0 || page_count > SIZE_MAX / 4096ULL) {
-            kernel_panic("RamObject: invalid phys_base alignment or page_count overflow");
+        if (page_count > SIZE_MAX / PAGE_SIZE) {
+            kernel_panic("RamObject: page_count overflow");
         }
-        constexpr std::size_t MAX_SPAN = DIRECT_MAP_END - DIRECT_MAP_OFFSET;
-        if (total_bytes_ > MAX_SPAN || phys_base_ > MAX_SPAN - total_bytes_) {
+        if (!is_direct_mappable_span(phys_base_.addr(), total_bytes_)) {
             kernel_panic("RamObject: physical span exceeds direct map");
         }
         children_root_.init_internal_node(CapType::RamRoot);
@@ -91,7 +90,7 @@ public:
     }
 
     CdtNode* children_root_ptr() { return &children_root_; }
-    std::uintptr_t phys_base() const { return phys_base_; }
+    PhysFrame phys_base() const noexcept { return phys_base_; }
     std::size_t total_bytes() const { return total_bytes_; }
     std::size_t page_count() const { return total_bytes_ / 4096ULL; }
     std::size_t front_offset() const { return front_offset_; }
@@ -113,19 +112,19 @@ public:
             return nullptr;
         }
         front_offset_ = aligned + bytes;
-        void* virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + aligned);
+        void* virt = phys_to_virt(phys_base_.addr().add(aligned));
         if (zero_mem) {
             __builtin_memset(virt, 0, bytes);
         }
         return virt;
     }
 
-    [[nodiscard]] void* alloc_back_pages(std::size_t pages, std::uintptr_t& out_phys, bool zero_mem = true) {
+    [[nodiscard]] void* alloc_back_pages(std::size_t pages, PhysFrame& out_phys, bool zero_mem = true) {
         if (pages == 0 || pages > remaining_pages()) return nullptr;
-        std::size_t req_bytes = pages * 4096ULL;
+        std::size_t req_bytes = pages * PAGE_SIZE;
         tail_offset_ -= req_bytes;
-        out_phys = phys_base_ + tail_offset_;
-        void* virt = reinterpret_cast<void*>(out_phys + DIRECT_MAP_OFFSET);
+        out_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+        void* virt = phys_to_virt(out_phys);
         if (zero_mem) {
             __builtin_memset(virt, 0, req_bytes);
         }
@@ -156,8 +155,8 @@ public:
 
         front_offset_ = arr_off + slots_bytes;
 
-        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
-        void* arr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + arr_off);
+        void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
+        void* arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
         __builtin_memset(hdr_virt, 0, sizeof(CNode));
         __builtin_memset(arr_virt, 0, slots_bytes);
         return new (hdr_virt) CNode(size_bits, reinterpret_cast<Capability*>(arr_virt));
@@ -203,8 +202,8 @@ public:
         front_offset_ = new_front;
         tail_offset_ -= actual_pages * 4096ULL;
 
-        std::uintptr_t child_phys = phys_base_ + tail_offset_;
-        void* hdr_virt = reinterpret_cast<void*>(phys_base_ + DIRECT_MAP_OFFSET + hdr_off);
+        PhysFrame child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+        void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
         auto* child = new (hdr_virt) RamObject(child_phys, actual_pages);
         cdt_insert_child(&children_root_, child->children_root_ptr());

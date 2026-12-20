@@ -73,18 +73,18 @@ struct DrhdUnit {
     std::uint64_t  ecap{0};
     std::size_t    scope_count{0};
 
-    std::uintptr_t root_table_phys{0};
+    PhysFrame      root_table_phys{};
     VtdEntry128*   root_table_virt{nullptr};
-    std::uintptr_t context_tables_phys[256]{};
+    PhysFrame      context_tables_phys[256]{};
     VtdEntry128*   context_tables_virt[256]{};
 
-    std::uintptr_t qi_ring_phys{0};
+    PhysFrame      qi_ring_phys{};
     VtdEntry128*   qi_ring_virt{nullptr};
     std::size_t    qi_tail_idx{0};
     std::uintptr_t qi_wait_phys{0};
     volatile std::uint32_t* qi_wait_virt{nullptr};
 
-    std::uintptr_t irte_table_phys{0};
+    PhysFrame      irte_table_phys{};
     VtdEntry128*   irte_table_virt{nullptr};
     std::uint64_t  irte_used_bitmap[IRTE_COUNT / 64]{};
     std::uint64_t  pending_free_irte_bitmap[IRTE_COUNT / 64]{};
@@ -307,7 +307,7 @@ bool ensure_context_table_for_unit(DrhdUnit& u, std::uint8_t bus, RamObject& boo
     if (!u.root_table_virt) return false;
     if (u.context_tables_virt[bus] != nullptr) return true;
 
-    std::uintptr_t ctx_phys = 0;
+    PhysFrame ctx_phys{};
     void* ctx_virt = boot_ram.alloc_back_pages(1, ctx_phys, true);
     if (!ctx_virt) return false;
 
@@ -317,7 +317,7 @@ bool ensure_context_table_for_unit(DrhdUnit& u, std::uint8_t bus, RamObject& boo
 
     u.root_table_virt[bus].hi = 0;
     __asm__ volatile("" ::: "memory");
-    u.root_table_virt[bus].lo = (ctx_phys & ~0xFFFULL) | 0x1ULL; // Present
+    u.root_table_virt[bus].lo = ctx_phys.raw() | 0x1ULL; // Present
     clflush_range(&u.root_table_virt[bus], sizeof(VtdEntry128));
     flush_write_buffer(u);
     if (g_iommu_caching_mode) {
@@ -477,7 +477,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
 
     // 2. Set Root Table Address & latch via SRTP
     flush_write_buffer(u);
-    mmio_write64(u, REG_RTADDR, u.root_table_phys);
+    mmio_write64(u, REG_RTADDR, u.root_table_phys.raw());
     if (!trigger_gcmd_oneshot(u, GCMD_SRTP)) {
         dprint("[IOMMU] ERROR: GCMD.SRTP timeout\n\r");
         return false;
@@ -489,7 +489,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     // 4. Enable Queued Invalidation (QI)
     if (u.has_qi) {
         mmio_write64(u, REG_IQT, 0);
-        mmio_write64(u, REG_IQA, u.qi_ring_phys); // QS=0 (4 KiB = 256 descriptors), DW=0 (128-bit)
+        mmio_write64(u, REG_IQA, u.qi_ring_phys.raw()); // QS=0 (4 KiB = 256 descriptors), DW=0 (128-bit)
         u.qi_tail_idx = 0;
         if (!set_gcmd_bit(u, GCMD_QIE, true)) {
             dprint("[IOMMU] ERROR: GCMD.QIE timeout\n\r");
@@ -500,7 +500,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     // 5. Set empty IRTE table (all Not-Present -> default deny) & enable Interrupt Remapping
     if (u.has_ir) {
         // IRTA: S = 7 -> 2^(7+1) = 256 entries, EIME = 0 (xAPIC mode)
-        mmio_write64(u, REG_IRTA, u.irte_table_phys | 7ULL);
+        mmio_write64(u, REG_IRTA, u.irte_table_phys.raw() | 7ULL);
         if (!trigger_gcmd_oneshot(u, GCMD_SIRTP)) {
             dprint("[IOMMU] ERROR: GCMD.SIRTP timeout\n\r");
             return false;
@@ -593,7 +593,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
                 kernel_panic("IOMMU: MAX_DRHD_UNITS exceeded");
             }
             DrhdUnit& unit = g_drhds[g_drhd_count++];
-            __builtin_memset(&unit, 0, sizeof(unit));
+            unit = DrhdUnit{};
             unit.flags = drhd.Flags;
             unit.include_pci_all = (drhd.Flags & 0x1U) != 0;
             unit.segment = drhd.SegmentNumber;

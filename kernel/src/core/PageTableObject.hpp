@@ -17,23 +17,23 @@ public:
     static constexpr std::uintptr_t SHADOW_OFFSET = Body::SHADOW_OFFSET;
 
 private:
-    std::uintptr_t hw_phys_{0};
-    std::uint8_t   level_{1};
+    PhysFrame    hw_phys_{};
+    std::uint8_t level_{1};
     [[maybe_unused]] std::uint8_t pad_[7]{0};
 
 public:
-    explicit PageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1);
+    explicit PageTableObject(PhysFrame hw_phys, std::uint8_t level = 1);
     ~PageTableObject();
 
     std::uint8_t level() const { return level_; }
 
     Body* body() const {
-        return std::launder(reinterpret_cast<Body*>(hw_phys_ + DIRECT_MAP_OFFSET));
+        return std::launder(phys_to_virt<Body>(hw_phys_));
     }
     PageTable* hw_table() const {
         return &body()->hw;
     }
-    std::uintptr_t phys_addr() const {
+    PhysFrame phys_addr() const noexcept {
         return hw_phys_;
     }
     CdtNode* shadow_slots() const {

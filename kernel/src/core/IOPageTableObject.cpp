@@ -6,13 +6,13 @@
 
 namespace oz {
 
-IOPageTableObject::IOPageTableObject(std::uintptr_t hw_phys, std::uint8_t level)
+IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::IOPageTableObject),
-      hw_phys_(hw_phys & ~0xFFFULL),
+      hw_phys_(hw_phys),
       bound_group_count_(0),
       domain_id_(0),
       level_(level) {
-    auto* b = std::construct_at(reinterpret_cast<Body*>(hw_phys_ + DIRECT_MAP_OFFSET));
+    auto* b = std::construct_at(phys_to_virt<Body>(hw_phys_));
     b->hw.clear();
     iommu::clflush_range(&b->hw, sizeof(IoPageTable));
 }
@@ -98,7 +98,12 @@ int IOPageTableObject::map_frame(std::size_t idx, Capability* frame_slot, std::u
     if (io_map_flags & IoMapFrameFlags::READ)  pte_flags |= IoPageTableEntry::READ;
     if (io_map_flags & IoMapFrameFlags::WRITE) pte_flags |= IoPageTableEntry::WRITE;
 
-    std::uintptr_t target_phys = frame->phys_base + page_offset * 4096ULL;
+    PhysFrame base_frame{};
+    PhysFrame target_phys{};
+    if (!PhysFrame::try_from_raw(frame->phys_base, base_frame) ||
+        !base_frame.try_next(page_offset, target_phys)) {
+        return SYS_ERR_INVALID;
+    }
     (*hw)[idx].set(target_phys, pte_flags);
     iommu::clflush_range(&(*hw)[idx], sizeof(IoPageTableEntry));
     if (iommu::is_caching_mode()) {

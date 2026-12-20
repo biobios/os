@@ -166,11 +166,11 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             if (type == ObjectType::Frame) {
                 std::uint64_t pages = (arg == 0) ? 1 : arg;
                 if (pages > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                std::uintptr_t phys = 0;
+                PhysFrame phys{};
                 if (!ram->alloc_back_pages(pages, phys, true)) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 }
-                init_frame_slot(out.slot, phys, static_cast<std::uint32_t>(pages), child_rights, 0);
+                init_frame_slot(out.slot, phys.raw(), static_cast<std::uint32_t>(pages), child_rights, 0);
                 cdt_insert_child(ram->children_root_ptr(), out.slot);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::PageTable || type == ObjectType::VSpace) {

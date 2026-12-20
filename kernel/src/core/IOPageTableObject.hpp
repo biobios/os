@@ -19,9 +19,17 @@ struct IoPageTableEntry {
     constexpr bool isPresent() const volatile { return (value & (READ | WRITE)) != 0; }
 
     constexpr std::uintptr_t getAddress() const { return value & PHYS_MASK; }
+    constexpr PhysFrame getFrame() const noexcept {
+        PhysFrame out{};
+        (void)PhysFrame::try_from_raw(value & PHYS_MASK, out);
+        return out;
+    }
 
     constexpr void set(std::uintptr_t phys_addr, std::uint64_t flags) {
         value = (phys_addr & PHYS_MASK) | (flags & (READ | WRITE));
+    }
+    constexpr void set(PhysFrame frame, std::uint64_t flags) noexcept {
+        set(frame.raw(), flags);
     }
     constexpr void clear() { value = 0; }
 };
@@ -51,14 +59,14 @@ public:
     static constexpr std::uintptr_t SHADOW_OFFSET = Body::SHADOW_OFFSET;
 
 private:
-    std::uintptr_t hw_phys_{0};
+    PhysFrame      hw_phys_{};
     std::uint32_t  bound_group_count_{0};
     std::uint16_t  domain_id_{0};
     std::uint8_t   level_{1};
     [[maybe_unused]] std::uint8_t pad_{0};
 
 public:
-    explicit IOPageTableObject(std::uintptr_t hw_phys = 0, std::uint8_t level = 1);
+    explicit IOPageTableObject(PhysFrame hw_phys, std::uint8_t level = 1);
     ~IOPageTableObject();
 
     std::uint8_t level() const { return level_; }
@@ -66,12 +74,12 @@ public:
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 
     Body* body() const {
-        return std::launder(reinterpret_cast<Body*>(hw_phys_ + DIRECT_MAP_OFFSET));
+        return std::launder(phys_to_virt<Body>(hw_phys_));
     }
     IoPageTable* hw_table() const {
         return &body()->hw;
     }
-    std::uintptr_t phys_addr() const {
+    PhysFrame phys_addr() const noexcept {
         return hw_phys_;
     }
     CdtNode* shadow_slots() const {

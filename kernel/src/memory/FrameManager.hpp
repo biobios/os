@@ -10,7 +10,7 @@
 
 namespace oz::x86_64 {
 
-class FrameManager : public PhysicalAddressProvider {
+class FrameManager {
 public:
     static constexpr std::uint8_t MAX_LEVEL = 18; // 2^18 * 4KB = 1GB
     const std::size_t FRAME_SIZE;
@@ -56,9 +56,9 @@ public:
 
     PageBlock<> allocateBlock(std::uint8_t level);
 
-    PhysicalAddress<void> getPhysicalAddress(PageBlock<> block) const;
-    PhysicalAddress<void> getPhysicalAddress(const PageFrameDescriptor* pfd) const;
-    PageFrameDescriptor* getDescriptor(PhysicalAddress<void> phys) const;
+    PhysFrame getPhysicalAddress(PageBlock<> block) const;
+    PhysFrame getPhysicalAddress(const PageFrameDescriptor* pfd) const;
+    PageFrameDescriptor* getDescriptor(PhysFrame phys) const;
 
     PageFrameDescriptor* allocatePages(std::size_t frame_length);
 
