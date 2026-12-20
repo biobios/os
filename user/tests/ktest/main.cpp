@@ -15412,6 +15412,457 @@ void run_sched_node_3state_and_revoke_tests() {
     }
 }
 
+// =========================================================================
+// Issue 0111: A_cap.Switch(B_cap, TimeLimit) ABI & Stateless Pull Tests
+// =========================================================================
+static volatile bool g_i111_ran = false;
+static volatile bool g_i111_spin = false;
+static std::uint32_t g_i111_wait_notif = 0;
+static std::uint32_t g_i111_revoke_target = 0;
+
+static void i111_exit_worker() {
+    g_i111_ran = true;
+    worker_exit();
+}
+
+static void i111_spin_worker() {
+    g_i111_ran = true;
+    while (g_i111_spin) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static void i111_wait_notif_worker() {
+    std::uint64_t lo = 0, hi = 0;
+    oz::sys_notification_wait(g_i111_wait_notif, &lo, &hi);
+    g_i111_ran = true;
+    worker_exit();
+}
+
+static void i111_self_revoke_worker() {
+    g_i111_ran = true;
+    oz::sys_cap_revoke(g_i111_revoke_target);
+    worker_exit();
+}
+
+static void run_sched_node_switch_abi_and_stateless_pull_tests() {
+    oz::sys_debug_print("\n\r--- [SchedNode Switch ABI & Stateless Pull Tests (Issue 0111)] ---\n\r");
+
+    // [1/4] Validation, rights, cycle/depth guards, immediate return & unified immediate unwind
+    {
+        std::uint32_t a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t c = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t ntf = oz::sys_notification_create(oz::CAP_RAM);
+
+        // CapMode::NONE -> SYS_ERR_INVALID
+        auto no_cap = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(oz::CAP_ROOT_SCHED_NODE),
+            static_cast<std::uint64_t>(oz::SchedNodeOp::Switch),
+            1000);
+        bool no_cap_ok = (no_cap.code == oz::SYS_ERR_INVALID);
+
+        // Rights validation on A_cap (USE + GRANT) and B_cap (USE + DUPLICATE + GRANT)
+        std::uint32_t a_no_use = oz::sys_cap_mint(
+            a, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::READ_STATE).raw());
+        std::uint32_t a_no_grant = oz::sys_cap_mint(
+            a, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::SchedNode::USE).raw());
+        std::uint32_t b_no_use = oz::sys_cap_mint(
+            b, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::READ_STATE).raw());
+        std::uint32_t b_no_dup = oz::sys_cap_mint(
+            b, oz::CapRights::for_sched_node(oz::SlotRights::REVOKE, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::USE).raw());
+        std::uint32_t b_no_grant = oz::sys_cap_mint(
+            b, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::SchedNode::USE).raw());
+
+        bool rights_ok = (oz::sys_sched_node_switch(a_no_use, b, 1000) == oz::SYS_ERR_PERM &&
+                          oz::sys_sched_node_switch(a_no_grant, b, 1000) == oz::SYS_ERR_PERM &&
+                          oz::sys_sched_node_switch(a, b_no_use, 1000) == oz::SYS_ERR_PERM &&
+                          oz::sys_sched_node_switch(a, b_no_dup, 1000) == oz::SYS_ERR_PERM &&
+                          oz::sys_sched_node_switch(a, b_no_grant, 1000) == oz::SYS_ERR_PERM);
+
+        // Non-SchedNode B_cap -> SYS_ERR_INVALID_TYPE
+        bool type_ok = (oz::sys_sched_node_switch(a, ntf, 1000) == oz::SYS_ERR_INVALID_TYPE);
+
+        // Self-switch -> SYS_ERR_DEADLK; pre-link a->b then duplicate a->c -> SYS_ERR_BUSY;
+        // b already child of a -> DEADLK when c tries to link b; active ROOT -> DEADLK
+        bool link_guard_ok = (oz::sys_sched_node_switch(a, a, 1000) == oz::SYS_ERR_DEADLK &&
+                              oz::sys_sched_node_switch(a, b, 1000) == 0 &&
+                              oz::sys_sched_node_switch(a, c, 1000) == oz::SYS_ERR_BUSY &&
+                              oz::sys_sched_node_switch(c, b, 1000) == oz::SYS_ERR_DEADLK &&
+                              oz::sys_sched_node_switch(c, oz::CAP_ROOT_SCHED_NODE, 1000) == oz::SYS_ERR_DEADLK);
+        // Sever a->b via revoke(b)
+        oz::sys_cap_revoke(b);
+
+        // Depth > 32 -> SYS_ERR_DEADLK
+        constexpr std::size_t DEPTH_NODES = 33;
+        std::uint32_t dnodes[DEPTH_NODES]{};
+        bool depth_build_ok = true;
+        for (std::size_t i = 0; i < DEPTH_NODES; ++i) {
+            dnodes[i] = oz::sys_sched_node_create(oz::CAP_RAM);
+            if (dnodes[i] == oz::INVALID_CAP_ID) depth_build_ok = false;
+        }
+        // Build bottom-up chain of length 32: dnodes[1] -> dnodes[2] -> ... -> dnodes[32]
+        for (std::size_t i = DEPTH_NODES - 1; i >= 2; --i) {
+            if (oz::sys_sched_node_switch(dnodes[i - 1], dnodes[i], 1000) != 0) {
+                depth_build_ok = false;
+            }
+        }
+        std::int64_t depth_err = oz::sys_sched_node_switch(dnodes[0], dnodes[1], 1000);
+        bool depth_ok = (depth_build_ok && depth_err == oz::SYS_ERR_DEADLK);
+        for (std::size_t i = 0; i < DEPTH_NODES; ++i) {
+            oz::sys_cap_delete(dnodes[i]);
+        }
+
+        // Unified immediate unwind when ROOT is RUNNING and B is undispatchable
+        std::uint32_t root_notif = oz::sys_notification_create(oz::CAP_RAM);
+        int bind_root = ktest_bind_sched_node_notif(oz::CAP_ROOT_SCHED_NODE, root_notif, 0x1111ULL);
+        std::uint64_t sig = 0;
+        oz::sys_notification_poll(root_notif, &sig);
+
+        // (a) B unbound (!has_tcb && !has_callee)
+        std::int64_t sw_unb = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
+        int poll_unb = oz::sys_notification_poll(root_notif, &sig);
+        oz::SchedNodeStateInfo st_unb{};
+        oz::sys_sched_node_get_state(b, &st_unb);
+        bool imm_unb_ok = (sw_unb == 0 && poll_unb == 0 && sig == 0x1111ULL &&
+                           !st_unb.has_tcb && !st_unb.has_callee);
+
+        // (b) B exhausted (remaining_us == 0) with TimeLimit == 0
+        g_i111_spin = true;
+        std::uint32_t t_exh = ktest_make_worker(i111_spin_worker, 0x700F50000000ULL);
+        oz::sys_tcb_bind_sched_node(t_exh, b);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b, 2000); // exhaust b
+        oz::sys_notification_poll(root_notif, &sig); // drain timeout doorbell
+        std::int64_t sw_zero = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b, 0);
+        int poll_zero = oz::sys_notification_poll(root_notif, &sig);
+        oz::SchedNodeStateInfo st_zero{};
+        oz::sys_sched_node_get_state(b, &st_zero);
+        bool imm_zero_ok = (sw_zero == 0 && poll_zero == 0 && sig == 0x1111ULL && st_zero.remaining_us == 0);
+        oz::sys_cap_delete(t_exh);
+
+        // (c) B blocked (has_tcb && Unready)
+        std::uint32_t ns = 0, nr = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &ns, &nr);
+        g_i111_wait_notif = nr;
+        std::uint32_t t_blk = ktest_make_worker(i111_wait_notif_worker, 0x700F51000000ULL);
+        oz::sys_tcb_bind_sched_node(t_blk, c);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, c, 50000); // blocks on nr
+        oz::sys_notification_poll(root_notif, &sig); // drain blocked doorbell
+        std::int64_t sw_blk = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, c, 50000);
+        int poll_blk = oz::sys_notification_poll(root_notif, &sig);
+        oz::SchedNodeStateInfo st_blk{};
+        oz::sys_sched_node_get_state(c, &st_blk);
+        bool imm_blk_ok = (sw_blk == 0 && poll_blk == 0 && sig == 0x1111ULL &&
+                           st_blk.has_tcb && st_blk.dispatch_state == oz::SchedNodeDispatchState::Unready);
+
+        // Unbind root notification cleanly!
+        int unbind_root = ktest_bind_sched_node_notif(oz::CAP_ROOT_SCHED_NODE, 0, 0);
+
+        oz::sys_cap_delete(t_blk);
+        oz::sys_cap_delete(ns);
+        oz::sys_cap_delete(nr);
+        oz::sys_cap_delete(root_notif);
+        oz::sys_cap_delete(b_no_grant);
+        oz::sys_cap_delete(b_no_dup);
+        oz::sys_cap_delete(b_no_use);
+        oz::sys_cap_delete(a_no_grant);
+        oz::sys_cap_delete(a_no_use);
+        oz::sys_cap_delete(ntf);
+        oz::sys_cap_delete(c);
+        oz::sys_cap_delete(b);
+        oz::sys_cap_delete(a);
+
+        TEST_REPORT("KTEST", "Issue111 [1/4] Switch validation, depth guard, immediate return & unified unwind",
+                    no_cap_ok && rights_ok && type_ok && link_guard_ok && depth_ok &&
+                    bind_root == 0 && unbind_root == 0 &&
+                    imm_unb_ok && imm_zero_ok && imm_blk_ok);
+    }
+
+    // [2/4] WAIT_START pre-link, bottom-up 3-level chain & deferred dispatch
+    {
+        // (a) Single pre-link A -> B (A pure container bound to notif_a)
+        g_i111_ran = false;
+        std::uint32_t a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t other = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t notif_a = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t t_b = ktest_make_worker(i111_exit_worker, 0x700F52000000ULL);
+        oz::sys_tcb_bind_sched_node(t_b, b);
+        ktest_bind_sched_node_notif(a, notif_a, 0x1112ULL);
+
+        std::uint64_t sig = 0;
+        bool pre_silent = (oz::sys_notification_poll(notif_a, &sig) == oz::SYS_ERR_WOULDBLOCK);
+        std::int64_t pre_sw = oz::sys_sched_node_switch(a, b, 50000);
+        oz::SchedNodeStateInfo a_pre{}, b_pre{};
+        oz::sys_sched_node_get_state(a, &a_pre);
+        oz::sys_sched_node_get_state(b, &b_pre);
+        bool pre_ready_sig = (oz::sys_notification_poll(notif_a, &sig) == 0 && sig == 0x1112ULL);
+        std::int64_t dup_err = oz::sys_sched_node_switch(a, other, 50000);
+
+        std::int64_t run_sw = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+        bool post_unwind_sig = (oz::sys_notification_poll(notif_a, &sig) == 0 && sig == 0x1112ULL);
+        oz::SchedNodeStateInfo a_post{};
+        oz::sys_sched_node_get_state(a, &a_post);
+
+        bool single_prelink_ok = (pre_silent && pre_sw == 0 &&
+                                  a_pre.state == oz::SchedNodeState::WAIT_START &&
+                                  a_pre.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                                  a_pre.has_callee && !a_pre.has_tcb &&
+                                  b_pre.state == oz::SchedNodeState::RUNNING &&
+                                  b_pre.remaining_us == 50000 &&
+                                  pre_ready_sig &&
+                                  dup_err == oz::SYS_ERR_BUSY &&
+                                  run_sw == 0 && g_i111_ran &&
+                                  post_unwind_sig && !a_post.has_callee);
+
+        oz::sys_cap_delete(t_b);
+        oz::sys_cap_delete(notif_a);
+        oz::sys_cap_delete(other);
+        oz::sys_cap_delete(b);
+        oz::sys_cap_delete(a);
+
+        // (b) Bottom-up 3-level pre-link: B -> C then A -> B (A, B pure containers)
+        g_i111_ran = false;
+        std::uint32_t a3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t c3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t t_c3 = ktest_make_worker(i111_exit_worker, 0x700F53000000ULL);
+        oz::sys_tcb_bind_sched_node(t_c3, c3);
+        bool three_ok = (oz::sys_sched_node_switch(b3, c3, 50000) == 0 &&
+                         oz::sys_sched_node_switch(a3, b3, 50000) == 0 &&
+                         oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a3, 50000) == 0 &&
+                         g_i111_ran);
+        oz::sys_cap_delete(t_c3);
+        oz::sys_cap_delete(c3);
+        oz::sys_cap_delete(b3);
+        oz::sys_cap_delete(a3);
+
+        // (c) Pre-link with temporarily Unready B; waking B fires A's Ready Doorbell
+        g_i111_ran = false;
+        std::uint32_t ns = 0, nr = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &ns, &nr);
+        g_i111_wait_notif = nr;
+        std::uint32_t au = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t bu = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t nu = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t tu = ktest_make_worker(i111_wait_notif_worker, 0x700F54000000ULL);
+        oz::sys_tcb_bind_sched_node(tu, bu);
+        oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, bu, 50000); // block bu on nr
+        ktest_bind_sched_node_notif(au, nu, 0x1113ULL);
+
+        std::int64_t u_pre = oz::sys_sched_node_switch(au, bu, 50000);
+        oz::SchedNodeStateInfo au_st{};
+        oz::sys_sched_node_get_state(au, &au_st);
+        bool u_silent = (oz::sys_notification_poll(nu, &sig) == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_notification_signal(ns, 0x1ULL, 0);
+        bool u_wake_sig = (oz::sys_notification_poll(nu, &sig) == 0 && sig == 0x1113ULL);
+        std::int64_t u_run = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, au, 50000);
+        bool unready_prelink_ok = (u_pre == 0 &&
+                                   au_st.has_callee &&
+                                   au_st.dispatch_state == oz::SchedNodeDispatchState::Unready &&
+                                   u_silent && u_wake_sig && u_run == 0 && g_i111_ran);
+
+        oz::sys_cap_delete(tu);
+        oz::sys_cap_delete(nu);
+        oz::sys_cap_delete(bu);
+        oz::sys_cap_delete(au);
+        oz::sys_cap_delete(ns);
+        oz::sys_cap_delete(nr);
+
+        TEST_REPORT("KTEST", "Issue111 [2/4] WAIT_START pre-link, 3-level bottom-up & deferred dispatch",
+                    single_prelink_ok && three_ok && unready_prelink_ok);
+    }
+
+    // [3/4] Unwind Doorbell on pure-container delegator A for all 4 unwind causes
+    {
+        auto make_container_pair = [](std::uint32_t& out_a, std::uint32_t& out_notif_a) {
+            out_a = oz::sys_sched_node_create(oz::CAP_RAM);
+            out_notif_a = oz::sys_notification_create(oz::CAP_RAM);
+            ktest_bind_sched_node_notif(out_a, out_notif_a, 0x1114ULL);
+        };
+        auto drain_notif = [](std::uint32_t n) {
+            std::uint64_t d = 0;
+            oz::sys_notification_poll(n, &d);
+        };
+
+        std::uint64_t sig = 0;
+
+        // TIMEOUT
+        bool to_ok = false;
+        {
+            std::uint32_t a = 0, na = 0;
+            make_container_pair(a, na);
+            g_i111_spin = true;
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t tb = ktest_make_worker(i111_spin_worker, 0x700F55000000ULL);
+            oz::sys_tcb_bind_sched_node(tb, b);
+            oz::sys_sched_node_switch(a, b, 3000);
+            drain_notif(na);
+            std::int64_t r = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+            int p = oz::sys_notification_poll(na, &sig);
+            oz::SchedNodeStateInfo ast{}, bst{};
+            oz::sys_sched_node_get_state(a, &ast);
+            oz::sys_sched_node_get_state(b, &bst);
+            to_ok = (r == 0 && p == 0 && sig == 0x1114ULL && !ast.has_callee && bst.remaining_us == 0);
+            oz::sys_cap_delete(tb);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(na);
+            oz::sys_cap_delete(a);
+        }
+
+        // BLOCKED
+        bool blk_ok = false;
+        {
+            std::uint32_t a = 0, na = 0, ns = 0, nr = 0;
+            make_container_pair(a, na);
+            oz::sys_notification_create_pair(oz::CAP_RAM, &ns, &nr);
+            g_i111_wait_notif = nr;
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t tb = ktest_make_worker(i111_wait_notif_worker, 0x700F56000000ULL);
+            oz::sys_tcb_bind_sched_node(tb, b);
+            oz::sys_sched_node_switch(a, b, 50000);
+            drain_notif(na);
+            std::int64_t r = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+            int p = oz::sys_notification_poll(na, &sig);
+            oz::SchedNodeStateInfo ast{}, bst{};
+            oz::sys_sched_node_get_state(a, &ast);
+            oz::sys_sched_node_get_state(b, &bst);
+            blk_ok = (r == 0 && p == 0 && sig == 0x1114ULL && !ast.has_callee &&
+                      bst.has_tcb && bst.dispatch_state == oz::SchedNodeDispatchState::Unready);
+            oz::sys_cap_delete(tb);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(ns);
+            oz::sys_cap_delete(nr);
+            oz::sys_cap_delete(na);
+            oz::sys_cap_delete(a);
+        }
+
+        // ORPHANED
+        bool orph_ok = false;
+        {
+            std::uint32_t a = 0, na = 0;
+            make_container_pair(a, na);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t tb = ktest_make_worker(i111_exit_worker, 0x700F57000000ULL);
+            oz::sys_tcb_bind_sched_node(tb, b);
+            oz::sys_sched_node_switch(a, b, 50000);
+            drain_notif(na);
+            std::int64_t r = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+            int p = oz::sys_notification_poll(na, &sig);
+            oz::SchedNodeStateInfo ast{}, bst{};
+            oz::sys_sched_node_get_state(a, &ast);
+            oz::sys_sched_node_get_state(b, &bst);
+            orph_ok = (r == 0 && p == 0 && sig == 0x1114ULL && !ast.has_callee && !bst.has_tcb);
+            oz::sys_cap_delete(tb);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(na);
+            oz::sys_cap_delete(a);
+        }
+
+        // REVOKED (active)
+        bool rev_act_ok = false;
+        {
+            std::uint32_t a = 0, na = 0;
+            make_container_pair(a, na);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t b_copy = oz::sys_cap_mint(b, oz::CapRights::ALL.raw());
+            std::uint32_t tb = ktest_make_worker(i111_self_revoke_worker, 0x700F58000000ULL);
+            g_i111_revoke_target = b;
+            oz::sys_tcb_bind_sched_node(tb, b_copy);
+            oz::sys_sched_node_switch(a, b_copy, 50000);
+            drain_notif(na);
+            std::int64_t r = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, a, 50000);
+            int p = oz::sys_notification_poll(na, &sig);
+            oz::SchedNodeStateInfo ast{};
+            oz::sys_sched_node_get_state(a, &ast);
+            rev_act_ok = (r == 0 && p == 0 && sig == 0x1114ULL && !ast.has_callee);
+            oz::sys_cap_delete(tb);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(na);
+            oz::sys_cap_delete(a);
+        }
+
+        // REVOKED (frozen)
+        bool rev_frz_ok = false;
+        {
+            std::uint32_t a = 0, na = 0;
+            make_container_pair(a, na);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t b_copy = oz::sys_cap_mint(b, oz::CapRights::ALL.raw());
+            std::uint32_t tb = ktest_make_worker(i111_exit_worker, 0x700F59000000ULL);
+            oz::sys_tcb_bind_sched_node(tb, b_copy);
+            oz::sys_sched_node_switch(a, b_copy, 50000);
+            drain_notif(na);
+            oz::sys_cap_revoke(b);
+            int p = oz::sys_notification_poll(na, &sig);
+            oz::SchedNodeStateInfo ast{};
+            oz::sys_sched_node_get_state(a, &ast);
+            rev_frz_ok = (p == 0 && sig == 0x1114ULL && !ast.has_callee);
+            oz::sys_cap_delete(tb);
+            oz::sys_cap_delete(b);
+            oz::sys_cap_delete(na);
+            oz::sys_cap_delete(a);
+        }
+
+        TEST_REPORT("KTEST", "Issue111 [3/4] Unwind Doorbell on pure-container A (TIMEOUT/BLOCKED/ORPHANED/REVOKED)",
+                    to_ok && blk_ok && orph_ok && rev_act_ok && rev_frz_ok);
+    }
+
+    // [4/4] Stateless GetState idempotency, flag rejection, has_callee/has_tcb & SchedNodeHandle
+    {
+        auto a_h = oz::SchedNodeHandle::create(oz::CAP_RAM);
+        auto b_h = oz::SchedNodeHandle::create(oz::CAP_RAM);
+        auto root_h = oz::SchedNodeHandle::borrow_root_slot(oz::CAP_ROOT_SCHED_NODE);
+
+        // Non-zero payload[0] rejected with SYS_ERR_INVALID
+        auto bad_flag = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            b_h.cptr(),
+            static_cast<std::uint64_t>(oz::SchedNodeOp::GetState),
+            1ULL);
+        bool flag_ok = (bad_flag.code == 0 && static_cast<std::int64_t>(bad_flag.rsi) == oz::SYS_ERR_INVALID);
+
+        // has_tcb: false -> true -> false
+        oz::SchedNodeStateInfo s0{}, s1{}, s2{};
+        b_h.get_state(&s0);
+        std::uint32_t t = ktest_make_worker(i111_exit_worker, 0x700F5A000000ULL);
+        oz::sys_tcb_bind_sched_node(t, b_h.cap());
+        b_h.get_state(&s1);
+        oz::sys_tcb_bind_sched_node(t, 0);
+        b_h.get_state(&s2);
+        bool has_tcb_ok = (!s0.has_tcb && s1.has_tcb && !s2.has_tcb);
+
+        // has_callee: false -> true -> false via SchedNodeHandle::switch_to / get_state
+        oz::SchedNodeStateInfo a0{}, a1{}, a2{};
+        a_h.get_state(&a0);
+        oz::sys_tcb_bind_sched_node(t, b_h.cap());
+        std::int64_t h_pre = a_h.switch_to(b_h.cap(), 50000);
+        a_h.get_state(&a1);
+        std::int64_t h_run = root_h.switch_to(a_h.cap(), 50000);
+        a_h.get_state(&a2);
+        bool has_callee_ok = (!a0.has_callee && h_pre == 0 && a1.has_callee &&
+                              h_run == 0 && !a2.has_callee);
+
+        // Idempotent double GetState after ORPHANED
+        oz::SchedNodeStateInfo o1{}, o2{};
+        b_h.get_state(&o1);
+        b_h.get_state(&o2);
+        bool idem_ok = (o1.state == o2.state &&
+                        o1.dispatch_state == o2.dispatch_state &&
+                        o1.remaining_us == o2.remaining_us &&
+                        o1.has_tcb == o2.has_tcb &&
+                        o1.has_callee == o2.has_callee &&
+                        !o1.has_tcb);
+
+        oz::sys_cap_delete(t);
+
+        TEST_REPORT("KTEST", "Issue111 [4/4] Stateless GetState idempotency, flag rejection & SchedNodeHandle",
+                    flag_ok && has_tcb_ok && has_callee_ok && idem_ok);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -15462,6 +15913,7 @@ extern "C" void _start() {
     oz::ktest::run_notification_redesign_tests();
     oz::ktest::run_pull_state_query_tests();
     oz::ktest::run_sched_node_3state_and_revoke_tests();
+    oz::ktest::run_sched_node_switch_abi_and_stateless_pull_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
