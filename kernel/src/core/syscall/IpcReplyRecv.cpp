@@ -90,7 +90,7 @@ ReplyPhaseResult handle_irq_reply_phase(
 
     res.relinquished = true;
     res.replied_to_irq = true;
-    res.next_dec = {sched.resumeCurrentDomain(now)};
+    res.next_dec = sched.resolveCurrentDispatch(nullptr, nullptr, {});
     return res;
 }
 

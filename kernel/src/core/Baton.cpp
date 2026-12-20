@@ -147,9 +147,6 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
 
 void Baton::detach_from_execution() {
     Scheduler& sched = Kernel::instance().getScheduler();
-    CpuLocal& cpu = get_cpu_local();
-    bool is_active_on_current = (cpu.current_thread != nullptr &&
-                                 cpu.current_thread->get_active_baton() == this);
 
     if (state == BatonState::WAIT_START) {
         // Case A: Frozen root B is destroyed -> push down frozen Cartesian subtree top-down,
@@ -188,13 +185,14 @@ void Baton::detach_from_execution() {
         tail_baton = nullptr;
         sub_min_baton = nullptr;
     } else {
-        BatonChainLocation loc = locate_baton_chain(this);
-        if (loc.frozen_root != nullptr) {
-            // Case B: Node inside a frozen subchain is destroyed
-            remove_from_frozen_cartesian(loc.frozen_root, this);
-            if (this == loc.frozen_root->tail_baton) {
-                unwind_frozen_tail(loc.frozen_root, this, SchedReason::ORPHANED, 0);
-            } else {
+        LeafDetachResult leaf_res = sched.detachAndUnwindLeafBaton(
+            this, thread, SchedReason::ORPHANED, oz::x86_64::rdtsc(),
+            /*orphan_thread=*/true, /*set_pending_decision=*/true);
+        if (leaf_res.status == LeafDetachStatus::NotLeaf) {
+            // Intermediate node (not a running leaf or frozen tail)
+            BatonChainLocation loc = locate_baton_chain(this);
+            if (loc.frozen_root != nullptr) {
+                remove_from_frozen_cartesian(loc.frozen_root, this);
                 orphan_baton_waiter(thread);
                 if (caller_baton) {
                     caller_baton->callee_baton = callee_baton;
@@ -202,74 +200,49 @@ void Baton::detach_from_execution() {
                 if (callee_baton) {
                     callee_baton->caller_baton = caller_baton;
                 }
-            }
-        } else if (loc.domain != nullptr) {
-            BatonDomain* d = loc.domain;
-            bool is_current_dom = (d == sched.current_domain);
-            bool was_running_baton = (d->running_baton == this);
+            } else if (loc.domain != nullptr) {
+                BatonDomain* d = loc.domain;
+                bool is_current_dom = (d == sched.current_domain);
 
-            std::uint64_t now = 0;
-            std::uint64_t consumed_us = 0;
-            if (is_current_dom && was_running_baton) {
-                now = oz::x86_64::rdtsc();
-                Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
-                                       ? cpu.current_thread
-                                       : thread;
-                consumed_us = sched.chargeAndPause(charge_t, now);
-            }
-
-            bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
-                                 cartesian_right != nullptr || d->cartesian_root == this);
-            bool root_changed = (d->cartesian_root == this);
-            if (in_cartesian) {
-                cartesianPushDownPathTo(this);
-                Baton* merged_child = cartesianZipMerge(cartesian_left, cartesian_right);
-                if (cartesian_parent) {
-                    if (cartesian_parent->cartesian_left == this) {
-                        cartesian_parent->cartesian_left = merged_child;
-                    } else if (cartesian_parent->cartesian_right == this) {
-                        cartesian_parent->cartesian_right = merged_child;
+                bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
+                                     cartesian_right != nullptr || d->cartesian_root == this);
+                bool root_changed = (d->cartesian_root == this);
+                if (in_cartesian) {
+                    cartesianPushDownPathTo(this);
+                    Baton* merged_child = cartesianZipMerge(cartesian_left, cartesian_right);
+                    if (cartesian_parent) {
+                        if (cartesian_parent->cartesian_left == this) {
+                            cartesian_parent->cartesian_left = merged_child;
+                        } else if (cartesian_parent->cartesian_right == this) {
+                            cartesian_parent->cartesian_right = merged_child;
+                        }
+                    }
+                    if (merged_child) {
+                        merged_child->cartesian_parent = cartesian_parent;
+                    }
+                    if (d->cartesian_root == this) {
+                        d->cartesian_root = merged_child;
+                    }
+                    resetCartesian();
+                    if (is_current_dom && root_changed) {
+                        sched.rearmLapicTimerFromCartesianRoot();
                     }
                 }
-                if (merged_child) {
-                    merged_child->cartesian_parent = cartesian_parent;
-                }
-                if (d->cartesian_root == this) {
-                    d->cartesian_root = merged_child;
-                }
-                resetCartesian();
-                if (is_current_dom && root_changed && !was_running_baton) {
-                    sched.rearmLapicTimerFromCartesianRoot();
-                }
-            }
 
-            Baton* caller_b = caller_baton;
-            Baton* callee_b = callee_baton;
-            if (caller_b) {
-                caller_b->callee_baton = callee_b;
-            }
-            if (callee_b) {
-                callee_b->caller_baton = caller_b;
-            }
-            if (caller_b == nullptr) {
-                owner_domain = nullptr;
-                if (callee_b) {
-                    callee_b->owner_domain = d;
-                }
-            }
-
-            if (was_running_baton) {
+                Baton* caller_b = caller_baton;
+                Baton* callee_b = callee_baton;
                 if (caller_b) {
-                    caller_b->callee_baton = nullptr;
+                    caller_b->callee_baton = callee_b;
                 }
-                if (is_current_dom) {
-                    Thread* next = sched.unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
-                    (void)is_active_on_current;
-                    sched.pending_destruction_decision = {next};
-                } else {
-                    sched.unwindPausedDomain(d, caller_b, SchedReason::ORPHANED, 0);
+                if (callee_b) {
+                    callee_b->caller_baton = caller_b;
                 }
-            } else {
+                if (caller_b == nullptr) {
+                    owner_domain = nullptr;
+                    if (callee_b) {
+                        callee_b->owner_domain = d;
+                    }
+                }
                 orphan_baton_waiter(thread);
             }
         }

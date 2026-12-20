@@ -231,74 +231,46 @@ static void complete_irq_domain_exit(IRQHandler* irq, Baton* v_irq) {
     }
 }
 
-Thread* Scheduler::finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std::uint64_t now) {
-    if (!dom || !dom->owner_irq) {
-        return nullptr;
-    }
+void Scheduler::teardownIrqDomainState(BatonDomain* dom, bool is_timeout) {
     IRQHandler* irq = dom->owner_irq;
     Baton* v_irq = &irq->virtual_baton;
 
     if (irq->virtual_root.call_next != nullptr) {
         cut_call_chain_after(&irq->virtual_root, nullptr);
     }
-
     if (is_timeout) {
         v_irq->remaining = 0;
     }
     v_irq->reset_to_idle(/*clear_budget=*/false);
+}
+
+Thread* Scheduler::finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout) {
+    if (!dom || !dom->owner_irq) {
+        return nullptr;
+    }
+    IRQHandler* irq = dom->owner_irq;
+    Baton* v_irq = &irq->virtual_baton;
+
+    teardownIrqDomainState(dom, is_timeout);
 
     current_domain = dom->prev_domain ? dom->prev_domain : &base_domain;
     dom->reset_runtime_state();
 
     complete_irq_domain_exit(irq, v_irq);
 
-    return resumeCurrentDomain(now ? now : oz::x86_64::rdtsc());
+    return resolveCurrentDispatch(nullptr, nullptr, {}).next;
 }
 
-Thread* Scheduler::resumeCurrentDomain(std::uint64_t now) {
-    BatonDomain* dom = current_domain;
-    Baton* rb = dom->running_baton;
-    if (rb == nullptr) {
-        if (dom->owner_irq != nullptr) {
-            return finishAndPopIrqDomain(dom, false, now);
-        }
-        dom->fractional_tsc = 0;
-        oz::x86_64::stopLAPICTimer();
-        return nullptr;
-    }
-
-    Thread* rb_t = rb->thread;
-    if (rb_t && rb_t->is_dispatchable()) {
-        rearmLapicTimerFromCartesianRoot();
-        return rb_t;
-    }
-
-    cartesianPopLeaf(dom->cartesian_root, rb);
-    if (rb->caller_baton == nullptr) {
-        rb->owner_domain = nullptr;
-    }
-    Baton* caller_b = rb->caller_baton;
-    rb->caller_baton = nullptr;
-    rb->state = BatonState::IDLE;
-
-    SchedReason reason = SchedReason::ORPHANED;
-    if (!rb_t) {
-        reason = SchedReason::ORPHANED;
-    } else if (rb_t->is_blocked()) {
-        reason = SchedReason::BLOCKED;
-    } else {
-        kernel_panic("Scheduler: non-dispatchable thread is not blocked");
-    }
-    return unwindToValidCaller(caller_b, reason, 0, now);
-}
-
-Thread* Scheduler::unwindToValidCaller(
+Thread* Scheduler::unwindDomain(
+    BatonDomain* dom,
     Baton* caller_b,
     SchedReason reason,
-    std::uint64_t detail_rdx,
-    std::uint64_t now)
+    std::uint64_t detail_rdx)
 {
-    BatonDomain* dom = current_domain;
+    if (!dom) {
+        return nullptr;
+    }
+    const bool is_current = (dom == current_domain);
     while (caller_b != nullptr) {
         caller_b->callee_baton = nullptr;
         caller_b->state = BatonState::RUNNING;
@@ -310,27 +282,22 @@ Thread* Scheduler::unwindToValidCaller(
             if (c && c->is_dispatchable()) {
                 set_baton_switch_result(c, reason, detail_rdx);
             }
-            Baton* next_parent = caller_b->caller_baton;
-            cartesianPopLeaf(dom->cartesian_root, caller_b);
-            if (next_parent == nullptr) {
-                caller_b->owner_domain = nullptr;
-            }
-            caller_b->state = BatonState::IDLE;
-            caller_b->caller_baton = nullptr;
-            caller_b = next_parent;
+            caller_b = dom->pop_leaf(caller_b, /*orphan_thread=*/false);
             reason = SchedReason::TIMEOUT;
             detail_rdx = 0;
             continue;
         }
         if (c && c->is_dispatchable()) {
             set_baton_switch_result(c, reason, detail_rdx);
-            rearmLapicTimerFromCartesianRoot();
-            return c;
+            if (is_current) {
+                rearmLapicTimerFromCartesianRoot();
+                return c;
+            }
+            return nullptr;
         }
 
         // Unwind past invalid parent baton
         SchedReason next_reason = SchedReason::ORPHANED;
-        std::uint64_t next_detail = 0;
         if (!c) {
             next_reason = SchedReason::ORPHANED;
         } else if (c->is_blocked()) {
@@ -339,25 +306,86 @@ Thread* Scheduler::unwindToValidCaller(
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
 
-        Baton* next_parent = caller_b->caller_baton;
-        cartesianPopLeaf(dom->cartesian_root, caller_b);
-        if (next_parent == nullptr) {
-            caller_b->owner_domain = nullptr;
-        }
-        caller_b->state = BatonState::IDLE;
-        caller_b->caller_baton = nullptr;
-        caller_b = next_parent;
+        caller_b = dom->pop_leaf(caller_b, /*orphan_thread=*/false);
         reason = next_reason;
-        detail_rdx = next_detail;
+        detail_rdx = 0;
     }
 
     dom->running_baton = nullptr;
     if (dom->owner_irq != nullptr) {
-        return finishAndPopIrqDomain(dom, reason == SchedReason::TIMEOUT, now ? now : oz::x86_64::rdtsc());
+        if (is_current) {
+            return finishAndPopIrqDomain(dom, reason == SchedReason::TIMEOUT);
+        }
+        IRQHandler* irq = dom->owner_irq;
+        Baton* v_irq = &irq->virtual_baton;
+        teardownIrqDomainState(dom, reason == SchedReason::TIMEOUT);
+        unlinkPausedDomain(dom);
+        complete_irq_domain_exit(irq, v_irq);
+        return nullptr;
     }
     dom->fractional_tsc = 0;
-    oz::x86_64::stopLAPICTimer();
+    if (is_current) {
+        oz::x86_64::stopLAPICTimer();
+    }
     return nullptr;
+}
+
+LeafBatonKind Scheduler::classifyLeafBaton(Baton* b) const {
+    if (!b) {
+        return LeafBatonKind::NotLeaf;
+    }
+    BatonChainLocation loc = locate_baton_chain(b);
+    if (loc.domain != nullptr && loc.domain == current_domain && loc.domain->running_baton == b) {
+        return LeafBatonKind::CurrentDomainRunning;
+    }
+    if (loc.domain != nullptr && loc.domain != current_domain && loc.domain->running_baton == b) {
+        return LeafBatonKind::PausedDomainRunning;
+    }
+    if (loc.frozen_root != nullptr && loc.frozen_root != b && loc.frozen_root->tail_baton == b) {
+        return LeafBatonKind::FrozenTail;
+    }
+    return LeafBatonKind::NotLeaf;
+}
+
+LeafDetachResult Scheduler::detachAndUnwindLeafBaton(
+    Baton* b,
+    Thread* fallback_charge_thread,
+    SchedReason reason,
+    std::uint64_t now,
+    bool orphan_thread,
+    bool set_pending_decision)
+{
+    if (!b) {
+        return {};
+    }
+    BatonChainLocation loc = locate_baton_chain(b);
+    if (loc.domain != nullptr && loc.domain == current_domain && loc.domain->running_baton == b) {
+        CpuLocal& cpu = get_cpu_local();
+        Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                               ? cpu.current_thread
+                               : fallback_charge_thread;
+        std::uint64_t consumed_us = chargeAndPause(charge_t, now);
+        Baton* caller_b = loc.domain->pop_leaf(b, orphan_thread);
+        Thread* next = unwindDomain(loc.domain, caller_b, reason, consumed_us);
+        if (set_pending_decision) {
+            pending_destruction_decision = {next};
+        }
+        return {LeafDetachStatus::UnwoundCurrentDomain, next};
+    }
+    if (loc.domain != nullptr && loc.domain != current_domain && loc.domain->running_baton == b) {
+        Baton* caller_b = loc.domain->pop_leaf(b, orphan_thread);
+        unwindDomain(loc.domain, caller_b, reason, 0);
+        return {LeafDetachStatus::UnwoundPausedDomain, nullptr};
+    }
+    if (loc.frozen_root != nullptr && loc.frozen_root != b && loc.frozen_root->tail_baton == b) {
+        unwind_frozen_tail(loc.frozen_root, b, reason, 0);
+        b->detach_chain_links_to_idle();
+        if (orphan_thread) {
+            b->thread = nullptr;
+        }
+        return {LeafDetachStatus::UnwoundFrozenTail, nullptr};
+    }
+    return {};
 }
 
 Thread* Scheduler::popBatonAndReturnToCaller(
@@ -372,7 +400,7 @@ Thread* Scheduler::popBatonAndReturnToCaller(
     std::uint64_t consumed_us = chargeAndPause(current, now);
     Baton* caller_b = current_domain->pop_leaf(b, orphan_baton);
     std::uint64_t detail = use_override_detail ? override_detail_rdx : consumed_us;
-    return unwindToValidCaller(caller_b, reason, detail, now);
+    return unwindDomain(current_domain, caller_b, reason, detail);
 }
 
 void Scheduler::unlinkPausedDomain(BatonDomain* d) {
@@ -385,88 +413,6 @@ void Scheduler::unlinkPausedDomain(BatonDomain* d) {
         curr->prev_domain = d->prev_domain;
     }
     d->reset_runtime_state();
-}
-
-void Scheduler::unwindPausedDomain(
-    BatonDomain* d,
-    Baton* caller_b,
-    SchedReason reason,
-    std::uint64_t detail_rdx)
-{
-    if (!d) return;
-    while (caller_b != nullptr) {
-        caller_b->callee_baton = nullptr;
-        caller_b->state = BatonState::RUNNING;
-        cartesianPushDownPathTo(caller_b);
-        d->running_baton = caller_b;
-
-        Thread* c = caller_b->thread;
-        if (!caller_b->has_budget()) {
-            if (c && c->is_dispatchable()) {
-                set_baton_switch_result(c, reason, detail_rdx);
-            }
-            Baton* next_parent = caller_b->caller_baton;
-            cartesianPopLeaf(d->cartesian_root, caller_b);
-            if (next_parent == nullptr) {
-                caller_b->owner_domain = nullptr;
-            }
-            caller_b->state = BatonState::IDLE;
-            caller_b->caller_baton = nullptr;
-            caller_b = next_parent;
-            reason = SchedReason::TIMEOUT;
-            detail_rdx = 0;
-            continue;
-        }
-        if (c && c->is_dispatchable()) {
-            set_baton_switch_result(c, reason, detail_rdx);
-            return;
-        }
-
-        SchedReason next_reason = SchedReason::ORPHANED;
-        if (!c) {
-            next_reason = SchedReason::ORPHANED;
-        } else if (c->is_blocked()) {
-            next_reason = SchedReason::BLOCKED;
-        } else {
-            kernel_panic("Scheduler: non-dispatchable thread is not blocked");
-        }
-
-        Baton* next_parent = caller_b->caller_baton;
-        cartesianPopLeaf(d->cartesian_root, caller_b);
-        if (next_parent == nullptr) {
-            caller_b->owner_domain = nullptr;
-        }
-        caller_b->state = BatonState::IDLE;
-        caller_b->caller_baton = nullptr;
-        caller_b = next_parent;
-        reason = next_reason;
-        detail_rdx = 0;
-    }
-
-    d->running_baton = nullptr;
-    if (d->owner_irq != nullptr) {
-        IRQHandler* irq = d->owner_irq;
-        Baton* v_irq = &irq->virtual_baton;
-        if (irq->virtual_root.call_next != nullptr) {
-            cut_call_chain_after(&irq->virtual_root, nullptr);
-        }
-        if (reason == SchedReason::TIMEOUT) {
-            v_irq->remaining = 0;
-        }
-        v_irq->resetCartesian();
-        v_irq->owner_domain = nullptr;
-        v_irq->caller_baton = nullptr;
-        v_irq->callee_baton = nullptr;
-        v_irq->tail_baton = nullptr;
-        v_irq->sub_min_baton = nullptr;
-        v_irq->thread = nullptr;
-        v_irq->state = BatonState::IDLE;
-
-        unlinkPausedDomain(d);
-        complete_irq_domain_exit(irq, v_irq);
-    } else {
-        d->fractional_tsc = 0;
-    }
 }
 
 DispatchDecision Scheduler::resolveCurrentDispatch(
@@ -512,11 +458,11 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
         } else {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
-        return {unwindToValidCaller(caller_b, reason, consumed_us, now)};
+        return {unwindDomain(dom, caller_b, reason, consumed_us)};
     }
 
     if (dom->owner_irq != nullptr) {
-        return {finishAndPopIrqDomain(dom, false, oz::x86_64::rdtsc())};
+        return {finishAndPopIrqDomain(dom, false)};
     }
     dom->fractional_tsc = 0;
     oz::x86_64::stopLAPICTimer();
@@ -595,12 +541,12 @@ DispatchDecision Scheduler::tick() {
 
             prev->state = ThreadState::Runnable;
 
-            Thread* next = unwindToValidCaller(caller_b, SchedReason::TIMEOUT, elapsed_us, now);
+            Thread* next = unwindDomain(dom, caller_b, SchedReason::TIMEOUT, elapsed_us);
             return {next};
         } else if (dom->owner_irq != nullptr && expired == dom->root_baton) {
             prev->state = ThreadState::Runnable;
             detachIrqRootSubchain(dom, SchedReason::TIMEOUT, elapsed_us);
-            Thread* next = unwindToValidCaller(nullptr, SchedReason::TIMEOUT, elapsed_us, now);
+            Thread* next = unwindDomain(dom, nullptr, SchedReason::TIMEOUT, elapsed_us);
             return {next};
         } else {
             expired->sub_min_baton = cartesianSplitAt(dom->cartesian_root, expired, 0);
@@ -616,7 +562,7 @@ DispatchDecision Scheduler::tick() {
 
             prev->state = ThreadState::Runnable;
 
-            Thread* next = unwindToValidCaller(caller_b, SchedReason::TIMEOUT, elapsed_us, now);
+            Thread* next = unwindDomain(dom, caller_b, SchedReason::TIMEOUT, elapsed_us);
             return {next};
         }
     }

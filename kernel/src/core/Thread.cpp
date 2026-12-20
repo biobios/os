@@ -8,7 +8,6 @@
 #include "core/PageTableObject.hpp"
 #include "core/Kernel.hpp"
 #include "core/Scheduler.hpp"
-#include "core/CartesianTree.hpp"
 #include "core/KernelUtils.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
@@ -226,43 +225,14 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             // t was root of the call chain
             t->call_root = nullptr;
             if (call_b) {
-                BatonChainLocation loc = locate_baton_chain(call_b);
-                if (sched && loc.domain == sched->current_domain && loc.domain->running_baton == call_b) {
-                    CpuLocal& cpu = get_cpu_local();
-                    Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
-                                           ? cpu.current_thread
-                                           : (leaf ? leaf : t);
-                    std::uint64_t consumed_us = sched->chargeAndPause(charge_t, now);
-                    cartesianPopLeaf(loc.domain->cartesian_root, call_b);
-                    Baton* caller_b = call_b->caller_baton;
-                    if (caller_b == nullptr) {
-                        call_b->owner_domain = nullptr;
-                    }
-                    call_b->state = BatonState::IDLE;
-                    call_b->thread = nullptr;
-                    call_b->caller_baton = nullptr;
-                    Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
-                    if (set_pending_decision) {
-                        sched->pending_destruction_decision = {next};
-                    }
+                LeafDetachResult res = sched
+                    ? sched->detachAndUnwindLeafBaton(
+                          call_b, leaf ? leaf : t, SchedReason::ORPHANED, now,
+                          /*orphan_thread=*/true, set_pending_decision)
+                    : LeafDetachResult{};
+                if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
                     handled_running_baton = true;
-                } else if (sched && loc.domain != nullptr && loc.domain != sched->current_domain &&
-                           loc.domain->running_baton == call_b) {
-                    cartesianPopLeaf(loc.domain->cartesian_root, call_b);
-                    Baton* caller_b = call_b->caller_baton;
-                    if (caller_b == nullptr) {
-                        call_b->owner_domain = nullptr;
-                    }
-                    call_b->state = BatonState::IDLE;
-                    call_b->thread = nullptr;
-                    call_b->caller_baton = nullptr;
-                    sched->unwindPausedDomain(loc.domain, caller_b, SchedReason::ORPHANED, 0);
-                } else if (loc.frozen_root != nullptr && loc.frozen_root != call_b &&
-                           loc.frozen_root->tail_baton == call_b) {
-                    unwind_frozen_tail(loc.frozen_root, call_b, SchedReason::ORPHANED, 0);
-                    call_b->state = BatonState::IDLE;
-                    call_b->thread = nullptr;
-                } else {
+                } else if (res.status == LeafDetachStatus::NotLeaf) {
                     if ((call_b->state == BatonState::WAIT_RETURN || call_b->state == BatonState::WAIT_START) &&
                         call_b->thread != t) {
                         orphan_baton_waiter(call_b->thread);
@@ -302,32 +272,16 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 t->call_prev = nullptr;
                 t->call_root = nullptr;
                 if (call_b) {
-                    BatonChainLocation loc = locate_baton_chain(call_b);
-                    if (sched && loc.domain == sched->current_domain && loc.domain->running_baton == call_b) {
-                        CpuLocal& cpu = get_cpu_local();
-                        Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
-                                               ? cpu.current_thread
-                                               : (call_b->thread ? call_b->thread : t);
-                        Thread* next = sched->popBatonAndReturnToCaller(
-                            charge_t, call_b, SchedReason::ORPHANED, now, 0, false, true);
+                    LeafDetachResult res = sched
+                        ? sched->detachAndUnwindLeafBaton(
+                              call_b, call_b->thread ? call_b->thread : t,
+                              SchedReason::ORPHANED, now,
+                              /*orphan_thread=*/true, set_pending_decision)
+                        : LeafDetachResult{};
+                    if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
                         handled_running_baton = true;
-                        if (set_pending_decision) {
-                            sched->pending_destruction_decision = {next};
-                        }
-                    } else if (sched && loc.domain != nullptr && loc.domain != sched->current_domain &&
-                               loc.domain->running_baton == call_b) {
-                        cartesianPopLeaf(loc.domain->cartesian_root, call_b);
-                        if (call_b->caller_baton == nullptr) {
-                            call_b->owner_domain = nullptr;
-                        }
-                        Baton* caller_b = call_b->caller_baton;
-                        call_b->caller_baton = nullptr;
-                        call_b->state = BatonState::IDLE;
-                        call_b->thread = nullptr;
-                        sched->unwindPausedDomain(loc.domain, caller_b, SchedReason::ORPHANED, 0);
-                    } else {
-                        call_b->thread = nullptr;
-                        call_b->state = BatonState::IDLE;
+                    } else if (res.status == LeafDetachStatus::NotLeaf) {
+                        call_b->reset_to_idle(/*clear_budget=*/false);
                     }
                 }
             }
@@ -359,81 +313,41 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         }
         call_tx.commit();
 
-        BatonChainLocation loc = locate_baton_chain(call_b);
-        bool call_b_is_current_running = (call_b != nullptr && sched &&
-                                          loc.domain == sched->current_domain &&
-                                          loc.domain->running_baton == call_b);
-        bool call_b_is_paused_running  = (call_b != nullptr && sched &&
-                                          loc.domain != nullptr && loc.domain != sched->current_domain &&
-                                          loc.domain->running_baton == call_b);
-        bool call_b_is_frozen_tail     = (call_b != nullptr &&
-                                          loc.frozen_root != nullptr && loc.frozen_root != call_b &&
-                                          loc.frozen_root->tail_baton == call_b);
+        LeafBatonKind before_kind = sched ? sched->classifyLeafBaton(call_b) : LeafBatonKind::NotLeaf;
 
         if (caller) {
             cleanup_ipc_send_slot(caller);
         }
         bool caller_alive = (caller_id != 0 && get_thread_by_id(caller_id) == caller);
-        loc = locate_baton_chain(call_b);
-        bool still_current_running = (call_b != nullptr && sched &&
-                                      loc.domain == sched->current_domain &&
-                                      loc.domain->running_baton == call_b);
-        bool still_paused_running  = (call_b != nullptr && sched &&
-                                      loc.domain != nullptr && loc.domain != sched->current_domain &&
-                                      loc.domain->running_baton == call_b);
-        bool still_frozen_tail     = (call_b != nullptr &&
-                                      loc.frozen_root != nullptr && loc.frozen_root != call_b &&
-                                      loc.frozen_root->tail_baton == call_b);
+        LeafBatonKind after_kind = sched ? sched->classifyLeafBaton(call_b) : LeafBatonKind::NotLeaf;
 
-        bool was_running_anywhere = call_b_is_current_running || call_b_is_paused_running || call_b_is_frozen_tail;
-        bool is_running_anywhere  = still_current_running || still_paused_running || still_frozen_tail;
-
-        if (was_running_anywhere && !is_running_anywhere) {
-            if (call_b_is_current_running) {
+        if (before_kind != LeafBatonKind::NotLeaf && after_kind == LeafBatonKind::NotLeaf) {
+            if (before_kind == LeafBatonKind::CurrentDomainRunning) {
                 handled_running_baton = true;
             }
-        } else if (still_current_running) {
-            handled_running_baton = true;
-            if (set_pending_decision && sched) {
-                Thread* safe_caller = caller_alive ? caller : nullptr;
-                if (safe_caller && safe_caller->is_dispatchable()) {
+        } else if (after_kind != LeafBatonKind::NotLeaf) {
+            Thread* safe_caller = caller_alive ? caller : nullptr;
+            if (after_kind == LeafBatonKind::CurrentDomainRunning &&
+                safe_caller && safe_caller->is_dispatchable()) {
+                handled_running_baton = true;
+                if (set_pending_decision && sched) {
                     CpuLocal& cpu = get_cpu_local();
                     if (t == cpu.current_thread && t->last_switched_in != 0) {
                         sched->chargeAndPause(t, now);
                     }
                     sched->pending_destruction_decision = {safe_caller};
-                } else {
-                    CpuLocal& cpu = get_cpu_local();
-                    Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
-                                           ? cpu.current_thread
-                                           : t;
-                    Thread* next = sched->popBatonAndReturnToCaller(
-                        charge_t, call_b, safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
-                        now, 0, false, safe_caller == nullptr);
-                    sched->pending_destruction_decision = {next};
                 }
-            }
-        } else if (still_paused_running) {
-            Thread* safe_caller = caller_alive ? caller : nullptr;
-            if (!safe_caller || !safe_caller->is_dispatchable()) {
-                cartesianPopLeaf(loc.domain->cartesian_root, call_b);
-                if (call_b->caller_baton == nullptr) {
-                    call_b->owner_domain = nullptr;
+            } else if (!safe_caller || !safe_caller->is_dispatchable()) {
+                if (sched) {
+                    LeafDetachResult res = sched->detachAndUnwindLeafBaton(
+                        call_b, t,
+                        safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
+                        now, /*orphan_thread=*/safe_caller == nullptr,
+                        set_pending_decision);
+                    if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
+                        handled_running_baton = true;
+                    }
                 }
-                Baton* caller_b = call_b->caller_baton;
-                call_b->caller_baton = nullptr;
-                call_b->state = BatonState::IDLE;
-                if (!safe_caller) {
-                    call_b->thread = nullptr;
-                }
-                sched->unwindPausedDomain(loc.domain, caller_b,
-                                          safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED, 0);
-            }
-        } else if (still_frozen_tail) {
-            Thread* safe_caller = caller_alive ? caller : nullptr;
-            if (!safe_caller || !safe_caller->is_dispatchable()) {
-                unwind_frozen_tail(loc.frozen_root, call_b,
-                                   safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED, 0);
             }
         }
     }
@@ -469,43 +383,13 @@ Thread::~Thread() {
         bool chain_handled = teardown_call_chain_on_death(this, true);
         if (!chain_handled) {
             Baton* b = this->get_active_baton();
-            BatonChainLocation loc = locate_baton_chain(b);
-            if (b && loc.domain == sched->current_domain && loc.domain->running_baton == b) {
-                std::uint64_t now = oz::x86_64::rdtsc();
-                Thread* charge_t = (is_self && this->last_switched_in != 0) ? this : nullptr;
-                std::uint64_t consumed_us = sched->chargeAndPause(charge_t, now);
-                cartesianPopLeaf(loc.domain->cartesian_root, b);
-                b->state = BatonState::IDLE;
-                Baton* caller_b = b->caller_baton;
-                if (caller_b == nullptr) {
-                    b->owner_domain = nullptr;
-                }
-                b->caller_baton = nullptr;
-                b->thread = nullptr;
-                Thread* next = sched->unwindToValidCaller(caller_b, SchedReason::ORPHANED, consumed_us, now);
-                if (is_self) {
-                    sched->pending_destruction_decision = {next};
-                }
-            } else if (b && loc.domain != nullptr && loc.domain != sched->current_domain &&
-                       loc.domain->running_baton == b) {
-                cartesianPopLeaf(loc.domain->cartesian_root, b);
-                b->state = BatonState::IDLE;
-                Baton* caller_b = b->caller_baton;
-                if (caller_b == nullptr) {
-                    b->owner_domain = nullptr;
-                }
-                b->caller_baton = nullptr;
-                b->thread = nullptr;
-                sched->unwindPausedDomain(loc.domain, caller_b, SchedReason::ORPHANED, 0);
-            } else if (b && loc.frozen_root != nullptr && loc.frozen_root != b &&
-                       loc.frozen_root->tail_baton == b) {
-                unwind_frozen_tail(loc.frozen_root, b, SchedReason::ORPHANED, 0);
-                b->state = BatonState::IDLE;
-                b->thread = nullptr;
-                if (is_self && sched->pending_destruction_decision.next == nullptr) {
-                    sched->pending_destruction_decision = {nullptr};
-                }
-            } else if (is_self && sched->pending_destruction_decision.next == nullptr) {
+            LeafDetachResult res = b
+                ? sched->detachAndUnwindLeafBaton(
+                      b, nullptr, SchedReason::ORPHANED, oz::x86_64::rdtsc(),
+                      /*orphan_thread=*/true, /*set_pending_decision=*/is_self)
+                : LeafDetachResult{};
+            if (res.status == LeafDetachStatus::NotLeaf && is_self &&
+                sched->pending_destruction_decision.next == nullptr) {
                 sched->pending_destruction_decision = {nullptr};
             }
         }

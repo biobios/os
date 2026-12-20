@@ -59,7 +59,7 @@ void IRQHandler::unregisterAndReset() {
             domain.pop_leaf(&virtual_baton, /*orphan_thread=*/true);
         }
         if (is_current) {
-            Thread* next = sched->finishAndPopIrqDomain(&domain, false, now);
+            Thread* next = sched->finishAndPopIrqDomain(&domain, false);
             sched->pending_destruction_decision = {next};
         } else {
             if (virtual_root.call_next != nullptr) {

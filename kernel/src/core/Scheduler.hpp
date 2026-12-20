@@ -18,9 +18,30 @@ namespace oz {
 
 PageTable* getMasterPML4();
 
+enum class LeafBatonKind : std::uint8_t {
+    NotLeaf,
+    CurrentDomainRunning,
+    PausedDomainRunning,
+    FrozenTail,
+};
+
+enum class LeafDetachStatus : std::uint8_t {
+    NotLeaf,
+    UnwoundCurrentDomain,
+    UnwoundPausedDomain,
+    UnwoundFrozenTail,
+};
+
+struct LeafDetachResult {
+    LeafDetachStatus status{LeafDetachStatus::NotLeaf};
+    Thread*          next_thread{nullptr};
+};
+
 class Scheduler {
 private:
     std::uint64_t next_thread_id = 1;
+
+    void teardownIrqDomainState(BatonDomain* dom, bool is_timeout);
 
 public:
     Scheduler() = default;
@@ -40,7 +61,19 @@ public:
     void rearmLapicTimerFromCartesianRoot();
     std::uint64_t chargeAndPause(Thread* cur, std::uint64_t now);
 
-    Thread* unwindToValidCaller(Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0, std::uint64_t now = 0);
+    Thread* unwindDomain(
+        BatonDomain* dom,
+        Baton* caller_b,
+        SchedReason reason,
+        std::uint64_t detail_rdx = 0);
+    LeafBatonKind classifyLeafBaton(Baton* b) const;
+    LeafDetachResult detachAndUnwindLeafBaton(
+        Baton* b,
+        Thread* fallback_charge_thread,
+        SchedReason reason,
+        std::uint64_t now,
+        bool orphan_thread,
+        bool set_pending_decision);
     Thread* popBatonAndReturnToCaller(
         Thread* current,
         Baton* b,
@@ -53,9 +86,7 @@ public:
     DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, Thread* handler_thread, std::uint64_t now);
     void popIrqDomainOnReply(Baton* v_irq);
     void detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std::uint64_t detail_rdx);
-    Thread* finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout, std::uint64_t now);
-    Thread* resumeCurrentDomain(std::uint64_t now);
-    void unwindPausedDomain(BatonDomain* d, Baton* caller_b, SchedReason reason, std::uint64_t detail_rdx = 0);
+    Thread* finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout);
     void unlinkPausedDomain(BatonDomain* d);
 
     Thread* prepareRootBatonResume(Baton* rb);
