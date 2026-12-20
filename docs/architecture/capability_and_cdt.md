@@ -8,7 +8,7 @@
 
 Capability は、対象資源の寿命管理の観点から以下の 2 種類に分類される。
 
-- **オブジェクト参照型**: `RamObject` から動的に生成され、参照カウント（`ref_count`）によって寿命管理されるカーネルオブジェクトを指す Capability（`RamObject`, `CNode`, `TCB`, `PageTableObject`, `IOPageTableObject`, `Endpoint`, `Notification`, `Baton` 等）。すべての参照が失われ `ref_count == 0` となった時点で、対象オブジェクトが破棄される。
+- **オブジェクト参照型**: `RamObject` から動的に生成され、参照カウント（`ref_count`）によって寿命管理されるカーネルオブジェクトを指す Capability（`RamObject`, `CNode`, `TCB`, `PageTableObject`, `IOPageTableObject`, `Endpoint`, `Notification`, `SchedNode` 等）。すべての参照が失われ `ref_count == 0` となった時点で、対象オブジェクトが破棄される。
 - **値型／静的参照型**: 物理メモリ領域やハードウェア資源・静的テーブルを直接指し、参照カウントによる動的オブジェクト破棄を持たない Capability（`Frame`, `IOPort`, `IRQHandler`, `DeviceControl`, `IommuGroup`, `Device` 等）。
 
 ### 1.2 権限モデル（共通権限とオブジェクト固有権限）
@@ -80,7 +80,7 @@ Capability の派生操作（`Derive`、IPC によるコピー委譲、`RamObjec
 
 ### 3.3 カーネル内部バインド・マッピングの CDT 参加モデル
 
-カーネル内部のバインドスロット（`TCB` の VSpace / FaultEp / Baton バインド、`IommuGroup` の IOAS、ページテーブルのフレーム／下位テーブルマッピング等）は、ユーザ空間からは直接見えない **専用の内部 Capability 種別** として CDT に参加する。
+カーネル内部のバインドスロット（`TCB` の VSpace / FaultEp / SchedNode バインド、`IommuGroup` の IOAS、ページテーブルのフレーム／下位テーブルマッピング等）は、ユーザ空間からは直接見えない **専用の内部 Capability 種別** として CDT に参加する。
 
 親 Capability に対する `Revoke` 等によってこの内部 Capability が破棄される際、対応するアンバインドやアンマップが自動的に実行される。
 

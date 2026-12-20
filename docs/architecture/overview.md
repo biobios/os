@@ -11,10 +11,10 @@ OZ OS は、Capability ベースのマイクロカーネル OS である。本�
 | 1 | `overview.md`（本書） | OS 全体の設計哲学、並行性・ロック前提、エラー処理方針、用語集 |
 | 2 | [capability_and_cdt.md](./capability_and_cdt.md) | Capability、CNode / CPTR、CDT、所有権・参照カウント、Delete と Revoke のセマンティクス |
 | 3 | [abi_and_syscall.md](./abi_and_syscall.md) | Syscall / Invocation ABI、オブジェクト操作の契約、引数・権限検証の境界 |
-| 4 | [baton_and_execution.md](./baton_and_execution.md) | Baton、BatonDomain、TCB、Per-CPU 単一カーネルスタック、ディスパッチ／アンワインド、Scheduler |
-| 5 | [ipc_and_sync.md](./ipc_and_sync.md) | Endpoint、Notification、Baton の受け渡し、IPC ベースのフォールト処理 |
-| 6 | [memory_and_vspace.md](./memory_and_vspace.md) | RamObject、FrameManager、VSpace、PageTableObject、TLB フラッシュ方針 |
-| 7 | [device_and_iommu.md](./device_and_iommu.md) | IRQHandler / IRQDispatch、DeviceManager、IOMMU、IOPageTableObject、DMA 保護 |
+| 4 | [sched_and_execution.md](./sched_and_execution.md) | SchedNode、SchedDomain、TCB、Per-CPU 単一カーネルスタック、ディスパッチ／アンワインド、Scheduler |
+| 5 | [ipc_and_sync.md](./ipc_and_sync.md) | Endpoint、Notification、呼び出し連鎖における SchedNode 駆動、IPC ベースのフォールト処理 |
+| 6 | [memory_and_vspace.md](./memory_and_vspace.md) | RamObject、Frame、VSpace、PageTableObject、TLB 一貫性方針 |
+| 7 | [device_and_iommu.md](./device_and_iommu.md) | DeviceControl / IommuGroup / Device、IOPageTableObject / IOAS、DMA 保護、IRQHandler、IOPort |
 
 具体的なハードウェア固有仕様（アーキテクチャ依存のページテーブル形式や特定の IOMMU 仕様など）は各詳細ドキュメントに委ね、本書ではアーキテクチャ非依存の原則を中心に扱う。
 
@@ -35,7 +35,7 @@ OZ OS のアーキテクチャは、以下の 4 つの基本原則に基づく�
 - **カーネルの責務（メカニズム）**:
   - 保護境界の強制（アドレス空間・CSpace・IOMMU による DMA 隔離）
   - 最小限の同期・IPC プリミティブ（Endpoint / Notification）
-  - 実行権の受渡し機構（Baton / ディスパッチ）
+  - 実行権の委譲・ディスパッチ機構（SchedNode / ディスパッチ）
   - ハードウェア割り込みの捕捉とユーザ空間への通知
 - **ユーザ空間の責務（ポリシー）**:
   - プロセス・スレッドのスケジューリング戦略
@@ -114,9 +114,9 @@ OZ OS はマルチコア（SMP）環境での動作を前提とする。一方�
 
 ### 実行・スケジューリング
 
-- **TCB (Thread Control Block)**: 実行スレッド（Thread）のコンテキスト（レジスタ状態、CSpace、VSpace、フォールトハンドラ等）と実行状態を保持するカーネルオブジェクト。詳細は [baton_and_execution.md](./baton_and_execution.md)。
-- **Baton**: CPU 実行時間（バジェット）と実行権を表すカーネルオブジェクト。ユーザ空間スケジューラや IPC 経路を通じて受け渡すことで、ポリシーとメカニズムを分離した実行制御を実現する。詳細は [baton_and_execution.md](./baton_and_execution.md)。
-- **BatonDomain**: 実行権（Baton）の委譲・実行コンテキストを管理するドメイン単位（通常実行ドメインおよび割り込み実行ドメインなど）。詳細は [baton_and_execution.md](./baton_and_execution.md)。
+- **TCB (Thread Control Block)**: 実行スレッド（Thread）のコンテキスト（レジスタ状態、CSpace、VSpace、フォールトハンドラ等）と実行状態を保持するカーネルオブジェクト。詳細は [sched_and_execution.md](./sched_and_execution.md)。
+- **SchedNode**: CPU 実行権と残り時間（`RemainingTime`）を表すカーネルオブジェクト。ユーザ空間スケジューラによる委譲や呼び出し連鎖の駆動に用いることで、ポリシーとメカニズムを分離した実行制御を実現する。詳細は [sched_and_execution.md](./sched_and_execution.md)。
+- **SchedDomain**: 実行権（`SchedNode`）の委譲・実行コンテキストを管理するドメイン単位（Base Domain および IRQ Domain）。詳細は [sched_and_execution.md](./sched_and_execution.md)。
 
 ### メモリ・デバイス
 
@@ -130,4 +130,4 @@ OZ OS はマルチコア（SMP）環境での動作を前提とする。一方�
 - **IOMMU Group**: ハードウェア上の DMA 隔離の最小単位となるデバイス集合。同一グループ内のデバイスは共通の IOAS を共有する。詳細は [device_and_iommu.md](./device_and_iommu.md)。
 - **Device**: 特定のハードウェアデバイス（PCI デバイス等）のコンフィグレーションアクセス、BAR マッピング、割り込み設定、リセット等を制御する Capability。詳細は [device_and_iommu.md](./device_and_iommu.md)。
 - **DeviceControl**: システム上の IOMMU Group やデバイス構成を列挙し、`IOMMU Group` Capability を生成するためのルート制御 Capability。詳細は [device_and_iommu.md](./device_and_iommu.md)。
-- **IRQHandler**: 特定のハードウェア割り込みベクタを管理し、`Notification` へのバインドや割り込み処理バジェットの制御を行う Capability。詳細は [device_and_iommu.md](./device_and_iommu.md)。
+- **IRQHandler**: 特定のハードウェア割り込みベクタを管理し、`Notification` へのバインドや割り込み処理の実行時間制御を行う Capability。詳細は [device_and_iommu.md](./device_and_iommu.md)。
