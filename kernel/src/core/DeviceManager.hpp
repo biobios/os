@@ -150,7 +150,7 @@ struct IommuGroupEntry {
 
     [[nodiscard]] int bind_ioas(Capability* iopt_slot);
     int unbind_ioas();
-    [[nodiscard]] int set_fault_notification(Capability* notif_slot, std::uint64_t badge);
+    [[nodiscard]] int set_fault_notification(Capability* notif_slot, NotifMask mask);
     void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
     static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);

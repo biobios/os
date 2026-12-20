@@ -303,9 +303,9 @@ BatonDispatchState Baton::dispatch_state() const {
 
 void Baton::signal_bound_notif() {
     Notification* n = get_bound_notification();
-    std::uint64_t b = get_bound_badge();
-    if (n && b != 0) {
-        n->signal(b);
+    NotifMask m = get_bound_mask();
+    if (n && m.non_zero()) {
+        n->signal(m.lo, m.hi);
     }
 }
 

@@ -139,12 +139,12 @@ public:
     }
 
     Notification* get_bound_notification() const {
-        auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);
+        auto cap = TypedCap<SendNotificationData>::from(&bound_notif_cslot);
         return cap ? cap->notification : nullptr;
     }
-    std::uint64_t get_bound_badge() const {
-        auto cap = TypedCap<NotificationData>::from(&bound_notif_cslot);
-        return cap ? cap->badge : 0;
+    NotifMask get_bound_mask() const {
+        auto cap = TypedCap<SendNotificationData>::from(&bound_notif_cslot);
+        return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
 
     void signal_bound_notif();

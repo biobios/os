@@ -70,16 +70,27 @@ void write_send_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* e
     if (cdt_parent) cdt_insert_child(cdt_parent, slot);
 }
 
-void write_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
-                             CapRights rights, std::uint64_t badge) {
+void write_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                  CapRights rights) {
     slot->clear_without_release();
-    std::construct_at(reinterpret_cast<NotificationData*>(slot->data), NotificationData{
+    std::construct_at(reinterpret_cast<RecvNotificationData*>(slot->data), RecvNotificationData{
         .notification = notif,
-        .badge = badge,
-        .reserved = 0,
-        .binding_owner = nullptr
+        .reserved = {0, 0, 0}
     });
-    slot->init_header(CapType::Notification, rights);
+    notif->on_recv_cap_created();
+    slot->init_header(CapType::RecvNotification, rights);
+    if (cdt_parent) cdt_insert_child(cdt_parent, slot);
+}
+
+void write_send_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                  CapRights rights, std::uint64_t mask_lo, std::uint64_t mask_hi) {
+    slot->clear_without_release();
+    std::construct_at(reinterpret_cast<SendNotificationData*>(slot->data), SendNotificationData{
+        .notification = notif,
+        .mask = {mask_lo, mask_hi},
+        .reserved = 0
+    });
+    slot->init_header(CapType::SendNotification, rights);
     if (cdt_parent) cdt_insert_child(cdt_parent, slot);
 }
 
@@ -162,10 +173,10 @@ void adopt_new_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoin
     write_recv_endpoint_slot(slot, cdt_parent, ep, rights);
 }
 
-void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
-                           CapRights rights, std::uint64_t badge) {
+void adopt_new_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                      CapRights rights) {
     assert_adopt_preconditions(slot, notif);
-    write_notification_slot(slot, cdt_parent, notif, rights, badge);
+    write_recv_notification_slot(slot, cdt_parent, notif, rights);
 }
 
 void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
@@ -219,11 +230,18 @@ void mint_send_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep
     write_send_endpoint_slot(slot, cdt_parent, ep, rights, badge, mode);
 }
 
-void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
-                          CapRights rights, std::uint64_t badge) {
+void mint_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                 CapRights rights) {
     assert_mint_preconditions(slot, notif);
     notif->add_ref();
-    write_notification_slot(slot, cdt_parent, notif, rights, badge);
+    write_recv_notification_slot(slot, cdt_parent, notif, rights);
+}
+
+void mint_send_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                 CapRights rights, std::uint64_t mask_lo, std::uint64_t mask_hi) {
+    assert_mint_preconditions(slot, notif);
+    notif->add_ref();
+    write_send_notification_slot(slot, cdt_parent, notif, rights, mask_lo, mask_hi);
 }
 
 void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
@@ -478,8 +496,14 @@ void acquire_slot_references(Capability* slot) {
                 c->endpoint->on_send_cap_created();
             }
             break;
-        case CapType::Notification:
-            if (auto c = TypedCap<NotificationData>::from(slot); c && c->notification) {
+        case CapType::RecvNotification:
+            if (auto c = TypedCap<RecvNotificationData>::from(slot); c && c->notification) {
+                c->notification->add_ref();
+                c->notification->on_recv_cap_created();
+            }
+            break;
+        case CapType::SendNotification:
+            if (auto c = TypedCap<SendNotificationData>::from(slot); c && c->notification) {
                 c->notification->add_ref();
             }
             break;
@@ -514,9 +538,6 @@ void BindingTraits<BindingSlotKind::ThreadFaultEp>::on_release(Thread* owner, En
 void BindingTraits<BindingSlotKind::ThreadOwnBaton>::on_release(Thread* owner, Baton* target) {
     Thread::on_own_baton_cslot_released(owner, target);
 }
-void BindingTraits<BindingSlotKind::NotifParent>::on_release(Notification* owner, Notification* target) {
-    Notification::on_parent_cslot_released(owner, target);
-}
 void BindingTraits<BindingSlotKind::IommuGroupIoas>::on_release(IommuGroupEntry* owner, IOPageTableObject* target) {
     IommuGroupEntry::on_ioas_cslot_released(owner, target);
 }
@@ -531,7 +552,10 @@ void* extract_verified_binding_owner(const Capability* slot) {
     if (!BindingTraits<K>::matches_type(slot->type())) {
         kernel_panic("Capability::release_and_clear: BindingSlotKind/CapType mismatch");
     }
-    return slot->binding_owner_as<K>();
+    if constexpr (BindingTraits<K>::has_release_hook) {
+        return slot->binding_owner_as<K>();
+    }
+    return nullptr;
 }
 
 void* extract_binding_owner_verified(const Capability* slot, BindingSlotKind kind) {
@@ -544,8 +568,6 @@ void* extract_binding_owner_verified(const Capability* slot, BindingSlotKind kin
             return extract_verified_binding_owner<BindingSlotKind::ThreadFaultEp>(slot);
         case BindingSlotKind::ThreadFaultNotif:
             return extract_verified_binding_owner<BindingSlotKind::ThreadFaultNotif>(slot);
-        case BindingSlotKind::ThreadSchedNotif:
-            return extract_verified_binding_owner<BindingSlotKind::ThreadSchedNotif>(slot);
         case BindingSlotKind::ThreadOwnBaton:
             return extract_verified_binding_owner<BindingSlotKind::ThreadOwnBaton>(slot);
         case BindingSlotKind::NotifParent:
@@ -588,9 +610,6 @@ void dispatch_binding_cslot_release_internal(BindingSlotKind kind, void* owner, 
             break;
         case BindingSlotKind::ThreadFaultNotif:
             dispatch_typed_binding_release<BindingSlotKind::ThreadFaultNotif>(owner, target);
-            break;
-        case BindingSlotKind::ThreadSchedNotif:
-            dispatch_typed_binding_release<BindingSlotKind::ThreadSchedNotif>(owner, target);
             break;
         case BindingSlotKind::ThreadOwnBaton:
             dispatch_typed_binding_release<BindingSlotKind::ThreadOwnBaton>(owner, target);
@@ -648,9 +667,10 @@ void Capability::release_and_clear() {
     void* btarget = nullptr;
 
     ObjectHeader*    obj_to_release = nullptr;
-    Endpoint*        recv_ep_notify = nullptr;
-    Endpoint*        send_ep_notify = nullptr;
-    IRQHandler*      irq_h          = nullptr;
+    Endpoint*        recv_ep_notify    = nullptr;
+    Endpoint*        send_ep_notify    = nullptr;
+    Notification*    recv_notif_notify = nullptr;
+    IRQHandler*      irq_h             = nullptr;
     IommuGroupEntry* iommu_grp_ptr  = nullptr;
     PciDeviceEntry*  pci_dev_ptr    = nullptr;
 
@@ -716,8 +736,14 @@ void Capability::release_and_clear() {
                 if (is_binding) btarget = send->endpoint;
             }
             break;
-        case CapType::Notification:
-            if (auto n = TypedCap<NotificationData>::from(this)) {
+        case CapType::RecvNotification:
+            if (auto n = TypedCap<RecvNotificationData>::from(this)) {
+                recv_notif_notify = n->notification;
+                obj_to_release = n->notification;
+            }
+            break;
+        case CapType::SendNotification:
+            if (auto n = TypedCap<SendNotificationData>::from(this)) {
                 obj_to_release = n->notification;
                 if (is_binding) btarget = n->notification;
             }
@@ -757,6 +783,9 @@ void Capability::release_and_clear() {
         recv_ep_notify->on_recv_cap_destroyed();
     } else if (send_ep_notify) {
         send_ep_notify->on_send_cap_destroyed();
+    }
+    if (recv_notif_notify) {
+        recv_notif_notify->on_recv_cap_destroyed();
     }
 
     if (obj_to_release) {

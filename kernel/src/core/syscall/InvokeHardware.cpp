@@ -29,11 +29,11 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!irq_cap.has_right(ObjectRights::IRQHandler::SET_NOTIFICATION)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto notif_val = validate_notification_binding(in.slot, args.payload[0]);
+            auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            if (!handler.setNotification(in.slot, notif_val.effective_badge)) {
+            if (!handler.setNotification(in.slot, notif_val.effective_mask)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -364,7 +364,7 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(
-                grp->set_fault_notification(in.slot, args.payload[0])));
+                grp->set_fault_notification(in.slot, NotifMask{args.payload[0], args.payload[1]})));
         }
 
         case IommuGroupOp::GetLastFault: {

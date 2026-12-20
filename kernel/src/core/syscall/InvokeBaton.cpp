@@ -102,7 +102,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     return {target};
 }
 
-IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge) {
+IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask) {
     auto baton_cap = TypedCap<BatonData>::from(slot);
     if (!baton_cap) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
@@ -113,11 +113,11 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     if (!baton_cap->baton) return IpcPayload(SYS_ERR_INVALID);
     Baton* baton = baton_cap->baton;
 
-    auto notif_val = validate_notification_binding(notif_slot, badge);
+    auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
     if (notif_val.error != 0) {
         return IpcPayload(notif_val.error);
     }
-    badge = notif_val.effective_badge;
+    mask = notif_val.effective_mask;
 
     Capability baton_pin;
     Capability notif_pin;
@@ -133,7 +133,7 @@ IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* not
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !baton_pin.is_null() && !notif_pin.is_null() &&
-             cap_bind_slot<BindingSlotKind::BatonBoundNotif>(&baton->bound_notif_cslot, &notif_pin, baton, badge);
+             cap_bind_slot<BindingSlotKind::BatonBoundNotif>(&baton->bound_notif_cslot, &notif_pin, baton, mask);
         if (ok && baton->dispatch_state() == BatonDispatchState::Ready) {
             baton->signal_bound_notif();
         }
@@ -164,7 +164,7 @@ InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& res
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             return InvocationOutcome::payloadOnly(
-                sys_baton_bind_notification_handler(resolved.slot, in.slot, args.payload[0]));
+                sys_baton_bind_notification_handler(resolved.slot, in.slot, NotifMask{args.payload[0], args.payload[1]}));
         }
 
         default:

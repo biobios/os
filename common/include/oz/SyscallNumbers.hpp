@@ -27,8 +27,8 @@ enum class CNodeOp : std::uint32_t {
     // Copy:     CapMode=NONE, rdx=dest_cptr, r10=src_cptr, r8=new_rights
     //           -> out: (rsi=0) | req: dest親 INSERT, src DUPLICATE
     Copy     = 1,
-    // Mint:     CapMode=NONE, rdx=dest_cptr, r10=src_cptr, r8=new_rights, r9=badge
-    //           -> out: (rsi=0) | req: dest親 INSERT, src DUPLICATE (badge!=0 は未バッジ SendEndpoint/Notification のみ)
+    // Mint:     CapMode=NONE, rdx=dest_cptr, r10=src_cptr, r8=new_rights, r9=badge(mask_lo), r12=mask_hi
+    //           -> out: (rsi=0) | req: dest親 INSERT, src DUPLICATE (badge/mask!=0 は未バッジ SendEndpoint/未マスク SendNotification のみ)
     Mint     = 2,
     // Delete:   CapMode=NONE, rdx=target_cptr
     //           -> out: (rsi=0) | req: target親 REMOVE
@@ -58,9 +58,7 @@ enum class TCBOp : std::uint32_t {
     //                 -> out: (rsi=0) | req: TCB CONFIGURE
     SetFaultEp       = 4,
     // 5: reserved (eliminated: TCBOp::BindExitNotif)
-    // BindSchedNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
-    //                 -> out: (rsi=0) | req: TCB CONFIGURE, notif WRITE
-    BindSchedNotif   = 6,
+    // 6: reserved (eliminated: TCBOp::BindSchedNotif)
     // 7..9: reserved (eliminated)
     // CancelIPC:      CapMode=NONE -> out: (rsi=0) | req: TCB CANCEL_IPC
     CancelIPC        = 10,
@@ -85,8 +83,8 @@ enum class TCBOp : std::uint32_t {
     // SetContext:     CapMode=NONE, rdx=rip, r10=user_rsp
     //                 -> out: (rsi=0) | req: TCB SET_CONTEXT
     SetContext       = 19,
-    // SetFaultNotif:  CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr (Notification)
-    //                 -> out: (rsi=0) | req: TCB CONFIGURE, notif WRITE
+    // SetFaultNotif:  CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
+    //                 -> out: (rsi=0) | req: TCB CONFIGURE
     SetFaultNotif    = 20,
     // ResumeFault:    CapMode=NONE
     //                 -> out: (rsi=0) | req: TCB SET_CONTEXT
@@ -97,21 +95,33 @@ inline constexpr std::uint32_t USER_FAULT_EXCEPTION_MASK =
     ~((1u << 2) | (1u << 8) | (1u << 18)); // NMI(2), #DF(8), #MC(18) を除外
 inline constexpr std::uint32_t DEFAULT_FAULT_EP_MASK = (1u << 14);
 
-enum class NotifOp : std::uint32_t {
-    // Signal:       CapMode=NONE, rdx=badge -> out: (rsi=0) | req: Notification WRITE
-    Signal       = 1,
-    // Wait:         CapMode=NONE -> out: (rsi=0, rdx=badge) | req: Notification READ
-    Wait         = 2,
-    // Poll:         CapMode=NONE -> out: (rsi=0/SYS_ERR_WOULDBLOCK, rdx=badge) | req: Notification READ
-    Poll         = 3,
-    // BindParent:   CapMode=COPY/COPY_EXT(必須), rdx=badge, r12=parent_notif_cptr
-    //               -> out: (rsi=0) | req: child WRITE, parent WRITE
-    BindParent   = 4,
-    // UnbindParent: CapMode=NONE -> out: (rsi=0) | req: Notification WRITE
-    UnbindParent = 5,
-    // Derive:       CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
-    //               -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
-    Derive       = 6,
+enum class RecvNotificationOp : std::uint32_t {
+    // Wait:                   CapMode=NONE -> out: (rsi=0, rdx=mask_lo, r10=mask_hi) | req: RecvNotification WAIT
+    Wait                   = 1,
+    // Poll:                   CapMode=NONE -> out: (rsi=0/SYS_ERR_WOULDBLOCK, rdx=mask_lo, r10=mask_hi) | req: RecvNotification WAIT
+    Poll                   = 2,
+    // CreateSendNotification: CapMode=NONE, rdx=req_rights, r10=mask_lo, r8=mask_hi, r13=dest_cptr
+    //                         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: CREATE_SEND & DUPLICATE, out親 INSERT
+    CreateSendNotification = 3,
+    // DeriveSendNotification: CapMode=COPY/COPY_EXT(必須), rdx=req_rights, r10=mask_lo, r8=mask_hi, r12=parent_send, r13=dest_cptr
+    //                         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: CREATE_SEND, parent DUPLICATE, out親 INSERT
+    DeriveSendNotification = 4,
+    // BindParent:             CapMode=COPY/COPY_EXT(必須), rdx=mask_lo, r10=mask_hi, r12=parent_send
+    //                         -> out: (rsi=0) | req: BIND_PARENT
+    BindParent             = 5,
+    // UnbindParent:           CapMode=NONE -> out: (rsi=0) | req: BIND_PARENT
+    UnbindParent           = 6,
+    // Derive:                 CapMode=NONE/COPY/COPY_EXT, rdx=req_rights, r10=0, r12=parent(任意), r13=dest_cptr
+    //                         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
+    Derive                 = 7,
+};
+
+enum class SendNotificationOp : std::uint32_t {
+    // Signal: CapMode=NONE, rdx=mask_lo, r10=mask_hi -> out: (rsi=0) | req: なし
+    Signal = 8,
+    // Derive: CapMode=NONE/COPY/COPY_EXT, rdx=req_rights, r10=mask_lo, r8=mask_hi, r12=parent(任意), r13=dest_cptr
+    //         -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
+    Derive = 9,
 };
 
 enum class PTOp : std::uint32_t {
@@ -163,8 +173,8 @@ enum class RecvEndpointOp : std::uint64_t {
     // DeriveSendEndpoint: CapMode=COPY/COPY_EXT(必須), rdx=requested_rights, r10=badge, r12=parent_send_ep_cptr, r13=dest_cptr
     //                     -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: RecvEP CREATE_SEND, parent DUPLICATE, out親 INSERT
     DeriveSendEndpoint = 2,
-    // BindNotification:   CapMode=COPY/COPY_EXT(必須), rdx=badge, r12=notif_cptr
-    //                     -> out: (rsi=0) | req: RecvEP BIND_NOTIF, notif WRITE
+    // BindNotification:   CapMode=COPY/COPY_EXT(必須), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
+    //                     -> out: (rsi=0) | req: RecvEP BIND_NOTIF
     BindNotification   = 3,
     // UnbindNotification: CapMode=NONE -> out: (rsi=0) | req: RecvEP BIND_NOTIF
     UnbindNotification = 4,
@@ -190,8 +200,8 @@ enum class BatonOp : std::uint32_t {
     // Switch:    CapMode=NONE, rdx=quantum_us (0で注入なし)
     //            -> out: (rsi=SchedReason/SYS_ERR_*, rdx=detail) | req: Baton USE
     Switch    = 1,
-    // BindNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
-    //            -> out: (rsi=0) | req: Baton BIND_NOTIF, (notif WRITE)
+    // BindNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
+    //            -> out: (rsi=0) | req: Baton BIND_NOTIF
     BindNotif = 4,
     // Derive:    CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //            -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
@@ -199,8 +209,8 @@ enum class BatonOp : std::uint32_t {
 };
 
 enum class IRQOp : std::uint32_t {
-    // SetNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr
-    //                  -> out: (rsi=0) | req: IRQHandler SET_NOTIFICATION, (notif WRITE)
+    // SetNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
+    //                  -> out: (rsi=0) | req: IRQHandler SET_NOTIFICATION
     SetNotification = 1,
     // ConfigureBudget: CapMode=NONE, rdx=budget_us, r13=dest_cptr (未発行かつbudget>0時は必須、既発行時は0)
     //                  -> out: (新規発行時は rax|=IPC_FLAG_ATTACH_CAP), (rsi=0) | req: IRQHandler CONFIGURE_BUDGET, (out親 INSERT)
@@ -258,7 +268,8 @@ enum class IommuGroupOp : std::uint32_t {
     UnbindIOAS           = 2,
     // CreateDevice:         CapMode=NONE, rdx=segment_bdf, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: CREATE_DEVICE
     CreateDevice         = 3,
-    // SetFaultNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=badge, r12=notif_cptr -> out: (rsi=0) | req: SET_FAULT_NOTIF
+    // SetFaultNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
+    //                       -> out: (rsi=0) | req: SET_FAULT_NOTIF
     SetFaultNotification = 4,
     // GetLastFault:         CapMode=NONE -> out: (rsi=0, rdx=fault_addr, r10=fault_info) | req: SET_FAULT_NOTIF
     GetLastFault         = 5,

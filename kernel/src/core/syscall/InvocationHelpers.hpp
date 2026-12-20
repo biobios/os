@@ -61,8 +61,13 @@ struct OutputSlotResult {
                : 0;
 }
 
-constexpr bool op_accepts_input_cap(NotifOp op) {
-    return op == NotifOp::BindParent;
+constexpr bool op_accepts_input_cap(RecvNotificationOp op) {
+    return op == RecvNotificationOp::DeriveSendNotification ||
+           op == RecvNotificationOp::BindParent;
+}
+
+constexpr bool op_accepts_input_cap(SendNotificationOp) {
+    return false;
 }
 
 constexpr bool op_accepts_input_cap(RecvEndpointOp op) {
@@ -100,7 +105,6 @@ constexpr bool op_accepts_input_cap(TCBOp op) {
            op == TCBOp::SetVSpace ||
            op == TCBOp::SetFaultEp ||
            op == TCBOp::SetFaultNotif ||
-           op == TCBOp::BindSchedNotif ||
            op == TCBOp::BindBaton;
 }
 
@@ -147,7 +151,7 @@ inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
 
 inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_slot, const InvocationArgs& args) {
     // CapMode=00: self-derive from receiver_slot; CapMode=10/01: explicit parent in r12
-    // payload[0] = requested_rights, payload[1] = badge, recv_cptr (r13) = dest_cptr
+    // payload[0] = requested_rights, payload[1] = badge/mask_lo, payload[2] = mask_hi, recv_cptr (r13) = dest_cptr
     if (!receiver_slot || receiver_slot->is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
@@ -167,8 +171,9 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
     std::uint64_t badge = args.payload[1];
+    std::uint64_t badge_hi = args.payload[2];
 
-    if (!cap_derive_slot(receiver_slot, parent_slot, out.slot, requested_rights, badge)) {
+    if (!cap_derive_slot(receiver_slot, parent_slot, out.slot, requested_rights, badge, badge_hi)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
     return InvocationOutcome::capAttached();

@@ -77,7 +77,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
         }
 
         case CNodeOp::Mint: {
-            // payload[0] = dest_cptr, payload[1] = src_cptr, payload[2] = rights, payload[3] = badge
+            // payload[0] = dest_cptr, payload[1] = src_cptr, payload[2] = rights, payload[3] = badge/mask_lo, payload[4] = mask_hi
             ResolvedSlot res_dest = resolve_dest(args.payload[0]);
             if (res_dest.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res_dest.error));
             if (!res_dest.slot || !res_dest.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
@@ -94,20 +94,25 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             std::uint64_t badge = args.payload[3];
+            std::uint64_t badge_hi = args.payload[4];
+            const bool has_badge = (badge != 0 || badge_hi != 0);
 
-            if (badge != 0) {
+            if (has_badge) {
                 if (res_src.slot->type() == CapType::SendEndpoint) {
+                    if (badge_hi != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     auto ep = TypedCap<SendEndpointData>::from(res_src.slot);
                     if (!ep || ep->badge != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-                } else if (res_src.slot->type() == CapType::Notification) {
-                    auto notif = TypedCap<NotificationData>::from(res_src.slot);
-                    if (!notif || notif->badge != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                } else if (res_src.slot->type() == CapType::SendNotification) {
+                    auto notif = TypedCap<SendNotificationData>::from(res_src.slot);
+                    if (!notif || notif->mask[0] != 0 || notif->mask[1] != 0) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
                 } else {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
             }
 
-            if (!cap_copy_slot(res_dest.slot, res_src.slot, new_rights, badge, badge != 0)) {
+            if (!cap_copy_slot(res_dest.slot, res_src.slot, new_rights, badge, has_badge, badge_hi)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));

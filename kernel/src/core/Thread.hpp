@@ -26,7 +26,7 @@ enum class ThreadState : std::uint8_t {
     Runnable,
     BlockedOnRecv,
     BlockedOnCall,
-    Blocked,
+    BlockedOnNotif,
     BlockedOnFault
 };
 
@@ -79,7 +79,7 @@ public:
     Thread* next_waiter{nullptr};       // For Notification wait queue / Endpoint wait queue
 
     bool is_blocked() const {
-        return state == ThreadState::Blocked ||
+        return state == ThreadState::BlockedOnNotif ||
                state == ThreadState::BlockedOnRecv ||
                state == ThreadState::BlockedOnCall ||
                state == ThreadState::BlockedOnFault;
@@ -87,7 +87,8 @@ public:
 
     bool is_ipc_blocked() const {
         return state == ThreadState::BlockedOnRecv ||
-               state == ThreadState::BlockedOnCall;
+               state == ThreadState::BlockedOnCall ||
+               state == ThreadState::BlockedOnNotif;
     }
 
     bool has_baton() const { return get_active_baton() != nullptr; }
@@ -128,23 +129,15 @@ public:
         return get_fault_ep();
     }
     inline Notification* get_fault_notif() const {
-        auto cap = TypedCap<NotificationData>::from(&fault_notif_cslot);
+        auto cap = TypedCap<SendNotificationData>::from(&fault_notif_cslot);
         return cap ? cap->notification : nullptr;
     }
-    inline std::uint64_t get_fault_notif_badge() const {
-        auto cap = TypedCap<NotificationData>::from(&fault_notif_cslot);
-        return cap ? cap->badge : 0;
+    inline NotifMask get_fault_notif_mask() const {
+        auto cap = TypedCap<SendNotificationData>::from(&fault_notif_cslot);
+        return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
     void signal_fault_notif();
     void notify_or_log_fault();
-    inline Notification* get_sched_notif() const {
-        auto cap = TypedCap<NotificationData>::from(&sched_notif_cslot);
-        return cap ? cap->notification : nullptr;
-    }
-    inline std::uint64_t get_sched_badge() const {
-        auto cap = TypedCap<NotificationData>::from(&sched_notif_cslot);
-        return cap ? cap->badge : 0;
-    }
 
     static void on_vspace_cslot_released(Thread* t, PageTableObject* old_pt);
     static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
@@ -192,12 +185,12 @@ public:
 
     FpuState fpu_state{};
     Endpoint* blocking_ep{nullptr};
+    Notification* blocking_notif{nullptr};
     CdtNode recv_placeholder_root{};
     Capability ipc_send_slot{};
     Capability vspace_cslot{};
     Capability fault_ep_cslot{};
     Capability fault_notif_cslot{};
-    Capability sched_notif_cslot{};
     Capability own_baton_cslot{};
 
     inline void detach_own_baton_cslot() {

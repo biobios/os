@@ -140,13 +140,14 @@ public:
     }
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
-    // Bind Notification and badge (for budget-exhaustion signaling)
-    [[nodiscard]] bool setNotification(Capability* notif_slot, std::uint64_t badge);
+    // Bind SendNotification and 128-bit mask (for budget-exhaustion signaling)
+    [[nodiscard]] bool setNotification(Capability* notif_slot, NotifMask mask);
 
     void notifyBudgetExhausted() {
-        if (auto cap = TypedCap<NotificationData>::from(&notif_cslot)) {
-            if (cap->notification && cap->badge != 0) {
-                cap->notification->signal(cap->badge);
+        if (auto cap = TypedCap<SendNotificationData>::from(&notif_cslot)) {
+            const NotifMask m{cap->mask[0], cap->mask[1]};
+            if (cap->notification && m.non_zero()) {
+                cap->notification->signal(m.lo, m.hi);
             }
         }
     }

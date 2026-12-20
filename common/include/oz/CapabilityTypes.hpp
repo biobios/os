@@ -86,7 +86,7 @@ namespace ObjectRights {
     // TCB
     enum class Tcb : std::uint16_t {
         NONE        = 0,
-        CONFIGURE   = 1 << 0, // SetCSpace, SetVSpace, SetFaultEp, SetFaultNotif, BindSchedNotif
+        CONFIGURE   = 1 << 0, // SetCSpace, SetVSpace, SetFaultEp, SetFaultNotif
         SET_CONTEXT = 1 << 1, // SetContext, ResumeFault
         BIND_BATON  = 1 << 2, // BindBaton
         CANCEL_IPC  = 1 << 3, // CancelIPC
@@ -125,12 +125,13 @@ namespace ObjectRights {
         BIND_NOTIF = 1 << 2, // BatonOp::BindNotif
         ALL        = 0xFFFF,
     };
-    // Notification
-    enum class Notification : std::uint16_t {
-        NONE  = 0,
-        READ  = 1 << 0, // NotifOp::Wait, Poll
-        WRITE = 1 << 1, // NotifOp::Signal, BindParent, UnbindParent, バインド対象通知先
-        ALL   = 0xFFFF,
+    // RecvNotification
+    enum class RecvNotification : std::uint16_t {
+        NONE        = 0,
+        WAIT        = 1 << 0, // RecvNotificationOp::Wait, Poll
+        CREATE_SEND = 1 << 1, // RecvNotificationOp::CreateSendNotification, DeriveSendNotification
+        BIND_PARENT = 1 << 2, // RecvNotificationOp::BindParent, UnbindParent
+        ALL         = 0xFFFF,
     };
     // IRQHandler
     enum class IRQHandler : std::uint16_t {
@@ -178,7 +179,7 @@ template <> inline constexpr bool is_object_right_enum_v<ObjectRights::CNode>   
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Ram>          = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IOPort>       = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Baton>        = true;
-template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Notification> = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::RecvNotification> = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IRQHandler>   = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::RecvEndpoint> = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IommuGroup>   = true;
@@ -204,6 +205,16 @@ inline constexpr E operator~(E a) {
 }
 
 } // namespace ObjectRights
+
+// 128-bit Notification signal mask POD
+struct NotifMask {
+    std::uint64_t lo{0};
+    std::uint64_t hi{0};
+
+    constexpr bool is_zero() const { return (lo | hi) == 0; }
+    constexpr bool non_zero() const { return (lo | hi) != 0; }
+    constexpr bool operator==(const NotifMask& other) const = default;
+};
 
 // 統合 CapRights (32-bit POD)
 struct CapRights {
@@ -299,8 +310,11 @@ struct CapRights {
     static constexpr CapRights for_baton(SlotRights s, CommRights c, ObjectRights::Baton b) {
         return make(s, c, b);
     }
-    static constexpr CapRights for_notification(SlotRights s, CommRights c, ObjectRights::Notification n) {
+    static constexpr CapRights for_recv_notification(SlotRights s, CommRights c, ObjectRights::RecvNotification n) {
         return make(s, c, n);
+    }
+    static constexpr CapRights for_send_notification(SlotRights s, CommRights c) {
+        return CapRights(s, c, 0);
     }
     static constexpr CapRights for_irq_handler(SlotRights s, CommRights c, ObjectRights::IRQHandler irq) {
         return make(s, c, irq);
@@ -377,15 +391,16 @@ enum class CapType : std::uint8_t {
     PageTable       = 6,
     RecvEndpoint    = 7, // 受信エンドポイント (Invocation対応)
     SendEndpoint    = 8, // 送信エンドポイント (IPC専用・バッジ保持)
-    Notification    = 9,
-    Baton           = 10,
-    TCB             = 11,
-    VSpace          = 12,
-    CNode           = 13,
-    IOPageTable     = 15,
-    DeviceControl   = 16,
-    IommuGroup      = 17,
-    Device          = 18,
+    RecvNotification = 9, // 受信・管理通知 (Wait/Poll/CreateSend/BindParent)
+    Baton            = 10,
+    TCB              = 11,
+    VSpace           = 12,
+    CNode            = 13,
+    IOPageTable      = 15,
+    DeviceControl    = 16,
+    IommuGroup       = 17,
+    Device           = 18,
+    SendNotification = 19, // 送信専用通知 (Signal・128-bit マスク保持)
     PtShadow        = 0xF0, // カーネル内部専用: PageTableObject::shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()
@@ -406,7 +421,7 @@ inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
         case CapType::Frame:
         case CapType::PageTable:
         case CapType::RecvEndpoint:
-        case CapType::Notification:
+        case CapType::RecvNotification:
         case CapType::Baton:
         case CapType::TCB:
         case CapType::VSpace:
@@ -440,7 +455,7 @@ inline bool is_reserved_system_slot(CapID slot) {
 
 enum class WellKnownSlot : CapID {
     SelfVSpace     = 0,
-    ExitNotif      = 238, // プロセス終了通知用 Notification (WRITE 権限のみ)
+    ExitNotif      = 238, // プロセス終了通知用 SendNotification
     SelfTCB        = 239,
     Ram            = 240,
     DeviceControl  = 241,

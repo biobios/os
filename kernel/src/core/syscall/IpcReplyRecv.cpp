@@ -277,8 +277,8 @@ bool try_rendezvous_send_waiter(
         cur->state = ThreadState::Runnable;
         sender_tx.commit();
 
-        if (ep->has_send_waiters() && ep->get_bound_notification()) {
-            ep->get_bound_notification()->signal(ep->get_bound_badge());
+        if (ep->has_send_waiters()) {
+            ep->signal_bound_notif();
         }
 
         if (p1.relinquished) {

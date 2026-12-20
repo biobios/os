@@ -715,12 +715,12 @@ int IommuGroupEntry::unbind_ioas() {
     return 0;
 }
 
-int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_t badge) {
-    auto notif_val = validate_notification_binding(notif_slot, badge);
+int IommuGroupEntry::set_fault_notification(Capability* notif_slot, NotifMask mask) {
+    auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
     if (notif_val.error != 0) {
         return notif_val.error;
     }
-    badge = notif_val.effective_badge;
+    mask = notif_val.effective_mask;
 
     Capability notif_pin;
     if (notif_slot != nullptr) {
@@ -732,7 +732,7 @@ int IommuGroupEntry::set_fault_notification(Capability* notif_slot, std::uint64_
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !notif_pin.is_null() &&
-             cap_bind_slot<BindingSlotKind::IommuGroupFaultNotif>(&fault_notif_cslot, &notif_pin, this, badge);
+             cap_bind_slot<BindingSlotKind::IommuGroupFaultNotif>(&fault_notif_cslot, &notif_pin, this, mask);
     }
     return ok ? 0 : SYS_ERR_INVALID;
 }
@@ -744,9 +744,10 @@ void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint
                     | (is_read ? (1ULL << 62) : 0ULL)
                     | (static_cast<std::uint64_t>(reason) << 32)
                     | static_cast<std::uint64_t>(source_id);
-    if (auto cap = TypedCap<NotificationData>::from(&fault_notif_cslot)) {
-        if (cap->notification && cap->badge != 0) {
-            cap->notification->signal(cap->badge);
+    if (auto cap = TypedCap<SendNotificationData>::from(&fault_notif_cslot)) {
+        const NotifMask m{cap->mask[0], cap->mask[1]};
+        if (cap->notification && m.non_zero()) {
+            cap->notification->signal(m.lo, m.hi);
         }
     }
 }

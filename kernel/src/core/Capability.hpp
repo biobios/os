@@ -15,12 +15,12 @@ class RamObject;
 class CNode;
 class IRQHandler;
 class Endpoint;
+class Notification;
 class Thread;
 struct IommuGroupEntry;
 struct PciDeviceEntry;
 #ifndef OZ_TESTING_KERNEL_CNODE
 using TCB = Thread;
-class Notification;
 class Baton;
 #endif
 struct CdtNode;
@@ -37,7 +37,6 @@ enum class BindingSlotKind : std::uint8_t {
     ThreadVSpace,
     ThreadFaultEp,
     ThreadFaultNotif,
-    ThreadSchedNotif,
     ThreadOwnBaton,
     NotifParent,
     EndpointBoundNotif,
@@ -273,6 +272,8 @@ struct alignas(64) Capability : public CdtNode {
     }
 
     template <BindingSlotKind K>
+        requires (requires { BindingTraits<K>::has_release_hook; } &&
+                  BindingTraits<K>::has_release_hook)
     typename BindingTraits<K>::Owner* binding_owner_as() const;
 
     void clear_without_release() {
@@ -368,13 +369,20 @@ static_assert(__builtin_offsetof(SendEndpointData, binding_owner) == 24);
 
 using EndpointData = SendEndpointData; // 互換用
 
-struct NotificationData {
-    Notification* notification;
-    std::uint64_t badge;
-    std::uint64_t reserved;
-    void*         binding_owner; // [24..31] cap_bind_slot() 予約領域
+// 受信・管理通知用スロットデータ (32 bytes)
+struct RecvNotificationData {
+    Notification* notification;  // [0..7]
+    std::uint64_t reserved[3];   // [8..31]
 };
-static_assert(__builtin_offsetof(NotificationData, binding_owner) == 24);
+static_assert(sizeof(RecvNotificationData) == 32);
+
+// 送信・通知先専用スロットデータ (32 bytes)
+struct SendNotificationData {
+    Notification* notification;  // [0..7]
+    std::uint64_t mask[2];       // [8..23] 128-bit signal mask ([0]=lo, [1]=hi)
+    std::uint64_t reserved;      // [24..31] binding_owner は持たない
+};
+static_assert(sizeof(SendNotificationData) == 32);
 
 struct BatonData {
     Baton*        baton;
@@ -417,7 +425,8 @@ static_assert(sizeof(CNodeData) == 32);
 static_assert(sizeof(TcbData) == 32);
 static_assert(sizeof(RecvEndpointData) == 32);
 static_assert(sizeof(SendEndpointData) == 32);
-static_assert(sizeof(NotificationData) == 32);
+static_assert(sizeof(RecvNotificationData) == 32);
+static_assert(sizeof(SendNotificationData) == 32);
 static_assert(sizeof(BatonData) == 32);
 static_assert(sizeof(PlaceholderData) == 32);
 
@@ -446,7 +455,8 @@ template <> struct CapTraits<CNodeData>           : CapTraitsBase<CapType::CNode
 template <> struct CapTraits<TcbData>             : CapTraitsBase<CapType::TCB, ObjectRights::Tcb> {};
 template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvEndpoint, ObjectRights::RecvEndpoint> {};
 template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendEndpoint, void> {};
-template <> struct CapTraits<NotificationData>    : CapTraitsBase<CapType::Notification, ObjectRights::Notification> {};
+template <> struct CapTraits<RecvNotificationData> : CapTraitsBase<CapType::RecvNotification, ObjectRights::RecvNotification> {};
+template <> struct CapTraits<SendNotificationData> : CapTraitsBase<CapType::SendNotification, void> {};
 template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton, ObjectRights::Baton> {};
 template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder, void> {};
 template <> struct CapTraits<IOPageTableData>     : CapTraitsBase<CapType::IOPageTable, ObjectRights::IOPageTable> {};
@@ -538,10 +548,15 @@ using ConstTypedCap = TypedCap<const DataType>;
 
 // `<concepts>` 非依存（`<type_traits>` のみで freestanding 完結）
 template <typename T>
-concept BindingCapData =
+concept SimpleBindingCapData =
     ValidCapData<T> &&
     __is_standard_layout(T) &&
     __is_trivially_copyable(T) &&
+    (sizeof(T) == 32);
+
+template <typename T>
+concept BindingCapData =
+    SimpleBindingCapData<T> &&
     requires(T& d) {
         d.binding_owner;
     } &&
@@ -551,20 +566,30 @@ static_assert(BindingCapData<PageTableData> && sizeof(PageTableData) == 32);
 static_assert(BindingCapData<IOPageTableData> && sizeof(IOPageTableData) == 32);
 static_assert(BindingCapData<IRQHandlerData> && sizeof(IRQHandlerData) == 32);
 static_assert(BindingCapData<SendEndpointData> && sizeof(SendEndpointData) == 32);
-static_assert(BindingCapData<NotificationData> && sizeof(NotificationData) == 32);
+static_assert(SimpleBindingCapData<SendNotificationData> && sizeof(SendNotificationData) == 32);
+static_assert(!BindingCapData<SendNotificationData>);
 static_assert(BindingCapData<BatonData> && sizeof(BatonData) == 32);
 
-template <typename OwnerT, BindingCapData CapDataT, typename TargetT,
-          bool AllowBadgeOverride = false, bool HasReleaseHook = false>
+template <typename T>
+consteval bool check_binding_owner_offset() {
+    if constexpr (BindingCapData<T>) {
+        return __builtin_offsetof(T, binding_owner) == 24;
+    }
+    return false;
+}
+
+template <typename OwnerT, SimpleBindingCapData CapDataT, typename TargetT,
+          bool AllowMaskOverride = false, bool HasReleaseHook = false>
+    requires (!HasReleaseHook || BindingCapData<CapDataT>)
 struct BindingTraitsBase {
     using Owner   = OwnerT;
     using CapData = CapDataT;
     using Target  = TargetT;
-    static constexpr bool allow_badge_override = AllowBadgeOverride;
-    static constexpr bool has_release_hook     = HasReleaseHook;
+    static constexpr bool allow_mask_override = AllowMaskOverride;
+    static constexpr bool has_release_hook    = HasReleaseHook;
 
     static_assert(sizeof(CapDataT) == 32, "Binding CapData must be 32 bytes");
-    static_assert(__builtin_offsetof(CapDataT, binding_owner) == 24,
+    static_assert(!HasReleaseHook || check_binding_owner_offset<CapDataT>(),
                   "CapData::binding_owner must reside at byte offset 24");
 
     static constexpr bool matches_type(CapType t) {
@@ -582,35 +607,33 @@ template <> struct BindingTraits<BindingSlotKind::ThreadFaultEp>
     static void on_release(Thread* owner, Endpoint* target);
 };
 template <> struct BindingTraits<BindingSlotKind::ThreadFaultNotif>
-    : BindingTraitsBase<Thread, NotificationData, Notification, true, false> {};
-template <> struct BindingTraits<BindingSlotKind::ThreadSchedNotif>
-    : BindingTraitsBase<Thread, NotificationData, Notification, true, false> {};
+    : BindingTraitsBase<Thread, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::ThreadOwnBaton>
     : BindingTraitsBase<Thread, BatonData, Baton, false, true> {
     static void on_release(Thread* owner, Baton* target);
 };
 template <> struct BindingTraits<BindingSlotKind::NotifParent>
-    : BindingTraitsBase<Notification, NotificationData, Notification, true, true> {
-    static void on_release(Notification* owner, Notification* target);
-};
+    : BindingTraitsBase<Notification, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::EndpointBoundNotif>
-    : BindingTraitsBase<Endpoint, NotificationData, Notification, true, false> {};
+    : BindingTraitsBase<Endpoint, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::BatonBoundNotif>
-    : BindingTraitsBase<Baton, NotificationData, Notification, true, false> {};
+    : BindingTraitsBase<Baton, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::IrqNotif>
-    : BindingTraitsBase<IRQHandler, NotificationData, Notification, true, false> {};
+    : BindingTraitsBase<IRQHandler, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::IommuGroupIoas>
     : BindingTraitsBase<IommuGroupEntry, IOPageTableData, IOPageTableObject, false, true> {
     static void on_release(IommuGroupEntry* owner, IOPageTableObject* target);
 };
 template <> struct BindingTraits<BindingSlotKind::IommuGroupFaultNotif>
-    : BindingTraitsBase<IommuGroupEntry, NotificationData, Notification, true, false> {};
+    : BindingTraitsBase<IommuGroupEntry, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::DeviceIrq>
     : BindingTraitsBase<PciDeviceEntry, IRQHandlerData, IRQHandler, false, true> {
     static void on_release(PciDeviceEntry* owner, IRQHandler* target);
 };
 
 template <BindingSlotKind K>
+    requires (requires { BindingTraits<K>::has_release_hook; } &&
+              BindingTraits<K>::has_release_hook)
 inline typename BindingTraits<K>::Owner* Capability::binding_owner_as() const {
     static_assert(K != BindingSlotKind::None);
     if (binding_kind() != K) {
@@ -665,8 +688,8 @@ void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, TCB* tcb,
                            CapRights rights, std::uint64_t badge = 0);
 void adopt_new_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep,
                                   CapRights rights = CapRights::ALL);
-void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
-                           CapRights rights, std::uint64_t badge = 0);
+void adopt_new_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                      CapRights rights = CapRights::ALL);
 void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
                            CapRights rights, std::uint64_t badge = 0);
 void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
@@ -687,8 +710,11 @@ void mint_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep
 void mint_send_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoint* ep,
                              CapRights rights = CapRights::ALL,
                              std::uint64_t badge = 0, std::uint64_t mode = 0);
-void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
-                          CapRights rights, std::uint64_t badge = 0);
+void mint_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                 CapRights rights = CapRights::ALL);
+void mint_send_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
+                                 CapRights rights = CapRights::ALL,
+                                 std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0);
 void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
                           CapRights rights, std::uint64_t badge = 0);
 void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,

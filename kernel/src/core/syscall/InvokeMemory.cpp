@@ -204,11 +204,11 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 adopt_new_recv_endpoint_slot(out.slot, ram->children_root_ptr(), ep, child_rights);
                 return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::Notification) {
+            } else if (type == ObjectType::RecvNotification) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 Notification* notif = ram->retype_notification();
                 if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                adopt_new_object_slot(out.slot, ram->children_root_ptr(), notif, child_rights);
+                adopt_new_recv_notification_slot(out.slot, ram->children_root_ptr(), notif, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::Baton) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));

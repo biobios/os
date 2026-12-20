@@ -6,39 +6,38 @@ namespace oz {
 
 class Thread;
 
+inline constexpr std::size_t MAX_NOTIF_PROPAGATION_HOPS = 16;
+
 class Notification : public ObjectHeader {
 private:
-    std::uint64_t value_{0};
-    Thread* waiter_head_{nullptr};
-    Thread* waiter_tail_{nullptr};
+    std::uint64_t value_[2]{0, 0};
+    Thread*       waiter_head_{nullptr};
+    Thread*       waiter_tail_{nullptr};
+    std::uint32_t recv_cap_count_{0};
 
-    // Hierarchical Radix-64 Notification fields
-    std::uint32_t depth_{1};
-
-    // Intrusive child list for safe teardown
-    Notification* first_child_{nullptr};
-    Notification* next_sibling_{nullptr};
-    Notification* prev_sibling_{nullptr};
-
-    // Global registry intrusive list
-    Notification* reg_prev_{nullptr};
-    Notification* reg_next_{nullptr};
-
-    // CDT-participating parent binding slot
-    Capability parent_cslot{};
+    // CDT-participating parent binding slot (SendNotification)
+    alignas(64) Capability parent_cslot{};
 
 public:
     Notification();
     ~Notification();
 
-    void signal(std::uint64_t badge);
+    // RecvNotification capability lifecycle tracking
+    void on_recv_cap_created() { ++recv_cap_count_; }
+    void on_recv_cap_destroyed();
+    std::uint32_t recv_cap_count() const { return recv_cap_count_; }
+    bool has_receivers() const { return recv_cap_count_ > 0; }
 
-    std::uint64_t poll();
+    void signal(std::uint64_t lo, std::uint64_t hi = 0);
+    void signal(NotifMask mask) { signal(mask.lo, mask.hi); }
 
-    bool has_signals() const { return value_ != 0; }
-    std::uint64_t get_and_clear_value() {
-        std::uint64_t v = value_;
-        value_ = 0;
+    NotifMask poll();
+
+    bool has_signals() const { return (value_[0] | value_[1]) != 0; }
+    NotifMask get_and_clear_value() {
+        NotifMask v{value_[0], value_[1]};
+        value_[0] = 0;
+        value_[1] = 0;
         return v;
     }
 
@@ -48,33 +47,22 @@ public:
     bool remove_waiter(Thread* t);
     bool has_waiters() const { return waiter_head_ != nullptr; }
 
-    friend void remove_thread_from_all_notifications(Thread* t);
-
-    // Multi-stage Notification methods
+    // Hierarchical Radix-128 Notification methods
     Notification* get_parent() const {
-        auto cap = TypedCap<NotificationData>::from(&parent_cslot);
+        auto cap = TypedCap<SendNotificationData>::from(&parent_cslot);
         return cap ? cap->notification : nullptr;
     }
-    std::uint64_t get_parent_badge() const {
-        auto cap = TypedCap<NotificationData>::from(&parent_cslot);
-        return cap ? cap->badge : 0;
+    NotifMask get_parent_mask() const {
+        auto cap = TypedCap<SendNotificationData>::from(&parent_cslot);
+        return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
-    std::uint32_t get_depth() const { return depth_; }
 
-    [[nodiscard]] int bind_parent(Capability* self_slot, Capability* parent_slot, std::uint64_t badge);
+    [[nodiscard]] int bind_parent(Capability* self_slot, Capability* parent_slot, NotifMask mask);
     int unbind_parent();
-    void teardown();
-    static void on_parent_cslot_released(Notification* child, Notification* old_parent);
-
-    std::uint32_t get_subtree_height() const;
-    void update_depths(std::uint32_t new_depth);
 
 private:
-    void add_child_internal(Notification* child);
-    void remove_child_internal(Notification* child);
+    void cancel_all_waiters();
 };
-
-void remove_thread_from_all_notifications(Thread* t);
 
 static_assert(alignof(Notification) >= 8, "Notification must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(Notification), "Notification must be non-polymorphic");

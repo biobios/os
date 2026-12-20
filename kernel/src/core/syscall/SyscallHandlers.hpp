@@ -56,7 +56,7 @@ struct InvocationOutcome {
 
 // Baton Invocation Handlers
 DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::uint64_t quantum_us);
-IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, std::uint64_t badge);
+IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask);
 
 // System Call Handlers (4 Pure IPC Primitives)
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf);
@@ -71,7 +71,8 @@ struct ResolvedSlot;
 InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_notif_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);

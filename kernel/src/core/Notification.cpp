@@ -1,142 +1,47 @@
 #include "core/Notification.hpp"
 #include "core/Thread.hpp"
-#include "core/Baton.hpp"
-#include "core/Endpoint.hpp"
-#include "core/IRQHandler.hpp"
-#include "core/KernelUtils.hpp"
 #include "core/CapOperations.hpp"
 
 namespace oz {
 
-static Notification* s_notification_list_head = nullptr;
-
 Notification::Notification()
-    : ObjectHeader(KernelObjectKind::Notification) {
-    reg_prev_ = nullptr;
-    reg_next_ = s_notification_list_head;
-    if (s_notification_list_head) {
-        s_notification_list_head->reg_prev_ = this;
-    }
-    s_notification_list_head = this;
-}
+    : ObjectHeader(KernelObjectKind::Notification) {}
 
 Notification::~Notification() {
-    if (reg_prev_) {
-        reg_prev_->reg_next_ = reg_next_;
-    } else if (s_notification_list_head == this) {
-        s_notification_list_head = reg_next_;
+    if (!parent_cslot.is_null()) {
+        cdt_remove_and_reparent(&parent_cslot);
     }
-    if (reg_next_) {
-        reg_next_->reg_prev_ = reg_prev_;
-    }
-    reg_prev_ = nullptr;
-    reg_next_ = nullptr;
+    cancel_all_waiters();
+}
 
-    teardown();
-
-    // Wake up all waiters with SYS_ERR_CANCELLED on destruction
+void Notification::cancel_all_waiters() {
     while (Thread* t = pop_waiter()) {
-        set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0);
+        set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
         oz::unblock_thread(t);
     }
 }
 
-void Notification::on_parent_cslot_released(Notification* child, Notification* old_parent) {
-    if (!child) return;
-    if (old_parent) {
-        old_parent->remove_child_internal(child);
+void Notification::on_recv_cap_destroyed() {
+    if (recv_cap_count_ > 0) {
+        --recv_cap_count_;
     }
-    child->update_depths(1);
-}
-
-void Notification::teardown() {
-    // 1. Unbind from parent if bound
-    if (!parent_cslot.is_null()) {
-        cdt_remove_and_reparent(&parent_cslot);
-    }
-
-    // 2. Unbind all children
-    while (Notification* child = first_child_) {
-        if (!child->parent_cslot.is_null()) {
-            cdt_remove_and_reparent(&child->parent_cslot);
-        } else {
-            remove_child_internal(child);
-            child->update_depths(1);
-        }
+    if (recv_cap_count_ == 0) {
+        value_[0] = 0;
+        value_[1] = 0;
+        cancel_all_waiters();
     }
 }
 
-void Notification::add_child_internal(Notification* child) {
-    if (!child) return;
-    child->next_sibling_ = first_child_;
-    child->prev_sibling_ = nullptr;
-    if (first_child_) {
-        first_child_->prev_sibling_ = child;
-    }
-    first_child_ = child;
-}
-
-void Notification::remove_child_internal(Notification* child) {
-    if (!child) return;
-    if (child->prev_sibling_) {
-        child->prev_sibling_->next_sibling_ = child->next_sibling_;
-    } else if (first_child_ == child) {
-        first_child_ = child->next_sibling_;
-    }
-    if (child->next_sibling_) {
-        child->next_sibling_->prev_sibling_ = child->prev_sibling_;
-    }
-    child->prev_sibling_ = nullptr;
-    child->next_sibling_ = nullptr;
-}
-
-std::uint32_t Notification::get_subtree_height() const {
-    std::uint32_t max_child_h = 0;
-    for (Notification* ch = first_child_; ch != nullptr; ch = ch->next_sibling_) {
-        std::uint32_t ch_h = ch->get_subtree_height();
-        if (ch_h > max_child_h) {
-            max_child_h = ch_h;
-        }
-    }
-    return 1 + max_child_h;
-}
-
-void Notification::update_depths(std::uint32_t new_depth) {
-    depth_ = new_depth;
-    for (Notification* ch = first_child_; ch != nullptr; ch = ch->next_sibling_) {
-        ch->update_depths(new_depth + 1);
-    }
-}
-
-int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, std::uint64_t badge) {
-    if (!parent_slot || parent_slot->is_null()) return static_cast<int>(SYS_ERR_INVALID);
-    auto pcap = TypedCap<NotificationData>::from(parent_slot);
-    Notification* parent = pcap ? pcap->notification : nullptr;
-    if (!parent) return static_cast<int>(SYS_ERR_INVALID);
-
-    // 1. One-hot badge invariant: strictly 1 bit set ((badge != 0) && ((badge & (badge - 1)) == 0))
-    if (badge == 0 || (badge & (badge - 1)) != 0) {
+int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, NotifMask mask) {
+    if (!self_slot || !parent_slot || parent_slot->is_null()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
-
-    // 2. Acyclic invariant: cycle detection
-    if (parent == this) {
-        return static_cast<int>(SYS_ERR_DEADLK);
+    if (parent_slot->type() != CapType::SendNotification) {
+        return static_cast<int>(SYS_ERR_INVALID_TYPE);
     }
-
-    std::uint32_t parent_depth = 0;
-    for (Notification* p = parent; p != nullptr; p = p->get_parent()) {
-        parent_depth++;
-        if (p == this) {
-            return static_cast<int>(SYS_ERR_DEADLK);
-        }
-        if (parent_depth > 4) {
-            return static_cast<int>(SYS_ERR_INVALID);
-        }
-    }
-
-    // 3. Max depth limit: tree depth (parent ancestor depth + child subtree height) <= 4
-    if (parent_depth + get_subtree_height() > 4) {
+    auto pcap = TypedCap<SendNotificationData>::from(parent_slot);
+    Notification* parent = pcap ? pcap->notification : nullptr;
+    if (!parent || mask.is_zero()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
 
@@ -152,14 +57,10 @@ int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, st
 
     int err = 0;
     if (self_pin.is_null() || parent_pin.is_null() ||
-        !cap_bind_slot<BindingSlotKind::NotifParent>(&parent_cslot, &parent_pin, this, badge)) {
+        !cap_bind_slot<BindingSlotKind::NotifParent>(&parent_cslot, &parent_pin, this, mask)) {
         err = static_cast<int>(SYS_ERR_INVALID);
-    } else {
-        parent->add_child_internal(this);
-        update_depths(parent->depth_ + 1);
-        if (has_signals() && !has_waiters()) {
-            parent->signal(badge);
-        }
+    } else if (has_signals() && !has_waiters()) {
+        parent->signal(mask.lo, mask.hi);
     }
 
     return err;
@@ -172,31 +73,47 @@ int Notification::unbind_parent() {
     return 0;
 }
 
-void Notification::signal(std::uint64_t badge) {
-    if (badge == 0) return;
-
-    bool was_zero = (value_ == 0);
-    value_ |= badge;
-    if (Thread* waiter = pop_waiter()) {
-        std::uint64_t delivered = value_;
-        value_ = 0;
-        set_invocation_result_words(waiter, 0, delivered);
-        oz::unblock_thread(waiter);
-    } else if (was_zero && value_ != 0) {
-        if (Notification* p = get_parent()) {
-            p->signal(get_parent_badge());
+void Notification::signal(std::uint64_t lo, std::uint64_t hi) {
+    Notification* cur = this;
+    for (std::size_t hop = 0; hop <= MAX_NOTIF_PROPAGATION_HOPS; ++hop) {
+        if (!cur || cur->recv_cap_count_ == 0 || (lo | hi) == 0) {
+            break;
         }
+        bool was_zero = (cur->value_[0] == 0 && cur->value_[1] == 0);
+        cur->value_[0] |= lo;
+        cur->value_[1] |= hi;
+
+        if (Thread* waiter = cur->pop_waiter()) {
+            const std::uint64_t d_lo = cur->value_[0];
+            const std::uint64_t d_hi = cur->value_[1];
+            cur->value_[0] = 0;
+            cur->value_[1] = 0;
+            set_invocation_result_words(waiter, 0, d_lo, d_hi);
+            oz::unblock_thread(waiter);
+            break;
+        }
+
+        if (!was_zero) {
+            break;
+        }
+
+        auto pcap = TypedCap<SendNotificationData>::from(&cur->parent_cslot);
+        if (!pcap || !pcap->notification) {
+            break;
+        }
+        cur = pcap->notification;
+        lo  = pcap->mask[0];
+        hi  = pcap->mask[1];
     }
 }
 
-std::uint64_t Notification::poll() {
-    std::uint64_t v = value_;
-    value_ = 0;
-    return v;
+NotifMask Notification::poll() {
+    return get_and_clear_value();
 }
 
 void Notification::add_waiter(Thread* t) {
     if (!t) return;
+    t->blocking_notif = this;
     t->next_waiter = nullptr;
     if (waiter_tail_) {
         waiter_tail_->next_waiter = t;
@@ -212,6 +129,7 @@ Thread* Notification::pop_waiter() {
     waiter_head_ = t->next_waiter;
     if (!waiter_head_) waiter_tail_ = nullptr;
     t->next_waiter = nullptr;
+    t->blocking_notif = nullptr;
     return t;
 }
 
@@ -222,6 +140,7 @@ bool Notification::remove_waiter(Thread* t) {
         waiter_head_ = t->next_waiter;
         if (!waiter_head_) waiter_tail_ = nullptr;
         t->next_waiter = nullptr;
+        t->blocking_notif = nullptr;
         return true;
     }
     Thread* curr = waiter_head_;
@@ -234,16 +153,10 @@ bool Notification::remove_waiter(Thread* t) {
             waiter_tail_ = curr;
         }
         t->next_waiter = nullptr;
+        t->blocking_notif = nullptr;
         return true;
     }
     return false;
-}
-
-void remove_thread_from_all_notifications(Thread* t) {
-    if (!t) return;
-    for (Notification* n = s_notification_list_head; n != nullptr; n = n->reg_next_) {
-        n->remove_waiter(t);
-    }
 }
 
 } // namespace oz

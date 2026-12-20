@@ -316,11 +316,11 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto notif_val = validate_notification_binding(in.slot, args.payload[0]);
+            auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            std::uint64_t effective_badge = notif_val.effective_badge;
+            NotifMask effective_mask = notif_val.effective_mask;
 
             bool ok = true;
             {
@@ -338,7 +338,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (in.slot) {
                     ok = !target_pin.is_null() && !input_pin.is_null() &&
                          cap_bind_slot<BindingSlotKind::ThreadFaultNotif>(
-                             &target_thread->fault_notif_cslot, &input_pin, target_thread, effective_badge);
+                             &target_thread->fault_notif_cslot, &input_pin, target_thread, effective_mask);
                     if (ok && target_thread->state == ThreadState::BlockedOnFault) {
                         target_thread->signal_fault_notif();
                     }
@@ -359,42 +359,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             BatonNotifyTx tx(resolve_notify_baton(target_thread->get_active_baton()));
             target_thread->state = ThreadState::Runnable;
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
-        }
-
-        case TCBOp::BindSchedNotif: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
-            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
-
-            if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto notif_val = validate_notification_binding(in.slot, args.payload[0]);
-            if (notif_val.error != 0) {
-                return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
-            }
-            std::uint64_t effective_badge = notif_val.effective_badge;
-
-            bool ok = true;
-            {
-                Capability target_pin;
-                Capability input_pin;
-                cap_derive_temp(resolved.slot, &target_pin);
-                if (in.slot) {
-                    cap_derive_temp(in.slot, &input_pin);
-                }
-
-                if (!target_thread->sched_notif_cslot.is_null()) {
-                    cdt_remove_and_reparent(&target_thread->sched_notif_cslot);
-                }
-
-                if (in.slot) {
-                    ok = !target_pin.is_null() && !input_pin.is_null() &&
-                         cap_bind_slot<BindingSlotKind::ThreadSchedNotif>(
-                             &target_thread->sched_notif_cslot, &input_pin, target_thread, effective_badge);
-                }
-            }
-            if (!ok) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

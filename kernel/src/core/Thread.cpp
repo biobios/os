@@ -67,7 +67,7 @@ void unregister_thread(Thread* t) {
 
 void unblock_thread_raw(Thread* t) {
     if (!t) return;
-    if (!t->is_ipc_blocked() && t->state != ThreadState::Blocked) return;
+    if (!t->is_ipc_blocked()) return;
     t->state = ThreadState::Runnable;
 }
 
@@ -113,7 +113,7 @@ void dump_threads() {
                 case ThreadState::Runnable: dprint("Runnable"); break;
                 case ThreadState::BlockedOnRecv: dprint("BlockedOnRecv"); break;
                 case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
-                case ThreadState::Blocked: dprint("Blocked"); break;
+                case ThreadState::BlockedOnNotif: dprint("BlockedOnNotif"); break;
                 case ThreadState::BlockedOnFault: dprint("BlockedOnFault"); break;
                 default: dprint("Unknown"); break;
             }
@@ -371,8 +371,6 @@ Thread::~Thread() {
     while (consume_or_release_recv_placeholder(this)) {}
     cleanup_ipc_send_slot(this);
 
-    remove_thread_from_all_notifications(this);
-
     for (std::size_t i = 0; i < 256; ++i) {
         if (g_irq_handlers[i].inflight_handler == this) {
             g_irq_handlers[i].inflight_handler = nullptr;
@@ -415,9 +413,6 @@ Thread::~Thread() {
     if (!own_baton_cslot.is_null()) {
         cdt_remove_and_reparent(&own_baton_cslot);
     }
-    if (!sched_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&sched_notif_cslot);
-    }
     if (!fault_notif_cslot.is_null()) {
         cdt_remove_and_reparent(&fault_notif_cslot);
     }
@@ -444,9 +439,9 @@ void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
 
 void Thread::signal_fault_notif() {
     Notification* n = get_fault_notif();
-    std::uint64_t b = get_fault_notif_badge();
-    if (n && b != 0) {
-        n->signal(b);
+    NotifMask m = get_fault_notif_mask();
+    if (n && m.non_zero()) {
+        n->signal(m.lo, m.hi);
     }
 }
 
@@ -517,25 +512,39 @@ bool Thread::detach_ipc_wait_state() {
         }
         blocking_ep = nullptr;
     }
+    if (blocking_notif) {
+        blocking_notif->remove_waiter(this);
+        blocking_notif = nullptr;
+    }
     consume_or_release_recv_placeholder(this);
     return true;
 }
 
 bool Thread::cancel_ipc_raw() {
+    const bool was_notif = (state == ThreadState::BlockedOnNotif);
     if (!detach_ipc_wait_state()) {
         return false;
     }
-    complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
+    if (was_notif) {
+        set_invocation_result_words(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
+    } else {
+        complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
+    }
     oz::unblock_thread_raw(this);
     cleanup_ipc_send_slot(this);
     return true;
 }
 
 bool Thread::cancel_ipc() {
+    const bool was_notif = (state == ThreadState::BlockedOnNotif);
     if (!detach_ipc_wait_state()) {
         return false;
     }
-    complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
+    if (was_notif) {
+        set_invocation_result_words(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
+    } else {
+        complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
+    }
     oz::unblock_thread(this);
     cleanup_ipc_send_slot(this);
     return true;

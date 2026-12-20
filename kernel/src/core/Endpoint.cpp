@@ -55,24 +55,26 @@ void Endpoint::on_recv_cap_destroyed() {
             complete_ipc_cancel_status(rt, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(rt);
         }
-        Notification* bn = get_bound_notification();
-        if (bn) {
-            bn->signal(get_bound_badge());
-        }
+        signal_bound_notif();
     }
 }
 
 void Endpoint::on_send_cap_destroyed() {
     if (send_cap_count_ > 0) send_cap_count_--;
     if (send_cap_count_ == 0) {
-        Notification* bn = get_bound_notification();
-        if (bn) {
-            bn->signal(get_bound_badge());
-        }
+        signal_bound_notif();
     }
 }
 
-bool Endpoint::bind_notification(Capability* self_slot, Capability* notif_slot, std::uint64_t badge) {
+void Endpoint::signal_bound_notif() {
+    Notification* bn = get_bound_notification();
+    NotifMask m = get_bound_mask();
+    if (bn && m.non_zero()) {
+        bn->signal(m.lo, m.hi);
+    }
+}
+
+bool Endpoint::bind_notification(Capability* self_slot, Capability* notif_slot, NotifMask mask) {
     if (!notif_slot || notif_slot->is_null()) {
         unbind_notification();
         return true;
@@ -85,11 +87,9 @@ bool Endpoint::bind_notification(Capability* self_slot, Capability* notif_slot, 
     unbind_notification();
 
     bool ok = !ep_pin.is_null() && !notif_pin.is_null() &&
-              cap_bind_slot<BindingSlotKind::EndpointBoundNotif>(&bound_notif_cslot, &notif_pin, this, badge);
+              cap_bind_slot<BindingSlotKind::EndpointBoundNotif>(&bound_notif_cslot, &notif_pin, this, mask);
     if (ok && has_send_waiters()) {
-        if (Notification* bn = get_bound_notification()) {
-            bn->signal(get_bound_badge());
-        }
+        signal_bound_notif();
     }
     return ok;
 }

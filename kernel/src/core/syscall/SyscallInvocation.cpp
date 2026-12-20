@@ -16,8 +16,10 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
             return dispatch_cnode_invocation(cur, resolved, args);
         case CapType::TCB:
             return dispatch_tcb_invocation(cur, resolved, args);
-        case CapType::Notification:
-            return dispatch_notif_invocation(cur, resolved, args);
+        case CapType::RecvNotification:
+            return dispatch_recv_notification_invocation(cur, resolved, args);
+        case CapType::SendNotification:
+            return dispatch_send_notification_invocation(cur, resolved, args);
         case CapType::PageTable:
         case CapType::VSpace:
             return dispatch_pt_invocation(cur, resolved, args);

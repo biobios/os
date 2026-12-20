@@ -16,7 +16,7 @@ IRQHandler::~IRQHandler() {
     }
 }
 
-bool IRQHandler::setNotification(Capability* notif_slot, std::uint64_t badge) {
+bool IRQHandler::setNotification(Capability* notif_slot, NotifMask mask) {
     Capability notif_pin;
     if (notif_slot != nullptr) {
         cap_derive_temp(notif_slot, &notif_pin);
@@ -27,7 +27,7 @@ bool IRQHandler::setNotification(Capability* notif_slot, std::uint64_t badge) {
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !notif_pin.is_null() &&
-             cap_bind_slot<BindingSlotKind::IrqNotif>(&notif_cslot, &notif_pin, this, badge);
+             cap_bind_slot<BindingSlotKind::IrqNotif>(&notif_cslot, &notif_pin, this, mask);
     }
     return ok;
 }

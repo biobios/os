@@ -116,8 +116,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         };
         auto can_bind_4 = []<BindingSlotKind K, typename OwnerT>(
             std::integral_constant<BindingSlotKind, K>, OwnerT*) consteval -> bool {
-            return requires(Capability* d, Capability* s, OwnerT* o, std::uint64_t badge) {
-                cap_bind_slot<K>(d, s, o, badge);
+            return requires(Capability* d, Capability* s, OwnerT* o, NotifMask mask) {
+                cap_bind_slot<K>(d, s, o, mask);
             };
         };
         auto can_get_owner = []<BindingSlotKind K>(
@@ -129,11 +129,20 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::None>{}, static_cast<Thread*>(nullptr)));
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::None>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::EndpointBoundNotif>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::BatonBoundNotif>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IrqNotif>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupFaultNotif>{}));
+        static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}, static_cast<Baton*>(nullptr)));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupIoas>{}, static_cast<IOPageTableObject*>(nullptr)));
+        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
         static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadVSpace>{}, static_cast<Thread*>(nullptr)));
         static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}, static_cast<Thread*>(nullptr)));
         static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
+        static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}, static_cast<Notification*>(nullptr)));
 
         if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_baton, &dummy_thread)) return 188;
         if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_frame, &dummy_thread)) return 189;
@@ -162,7 +171,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(ObjectRightEnum<ObjectRights::Ram>);
         static_assert(ObjectRightEnum<ObjectRights::IOPort>);
         static_assert(ObjectRightEnum<ObjectRights::Baton>);
-        static_assert(ObjectRightEnum<ObjectRights::Notification>);
+        static_assert(ObjectRightEnum<ObjectRights::RecvNotification>);
         static_assert(ObjectRightEnum<ObjectRights::IRQHandler>);
         static_assert(ObjectRightEnum<ObjectRights::RecvEndpoint>);
         static_assert(ObjectRightEnum<ObjectRights::IommuGroup>);
@@ -376,7 +385,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (test_ram->front_offset() == 0) return 71;
 
         Capability n_cap, ep_cap, b_cap, cn_cap, t_cap, pt_cap;
-        adopt_new_object_slot(&n_cap, test_ram->children_root_ptr(), n1, CapRights::ALL);
+        adopt_new_recv_notification_slot(&n_cap, test_ram->children_root_ptr(), n1, CapRights::ALL);
         adopt_new_recv_endpoint_slot(&ep_cap, test_ram->children_root_ptr(), ep1, CapRights::ALL);
         adopt_new_object_slot(&b_cap, test_ram->children_root_ptr(), b1, CapRights::ALL);
         adopt_new_object_slot(&cn_cap, test_ram->children_root_ptr(), cn1, CapRights::ALL);
@@ -897,17 +906,19 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 12: Ownership APIs, Notif binding validation, Fault IPC guard, UB/type hardening
     // -------------------------------------------------------------------------
     {
-        // 12a. adopt_new_object_slot vs mint_object_cap_slot / mint_*_endpoint_slot
+        // 12a. adopt_new_recv_notification_slot / mint_*_notification_slot / mint_*_endpoint_slot
         test_ram->reset();
         Notification* n_owned = test_ram->retype_notification();
         if (!n_owned) return 340;
-        Capability adopt_slot, mint_slot;
-        adopt_new_object_slot(&adopt_slot, test_ram->children_root_ptr(), n_owned,
-                              CapRights::for_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::Notification::ALL));
-        if (n_owned->get_ref_count() != 1 || adopt_slot.parent() != test_ram->children_root_ptr()) return 341;
-        mint_object_cap_slot(&mint_slot, &adopt_slot, n_owned,
-                             CapRights::for_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::Notification::WRITE), 0x10);
-        if (n_owned->get_ref_count() != 2 || mint_slot.parent() != &adopt_slot) return 342;
+        Capability adopt_slot, send_unmasked, send_masked;
+        adopt_new_recv_notification_slot(&adopt_slot, test_ram->children_root_ptr(), n_owned,
+                                         CapRights::for_recv_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::RecvNotification::ALL));
+        if (n_owned->get_ref_count() != 1 || n_owned->recv_cap_count() != 1 || adopt_slot.parent() != test_ram->children_root_ptr()) return 341;
+        mint_send_notification_slot(&send_unmasked, &adopt_slot, n_owned,
+                                    CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL), 0, 0);
+        mint_send_notification_slot(&send_masked, &adopt_slot, n_owned,
+                                    CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL), 0x10, 0x20);
+        if (n_owned->get_ref_count() != 3 || n_owned->recv_cap_count() != 1 || send_unmasked.parent() != &adopt_slot) return 342;
 
         Endpoint ep_owned;
         Capability ep_recv_slot, ep_send_slot;
@@ -919,25 +930,79 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         cdt_remove_and_reparent(&ep_recv_slot);
         if (ep_owned.get_ref_count() != 1 || ep_owned.recv_cap_count() != 0 || ep_owned.send_cap_count() != 0) return 345;
 
-        // 12b. validate_notification_binding
-        auto v_null = validate_notification_binding(nullptr, 0);
-        if (v_null.error != 0 || v_null.notification != nullptr || v_null.effective_badge != 0) return 346;
-        Capability empty_slot, non_notif_slot, ro_notif_slot;
-        if (validate_notification_binding(&empty_slot, 1).error != SYS_ERR_INVALID) return 347;
+        // 12b. validate_notification_binding (128-bit SendNotification)
+        auto v_null = validate_notification_binding(nullptr, 0, 0);
+        if (v_null.error != 0 || v_null.notification != nullptr || v_null.effective_mask.non_zero()) return 346;
+        Capability empty_slot, non_notif_slot;
+        if (validate_notification_binding(&empty_slot, 1, 0).error != SYS_ERR_INVALID) return 347;
         init_frame_slot(&non_notif_slot, 0x5000, 1, CapRights::ALL);
-        if (validate_notification_binding(&non_notif_slot, 1).error != SYS_ERR_INVALID_TYPE) return 348;
-        mint_object_cap_slot(&ro_notif_slot, &adopt_slot, n_owned,
-                             CapRights::for_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::Notification::READ));
-        if (validate_notification_binding(&ro_notif_slot, 1).error != SYS_ERR_PERM) return 349;
-        if (validate_notification_binding(&adopt_slot, 0).error != SYS_ERR_INVALID) return 350;
-        if (validate_notification_binding(&adopt_slot, 0x3, true).error != SYS_ERR_INVALID) return 351;
-        auto v_oh = validate_notification_binding(&adopt_slot, 0x8, true);
-        if (v_oh.error != 0 || v_oh.notification != n_owned || v_oh.effective_badge != 0x8) return 352;
-        auto v_override = validate_notification_binding(&mint_slot, 0x2);
-        if (v_override.error != 0 || v_override.notification != n_owned || v_override.effective_badge != 0x10) return 353;
+        if (validate_notification_binding(&non_notif_slot, 1, 0).error != SYS_ERR_INVALID_TYPE) return 348;
+        if (validate_notification_binding(&adopt_slot, 1, 0).error != SYS_ERR_INVALID_TYPE) return 349;
+        if (validate_notification_binding(&send_unmasked, 0, 0).error != SYS_ERR_INVALID) return 350;
+        auto v_128 = validate_notification_binding(&send_unmasked, 0x3, 0x5);
+        if (v_128.error != 0 || v_128.notification != n_owned ||
+            v_128.effective_mask.lo != 0x3 || v_128.effective_mask.hi != 0x5) return 351;
+        auto v_override = validate_notification_binding(&send_masked, 0x2, 0x4);
+        if (v_override.error != 0 || v_override.notification != n_owned ||
+            v_override.effective_mask.lo != 0x10 || v_override.effective_mask.hi != 0x20) return 352;
 
-        cdt_remove_and_reparent(&ro_notif_slot);
-        cdt_remove_and_reparent(&mint_slot);
+        // 12b2. Notification 128-bit signal OR, hop limit & cycle natural termination
+        n_owned->signal(0x11, 0x22);
+        n_owned->signal(0x04, 0x40);
+        NotifMask got = n_owned->poll();
+        if (got.lo != 0x15 || got.hi != 0x62 || n_owned->has_signals()) return 353;
+
+        // Hop limit check: chain of MAX_NOTIF_PROPAGATION_HOPS + 2 nodes
+        {
+            constexpr std::size_t CHAIN_LEN = MAX_NOTIF_PROPAGATION_HOPS + 2;
+            Notification* nodes[CHAIN_LEN]{};
+            Capability rcaps[CHAIN_LEN]{};
+            Capability scaps[CHAIN_LEN]{};
+            for (std::size_t i = 0; i < CHAIN_LEN; ++i) {
+                nodes[i] = test_ram->retype_notification();
+                if (!nodes[i]) return 353;
+                adopt_new_recv_notification_slot(&rcaps[i], test_ram->children_root_ptr(), nodes[i], CapRights::ALL);
+                mint_send_notification_slot(&scaps[i], &rcaps[i], nodes[i], CapRights::ALL, 0, 0);
+            }
+            for (std::size_t i = 0; i + 1 < CHAIN_LEN; ++i) {
+                if (nodes[i]->bind_parent(&rcaps[i], &scaps[i + 1], NotifMask{1ULL << (i % 64), 1ULL << ((i + 1) % 64)}) != 0) {
+                    return 353;
+                }
+            }
+            nodes[0]->signal(1ULL, 0ULL);
+            if (!nodes[MAX_NOTIF_PROPAGATION_HOPS]->has_signals()) return 353;
+            if (nodes[MAX_NOTIF_PROPAGATION_HOPS + 1]->has_signals()) return 353;
+            for (std::size_t i = 0; i < CHAIN_LEN; ++i) {
+                cdt_remove_and_reparent(&scaps[i]);
+                cdt_remove_and_reparent(&rcaps[i]);
+            }
+        }
+
+        // Cycle natural termination check (A -> B -> A)
+        {
+            Notification* na = test_ram->retype_notification();
+            Notification* nb = test_ram->retype_notification();
+            Capability ra, rb, sa, sb;
+            adopt_new_recv_notification_slot(&ra, test_ram->children_root_ptr(), na, CapRights::ALL);
+            adopt_new_recv_notification_slot(&rb, test_ram->children_root_ptr(), nb, CapRights::ALL);
+            mint_send_notification_slot(&sa, &ra, na, CapRights::ALL, 0x1, 0x0);
+            mint_send_notification_slot(&sb, &rb, nb, CapRights::ALL, 0x0, 0x1);
+            if (na->bind_parent(&ra, &sb, NotifMask{0x0, 0x1}) != 0) return 353;
+            if (nb->bind_parent(&rb, &sa, NotifMask{0x1, 0x0}) != 0) return 353;
+            na->signal(0x2, 0x0);
+            NotifMask ma = na->poll();
+            NotifMask mb = nb->poll();
+            if (ma.lo != 0x3 || ma.hi != 0x0 || mb.lo != 0x0 || mb.hi != 0x1) return 353;
+            na->unbind_parent();
+            nb->unbind_parent();
+            cdt_remove_and_reparent(&sa);
+            cdt_remove_and_reparent(&sb);
+            cdt_remove_and_reparent(&ra);
+            cdt_remove_and_reparent(&rb);
+        }
+
+        cdt_remove_and_reparent(&send_masked);
+        cdt_remove_and_reparent(&send_unmasked);
         cdt_remove_and_reparent(&adopt_slot);
         test_ram->reset();
 

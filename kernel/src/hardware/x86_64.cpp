@@ -226,9 +226,7 @@ namespace {
             current->blocking_ep = ep;
             ep->add_send_waiter(current);
 
-            if (ep->get_bound_notification()) {
-                ep->get_bound_notification()->signal(ep->get_bound_badge());
-            }
+            ep->signal_bound_notif();
 
             std::uint64_t now = oz::x86_64::rdtsc();
             Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
