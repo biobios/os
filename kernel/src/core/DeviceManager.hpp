@@ -2,13 +2,9 @@
 
 #include <cstdint>
 #include <cstddef>
-// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#include <optional>
-#pragma GCC diagnostic pop
 #include "core/Capability.hpp"
 #include "core/IOPageTableObject.hpp"
+#include "hardware/IOMMU.hpp"
 
 namespace oz {
 
@@ -87,9 +83,9 @@ struct PciDeviceEntry {
     MsixInfo       msix{};
     MsiInfo        msi{};
 
-    Capability     irq_cslots[MAX_DEVICE_IRQS]{};
-    std::optional<std::uint16_t> irte_indices[MAX_DEVICE_IRQS]{};
-    bool           irq_active[MAX_DEVICE_IRQS]{};
+    Capability        irq_cslots[MAX_DEVICE_IRQS]{};
+    iommu::UniqueIrte irte_handles[MAX_DEVICE_IRQS]{};
+    bool              irq_active[MAX_DEVICE_IRQS]{};
 
     IommuGroupEntry* group{nullptr};
     std::uint32_t    ref_count{0};

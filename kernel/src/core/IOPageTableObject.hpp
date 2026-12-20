@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <new>
 #include "core/Capability.hpp"
+#include "hardware/IOMMU.hpp"
 #include "memory/Address.hpp"
 
 namespace oz {
@@ -59,10 +60,10 @@ public:
     static constexpr std::uintptr_t SHADOW_OFFSET = Body::SHADOW_OFFSET;
 
 private:
-    PhysFrame      hw_phys_{};
-    std::uint32_t  bound_group_count_{0};
-    std::uint16_t  domain_id_{0};
-    std::uint8_t   level_{1};
+    PhysFrame             hw_phys_{};
+    std::uint32_t         bound_group_count_{0};
+    iommu::UniqueDomainId domain_id_{};
+    std::uint8_t          level_{1};
     [[maybe_unused]] std::uint8_t pad_{0};
 
 public:
@@ -70,7 +71,7 @@ public:
     ~IOPageTableObject();
 
     std::uint8_t level() const { return level_; }
-    std::uint16_t domain_id() const { return domain_id_; }
+    std::uint16_t domain_id() const { return domain_id_.get(); }
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 
     Body* body() const {

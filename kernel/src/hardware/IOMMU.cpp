@@ -7,6 +7,11 @@
 #include "drivers/pci/PCIe.hpp"
 #include "drivers/pci/PciEcamView.hpp"
 #include "utils/utils.hpp"
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
 
 #ifndef SIZE_MAX
 #define SIZE_MAX (~static_cast<std::size_t>(0))
@@ -540,6 +545,79 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     return true;
 }
 
+std::optional<std::uint16_t> allocate_domain_id_raw() {
+    for (std::uint16_t did = 1; did < g_max_domains; ++did) {
+        std::size_t w = did / 64;
+        std::size_t b = did % 64;
+        if ((g_did_bitmap[w] & (1ULL << b)) == 0) {
+            g_did_bitmap[w] |= (1ULL << b);
+            return did;
+        }
+    }
+    return std::nullopt;
+}
+
+void defer_free_domain_id_raw(std::uint16_t did) {
+    if (did == 0 || did >= g_max_domains) return;
+    if (g_pending_free_did_count < MAX_DOMAINS) {
+        g_pending_free_dids[g_pending_free_did_count++] = did;
+    }
+    mark_context_cache_flush_pending();
+    mark_iotlb_flush_pending();
+}
+
+std::optional<std::uint16_t> allocate_irte_raw(std::uint16_t segment, std::uint16_t source_id,
+                                                 std::uint8_t vector, std::uint8_t apic_id, bool trigger_level) {
+    if (!g_iommu_enabled) return std::nullopt;
+    std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
+    std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
+    std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
+    if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return std::nullopt;
+
+    for (std::size_t idx = 0; idx < IRTE_COUNT; ++idx) {
+        std::size_t w = idx / 64;
+        std::size_t b = idx % 64;
+        if ((u->irte_used_bitmap[w] & (1ULL << b)) == 0) {
+            u->irte_used_bitmap[w] |= (1ULL << b);
+            // xAPIC mode (EIME=0): Destination ID resides in bits [47:40]
+            std::uint64_t lo = 0x1ULL                                         // Present=1
+                             | (trigger_level ? (1ULL << 4) : 0ULL)           // TM
+                             | (static_cast<std::uint64_t>(vector) << 16)     // V
+                             | (static_cast<std::uint64_t>(apic_id) << 40);   // DST (xAPIC)
+            std::uint64_t hi = static_cast<std::uint64_t>(source_id)          // SID [15:0]
+                             | (1ULL << 18);                                  // SVT=01b, SQ=00b
+            u->irte_table_virt[idx].hi = hi;
+            __asm__ volatile("" ::: "memory");
+            u->irte_table_virt[idx].lo = lo;
+            clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
+            flush_write_buffer(*u);
+            mark_iec_flush_pending();
+            return static_cast<std::uint16_t>(idx);
+        }
+    }
+    return std::nullopt;
+}
+
+void free_irte_raw(std::uint16_t segment, std::uint16_t source_id, std::uint16_t irte_index) {
+    if (!g_iommu_enabled || irte_index >= IRTE_COUNT) return;
+    std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
+    std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
+    std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
+    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
+    if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return;
+
+    std::size_t idx = static_cast<std::size_t>(irte_index);
+    u->irte_table_virt[idx].lo = 0;
+    __asm__ volatile("" ::: "memory");
+    u->irte_table_virt[idx].hi = 0;
+    clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
+    flush_write_buffer(*u);
+    // Defer clearing irte_used_bitmap until qi_flush_sync(..., inv_iec=true) succeeds
+    u->pending_free_irte_bitmap[idx / 64] |= (1ULL << (idx % 64));
+    mark_iec_flush_pending();
+}
+
 } // namespace
 
 void init(void* rsdp_virt, RamObject& boot_ram) {
@@ -764,25 +842,31 @@ std::size_t drhd_mmio_size(std::size_t idx) {
     return (idx < g_drhd_count) ? g_drhds[idx].mmio_size : 0;
 }
 
-std::optional<std::uint16_t> allocate_domain_id() {
-    for (std::uint16_t did = 1; did < g_max_domains; ++did) {
-        std::size_t w = did / 64;
-        std::size_t b = did % 64;
-        if ((g_did_bitmap[w] & (1ULL << b)) == 0) {
-            g_did_bitmap[w] |= (1ULL << b);
-            return did;
-        }
-    }
-    return std::nullopt;
+UniqueDomainId UniqueDomainId::allocate() {
+    auto did = allocate_domain_id_raw();
+    return did ? UniqueDomainId(*did) : UniqueDomainId{};
 }
 
-void defer_free_domain_id(std::uint16_t did) {
-    if (did == 0 || did >= g_max_domains) return;
-    if (g_pending_free_did_count < MAX_DOMAINS) {
-        g_pending_free_dids[g_pending_free_did_count++] = did;
+void UniqueDomainId::reset() noexcept {
+    if (did_ != 0) {
+        if (g_iommu_enabled) {
+            defer_free_domain_id_raw(did_);
+        }
+        did_ = 0;
     }
-    mark_context_cache_flush_pending();
-    mark_iotlb_flush_pending();
+}
+
+UniqueIrte UniqueIrte::allocate(std::uint16_t segment, std::uint16_t source_id,
+                                std::uint8_t vector, std::uint8_t apic_id, bool trigger_level) {
+    auto idx = allocate_irte_raw(segment, source_id, vector, apic_id, trigger_level);
+    return idx ? UniqueIrte(segment, source_id, static_cast<int>(*idx)) : UniqueIrte{};
+}
+
+void UniqueIrte::reset() noexcept {
+    if (index_ >= 0) {
+        free_irte_raw(segment_, source_id_, static_cast<std::uint16_t>(index_));
+        index_ = -1;
+    }
 }
 
 void mark_context_cache_flush_pending() { g_context_cache_flush_pending = true; }
@@ -890,58 +974,6 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
     flush_write_buffer(*u);
     mark_context_cache_flush_pending();
     mark_iotlb_flush_pending();
-}
-
-std::optional<std::uint16_t> allocate_irte(std::uint16_t segment, std::uint16_t source_id,
-                                            std::uint8_t vector, std::uint8_t apic_id, bool trigger_level) {
-    if (!g_iommu_enabled) return std::nullopt;
-    std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
-    std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
-    std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
-    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
-    if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return std::nullopt;
-
-    for (std::size_t idx = 0; idx < IRTE_COUNT; ++idx) {
-        std::size_t w = idx / 64;
-        std::size_t b = idx % 64;
-        if ((u->irte_used_bitmap[w] & (1ULL << b)) == 0) {
-            u->irte_used_bitmap[w] |= (1ULL << b);
-            // xAPIC mode (EIME=0): Destination ID resides in bits [47:40]
-            std::uint64_t lo = 0x1ULL                                         // Present=1
-                             | (trigger_level ? (1ULL << 4) : 0ULL)           // TM
-                             | (static_cast<std::uint64_t>(vector) << 16)     // V
-                             | (static_cast<std::uint64_t>(apic_id) << 40);   // DST (xAPIC)
-            std::uint64_t hi = static_cast<std::uint64_t>(source_id)          // SID [15:0]
-                             | (1ULL << 18);                                  // SVT=01b, SQ=00b
-            u->irte_table_virt[idx].hi = hi;
-            __asm__ volatile("" ::: "memory");
-            u->irte_table_virt[idx].lo = lo;
-            clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
-            flush_write_buffer(*u);
-            mark_iec_flush_pending();
-            return static_cast<std::uint16_t>(idx);
-        }
-    }
-    return std::nullopt;
-}
-
-void free_irte(std::uint16_t segment, std::uint16_t source_id, std::uint16_t irte_index) {
-    if (!g_iommu_enabled || irte_index >= IRTE_COUNT) return;
-    std::uint8_t bus = static_cast<std::uint8_t>(source_id >> 8);
-    std::uint8_t dev = static_cast<std::uint8_t>((source_id >> 3) & 0x1FU);
-    std::uint8_t func = static_cast<std::uint8_t>(source_id & 0x7U);
-    DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
-    if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return;
-
-    std::size_t idx = static_cast<std::size_t>(irte_index);
-    u->irte_table_virt[idx].lo = 0;
-    __asm__ volatile("" ::: "memory");
-    u->irte_table_virt[idx].hi = 0;
-    clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
-    flush_write_buffer(*u);
-    // Defer clearing irte_used_bitmap until qi_flush_sync(..., inv_iec=true) succeeds
-    u->pending_free_irte_bitmap[idx / 64] |= (1ULL << (idx % 64));
-    mark_iec_flush_pending();
 }
 
 void set_fault_callback(FaultCallbackFn cb) {

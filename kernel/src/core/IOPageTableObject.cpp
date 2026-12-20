@@ -3,6 +3,7 @@
 #include <oz/SyscallNumbers.hpp>
 #include "hardware/IOMMU.hpp"
 #include <memory>
+#include <utility>
 
 namespace oz {
 
@@ -10,7 +11,7 @@ IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::IOPageTableObject),
       hw_phys_(hw_phys),
       bound_group_count_(0),
-      domain_id_(0),
+      domain_id_{},
       level_(level) {
     auto* b = std::construct_at(phys_to_virt<Body>(hw_phys_));
     b->hw.clear();
@@ -27,13 +28,6 @@ IOPageTableObject::~IOPageTableObject() {
     IoPageTable* hw = hw_table();
     hw->clear();
     iommu::clflush_range(hw, sizeof(IoPageTable));
-
-    if (domain_id_ != 0) {
-        if (iommu::is_enabled()) {
-            iommu::defer_free_domain_id(domain_id_);
-        }
-        domain_id_ = 0;
-    }
 }
 
 int IOPageTableObject::map_child_table(std::size_t idx, Capability* child_slot) {
@@ -130,11 +124,11 @@ int IOPageTableObject::unmap_entry(std::size_t idx) {
 bool IOPageTableObject::acquire_domain_id_for_bind() {
     if (bound_group_count_ == 0) {
         if (iommu::is_enabled()) {
-            auto did = iommu::allocate_domain_id();
+            iommu::UniqueDomainId did = iommu::UniqueDomainId::allocate();
             if (!did) return false;
-            domain_id_ = *did;
+            domain_id_ = std::move(did);
         } else {
-            domain_id_ = 1;
+            domain_id_ = iommu::UniqueDomainId::from_unbound_fallback();
         }
     }
     ++bound_group_count_;
@@ -144,11 +138,8 @@ bool IOPageTableObject::acquire_domain_id_for_bind() {
 void IOPageTableObject::release_domain_id_for_unbind() {
     if (bound_group_count_ == 0) return;
     --bound_group_count_;
-    if (bound_group_count_ == 0 && domain_id_ != 0) {
-        if (iommu::is_enabled()) {
-            iommu::defer_free_domain_id(domain_id_);
-        }
-        domain_id_ = 0;
+    if (bound_group_count_ == 0) {
+        domain_id_.reset();
     }
 }
 

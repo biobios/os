@@ -2,11 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#include <optional>
-#pragma GCC diagnostic pop
 
 namespace oz {
 
@@ -43,9 +38,86 @@ std::size_t drhd_count();
 std::uintptr_t drhd_mmio_base(std::size_t idx);
 std::size_t drhd_mmio_size(std::size_t idx);
 
-// Domain ID pool & deferred return (freed only after QI Wait completes).
-[[nodiscard]] std::optional<std::uint16_t> allocate_domain_id();
-void defer_free_domain_id(std::uint16_t did);
+// Move-only RAII handle for Interrupt Remapping Table Entry (IRTE).
+// Intentionally provides no release() escape hatch to prevent leaking IRTE indices.
+class UniqueIrte {
+private:
+    std::uint16_t segment_{0};
+    std::uint16_t source_id_{0};
+    int           index_{-1};
+
+    UniqueIrte(std::uint16_t seg, std::uint16_t sid, int idx) noexcept
+        : segment_(seg), source_id_(sid), index_(idx) {}
+
+public:
+    UniqueIrte() = default;
+    ~UniqueIrte() { reset(); }
+
+    UniqueIrte(const UniqueIrte&) = delete;
+    UniqueIrte& operator=(const UniqueIrte&) = delete;
+
+    UniqueIrte(UniqueIrte&& other) noexcept
+        : segment_(other.segment_), source_id_(other.source_id_), index_(other.index_) {
+        other.index_ = -1;
+    }
+    UniqueIrte& operator=(UniqueIrte&& other) noexcept {
+        if (this != &other) {
+            reset();
+            segment_ = other.segment_;
+            source_id_ = other.source_id_;
+            index_ = other.index_;
+            other.index_ = -1;
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static UniqueIrte allocate(std::uint16_t segment, std::uint16_t source_id,
+                                               std::uint8_t vector, std::uint8_t apic_id, bool trigger_level);
+
+    void reset() noexcept;
+
+    bool valid() const noexcept { return index_ >= 0; }
+    explicit operator bool() const noexcept { return valid(); }
+    int index() const noexcept { return index_; }
+};
+
+// Move-only RAII handle for IOMMU Domain ID (freed only after QI Wait completes).
+class UniqueDomainId {
+private:
+    std::uint16_t did_{0};
+
+    explicit UniqueDomainId(std::uint16_t did) noexcept : did_(did) {}
+
+public:
+    UniqueDomainId() = default;
+    ~UniqueDomainId() { reset(); }
+
+    UniqueDomainId(const UniqueDomainId&) = delete;
+    UniqueDomainId& operator=(const UniqueDomainId&) = delete;
+
+    UniqueDomainId(UniqueDomainId&& other) noexcept : did_(other.did_) {
+        other.did_ = 0;
+    }
+    UniqueDomainId& operator=(UniqueDomainId&& other) noexcept {
+        if (this != &other) {
+            reset();
+            did_ = other.did_;
+            other.did_ = 0;
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static UniqueDomainId allocate();
+    [[nodiscard]] static UniqueDomainId from_unbound_fallback() noexcept { return UniqueDomainId(1); }
+
+    void reset() noexcept;
+
+    bool valid() const noexcept { return did_ != 0; }
+    explicit operator bool() const noexcept { return valid(); }
+    std::uint16_t get() const noexcept { return did_; }
+};
+static_assert(sizeof(UniqueDomainId) == 2 && alignof(UniqueDomainId) == 2,
+              "UniqueDomainId must remain 2-byte aligned/sized for IOPageTableObject layout");
 
 // Deferred invalidation flags & synchronous flush at user-exit / idle boundaries.
 void mark_context_cache_flush_pending();
@@ -68,11 +140,6 @@ int test_iommu_internal_invariants();
 bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func,
                        std::uintptr_t slpt_phys, std::uint16_t did);
 void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
-
-// Interrupt Remapping Table Entry (IRTE) management.
-[[nodiscard]] std::optional<std::uint16_t> allocate_irte(std::uint16_t segment, std::uint16_t source_id,
-                                                         std::uint8_t vector, std::uint8_t apic_id, bool trigger_level);
-void free_irte(std::uint16_t segment, std::uint16_t source_id, std::uint16_t irte_index);
 
 // Primary Fault interrupt handling (called from vector IOMMU_FAULT_VECTOR).
 void handle_fault_interrupt();

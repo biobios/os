@@ -18,6 +18,11 @@
 #include <oz/Result.hpp>
 #include <bit>
 #include <cstdint>
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
 
 namespace oz {
 

@@ -10,9 +10,11 @@
 #include "drivers/pci/PCIe.hpp"
 #include "drivers/pci/PciEcamView.hpp"
 #include "memory/Address.hpp"
+#include "utils/ScopeExit.hpp"
 #include "utils/utils.hpp"
 #include <oz/ErrorCodes.hpp>
 #include <memory>
+#include <utility>
 
 namespace oz {
 
@@ -23,6 +25,10 @@ void probe_device_bars(PciDeviceEntry& e) {
     std::uint16_t orig_cmd = cfg.read16(0x04);
     // Disable I/O, Memory Space, and Bus Master during BAR sizing
     cfg.write16(0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0007U));
+    // Restore original Command with Bus Master Enable forced OFF (bit 2 = 0)
+    auto cmd_guard = make_scope_exit([cfg, orig_cmd] {
+        cfg.write16(0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0004U));
+    });
 
     for (std::uint8_t b = 0; b < 6; ++b) {
         std::uint16_t off = static_cast<std::uint16_t>(0x10 + b * 4);
@@ -93,9 +99,6 @@ void probe_device_bars(PciDeviceEntry& e) {
             }
         }
     }
-
-    // Restore original Command with Bus Master Enable forced OFF (bit 2 = 0)
-    cfg.write16(0x04, static_cast<std::uint16_t>(orig_cmd & ~0x0004U));
 }
 
 void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
@@ -214,11 +217,13 @@ void PciDeviceEntry::restore_cached_bars() {
     if (!cfg || is_bridge) return;
     std::uint16_t cmd = cfg.read16(0x04);
     cfg.write16(0x04, static_cast<std::uint16_t>(cmd & ~0x0007U));
+    // Restore Memory/IO enables while keeping BME cleared
+    auto cmd_guard = make_scope_exit([cfg, cmd] {
+        cfg.write16(0x04, static_cast<std::uint16_t>((cmd & ~0x0004U) | 0x0002U));
+    });
     for (std::uint8_t b = 0; b < 6; ++b) {
         cfg.write32(static_cast<std::uint16_t>(0x10 + b * 4), raw_bars[b]);
     }
-    // Restore Memory/IO enables while keeping BME cleared
-    cfg.write16(0x04, static_cast<std::uint16_t>((cmd & ~0x0004U) | 0x0002U));
 }
 
 bool PciDeviceEntry::is_msix_table_valid() const {
@@ -426,16 +431,23 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         return SYS_ERR_NOT_SUPPORTED;
     }
 
-    // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding
-    std::optional<std::uint16_t> irte_idx = std::nullopt;
+    // Reject irq_slot if it is the existing irq_cslot or a CDT descendant of it;
+    // otherwise releasing irq_cslots[msi_idx] would invalidate irq_slot before binding.
+    if (!irq_cslots[msi_idx].is_null() && is_descendant_of(irq_slot, &irq_cslots[msi_idx])) {
+        return SYS_ERR_INVALID;
+    }
+
+    // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding.
+    // UniqueIrte automatically releases the newly allocated IRTE on any early return (deferred IEC flush).
+    iommu::UniqueIrte new_irte{};
     std::uint64_t msg_addr = 0;
     std::uint32_t msg_data = 0;
     std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
     std::uint16_t sid = effective_source_id();
 
     if (iommu::is_enabled()) {
-        irte_idx = iommu::allocate_irte(segment, sid, vec, apic_id, false);
-        if (!irte_idx) {
+        new_irte = iommu::UniqueIrte::allocate(segment, sid, vec, apic_id, false);
+        if (!new_irte) {
             return SYS_ERR_NO_SLOTS;
         }
         // Synchronously flush Interrupt Entry Cache so IRTE is visible before MSI fires
@@ -443,7 +455,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         iommu::flush_iotlb_if_pending();
 
         // Remappable Interrupt Format (Intel VT-d §5.1.2.2): SHV=0, IntFmt=1 (bit 4)
-        std::uint32_t handle = static_cast<std::uint32_t>(*irte_idx);
+        std::uint32_t handle = static_cast<std::uint32_t>(new_irte.index());
         msg_addr = 0xFEE00000ULL
                  | (1ULL << 4)
                  | (static_cast<std::uint64_t>(handle & 0x7FFFU) << 5)
@@ -454,27 +466,22 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         msg_data = PCI::x86_64::makeMSIMessageData(vec);
     }
 
-    bool bind_ok = false;
     {
         Capability irq_pin;
-        cap_derive_temp(irq_slot, &irq_pin);
+        if (!cap_derive_temp(irq_slot, &irq_pin)) {
+            return SYS_ERR_INVALID;
+        }
         if (!irq_cslots[msi_idx].is_null()) {
             cdt_remove_and_reparent(&irq_cslots[msi_idx]);
         }
 
-        bind_ok = !irq_pin.is_null() &&
-                  cap_bind_slot<BindingSlotKind::DeviceIrq>(&irq_cslots[msi_idx], &irq_pin, this);
-    }
-
-    if (!bind_ok) {
-        if (irte_idx) {
-            iommu::free_irte(segment, sid, *irte_idx);
-            iommu::flush_iotlb_if_pending();
+        if (irq_pin.is_null() ||
+            !cap_bind_slot<BindingSlotKind::DeviceIrq>(&irq_cslots[msi_idx], &irq_pin, this)) {
+            return SYS_ERR_INVALID;
         }
-        return SYS_ERR_INVALID;
     }
 
-    irte_indices[msi_idx] = irte_idx;
+    irte_handles[msi_idx] = std::move(new_irte);
     irq_active[msi_idx] = true;
 
     // Suppress legacy INTx when MSI/MSI-X is active
@@ -569,10 +576,7 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
                             static_cast<std::uint16_t>(mc & ~1U));
             }
 
-            if (dev->irte_indices[i]) {
-                iommu::free_irte(dev->segment, dev->effective_source_id(), *dev->irte_indices[i]);
-                dev->irte_indices[i] = std::nullopt;
-            }
+            dev->irte_handles[i].reset();
         }
     }
 
@@ -657,35 +661,13 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
     if (!iopt->acquire_domain_id_for_bind()) {
         return SYS_ERR_NO_MEMORY;
     }
+    auto did_rollback = make_scope_rollback([iopt] {
+        iopt->release_domain_id_for_unbind();
+    });
 
     std::size_t ctx_done = 0;
     std::size_t alias_done = 0;
-    bool ctx_ok = true;
-
-    for (std::size_t i = 0; i < context_bdf_count; ++i) {
-        PciDeviceEntry* bdf_ent = context_bdfs[i];
-        if (bdf_ent) {
-            if (!iommu::set_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func,
-                                          iopt->phys_addr().raw(), iopt->domain_id())) {
-                ctx_ok = false;
-                break;
-            }
-        }
-        ctx_done = i + 1;
-    }
-    if (ctx_ok) {
-        for (std::size_t i = 0; i < alias_bdf_count; ++i) {
-            const BdfKey& ak = alias_bdfs[i];
-            if (!iommu::set_context_entry(ak.segment, ak.bus, ak.dev, ak.func,
-                                          iopt->phys_addr().raw(), iopt->domain_id())) {
-                ctx_ok = false;
-                break;
-            }
-            alias_done = i + 1;
-        }
-    }
-
-    if (!ctx_ok || !cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&ioas_cslot, iopt_slot, this)) {
+    auto ctx_rollback = make_scope_rollback([this, &ctx_done, &alias_done] {
         for (std::size_t i = 0; i < alias_done; ++i) {
             const BdfKey& ak = alias_bdfs[i];
             iommu::clear_context_entry(ak.segment, ak.bus, ak.dev, ak.func);
@@ -696,9 +678,32 @@ int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
                 iommu::clear_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func);
             }
         }
-        iopt->release_domain_id_for_unbind();
+    });
+
+    for (std::size_t i = 0; i < context_bdf_count; ++i) {
+        PciDeviceEntry* bdf_ent = context_bdfs[i];
+        if (bdf_ent) {
+            if (!iommu::set_context_entry(bdf_ent->segment, bdf_ent->bus, bdf_ent->dev, bdf_ent->func,
+                                          iopt->phys_addr().raw(), iopt->domain_id())) {
+                return SYS_ERR_INVALID;
+            }
+        }
+        ctx_done = i + 1;
+    }
+    for (std::size_t i = 0; i < alias_bdf_count; ++i) {
+        const BdfKey& ak = alias_bdfs[i];
+        if (!iommu::set_context_entry(ak.segment, ak.bus, ak.dev, ak.func,
+                                      iopt->phys_addr().raw(), iopt->domain_id())) {
+            return SYS_ERR_INVALID;
+        }
+        alias_done = i + 1;
+    }
+
+    if (!cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&ioas_cslot, iopt_slot, this)) {
         return SYS_ERR_INVALID;
     }
+    ctx_rollback.dismiss();
+    did_rollback.dismiss();
     return 0;
 }
 
