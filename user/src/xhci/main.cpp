@@ -73,6 +73,7 @@ static void onHIDReport(const std::uint8_t* report) {
 static xHCIDriver::Controller* g_xhci = nullptr;
 static std::uint32_t g_irq_handler_cap = 0;
 static std::atomic<std::uint32_t> g_irq_recv_ep{0};
+static std::atomic<std::uint32_t> g_irq_worker_tcb{0};
 static constexpr std::uint64_t IRQ_BUDGET_US = 100000;
 static constexpr std::uint64_t BADGE_IRQ_REPLENISH = 1ULL << 12;
 
@@ -82,7 +83,10 @@ static void xhci_irq_worker() {
     while (true) {
         std::uint32_t ep = g_irq_recv_ep.load();
         if (ep == 0 || ep == oz::INVALID_CAP_ID) {
-            oz::sys_park();
+            std::uint32_t self_tcb = g_irq_worker_tcb.load();
+            if (self_tcb != 0) {
+                oz::sys_tcb_bind_sched_node(self_tcb, 0);
+            }
             continue;
         }
         if (oz::sys_recv(ep, &irq_msg) == 0) {
@@ -98,7 +102,10 @@ static void xhci_irq_worker() {
             }
         } else {
             // If revoked due to budget exhaustion, wait to be re-dispatched after main replenishes EP
-            oz::sys_park();
+            std::uint32_t self_tcb = g_irq_worker_tcb.load();
+            if (self_tcb != 0) {
+                oz::sys_tcb_bind_sched_node(self_tcb, 0);
+            }
         }
     }
 }
@@ -249,6 +256,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     std::uint32_t own_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     oz::sys_tcb_bind_sched_node(ithread, own_sched);
+    g_irq_worker_tcb.store(ithread);
 
     std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
     std::uint32_t inotif_send = oz::sys_notification_create_sender(inotif);
@@ -288,6 +296,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
             std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
             g_irq_recv_ep.store(new_ep);
+            oz::sys_tcb_bind_sched_node(ithread, own_sched);
             oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 100000);
         }
     }
