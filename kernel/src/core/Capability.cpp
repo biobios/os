@@ -538,6 +538,9 @@ void BindingTraits<BindingSlotKind::ThreadFaultEp>::on_release(Thread* owner, En
 void BindingTraits<BindingSlotKind::ThreadOwnSchedNode>::on_release(Thread* owner, SchedNode* target) {
     Thread::on_own_sched_cslot_released(owner, target);
 }
+void BindingTraits<BindingSlotKind::SchedNodeCallee>::on_release(SchedNode* owner, SchedNode* target) {
+    SchedNode::on_callee_cslot_released(owner, target);
+}
 void BindingTraits<BindingSlotKind::IommuGroupIoas>::on_release(IommuGroupEntry* owner, IOPageTableObject* target) {
     IommuGroupEntry::on_ioas_cslot_released(owner, target);
 }
@@ -576,6 +579,8 @@ void* extract_binding_owner_verified(const Capability* slot, BindingSlotKind kin
             return extract_verified_binding_owner<BindingSlotKind::EndpointBoundNotif>(slot);
         case BindingSlotKind::SchedNodeBoundNotif:
             return extract_verified_binding_owner<BindingSlotKind::SchedNodeBoundNotif>(slot);
+        case BindingSlotKind::SchedNodeCallee:
+            return extract_verified_binding_owner<BindingSlotKind::SchedNodeCallee>(slot);
         case BindingSlotKind::IrqNotif:
             return extract_verified_binding_owner<BindingSlotKind::IrqNotif>(slot);
         case BindingSlotKind::IommuGroupIoas:
@@ -622,6 +627,9 @@ void dispatch_binding_cslot_release_internal(BindingSlotKind kind, void* owner, 
             break;
         case BindingSlotKind::SchedNodeBoundNotif:
             dispatch_typed_binding_release<BindingSlotKind::SchedNodeBoundNotif>(owner, target);
+            break;
+        case BindingSlotKind::SchedNodeCallee:
+            dispatch_typed_binding_release<BindingSlotKind::SchedNodeCallee>(owner, target);
             break;
         case BindingSlotKind::IrqNotif:
             dispatch_typed_binding_release<BindingSlotKind::IrqNotif>(owner, target);

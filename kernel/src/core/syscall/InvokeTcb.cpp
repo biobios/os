@@ -18,7 +18,7 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
         return SYS_ERR_BUSY;
     }
     SchedNode* active_b = t->get_active_sched();
-    if (active_b && (active_b->is_in_chain() || active_b->get_state() == SchedNodeState::WAIT_START)) {
+    if (active_b && (active_b->is_in_chain() || active_b->is_frozen_root())) {
         return SYS_ERR_BUSY;
     }
     if (t->state != ThreadState::Runnable &&
@@ -29,9 +29,7 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
 }
 
 bool is_chain_or_frozen(const SchedNode* b) {
-    return b->get_state() == SchedNodeState::RUNNING ||
-           b->get_state() == SchedNodeState::WAIT_RETURN ||
-           b->get_state() == SchedNodeState::WAIT_START;
+    return b->is_in_chain() || b->is_frozen_root();
 }
 
 InvocationOutcome tcb_unbind_sched_node(Thread* ctx, Capability* target_slot, Thread* target_thread) {
@@ -41,7 +39,7 @@ InvocationOutcome tcb_unbind_sched_node(Thread* ctx, Capability* target_slot, Th
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
     if (old_own) {
-        if (old_own->get_state() == SchedNodeState::WAIT_RETURN || old_own->get_state() == SchedNodeState::WAIT_START) {
+        if (old_own->get_state() == SchedNodeState::WAIT_RETURN || old_own->is_frozen_root()) {
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
         }
         bool was_self_active = (target_thread == ctx &&

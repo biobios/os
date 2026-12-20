@@ -6,10 +6,9 @@
 namespace oz {
 
 enum class SchedNodeState : std::uint8_t {
-    IDLE        = 0,
+    WAIT_START  = 0,
     RUNNING     = 1,
-    WAIT_RETURN = 2,
-    WAIT_START  = 3
+    WAIT_RETURN = 2
 };
 
 enum class SchedReason : std::uint64_t {
@@ -55,7 +54,7 @@ inline constexpr bool unpack_sched_node_is_infinite(std::uint64_t meta) {
 }
 
 struct SchedNodeStateInfo {
-    SchedNodeState         state{SchedNodeState::IDLE};
+    SchedNodeState         state{SchedNodeState::WAIT_START};
     SchedNodeDispatchState dispatch_state{SchedNodeDispatchState::Unready};
     bool                   is_infinite{false};
     SchedReason            last_unwind_reason{SchedReason::NONE};

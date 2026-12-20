@@ -5371,7 +5371,7 @@ void run_frozen_subchain_lifecycle_tests() {
             oz::sys_cap_delete(b_tcb);
             oz::sys_cap_delete(c_tcb);
             bat_del_ok = (r_to.reason == oz::SchedReason::TIMEOUT &&
-                          g_fs_b_sw_reason == oz::SchedReason::ORPHANED &&
+                          g_fs_b_sw_reason == oz::SchedReason::REVOKED &&
                           r_res.reason == oz::SchedReason::ORPHANED);
         }
 
@@ -12737,7 +12737,7 @@ static void run_irq_sched_domain_unification_tests() {
         g_idu_del_ret = -1;
         oz::SchedResult r_w2 = oz::sys_sched_node_switch(b_w2, 50000);
         g_idu_revoke_target = false;
-        bool ok_6b_bat = (g_idu_del_ret == 0 && r_w2.reason == oz::SchedReason::ORPHANED);
+        bool ok_6b_bat = (g_idu_del_ret == 0 && r_w2.reason == oz::SchedReason::REVOKED);
         oz::sys_cap_delete(w2_tcb);
 
         g_idu_stop = true;
@@ -15040,9 +15040,9 @@ static void run_pull_state_query_tests() {
         int r_clr  = oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_after, false);
         int r_bto  = oz::sys_sched_node_get_state(b_to, &b_after_to, true);
 
-        bool timeout_ok = (r_unb == 0 && b_unbound.state == oz::SchedNodeState::IDLE &&
+        bool timeout_ok = (r_unb == 0 && b_unbound.state == oz::SchedNodeState::WAIT_START &&
                            b_unbound.dispatch_state == oz::SchedNodeDispatchState::Unready &&
-                           r_rdy == 0 && b_ready.state == oz::SchedNodeState::IDLE &&
+                           r_rdy == 0 && b_ready.state == oz::SchedNodeState::WAIT_START &&
                            b_ready.dispatch_state == oz::SchedNodeDispatchState::Ready &&
                            sw_to.reason == oz::SchedReason::TIMEOUT &&
                            r_peek == 0 && root_peek.last_unwind_reason == oz::SchedReason::TIMEOUT &&
@@ -15051,7 +15051,7 @@ static void run_pull_state_query_tests() {
                            root_consume.last_unwind_detail == root_peek.last_unwind_detail &&
                            r_clr == 0 && root_after.last_unwind_reason == oz::SchedReason::NONE &&
                            root_after.last_unwind_detail == 0 &&
-                           r_bto == 0 && b_after_to.state == oz::SchedNodeState::IDLE &&
+                           r_bto == 0 && b_after_to.state == oz::SchedNodeState::WAIT_START &&
                            b_after_to.dispatch_state == oz::SchedNodeDispatchState::Ready &&
                            b_after_to.remaining_us == 0);
 
@@ -15076,9 +15076,9 @@ static void run_pull_state_query_tests() {
 
         bool blocked_ok = (sw_blk.reason == oz::SchedReason::BLOCKED &&
                            root_blk.last_unwind_reason == oz::SchedReason::BLOCKED &&
-                           b_blocked.state == oz::SchedNodeState::IDLE &&
+                           b_blocked.state == oz::SchedNodeState::WAIT_START &&
                            b_blocked.dispatch_state == oz::SchedNodeDispatchState::Unready &&
-                           b_recovered.state == oz::SchedNodeState::IDLE &&
+                           b_recovered.state == oz::SchedNodeState::WAIT_START &&
                            b_recovered.dispatch_state == oz::SchedNodeDispatchState::Ready);
 
         // ORPHANED unwind when worker exits
@@ -15113,8 +15113,8 @@ static void run_pull_state_query_tests() {
         bool frozen_ok = (sw_frz.reason == oz::SchedReason::TIMEOUT &&
                           r_frz == 0 && p_frozen.state == oz::SchedNodeState::WAIT_START &&
                           r_after_rev == 0 &&
-                          p_after_child_rev.state == oz::SchedNodeState::IDLE &&
-                          p_after_child_rev.last_unwind_reason == oz::SchedReason::ORPHANED);
+                          p_after_child_rev.state == oz::SchedNodeState::WAIT_START &&
+                          p_after_child_rev.last_unwind_reason == oz::SchedReason::REVOKED);
 
         oz::sys_cap_delete(c_b);
         oz::sys_cap_delete(p_b);
@@ -15165,7 +15165,7 @@ static void run_pull_state_query_tests() {
                     e_use == oz::SYS_ERR_PERM && e_bn == oz::SYS_ERR_PERM && ok_rs == 0 &&
                     bad_flag.code == 0 && static_cast<std::int64_t>(bad_flag.rsi) == oz::SYS_ERR_INVALID &&
                     bad_cap.code == oz::SYS_ERR_INVALID &&
-                    h_res == 0 && h_info.state == oz::SchedNodeState::IDLE);
+                    h_res == 0 && h_info.state == oz::SchedNodeState::WAIT_START);
     }
 
     // [3/5] RecvEndpoint: Recv(NONBLOCK) & ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED

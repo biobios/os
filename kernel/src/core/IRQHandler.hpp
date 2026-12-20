@@ -67,7 +67,7 @@ public:
             ep_cap_root.clear_without_release();
             notif_cslot.clear_without_release();
             virtual_root = CallNode{};
-            virtual_sched.reset_to_idle(/*clear_remaining=*/true);
+            virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
         }
         vector = vec;
         inflight_handler = nullptr;

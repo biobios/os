@@ -99,29 +99,55 @@ inline void cartesianPopLeaf(SchedNode*& root, SchedNode* leaf) {
 }
 
 /**
- * @brief 上位タイムアウトによる木のインクリメンタル分断 (完全最悪 O(1))
- * タイムアウトした根ノード expired で木を親側と子側に O(1) 分断する。
- * サブツリーの根ノードに経過時間を遅延タグ (lazy_delta) として O(1) 付与する。
- * @return 分断されたサブツリーの根 (expired->cartesian_right)
+ * @brief 指定ノード target でデカルト木を左（親側）と右（子側）に分断する
+ * target == root の場合はループ 0 回で完全最悪 O(1)。
+ * 非ルートの場合は target から root へのパスを Push-Down したうえで BST 順序に沿って分断する。
+ * 分断された右サブツリーの根ノードに経過時間を遅延タグ (lazy_delta) として付与する。
+ * @return 分断された右サブツリーの根
  */
-inline SchedNode* cartesianSplitAt(SchedNode*& root, SchedNode* expired, std::uint64_t elapsed) {
-    if (!expired) return nullptr;
-    if (expired->cartesian_parent != nullptr) {
-        kernel_panic("cartesianSplitAt: expired node is not root");
-    }
-    cartesianPushDown(expired);
-    SchedNode* caller_root = expired->cartesian_left;
-    SchedNode* sub_root = expired->cartesian_right;
-
-    if (caller_root) caller_root->cartesian_parent = nullptr;
-    if (sub_root) {
-        sub_root->cartesian_parent = nullptr;
-        sub_root->lazy_delta += elapsed;
+inline SchedNode* cartesianSplitAt(SchedNode*& root, SchedNode* target, std::uint64_t elapsed = 0) {
+    if (!root || !target) return nullptr;
+    if (target->cartesian_parent == nullptr && root != target) {
+        kernel_panic("cartesianSplitAt: target is not in root tree");
     }
 
-    expired->resetCartesian();
-    root = caller_root;
-    return sub_root;
+    cartesianPushDownPathTo(target);
+
+    SchedNode* left_tree = target->cartesian_left;
+    SchedNode* right_tree = target->cartesian_right;
+    SchedNode* curr = target;
+    SchedNode* p = target->cartesian_parent;
+
+    while (p != nullptr) {
+        SchedNode* gp = p->cartesian_parent;
+        if (curr == p->cartesian_right) {
+            p->cartesian_right = left_tree;
+            if (left_tree) left_tree->cartesian_parent = p;
+            left_tree = p;
+        } else if (curr == p->cartesian_left) {
+            p->cartesian_left = right_tree;
+            if (right_tree) right_tree->cartesian_parent = p;
+            right_tree = p;
+        } else {
+            kernel_panic("cartesianSplitAt: broken parent-child link");
+        }
+        curr = p;
+        p = gp;
+    }
+
+    if (curr != root) {
+        kernel_panic("cartesianSplitAt: target not in root tree");
+    }
+
+    if (left_tree) left_tree->cartesian_parent = nullptr;
+    if (right_tree) {
+        right_tree->cartesian_parent = nullptr;
+        right_tree->lazy_delta += elapsed;
+    }
+
+    target->resetCartesian();
+    root = left_tree;
+    return right_tree;
 }
 
 /**

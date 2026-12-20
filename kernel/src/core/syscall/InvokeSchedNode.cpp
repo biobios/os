@@ -49,7 +49,7 @@ DispatchDecision sys_sched_node_switch_handler(Thread* cur, Capability* slot, st
         ++caller_depth;
     }
     std::size_t sub_depth = 1;
-    if (node->get_state() == SchedNodeState::WAIT_START) {
+    if (node->is_frozen_root()) {
         sub_depth = 0;
         for (SchedNode* s = node; s != nullptr && sub_depth <= 32; s = s->get_callee()) {
             ++sub_depth;
@@ -61,27 +61,23 @@ DispatchDecision sys_sched_node_switch_handler(Thread* cur, Capability* slot, st
 
     Thread* target = node->thread;
 
-    if (node->get_state() == SchedNodeState::WAIT_START) {
-        if (time_limit_us == 0 && !node->has_remaining_time()) {
-            return fail_unwind(SchedReason::TIMEOUT);
-        }
-
-        // 3. WAIT_START: validate tail_sched / actual_target
+    if (node->is_frozen_root()) {
+        // 3. Frozen WAIT_START: validate tail_sched / actual_target
         SchedNode* true_target = node->get_tail() ? node->get_tail() : node;
         Thread* actual_target = true_target->thread;
         if (actual_target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
         }
     } else {
-        // 4. IDLE: thread == nullptr
+        // 4. Standalone WAIT_START: thread == nullptr
         if (!target) {
             return fail_unwind(SchedReason::ORPHANED);
         }
-        // 5. IDLE: reject self switch
+        // 5. Standalone WAIT_START: reject self switch
         if (target == cur) {
             return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
         }
-        // 6. IDLE: Blocked* or active SchedNode mismatch
+        // 6. Standalone WAIT_START: Blocked* or active SchedNode mismatch
         if (target->is_blocked() || target->get_active_sched() != node) {
             return fail_unwind(SchedReason::BLOCKED);
         }
@@ -92,6 +88,15 @@ DispatchDecision sys_sched_node_switch_handler(Thread* cur, Capability* slot, st
         return fail_unwind(SchedReason::TIMEOUT);
     }
 
+    if (current_sched) {
+        if (!current_sched->callee_cslot.is_null()) {
+            return fail_self(static_cast<std::uint64_t>(SYS_ERR_BUSY));
+        }
+        if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&current_sched->callee_cslot, slot, current_sched)) {
+            return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID));
+        }
+    }
+
     if (time_limit_us > 0) {
         node->set_remaining_time(time_limit_us);
     }
@@ -99,7 +104,7 @@ DispatchDecision sys_sched_node_switch_handler(Thread* cur, Capability* slot, st
     std::uint64_t now = oz::x86_64::rdtsc();
     sched.chargeAndPause(cur, now);
 
-    if (node->get_state() == SchedNodeState::WAIT_START) {
+    if (node->is_frozen_root()) {
         sched.spliceFrozenSubchain(current_sched, node);
         return sched.resolveCurrentDispatch(nullptr, nullptr, {});
     }

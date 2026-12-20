@@ -24,8 +24,8 @@ class SchedNode : public ObjectHeader {
     friend SchedNode* cartesianZipMerge(SchedNode* left_tree, SchedNode* right_tree);
     friend SchedNodeChainLocation locate_sched_node_chain(SchedNode* node);
     friend SchedNode* find_frozen_root(SchedNode* node);
-    friend void remove_from_frozen_cartesian(SchedNode* root, SchedNode* target);
-    friend void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail);
+    friend void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev, SchedReason reason, std::uint64_t detail);
+    friend void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail, bool orphan_tail);
     friend int test_cartesian_tree_algorithms();
 
 public:
@@ -38,7 +38,7 @@ public:
     bool is_infinite{false};                     // ルート SchedNode 専用: 無限仮想時間フラグ
 
 private:
-    SchedNodeState state{SchedNodeState::IDLE};  // SchedNode 状態マシン
+    SchedNodeState state{SchedNodeState::WAIT_START}; // SchedNode 状態マシン
 
     // --- 委譲チェーン (Call Stack) ポインタ ---
     SchedNode* caller_sched{nullptr};            // 呼出元 SchedNode (親方向)
@@ -71,6 +71,11 @@ private:
 public:
     // CDT-participating bound notification CSlot
     alignas(64) Capability bound_notif_cslot{};
+    // CDT-participating delegation link CSlot (caller -> callee)
+    alignas(64) Capability callee_cslot{};
+
+    static void on_callee_cslot_released(SchedNode* caller, SchedNode* callee);
+    void detach_callee_link();
 
     SchedNode();
     ~SchedNode();
@@ -93,20 +98,21 @@ public:
         last_unwind_detail_ = 0;
     }
 
-    void detach_from_execution();
-
-    inline void detach_chain_links_to_idle() {
+    inline void detach_chain_links_to_wait_start() {
+        if (!callee_cslot.is_null()) {
+            kernel_panic("SchedNode::detach_chain_links_to_wait_start: callee_cslot still bound");
+        }
         resetCartesian();
         owner_domain  = nullptr;
         caller_sched  = nullptr;
         callee_sched  = nullptr;
         tail_sched    = nullptr;
         sub_min_sched = nullptr;
-        state         = SchedNodeState::IDLE;
+        state         = SchedNodeState::WAIT_START;
     }
 
-    inline void reset_to_idle(bool clear_remaining = false) {
-        detach_chain_links_to_idle();
+    inline void reset_to_wait_start(bool clear_remaining = false) {
+        detach_chain_links_to_wait_start();
         thread = nullptr;
         if (clear_remaining) {
             remaining_us = 0;
@@ -125,6 +131,15 @@ public:
 
     bool is_in_chain() const {
         return state == SchedNodeState::RUNNING || state == SchedNodeState::WAIT_RETURN;
+    }
+
+    bool is_frozen_root() const {
+        return state == SchedNodeState::WAIT_START && callee_sched != nullptr;
+    }
+
+    SchedNode* get_bound_callee() const {
+        auto cap = TypedCap<SchedNodeData>::from(&callee_cslot);
+        return cap ? cap->sched_node : nullptr;
     }
 
     bool is_dispatch_ready() const;
@@ -177,7 +192,7 @@ public:
 
 struct SchedNodeChainLocation {
     SchedNode*   head{nullptr};        // Top-most SchedNode (caller_sched == nullptr)
-    SchedNode*   frozen_root{nullptr}; // Non-null iff head->state == SchedNodeState::WAIT_START
+    SchedNode*   frozen_root{nullptr}; // Non-null iff head->is_frozen_root()
     SchedDomain* domain{nullptr};      // Non-null iff head->owner_domain != nullptr
 };
 SchedNodeChainLocation locate_sched_node_chain(SchedNode* node);
@@ -190,8 +205,8 @@ inline SchedNode* resolve_notify_sched_node(SchedNode* active_node) {
     }
     return active_node;
 }
-void remove_from_frozen_cartesian(SchedNode* root, SchedNode* target);
-void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail = 0);
+void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev, SchedReason reason, std::uint64_t detail = 0);
+void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail = 0, bool orphan_tail = false);
 
 static_assert(alignof(SchedNode) >= 8, "SchedNode must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(SchedNode), "SchedNode must be non-polymorphic");

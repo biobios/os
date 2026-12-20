@@ -41,6 +41,7 @@ enum class BindingSlotKind : std::uint8_t {
     NotifParent,
     EndpointBoundNotif,
     SchedNodeBoundNotif,
+    SchedNodeCallee,
     IrqNotif,
     IommuGroupIoas,
     IommuGroupFaultNotif,
@@ -618,6 +619,10 @@ template <> struct BindingTraits<BindingSlotKind::EndpointBoundNotif>
     : BindingTraitsBase<Endpoint, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::SchedNodeBoundNotif>
     : BindingTraitsBase<SchedNode, SendNotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::SchedNodeCallee>
+    : BindingTraitsBase<SchedNode, SchedNodeData, SchedNode, false, true> {
+    static void on_release(SchedNode* owner, SchedNode* target);
+};
 template <> struct BindingTraits<BindingSlotKind::IrqNotif>
     : BindingTraitsBase<IRQHandler, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::IommuGroupIoas>

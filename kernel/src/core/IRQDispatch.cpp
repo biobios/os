@@ -72,7 +72,7 @@ void IRQHandler::unregisterAndReset() {
     }
 
     inflight_handler = nullptr;
-    virtual_sched.reset_to_idle(/*clear_remaining=*/true);
+    virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
     domain.reset_runtime_state();
     domain.root_sched = &virtual_sched;
     domain.owner_irq = this;

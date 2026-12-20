@@ -25,7 +25,7 @@ SchedNodeChainLocation locate_sched_node_chain(SchedNode* node) {
         kernel_panic("locate_sched_node_chain: chain depth exceeded 64");
     }
     loc.head = curr;
-    if (curr->state == SchedNodeState::WAIT_START) {
+    if (curr->is_frozen_root()) {
         loc.frozen_root = curr;
     } else if (curr->owner_domain != nullptr) {
         loc.domain = curr->owner_domain;
@@ -36,7 +36,7 @@ SchedNodeChainLocation locate_sched_node_chain(SchedNode* node) {
 SchedNode* find_frozen_root(SchedNode* node) {
     SchedNode* curr = node ? node->caller_sched : nullptr;
     while (curr) {
-        if (curr->state == SchedNodeState::WAIT_START) {
+        if (curr->is_frozen_root()) {
             return curr;
         }
         curr = curr->caller_sched;
@@ -44,41 +44,19 @@ SchedNode* find_frozen_root(SchedNode* node) {
     return nullptr;
 }
 
-void remove_from_frozen_cartesian(SchedNode* root, SchedNode* target) {
-    if (!root || !target) return;
-    bool in_frozen_tree = (target->cartesian_parent != nullptr ||
-                           target->cartesian_left != nullptr ||
-                           target->cartesian_right != nullptr ||
-                           root->sub_min_sched == target);
-    if (!in_frozen_tree) return;
-
-    cartesianPushDownPathTo(target);
-    SchedNode* merged = cartesianZipMerge(target->cartesian_left, target->cartesian_right);
-    if (target->cartesian_parent) {
-        if (target->cartesian_parent->cartesian_left == target) {
-            target->cartesian_parent->cartesian_left = merged;
-        } else if (target->cartesian_parent->cartesian_right == target) {
-            target->cartesian_parent->cartesian_right = merged;
-        }
+void SchedNode::detach_callee_link() {
+    SchedNode* old_callee = callee_sched;
+    callee_sched = nullptr;
+    if (old_callee && old_callee->caller_sched == this) {
+        old_callee->caller_sched = nullptr;
     }
-    if (merged) {
-        merged->cartesian_parent = target->cartesian_parent;
+    if (!callee_cslot.is_null()) {
+        cdt_remove_and_reparent(&callee_cslot);
     }
-    if (root->sub_min_sched == target) {
-        root->sub_min_sched = merged;
-    }
-    target->resetCartesian();
 }
 
-void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail) {
-    if (!root || !tail) return;
-    SchedNodeNotifyTx root_tx(root);
-
-    remove_from_frozen_cartesian(root, tail);
-    SchedNode* prev = tail->caller_sched;
-    tail->caller_sched = nullptr;
-    tail->callee_sched = nullptr;
-    tail->state = SchedNodeState::IDLE;
+void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev, SchedReason reason, std::uint64_t detail) {
+    if (!root) return;
 
     auto is_valid_parent_thread = [](const SchedNode* p) -> bool {
         if (!p || !p->thread) return false;
@@ -92,7 +70,6 @@ void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, st
         prev->record_unwind(reason, detail);
         Thread* pt = prev->thread;
         SchedReason next_reason = SchedReason::ORPHANED;
-        std::uint64_t next_detail = 0;
         if (!pt) {
             next_reason = SchedReason::ORPHANED;
         } else if (pt->is_blocked()) {
@@ -100,17 +77,20 @@ void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, st
         } else {
             kernel_panic("SchedNode: non-dispatchable thread is not blocked");
         }
-        remove_from_frozen_cartesian(root, prev);
+        if (root->sub_min_sched) {
+            cartesianPopLeaf(root->sub_min_sched, prev);
+        }
         SchedNode* next_prev = prev->caller_sched;
-        prev->caller_sched = nullptr;
-        prev->callee_sched = nullptr;
-        prev->state = SchedNodeState::IDLE;
+        prev->detach_chain_links_to_wait_start();
         if (prev->dispatch_state() == SchedNodeDispatchState::Ready) {
             prev->signal_bound_notif();
         }
+        if (next_prev) {
+            next_prev->detach_callee_link();
+        }
         prev = next_prev;
         reason = next_reason;
-        detail = next_detail;
+        detail = 0;
     }
 
     if (prev == nullptr || prev == root) {
@@ -118,154 +98,168 @@ void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, st
         root->callee_sched = nullptr;
         root->tail_sched = nullptr;
         root->sub_min_sched = nullptr;
-        root->state = SchedNodeState::IDLE;
-        if (root->thread) {
-            Thread* rt = root->thread;
-            if (!rt->is_in_fault_ipc()) {
-                set_sched_node_switch_result(rt, reason, detail);
-            }
+        root->state = SchedNodeState::WAIT_START;
+        if (root->thread && !root->thread->is_in_fault_ipc()) {
+            set_sched_node_switch_result(root->thread, reason, detail);
         }
     } else {
         prev->record_unwind(reason, detail);
         prev->callee_sched = nullptr;
         prev->state = SchedNodeState::RUNNING;
         root->tail_sched = prev;
-        if (prev->thread) {
-            Thread* pt = prev->thread;
-            if (!pt->is_in_fault_ipc()) {
-                set_sched_node_switch_result(pt, reason, detail);
-            }
+        if (prev->thread && !prev->thread->is_in_fault_ipc()) {
+            set_sched_node_switch_result(prev->thread, reason, detail);
         }
     }
 }
 
-void SchedNode::detach_from_execution() {
-    Scheduler& sched = Kernel::instance().getScheduler();
+void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail, bool orphan_tail) {
+    if (!root || !tail) return;
+    SchedNodeNotifyTx root_tx(root);
 
-    if (state == SchedNodeState::WAIT_START) {
-        // Case A: Frozen root B is destroyed -> push down frozen Cartesian subtree top-down,
-        // then release all subordinate nodes in subchain.
-        orphan_sched_node_waiter(thread);
-        if (sub_min_sched) {
-            SchedNode* stack[64];
-            int sp = 0;
-            stack[sp++] = sub_min_sched;
-            while (sp > 0) {
-                SchedNode* cur_sub = stack[--sp];
-                cartesianPushDown(cur_sub);
-                if (cur_sub->cartesian_right) {
-                    if (sp >= 64) kernel_panic("SchedNode::detach_from_execution: cartesian stack overflow");
-                    stack[sp++] = cur_sub->cartesian_right;
-                }
-                if (cur_sub->cartesian_left) {
-                    if (sp >= 64) kernel_panic("SchedNode::detach_from_execution: cartesian stack overflow");
-                    stack[sp++] = cur_sub->cartesian_left;
-                }
-            }
-        }
-        SchedNode* node = callee_sched;
-        while (node != nullptr) {
-            SchedNode* next_node = node->callee_sched;
-            if (node->state == SchedNodeState::WAIT_RETURN) {
-                node->record_unwind(SchedReason::ORPHANED, 0);
-                orphan_sched_node_waiter(node->thread);
-            }
-            node->detach_chain_links_to_idle();
-            if (node->dispatch_state() == SchedNodeDispatchState::Ready) {
-                node->signal_bound_notif();
-            }
-            node = next_node;
-        }
-        callee_sched = nullptr;
-        tail_sched = nullptr;
-        sub_min_sched = nullptr;
-    } else {
-        LeafDetachResult leaf_res = sched.detachAndUnwindLeafSchedNode(
-            this, thread, SchedReason::ORPHANED, oz::x86_64::rdtsc(),
-            /*orphan_thread=*/true, /*set_pending_decision=*/true);
-        if (leaf_res.status == LeafDetachStatus::NotLeaf) {
-            // Intermediate node (not a running leaf or frozen tail)
-            SchedNodeChainLocation loc = locate_sched_node_chain(this);
-            if (loc.frozen_root != nullptr) {
-                remove_from_frozen_cartesian(loc.frozen_root, this);
-                orphan_sched_node_waiter(thread);
-                if (caller_sched) {
-                    caller_sched->callee_sched = callee_sched;
-                }
-                if (callee_sched) {
-                    callee_sched->caller_sched = caller_sched;
-                }
-            } else if (loc.domain != nullptr) {
-                SchedDomain* d = loc.domain;
-                bool is_current_dom = (d == sched.current_domain);
-
-                bool in_cartesian = (cartesian_parent != nullptr || cartesian_left != nullptr ||
-                                     cartesian_right != nullptr || d->cartesian_root == this);
-                bool root_changed = (d->cartesian_root == this);
-                if (in_cartesian) {
-                    cartesianPushDownPathTo(this);
-                    SchedNode* merged_child = cartesianZipMerge(cartesian_left, cartesian_right);
-                    if (cartesian_parent) {
-                        if (cartesian_parent->cartesian_left == this) {
-                            cartesian_parent->cartesian_left = merged_child;
-                        } else if (cartesian_parent->cartesian_right == this) {
-                            cartesian_parent->cartesian_right = merged_child;
-                        }
-                    }
-                    if (merged_child) {
-                        merged_child->cartesian_parent = cartesian_parent;
-                    }
-                    if (d->cartesian_root == this) {
-                        d->cartesian_root = merged_child;
-                    }
-                    resetCartesian();
-                    if (is_current_dom && root_changed) {
-                        sched.rearmLapicTimerFromCartesianRoot();
-                    }
-                }
-
-                SchedNode* caller_s = caller_sched;
-                SchedNode* callee_s = callee_sched;
-                if (caller_s) {
-                    caller_s->callee_sched = callee_s;
-                }
-                if (callee_s) {
-                    callee_s->caller_sched = caller_s;
-                }
-                if (caller_s == nullptr) {
-                    owner_domain = nullptr;
-                    if (callee_s) {
-                        callee_s->owner_domain = d;
-                    }
-                }
-                orphan_sched_node_waiter(thread);
-            }
-        }
+    if (root->sub_min_sched) {
+        cartesianPopLeaf(root->sub_min_sched, tail);
+    }
+    SchedNode* prev = tail->caller_sched;
+    tail->detach_chain_links_to_wait_start();
+    if (orphan_tail) {
+        tail->thread = nullptr;
+    }
+    if (prev) {
+        prev->detach_callee_link();
     }
 
-    reset_to_idle(/*clear_remaining=*/false);
+    unwind_frozen_from_caller(root, prev, reason, detail);
+}
+
+void SchedNode::on_callee_cslot_released(SchedNode* caller, SchedNode* callee) {
+    // Explicit unlink / unwind path already cleared caller->callee_sched before releasing callee_cslot.
+    if (!caller || !callee || caller->callee_sched != callee) {
+        return;
+    }
+
+    SchedNodeChainLocation loc = locate_sched_node_chain(caller);
+    const bool has_child = (callee->callee_sched != nullptr);
+
+    if (loc.domain != nullptr) {
+        Scheduler& sched = Kernel::instance().getScheduler();
+        SchedDomain* dom = loc.domain;
+        const bool is_current = (dom == sched.current_domain);
+        SchedNode* old_tail = dom->running_sched;
+        std::uint64_t consumed_us = 0;
+
+        if (is_current) {
+            CpuLocal& cpu = get_cpu_local();
+            Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                                   ? cpu.current_thread
+                                   : (old_tail ? old_tail->thread : nullptr);
+            consumed_us = sched.chargeAndPause(charge_t, oz::x86_64::rdtsc());
+        }
+
+        SchedNode* split_sub = cartesianSplitAt(dom->cartesian_root, callee, 0);
+        caller->callee_sched = nullptr;
+        callee->caller_sched = nullptr;
+        callee->owner_domain = nullptr;
+
+        if (has_child) {
+            callee->sub_min_sched = split_sub;
+            callee->tail_sched = old_tail;
+            callee->state = SchedNodeState::WAIT_START;
+        } else {
+            callee->sub_min_sched = nullptr;
+            callee->tail_sched = nullptr;
+            callee->state = SchedNodeState::WAIT_START;
+        }
+        if (callee->dispatch_state() == SchedNodeDispatchState::Ready) {
+            callee->signal_bound_notif();
+        }
+
+        dom->running_sched = caller;
+        Thread* next = sched.unwindDomain(dom, caller, SchedReason::REVOKED, consumed_us);
+        if (is_current) {
+            sched.pending_destruction_decision = {next};
+        }
+        return;
+    }
+
+    if (loc.frozen_root != nullptr) {
+        SchedNode* root = loc.frozen_root;
+        SchedNodeNotifyTx root_tx(root);
+        SchedNode* old_tail = root->tail_sched;
+
+        SchedNode* split_sub = cartesianSplitAt(root->sub_min_sched, callee, 0);
+        caller->callee_sched = nullptr;
+        callee->caller_sched = nullptr;
+        callee->owner_domain = nullptr;
+
+        if (has_child) {
+            callee->sub_min_sched = split_sub;
+            callee->tail_sched = old_tail;
+            callee->state = SchedNodeState::WAIT_START;
+        } else {
+            callee->sub_min_sched = nullptr;
+            callee->tail_sched = nullptr;
+            callee->state = SchedNodeState::WAIT_START;
+        }
+        if (callee->dispatch_state() == SchedNodeDispatchState::Ready) {
+            callee->signal_bound_notif();
+        }
+
+        unwind_frozen_from_caller(root, caller, SchedReason::REVOKED, 0);
+        return;
+    }
+
+    // Defensive fallback if caller was neither on an active domain nor a frozen root
+    caller->callee_sched = nullptr;
+    callee->caller_sched = nullptr;
+    callee->state = SchedNodeState::WAIT_START;
 }
 
 SchedNode::~SchedNode() {
-    detach_from_execution();
+    if (caller_sched != nullptr) {
+        kernel_panic("SchedNode::~SchedNode: destroyed while caller_sched != nullptr");
+    }
+
+    if (thread != nullptr) {
+        orphan_sched_node_waiter(thread);
+        thread = nullptr;
+    }
+
+    if (!callee_cslot.is_null()) {
+        cdt_remove_and_reparent(&callee_cslot);
+    } else if (callee_sched != nullptr) {
+        on_callee_cslot_released(this, callee_sched);
+    }
 
     Scheduler& sched = Kernel::instance().getScheduler();
+    if (is_in_chain()) {
+        sched.detachAndUnwindLeafSchedNode(
+            this, nullptr, SchedReason::ORPHANED, oz::x86_64::rdtsc(),
+            /*orphan_thread=*/true, /*set_pending_decision=*/true);
+    }
+
+    if (!bound_notif_cslot.is_null()) {
+        cdt_remove_and_reparent(&bound_notif_cslot);
+    }
+
+    reset_to_wait_start(/*clear_remaining=*/false);
+
     if (sched.base_domain.root_sched == this) {
         sched.base_domain.root_sched = nullptr;
     }
 }
 
 bool SchedNode::is_dispatch_ready() const {
-    if (state == SchedNodeState::IDLE) {
+    if (state == SchedNodeState::WAIT_START) {
+        if (is_frozen_root()) {
+            return tail_sched != nullptr &&
+                   tail_sched->thread != nullptr &&
+                   tail_sched->thread->get_active_sched() == tail_sched &&
+                   tail_sched->thread->state == ThreadState::Runnable;
+        }
         return thread != nullptr &&
                thread->get_active_sched() == this &&
                thread->state == ThreadState::Runnable;
-    }
-    if (state == SchedNodeState::WAIT_START) {
-        return tail_sched != nullptr &&
-               tail_sched->thread != nullptr &&
-               tail_sched->thread->get_active_sched() == tail_sched &&
-               tail_sched->thread->state == ThreadState::Runnable;
     }
     return false;
 }

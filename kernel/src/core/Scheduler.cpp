@@ -32,12 +32,15 @@ SchedNode* SchedDomain::pop_leaf(SchedNode* leaf, bool orphan_thread) {
     if (!leaf) return nullptr;
     cartesianPopLeaf(cartesian_root, leaf);
     SchedNode* caller_s = leaf->caller_sched;
-    leaf->detach_chain_links_to_idle();
+    leaf->detach_chain_links_to_wait_start();
     if (orphan_thread) {
         leaf->thread = nullptr;
     }
     if (running_sched == leaf) {
         running_sched = caller_s;
+    }
+    if (caller_s) {
+        caller_s->detach_callee_link();
     }
     return caller_s;
 }
@@ -136,29 +139,20 @@ void Scheduler::detachIrqRootSubchain(SchedDomain* dom, SchedReason reason, std:
     SchedNode* v_irq = dom->root_sched;
     if (!v_irq) return;
 
-    // 1. General leftmost-node removal of V_IRQ from dom->cartesian_root
-    cartesianPushDownPathTo(v_irq);
-    SchedNode* r = v_irq->cartesian_right;
-    SchedNode* p = v_irq->cartesian_parent;
-    if (p) {
-        if (p->cartesian_left == v_irq) {
-            p->cartesian_left = r;
-        } else if (p->cartesian_right == v_irq) {
-            p->cartesian_right = r;
-        }
-    } else {
-        dom->cartesian_root = r;
-    }
-    if (r) {
-        r->cartesian_parent = p;
-    }
-    v_irq->resetCartesian();
-    SchedNode* sub_root = dom->cartesian_root;
-    dom->cartesian_root = nullptr;
-
-    // 2. Capture child and tail before unlinking
+    // 1. Capture child and tail before splitting/unlinking
     SchedNode* child = v_irq->callee_sched;
     SchedNode* tail = dom->running_sched;
+
+    // 2. Split Cartesian tree at child using generalized cartesianSplitAt
+    SchedNode* child_sub = nullptr;
+    if (child && dom->cartesian_root) {
+        child_sub = cartesianSplitAt(dom->cartesian_root, child, 0);
+    }
+    if (dom->cartesian_root) {
+        cartesianPushDown(v_irq);
+        v_irq->resetCartesian();
+        dom->cartesian_root = nullptr;
+    }
 
     // 3. Deliver switch result to V_IRQ's current handler thread if waiting in SchedNodeOp::Switch
     v_irq->record_unwind(reason, detail_rdx);
@@ -167,53 +161,38 @@ void Scheduler::detachIrqRootSubchain(SchedDomain* dom, SchedReason reason, std:
         set_sched_node_switch_result(h_t, reason, detail_rdx);
     }
 
-    // 4. Sever parent-child SchedNode link
+    // 4. Sever raw parent-child link and clear domain running_sched
     if (child) {
         child->caller_sched = nullptr;
     }
     v_irq->callee_sched = nullptr;
+    dom->running_sched = nullptr;
 
-    // 5. Detach child (single IDLE SchedNode or multi-node WAIT_START frozen subchain)
+    // 5. Detach child (single WAIT_START SchedNode or multi-node frozen WAIT_START subchain)
     if (child) {
         if (child == tail) {
-            cartesianPushDownPathTo(child);
-            child->detach_chain_links_to_idle();
-            if (child->dispatch_state() == SchedNodeDispatchState::Ready) {
-                child->signal_bound_notif();
-            }
+            child->detach_chain_links_to_wait_start();
         } else {
-            cartesianPushDownPathTo(child);
-            SchedNode* cr = child->cartesian_right;
-            SchedNode* cp = child->cartesian_parent;
-            if (cp) {
-                if (cp->cartesian_left == child) {
-                    cp->cartesian_left = cr;
-                } else if (cp->cartesian_right == child) {
-                    cp->cartesian_right = cr;
-                }
-            } else {
-                sub_root = cr;
-            }
-            if (cr) {
-                cr->cartesian_parent = cp;
-            }
-            child->resetCartesian();
             child->owner_domain = nullptr;
-            child->sub_min_sched = sub_root;
+            child->sub_min_sched = child_sub;
             child->tail_sched = tail;
             child->state = SchedNodeState::WAIT_START;
-            if (child->dispatch_state() == SchedNodeDispatchState::Ready) {
-                child->signal_bound_notif();
-            }
+        }
+        if (child->dispatch_state() == SchedNodeDispatchState::Ready) {
+            child->signal_bound_notif();
         }
     }
 
-    // 6. Reset V_IRQ and clear domain running_sched
+    // 6. Release v_irq->callee_cslot after child state is updated (may destroy child)
+    if (!v_irq->callee_cslot.is_null()) {
+        cdt_remove_and_reparent(&v_irq->callee_cslot);
+    }
+
+    // 7. Reset V_IRQ
     if (reason == SchedReason::TIMEOUT) {
         v_irq->remaining_us = 0;
     }
-    v_irq->reset_to_idle(/*clear_remaining=*/false);
-    dom->running_sched = nullptr;
+    v_irq->reset_to_wait_start(/*clear_remaining=*/false);
 }
 
 static void complete_irq_domain_exit(IRQHandler* irq, SchedNode* v_irq) {
@@ -243,7 +222,7 @@ void Scheduler::teardownIrqDomainState(SchedDomain* dom, bool is_timeout) {
     if (is_timeout) {
         v_irq->remaining_us = 0;
     }
-    v_irq->reset_to_idle(/*clear_remaining=*/false);
+    v_irq->reset_to_wait_start(/*clear_remaining=*/false);
 }
 
 Thread* Scheduler::finishAndPopIrqDomain(SchedDomain* dom, bool is_timeout) {
@@ -381,11 +360,7 @@ LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
         return {LeafDetachStatus::UnwoundPausedDomain, nullptr};
     }
     if (loc.frozen_root != nullptr && loc.frozen_root != node && loc.frozen_root->tail_sched == node) {
-        unwind_frozen_tail(loc.frozen_root, node, reason, 0);
-        node->detach_chain_links_to_idle();
-        if (orphan_thread) {
-            node->thread = nullptr;
-        }
+        unwind_frozen_tail(loc.frozen_root, node, reason, 0, orphan_thread);
         return {LeafDetachStatus::UnwoundFrozenTail, nullptr};
     }
     return {};
@@ -504,9 +479,9 @@ SchedNode* Scheduler::spliceFrozenSubchain(SchedNode* caller_s, SchedNode* froze
 
 Thread* Scheduler::prepareRootSchedNodeResume(SchedNode* rb) {
     if (!rb || !rb->has_remaining_time()) return nullptr;
-    if (rb->state != SchedNodeState::IDLE && rb->state != SchedNodeState::WAIT_START) return nullptr;
+    if (rb->state != SchedNodeState::WAIT_START) return nullptr;
 
-    if (rb->state == SchedNodeState::WAIT_START) {
+    if (rb->is_frozen_root()) {
         spliceFrozenSubchain(nullptr, rb);
         return resolveCurrentDispatch(nullptr, nullptr, {}).next;
     }
@@ -540,8 +515,8 @@ DispatchDecision Scheduler::tick() {
         SchedNode* expired = dom->cartesian_root;
 
         if (expired == dom->running_sched) {
-            SchedNode* caller_s = dom->pop_leaf(expired, /*orphan_thread=*/false);
             expired->remaining_us = 0;
+            SchedNode* caller_s = dom->pop_leaf(expired, /*orphan_thread=*/false);
 
             prev->state = ThreadState::Runnable;
 
@@ -565,6 +540,10 @@ DispatchDecision Scheduler::tick() {
             expired->caller_sched = nullptr;
 
             prev->state = ThreadState::Runnable;
+
+            if (caller_s) {
+                caller_s->detach_callee_link();
+            }
 
             Thread* next = unwindDomain(dom, caller_s, SchedReason::TIMEOUT, elapsed_us);
             return {next};

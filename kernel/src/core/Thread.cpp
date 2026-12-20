@@ -166,7 +166,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
         s->call_next = nullptr;
         s->call_root = nullptr;
         if (b) {
-            b->reset_to_idle(/*clear_remaining=*/false);
+            b->reset_to_wait_start(/*clear_remaining=*/false);
         }
         promote_call_subchain(child);
         return 0;
@@ -176,7 +176,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
                                b != nullptr && sched != nullptr &&
                                sched->current_domain->running_sched == b);
     if (b != nullptr) {
-        if (b->get_state() == SchedNodeState::WAIT_RETURN || b->get_state() == SchedNodeState::WAIT_START) {
+        if (b->get_state() == SchedNodeState::WAIT_RETURN || b->is_frozen_root()) {
             return SYS_ERR_BUSY;
         }
         if (b->get_state() == SchedNodeState::RUNNING && !self_leaf_handback) {
@@ -233,7 +233,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
                     handled_running_sched = true;
                 } else if (res.status == LeafDetachStatus::NotLeaf) {
-                    if ((call_b->get_state() == SchedNodeState::WAIT_RETURN || call_b->get_state() == SchedNodeState::WAIT_START) &&
+                    if ((call_b->get_state() == SchedNodeState::WAIT_RETURN || call_b->is_frozen_root()) &&
                         call_b->thread != t) {
                         orphan_sched_node_waiter(call_b->thread);
                     }
@@ -281,7 +281,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                     if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
                         handled_running_sched = true;
                     } else if (res.status == LeafDetachStatus::NotLeaf) {
-                        call_b->reset_to_idle(/*clear_remaining=*/false);
+                        call_b->reset_to_wait_start(/*clear_remaining=*/false);
                     }
                 }
             }
@@ -485,13 +485,26 @@ void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
 void Thread::on_own_sched_cslot_released(Thread* t, SchedNode* old_sched) {
     if (!t || !old_sched) return;
     if (t->own_sched != old_sched) return;
-    if (old_sched->get_state() != SchedNodeState::IDLE) {
-        old_sched->detach_from_execution();
-        t->own_sched = nullptr;
+    t->own_sched = nullptr;
+
+    Thread* leaf = as_thread(find_call_leaf(t));
+    const bool owns_thread_ptr = (old_sched->thread == t || (leaf != nullptr && old_sched->thread == leaf));
+
+    if (old_sched->get_state() == SchedNodeState::RUNNING) {
+        Scheduler& sched = Kernel::instance().getScheduler();
+        LeafDetachResult res = sched.detachAndUnwindLeafSchedNode(
+            old_sched, old_sched->thread, SchedReason::ORPHANED, oz::x86_64::rdtsc(),
+            /*orphan_thread=*/true, /*set_pending_decision=*/true);
+        if (res.status == LeafDetachStatus::NotLeaf && owns_thread_ptr) {
+            old_sched->thread = nullptr;
+        }
+    } else if (old_sched->get_state() == SchedNodeState::WAIT_RETURN || old_sched->is_frozen_root()) {
+        if (owns_thread_ptr) {
+            orphan_sched_node_waiter(old_sched->thread);
+            old_sched->thread = nullptr;
+        }
     } else {
-        t->own_sched = nullptr;
-        Thread* leaf = as_thread(find_call_leaf(t));
-        if (old_sched->thread == t || (leaf != nullptr && old_sched->thread == leaf)) {
+        if (owns_thread_ptr) {
             SchedNodeNotifyTx tx(old_sched);
             old_sched->thread = nullptr;
         }
