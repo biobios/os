@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Baton Hierarchical Scheduler Visualizer</title>
+  <title>SchedNode Hierarchical Scheduler Visualizer</title>
   <style>
     :root {
       --bg-dark: #0d1117;
@@ -464,7 +464,7 @@
       flex: 1;
     }
 
-    /* Baton State Badges */
+    /* SchedNode State Badges */
     .state-badge {
       font-size: 0.65rem;
       font-weight: 700;
@@ -522,29 +522,29 @@
     .log-tag.INFO { color: var(--accent-green); }
 
     /* Table */
-    .baton-table {
+    .schedNode-table {
       width: 100%;
       border-collapse: collapse;
       font-size: 0.75rem;
     }
 
-    .baton-table th, .baton-table td {
+    .schedNode-table th, .schedNode-table td {
       border: 1px solid var(--border-color);
       padding: 6px 8px;
       text-align: left;
     }
 
-    .baton-table th {
+    .schedNode-table th {
       background: var(--bg-card);
       color: var(--text-muted);
       font-weight: 600;
     }
 
-    .baton-table tr:hover {
+    .schedNode-table tr:hover {
       background: rgba(255, 255, 255, 0.02);
     }
 
-    .baton-table tr.selected {
+    .schedNode-table tr.selected {
       background: rgba(88, 166, 255, 0.1);
     }
 
@@ -598,7 +598,7 @@
   <!-- Header -->
   <header>
     <div class="header-title">
-      <h1>Baton Hierarchical Scheduler Visualizer</h1>
+      <h1>SchedNode Hierarchical Scheduler Visualizer</h1>
       <span class="badge-tag">O(1) Cartesian Tree & Tickless One-Shot Sync</span>
     </div>
     <div class="presets-bar">
@@ -621,9 +621,9 @@
   <!-- Notation Explanation Banner -->
   <div class="notation-guide" style="margin-bottom: 14px;">
     <strong>💡 時間の表記形式について: <code>実際に記録されている秒数 (概念上の秒数)</code></strong><br>
-    ・<strong>カッコ外（実記録秒数）:</strong> Baton構造体メモリ（<code>baton.remaining</code>）に現在書き込まれている実値です。CPU実行中にはメモリを毎ミリ秒書き換えないため、実行中は変化しません。<br>
+    ・<strong>カッコ外（実記録秒数）:</strong> SchedNode構造体メモリ（<code>schedNode.remaining</code>）に現在書き込まれている実値です。CPU実行中にはメモリを毎ミリ秒書き換えないため、実行中は変化しません。<br>
     ・<strong>カッコ内（概念上の秒数）:</strong> LAPICハードウェアタイマー進行に伴う理論上の残り時間です。イベント発生時にのみメモリを一括同期（<code>last_sync_tsc</code>）します。<br>
-    ・<strong>✂️ タイムアウト分断:</strong> 上位バトンが枯渇するとサブチェーンが切り離されて <code>WAIT_START</code> 状態で保持され、再開時に一撃で末尾へジャンプします。
+    ・<strong>✂️ タイムアウト分断:</strong> 上位SchedNodeが枯渇するとサブチェーンが切り離されて <code>WAIT_START</code> 状態で保持され、再開時に一撃で末尾へジャンプします。
   </div>
 
   <!-- Main Container -->
@@ -681,24 +681,24 @@
         </div>
       </div>
 
-      <!-- Switch to Baton with Custom Time -->
+      <!-- Switch to SchedNode with Custom Time -->
       <div class="panel-header" style="margin-top: 8px;">
-        <span class="panel-title">🔀 sys_baton_switch</span>
+        <span class="panel-title">🔀 sys_schedNode_switch</span>
       </div>
 
       <div class="callout-box">
-        <strong>バトンスイッチ:</strong> 好きな時間を設定したバトンへ委譲します。WAIT_START 状態のバトンを選択すると、ちぎれたサブチェーンが再開します。
+        <strong>SchedNodeスイッチ:</strong> 好きな時間を設定したSchedNodeへ委譲します。WAIT_START 状態のSchedNodeを選択すると、ちぎれたサブチェーンが再開します。
       </div>
 
       <div class="form-group">
-        <label class="form-label">委譲先バトン (Target Baton)</label>
+        <label class="form-label">委譲先SchedNode (Target SchedNode)</label>
         <select id="select-switch-target"></select>
       </div>
 
       <div class="form-row">
         <div class="form-group" style="flex: 1;">
           <label class="form-label">希望クォンタム (ms)</label>
-          <input type="number" id="input-quantum" value="20" min="1" max="1000">
+          <input type="number" id="input-timeLimit" value="20" min="1" max="1000">
         </div>
         <div class="form-group" style="flex: 1;">
           <label class="form-label">新規作成時の名前</label>
@@ -708,9 +708,9 @@
 
       <div style="display: flex; gap: 8px;">
         <button class="btn btn-cyan" id="btn-do-switch" style="flex: 2; font-weight: 600;">
-          🚀 sys_baton_switch 実行
+          🚀 sys_schedNode_switch 実行
         </button>
-        <button class="btn" id="btn-set-quantum" style="flex: 1;" title="sys_baton_set_quantum">
+        <button class="btn" id="btn-set-timeLimit" style="flex: 1;" title="sys_schedNode_set_timeLimit">
           設定のみ
         </button>
       </div>
@@ -768,7 +768,7 @@
           </div>
 
           <div id="forwarding-banner" style="display: none; font-size: 0.75rem; color: var(--accent-orange); background: rgba(240, 136, 62, 0.1); border: 1px solid var(--accent-orange); padding: 4px 8px; border-radius: 4px;">
-            ⚡ <strong>Direct Forwarding:</strong> WAIT_START のバトンが呼ばれたため、中間ノードをスキップして末尾スレッドに O(1) 直接ジャンプしました。
+            ⚡ <strong>Direct Forwarding:</strong> WAIT_START のSchedNodeが呼ばれたため、中間ノードをスキップして末尾スレッドに O(1) 直接ジャンプしました。
           </div>
         </div>
       </div>
@@ -809,24 +809,24 @@
 
     </div>
 
-    <!-- RIGHT: Inspector & Baton Pool Table -->
+    <!-- RIGHT: Inspector & SchedNode Pool Table -->
     <div class="panel grid-right">
       <div class="panel-header">
-        <span class="panel-title">🔍 バトン・インスペクター</span>
+        <span class="panel-title">🔍 SchedNode・インスペクター</span>
       </div>
 
       <div class="inspector-box" id="inspector-content">
         <div style="color: var(--text-muted); text-align: center; padding: 12px 0;">
-          バトンをクリックすると詳細ポインタが表示されます
+          SchedNodeをクリックすると詳細ポインタが表示されます
         </div>
       </div>
 
       <div class="panel-header" style="margin-top: 10px;">
-        <span class="panel-title">📋 システム内バトン一覧</span>
+        <span class="panel-title">📋 システム内SchedNode一覧</span>
       </div>
 
       <div style="overflow-x: auto; max-height: 320px; overflow-y: auto;">
-        <table class="baton-table" id="baton-table">
+        <table class="schedNode-table" id="schedNode-table">
           <thead>
             <tr>
               <th>ID/名</th>
@@ -836,7 +836,7 @@
               <th>末尾</th>
             </tr>
           </thead>
-          <tbody id="baton-table-body">
+          <tbody id="schedNode-table-body">
             <!-- Dynamic rows -->
           </tbody>
         </table>
@@ -856,8 +856,8 @@
   <script src="visualizer.js"></script>
   <script>
     window.addEventListener('DOMContentLoaded', () => {
-      const scheduler = new BatonScheduler();
-      const visualizer = new BatonVisualizer(scheduler);
+      const scheduler = new SchedNodeScheduler();
+      const visualizer = new SchedNodeVisualizer(scheduler);
       visualizer.init();
     });
   </script>

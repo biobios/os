@@ -1,18 +1,18 @@
 /**
  * @file visualizer.js
- * @brief Baton スケジューラ・UIレンダラ & コントローラ
+ * @brief SchedNode スケジューラ・UIレンダラ & コントローラ
  * 
- * scheduler.js (BatonScheduler) の状態を購読し、
+ * scheduler.js (SchedNodeScheduler) の状態を購読し、
  * DOM / SVG 描画およびユーザー入力を制御する純粋なプレゼンテーション層。
  */
 
-class BatonVisualizer {
+class SchedNodeVisualizer {
   /**
-   * @param {BatonScheduler} scheduler
+   * @param {SchedNodeScheduler} scheduler
    */
   constructor(scheduler) {
     this.sim = scheduler;
-    this.selectedBatonId = null;
+    this.selectedSchedNodeId = null;
     this.autoPlayInterval = null;
     this.lastForwardingInfo = null;
 
@@ -74,39 +74,39 @@ class BatonVisualizer {
       }
     });
 
-    // sys_baton_switch 実行
+    // sys_schedNode_switch 実行
     document.getElementById('btn-do-switch').addEventListener('click', () => {
       const targetVal = document.getElementById('select-switch-target').value;
-      const quantumVal = parseFloat(document.getElementById('input-quantum').value) || 10;
-      let targetBaton = null;
+      const timeLimitVal = parseFloat(document.getElementById('input-timeLimit').value) || 10;
+      let targetSchedNode = null;
 
       if (targetVal === '__NEW__' || !targetVal) {
         const customName = document.getElementById('input-new-name').value.trim() || `Task_${this.sim.nextId}`;
-        targetBaton = this.sim.createBaton(customName, quantumVal);
+        targetSchedNode = this.sim.createSchedNode(customName, timeLimitVal);
         document.getElementById('input-new-name').value = '';
       } else {
-        targetBaton = this.sim.getBaton(targetVal);
-        if (quantumVal > 0) {
-          targetBaton.quantum = quantumVal;
-          if (targetBaton.state === BatonState.READY || targetBaton.state === BatonState.WAIT_START) {
-            targetBaton.remaining = quantumVal;
+        targetSchedNode = this.sim.getSchedNode(targetVal);
+        if (timeLimitVal > 0) {
+          targetSchedNode.timeLimit = timeLimitVal;
+          if (targetSchedNode.state === SchedNodeState.READY || targetSchedNode.state === SchedNodeState.WAIT_START) {
+            targetSchedNode.remaining = timeLimitVal;
           }
         }
       }
 
-      if (targetBaton) {
-        this.sim.sysBatonSwitch(targetBaton);
+      if (targetSchedNode) {
+        this.sim.sysSchedNodeSwitch(targetSchedNode);
       }
     });
 
     // クォンタム設定のみ
-    document.getElementById('btn-set-quantum').addEventListener('click', () => {
+    document.getElementById('btn-set-timeLimit').addEventListener('click', () => {
       const targetVal = document.getElementById('select-switch-target').value;
-      const quantumVal = parseFloat(document.getElementById('input-quantum').value) || 10;
+      const timeLimitVal = parseFloat(document.getElementById('input-timeLimit').value) || 10;
       if (targetVal && targetVal !== '__NEW__') {
-        const b = this.sim.getBaton(targetVal);
+        const b = this.sim.getSchedNode(targetVal);
         if (b) {
-          this.sim.sysBatonSetQuantum(b, quantumVal);
+          this.sim.sysSchedNodeSetTimeLimit(b, timeLimitVal);
         }
       }
     });
@@ -134,7 +134,7 @@ class BatonVisualizer {
         this.autoPlayInterval = null;
         document.getElementById('btn-auto-play').textContent = '▶️ 自動実行';
       }
-      this.selectedBatonId = null;
+      this.selectedSchedNodeId = null;
       document.getElementById('log-terminal').innerHTML = '';
       this.sim.reset();
     });
@@ -181,7 +181,7 @@ class BatonVisualizer {
       const rootEff = this.sim.getEffectiveRemaining(this.sim.cartesianRoot);
       lapicTarget.textContent = `Root: ${this.sim.cartesianRoot.name}`;
       lapicDisplay.innerHTML = `${this.sim.cartesianRoot.remaining.toFixed(1)}ms <span style="color: var(--accent-cyan);">(${rootEff.toFixed(1)}ms)</span>`;
-      const pct = Math.max(0, Math.min(100, (rootEff / this.sim.cartesianRoot.quantum) * 100));
+      const pct = Math.max(0, Math.min(100, (rootEff / this.sim.cartesianRoot.timeLimit) * 100));
       lapicFill.style.width = pct + '%';
     } else {
       lapicTarget.textContent = 'Root: なし';
@@ -191,19 +191,19 @@ class BatonVisualizer {
 
     // 実行中ノード表示
     document.getElementById('current-running-label').innerHTML =
-      this.sim.runningBaton ? `${this.sim.runningBaton.name} [${this.sim.runningBaton.remaining.toFixed(1)}ms <span style="color: var(--accent-cyan);">(${this.sim.getEffectiveRemaining(this.sim.runningBaton).toFixed(1)}ms)</span>]` : 'なし (Idle)';
+      this.sim.runningSchedNode ? `${this.sim.runningSchedNode.name} [${this.sim.runningSchedNode.remaining.toFixed(1)}ms <span style="color: var(--accent-cyan);">(${this.sim.getEffectiveRemaining(this.sim.runningSchedNode).toFixed(1)}ms)</span>]` : 'なし (Idle)';
 
     // 委譲先ドロップダウンの更新
     const targetSelect = document.getElementById('select-switch-target');
     const currentSelectedVal = targetSelect.value;
-    targetSelect.innerHTML = '<option value="__NEW__">+ 新規バトンを作成してスイッチ</option>';
+    targetSelect.innerHTML = '<option value="__NEW__">+ 新規SchedNodeを作成してスイッチ</option>';
 
-    for (const b of this.sim.getAllBatons()) {
+    for (const b of this.sim.getAllSchedNodes()) {
       const opt = document.createElement('option');
       opt.value = b.id;
       const eff = this.sim.getEffectiveRemaining(b);
-      let label = `${b.name} [${b.state}] - ${b.remaining.toFixed(1)}ms (${eff.toFixed(1)}ms) / ${b.quantum}ms`;
-      if (b.state === BatonState.WAIT_START) {
+      let label = `${b.name} [${b.state}] - ${b.remaining.toFixed(1)}ms (${eff.toFixed(1)}ms) / ${b.timeLimit}ms`;
+      if (b.state === SchedNodeState.WAIT_START) {
         label += ' ★WAIT_START (ちぎれたサブチェーン再開)';
       }
       opt.textContent = label;
@@ -239,8 +239,8 @@ class BatonVisualizer {
       const nodeEl = document.createElement('div');
       let classList = ['chain-node'];
 
-      if (b === this.sim.runningBaton) classList.push('running');
-      else if (b.state === BatonState.WAIT_RETURN) classList.push('wait-return');
+      if (b === this.sim.runningSchedNode) classList.push('running');
+      else if (b.state === SchedNodeState.WAIT_RETURN) classList.push('wait-return');
 
       if (b === this.sim.cartesianRoot) classList.push('min-root');
 
@@ -254,7 +254,7 @@ class BatonVisualizer {
         <span class="state-badge state-${b.state}" style="margin-top: 4px;">${b.state}</span>
       `;
       nodeEl.onclick = () => {
-        this.selectedBatonId = b.id;
+        this.selectedSchedNodeId = b.id;
         this.updateUI();
       };
       container.appendChild(nodeEl);
@@ -305,7 +305,7 @@ class BatonVisualizer {
             <span class="state-badge state-${sb.state}" style="margin-top: 4px;">${sb.state}</span>
           `;
           sNode.onclick = () => {
-            this.selectedBatonId = sb.id;
+            this.selectedSchedNodeId = sb.id;
             this.updateUI();
           };
           suspendedWrapper.appendChild(sNode);
@@ -340,7 +340,7 @@ class BatonVisualizer {
             <span style="color: var(--accent-green);">🎯末尾ジャンプ先 (tail): <strong>${sc.tail.name}</strong></span>
           </div>
           <button class="btn btn-sm btn-cyan btn-resume" data-root-id="${sc.root.id}">
-            ⚡ このサブチェーンを再開 (sys_baton_switch)
+            ⚡ このサブチェーンを再開 (sys_schedNode_switch)
           </button>
         `;
         suspendedList.appendChild(card);
@@ -349,9 +349,9 @@ class BatonVisualizer {
       suspendedList.querySelectorAll('.btn-resume').forEach(btn => {
         btn.onclick = (e) => {
           const rootId = e.currentTarget.getAttribute('data-root-id');
-          const target = this.sim.getBaton(rootId);
+          const target = this.sim.getSchedNode(rootId);
           if (target) {
-            this.sim.sysBatonSwitch(target);
+            this.sim.sysSchedNodeSwitch(target);
           }
         };
       });
@@ -374,7 +374,7 @@ class BatonVisualizer {
       text.setAttribute('text-anchor', 'middle');
       text.setAttribute('fill', '#8b949e');
       text.setAttribute('font-size', '14');
-      text.textContent = '有効なデカルト木はありません (バトンを実行してください)';
+      text.textContent = '有効なデカルト木はありません (SchedNodeを実行してください)';
       svg.appendChild(text);
       return;
     }
@@ -513,13 +513,13 @@ class BatonVisualizer {
       g.setAttribute('transform', `translate(${x}, ${y})`);
       g.style.cursor = 'pointer';
       g.onclick = () => {
-        this.selectedBatonId = b.id;
+        this.selectedSchedNodeId = b.id;
         this.updateUI();
       };
 
       const isRoot = (b === root);
-      const isRunning = (b === this.sim.runningBaton);
-      const isSelected = (b.id === this.selectedBatonId);
+      const isRunning = (b === this.sim.runningSchedNode);
+      const isSelected = (b.id === this.selectedSchedNodeId);
       const isSubMinTarget = (subchainMeta && subchainMeta.subMin === b);
 
       const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -596,20 +596,20 @@ class BatonVisualizer {
     }
   }
 
-  // --- バトン一覧テーブル ---
+  // --- SchedNode一覧テーブル ---
 
   renderTable() {
-    const tbody = document.getElementById('baton-table-body');
+    const tbody = document.getElementById('schedNode-table-body');
     if (!tbody) return;
     tbody.innerHTML = '';
 
-    for (const b of this.sim.getAllBatons()) {
+    for (const b of this.sim.getAllSchedNodes()) {
       const eff = this.sim.getEffectiveRemaining(b);
       const tr = document.createElement('tr');
-      if (b.id === this.selectedBatonId) tr.className = 'selected';
+      if (b.id === this.selectedSchedNodeId) tr.className = 'selected';
       tr.style.cursor = 'pointer';
       tr.onclick = () => {
-        this.selectedBatonId = b.id;
+        this.selectedSchedNodeId = b.id;
         this.updateUI();
       };
 
@@ -619,10 +619,10 @@ class BatonVisualizer {
         <td style="font-family: var(--font-mono);">
           <span style="color: var(--accent-yellow);">${b.remaining.toFixed(1)}</span>
           <span style="color: var(--accent-cyan);">(${eff.toFixed(1)})</span>
-          <span style="color: var(--text-muted);">/ ${b.quantum}ms</span>
+          <span style="color: var(--text-muted);">/ ${b.timeLimit}ms</span>
         </td>
-        <td>${b.caller_baton ? b.caller_baton.name : '-'}</td>
-        <td>${b.tail_baton ? b.tail_baton.name : '-'}</td>
+        <td>${b.caller_sched ? b.caller_sched.name : '-'}</td>
+        <td>${b.tail_sched ? b.tail_sched.name : '-'}</td>
       `;
       tbody.appendChild(tr);
     }
@@ -633,10 +633,10 @@ class BatonVisualizer {
   renderInspector() {
     const container = document.getElementById('inspector-content');
     if (!container) return;
-    const b = this.selectedBatonId ? this.sim.getBaton(this.selectedBatonId) : (this.sim.runningBaton || this.sim.cartesianRoot);
+    const b = this.selectedSchedNodeId ? this.sim.getSchedNode(this.selectedSchedNodeId) : (this.sim.runningSchedNode || this.sim.cartesianRoot);
 
     if (!b) {
-      container.innerHTML = '<div style="color: var(--text-muted); text-align: center; padding: 12px 0;">バトンがありません</div>';
+      container.innerHTML = '<div style="color: var(--text-muted); text-align: center; padding: 12px 0;">SchedNodeがありません</div>';
       return;
     }
 
@@ -648,7 +648,7 @@ class BatonVisualizer {
         <span>${b.name}</span>
         <span class="state-badge state-${b.state}">${b.state}</span>
       </div>
-      <div class="inspector-row"><span class="inspector-key">希望クォンタム (quantum):</span><span class="inspector-val">${b.quantum} ms</span></div>
+      <div class="inspector-row"><span class="inspector-key">希望クォンタム (timeLimit):</span><span class="inspector-val">${b.timeLimit} ms</span></div>
       <div class="inspector-row"><span class="inspector-key">実記録残り時間 (remaining):</span><span class="inspector-val" style="color: var(--accent-yellow);">${b.remaining.toFixed(2)} ms</span></div>
       <div class="inspector-row"><span class="inspector-key">概念上の残り時間 (effective):</span><span class="inspector-val" style="color: var(--accent-cyan);">${eff.toFixed(2)} ms</span></div>
       <div class="inspector-row"><span class="inspector-key">未同期経過差分 (Δt):</span><span class="inspector-val" style="color: ${unsynced > 0.001 ? 'var(--accent-orange)' : 'var(--text-bright)'};">${unsynced.toFixed(2)} ms ${unsynced > 0.001 ? '★O(1)遅延保持中' : ''}</span></div>
@@ -656,15 +656,15 @@ class BatonVisualizer {
       ${b.subchain_consumed_offset ? `<div class="inspector-row"><span class="inspector-key">サブチェーン累積消費 (offset):</span><span class="inspector-val" style="color: var(--accent-orange);">${b.subchain_consumed_offset.toFixed(2)} ms</span></div>` : ''}
       ${b.pending_lazy_offset ? `<div class="inspector-row"><span class="inspector-key">巻き戻り遅延オフセット:</span><span class="inspector-val" style="color: var(--accent-orange);">${b.pending_lazy_offset.toFixed(2)} ms ★スキップ保留中</span></div>` : ''}
       <div class="inspector-row"><span class="inspector-key">最終同期時刻 (last_sync_tsc):</span><span class="inspector-val">${b.last_sync_tsc.toFixed(2)} ms</span></div>
-      <div class="inspector-row"><span class="inspector-key">呼出元 (caller_baton):</span><span class="inspector-val">${b.caller_baton ? b.caller_baton.name : 'nullptr'}</span></div>
-      <div class="inspector-row"><span class="inspector-key">呼出先 (callee_baton):</span><span class="inspector-val">${b.callee_baton ? b.callee_baton.name : 'nullptr'}</span></div>
-      <div class="inspector-row"><span class="inspector-key">サブ末尾 (tail_baton):</span><span class="inspector-val" style="color: var(--accent-orange);">${b.tail_baton ? b.tail_baton.name : 'nullptr'}</span></div>
+      <div class="inspector-row"><span class="inspector-key">呼出元 (caller_sched):</span><span class="inspector-val">${b.caller_sched ? b.caller_sched.name : 'nullptr'}</span></div>
+      <div class="inspector-row"><span class="inspector-key">呼出先 (callee_sched):</span><span class="inspector-val">${b.callee_sched ? b.callee_sched.name : 'nullptr'}</span></div>
+      <div class="inspector-row"><span class="inspector-key">サブ末尾 (tail_sched):</span><span class="inspector-val" style="color: var(--accent-orange);">${b.tail_sched ? b.tail_sched.name : 'nullptr'}</span></div>
       <div style="border-top: 1px dashed var(--border-color); margin: 4px 0;"></div>
       <div style="font-weight: bold; color: var(--accent-purple);">デカルト木 (Cartesian Tree) ポインタ:</div>
       <div class="inspector-row"><span class="inspector-key">cartesian_parent:</span><span class="inspector-val">${b.cartesian_parent ? b.cartesian_parent.name : 'nullptr (Root)'}</span></div>
       <div class="inspector-row"><span class="inspector-key">cartesian_left (親側最小):</span><span class="inspector-val">${b.cartesian_left ? b.cartesian_left.name : 'nullptr'}</span></div>
       <div class="inspector-row"><span class="inspector-key">cartesian_right (配下最小★):</span><span class="inspector-val" style="color: var(--accent-orange);">${b.cartesian_right ? b.cartesian_right.name + ' [' + b.cartesian_right.remaining.toFixed(1) + 'ms (' + this.sim.getEffectiveRemaining(b.cartesian_right).toFixed(1) + 'ms)]' : 'nullptr'}</span></div>
-      <div class="inspector-row"><span class="inspector-key">sub_min_baton (保存最短):</span><span class="inspector-val" style="color: var(--accent-green);">${b.sub_min_baton ? b.sub_min_baton.name : 'nullptr'}</span></div>
+      <div class="inspector-row"><span class="inspector-key">sub_min_sched (保存最短):</span><span class="inspector-val" style="color: var(--accent-green);">${b.sub_min_sched ? b.sub_min_sched.name : 'nullptr'}</span></div>
     `;
   }
 }
