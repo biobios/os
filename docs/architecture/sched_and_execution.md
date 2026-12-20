@@ -33,16 +33,17 @@
   - `A` が `WAIT_START` かつ配下リンクを持たない場合は、実行中でなくとも事前に `A → B` の委譲リンクを構築できる。
 - **重複委譲・循環の拒否**: `A` がすでに別の `SchedNode` へ委譲中である場合、または委譲チェーンが循環する場合はエラーを返す。
 
-### 1.4 非同期通知と停止理由
+### 1.4 非同期通知と状態照会
 
-各 `SchedNode` には `Notification` をバインドでき、スケジューリングに関するイベントを管理者（ユーザ空間スケジューラ）へ非同期に通知する。
+各 `SchedNode` には `Notification` をバインドでき、スケジューリングに関するイベントを管理者（ユーザ空間スケジューラ）へ非同期に通知する（Doorbell 通知）。
 
 - **ディスパッチ可能遷移の通知**: `SchedNode` がディスパッチ不能な状態からディスパッチ可能状態（`Ready`）へ遷移した際（およびバインド時点で既に `Ready` である場合）に通知を送る。
-- **アンワインド／停止理由の通知**: 委譲先からアンワインドして制御が戻った際の理由は、`Switch` の同期戻り値ではなく `Notification` を通じて非同期に通知する。対象となる主な理由は以下の 4 種類である。
-  - **`TIMEOUT`**: 対象 `SchedNode` の `RemainingTime` が `0` に達した。
-  - **`BLOCKED`**: 末端 TCB が IPC 待機やフォールト停止等によって実行不能になった。
-  - **`ORPHANED`**: 対象 `SchedNode` に TCB が紐づいていない、または紐づいていた TCB が喪失した。
-  - **`REVOKED`**: 委譲先 `SchedNode` への内部リンク（Capability）が `Revoke` 等により失効・切断された。
+- **アンワインド／切断の通知**: 委譲先から委譲元（`A`）へアンワインドまたはリンク切断が発生した際に、`A` にバインドされた `Notification` へ非同期通知を送る。
+- **ステートレスな現在状態照会（Pull）**: `SchedNode` 自体は過去の停止・アンワインド理由といったエッジ履歴を保持しない。管理者は通知契機で対象 `SchedNode` の現在状態を `GetState` により冪等に照会し（`state` / `dispatch_state` / `remaining_us` / `has_callee` / `has_tcb`、または Capability 失効エラー）、以下の 4 理由を識別する。
+  - **`TIMEOUT`**: 対象 `SchedNode` の `RemainingTime` が `0` に達している。
+  - **`BLOCKED`**: `has_tcb` が真かつディスパッチ不能（IPC 待機やフォールト停止等）になっている。
+  - **`ORPHANED`**: `has_tcb` および `has_callee` がともに偽（TCB が紐づいていない、または喪失した）。
+  - **`REVOKED`**: 委譲先 `SchedNode` への Capability が `Revoke` 等により失効・削除された。
 
 ### 1.5 中間 `SchedNode` の失効・破棄時のアンワインド
 
@@ -65,15 +66,14 @@ SMP 環境では、各 CPU コアが自身の `SchedDomain` スタック上で�
 
 ### 2.2 IRQ Domain の駆動と終了手順
 
-割り込み処理は、割り込み専用の実行主体（`IRQ CallNode`）の `own_sched` に `IRQ SchedNode` がバインドされ、待機中の割り込みハンドラ TCB と IPC 呼び出し連鎖を形成することで駆動される（IRQHandler の設定やデバイス管理の詳細は [device_and_iommu.md](./device_and_iommu.md) を参照）。
+割り込み処理は、割り込み専用の実行主体（`IRQ CallNode`）の `own_sched` に `IRQ SchedNode` がバインドされ、待機中の割り込みハンドラ TCB と IPC 呼び出し連鎖を形成することで駆動される（IRQHandler の設定やデバイス管理の詳細は [device_and_iommu.md](./device_and_iommu.md) を参照）。`IRQ SchedNode` から別の `SchedNode` へのサブチェーン委譲（`Switch`）は行わない。
 
 - **起動と保留**: ハードウェア割り込み発生時、ハンドラ TCB が受信待機中であり、かつ `IRQ SchedNode` に `RemainingTime` が残っている場合、現在ドメインの上に IRQ Domain を積んで即座にディスパッチする。ハンドラが待機中でない場合や既に処理中である場合は、割り込みを保留する。
 - **正常完了**: ハンドラが `Reply` または `ReplyRecv` で処理を完了した場合、呼び出し連鎖を通常終了して IRQ Domain を 1 段巻き戻し、下位ドメインへ復帰する。
 - **非正常終了**: `IRQ SchedNode` へ `TIMEOUT`、`BLOCKED`、または `ORPHANED` でアンワインドされた場合は、以下の手順で終了する。
-  1. `IRQ SchedNode` に配下の委譲チェーンがあれば切り離す。
-  2. `IRQ CallNode` に対して `CancelIPC` 相当の切断を行う。
-  3. `RemainingTime` が `0` に達した枯渇時に限り、該当割り込みをマスクして枯渇を通知する（枯渇時の具体的な保護手段は [device_and_iommu.md](./device_and_iommu.md) に委ねる）。
-  4. IRQ Domain を 1 段巻き戻して下位ドメインへ復帰する。
+  1. `IRQ CallNode` に対して `CancelIPC` 相当の切断を行う。
+  2. `RemainingTime` が `0` に達した枯渇時に限り、該当割り込みをマスクして枯渇を通知する（枯渇時の具体的な保護手段は [device_and_iommu.md](./device_and_iommu.md) に委ねる）。
+  3. IRQ Domain を 1 段巻き戻して下位ドメインへ復帰する。
 
 ### 2.3 アイドルループ
 
