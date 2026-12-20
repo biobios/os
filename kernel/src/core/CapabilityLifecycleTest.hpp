@@ -13,6 +13,8 @@
 #include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
 #include "memory/IFrameManager.hpp"
+#include "utils/ScopeExit.hpp"
+#include "utils/Spinlock.hpp"
 #include "utils/Unaligned.hpp"
 #include "utils/utils.hpp"
 #include <oz/Result.hpp>
@@ -1071,6 +1073,145 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (phys_to_virt(rt_frame) != rt_virt) return 402;
         if (virt_to_phys_direct(rt_virt) != rt_frame.addr()) return 403;
         test_ram->reset();
+
+        // 12i. Hardware RAII guards, VT-d encapsulation, MSI descendant guard & CpuLocal TLB flag
+        static_assert(sizeof(Spinlock) == 1, "Spinlock must only hold atomic_flag");
+        static_assert(!__is_constructible(SpinlockGuard, const SpinlockGuard&));
+        static_assert(!__is_constructible(SpinlockGuard, SpinlockGuard&&));
+        static_assert(!__is_assignable(SpinlockGuard&, const SpinlockGuard&));
+        static_assert(!__is_assignable(SpinlockGuard&, SpinlockGuard&&));
+        {
+            auto has_public_lock = []<typename S>(S*) consteval -> bool {
+                return requires(S& s) { s.lock(); };
+            };
+            auto has_public_unlock = []<typename S>(S*) consteval -> bool {
+                return requires(S& s) { s.unlock(0); };
+            };
+            static_assert(!has_public_lock(static_cast<Spinlock*>(nullptr)));
+            static_assert(!has_public_unlock(static_cast<Spinlock*>(nullptr)));
+
+            auto read_rflags = []() -> std::uint64_t {
+                std::uint64_t rf = 0;
+                __asm__ volatile("pushfq; popq %0" : "=r"(rf) :: "memory");
+                return rf;
+            };
+            Spinlock lk;
+            std::uint64_t before_if = read_rflags() & (1ULL << 9);
+            {
+                auto guard = lk.acquire();
+                if ((read_rflags() & (1ULL << 9)) != 0) return 404;
+            }
+            if ((read_rflags() & (1ULL << 9)) != before_if) return 405;
+        }
+
+        // ScopeExit / ScopeRollback behavior
+        {
+            int exit_cnt = 0;
+            int rb_cnt = 0;
+            {
+                auto se = make_scope_exit([&] { ++exit_cnt; });
+                auto rb_run = make_scope_rollback([&] { ++rb_cnt; });
+                auto rb_skip = make_scope_rollback([&] { rb_cnt += 100; });
+                if (!rb_run.active() || !rb_skip.active()) return 406;
+                rb_skip.dismiss();
+                if (rb_skip.active()) return 407;
+            }
+            if (exit_cnt != 1 || rb_cnt != 1) return 408;
+        }
+
+        // UniqueIrte & UniqueDomainId move-only RAII invariants
+        static_assert(sizeof(iommu::UniqueDomainId) == 2 && alignof(iommu::UniqueDomainId) == 2);
+        static_assert(!__is_constructible(iommu::UniqueIrte, const iommu::UniqueIrte&));
+        static_assert(__is_constructible(iommu::UniqueIrte, iommu::UniqueIrte&&));
+        static_assert(!__is_constructible(iommu::UniqueDomainId, const iommu::UniqueDomainId&));
+        static_assert(__is_constructible(iommu::UniqueDomainId, iommu::UniqueDomainId&&));
+        {
+            auto irte_has_release = []<typename R>(R*) consteval -> bool {
+                return requires(R& r) { r.release(); };
+            };
+            static_assert(!irte_has_release(static_cast<iommu::UniqueIrte*>(nullptr)));
+
+            iommu::UniqueIrte empty_irte;
+            if (empty_irte || empty_irte.valid() || empty_irte.index() != -1) return 409;
+
+            iommu::UniqueDomainId d1 = iommu::UniqueDomainId::from_unbound_fallback();
+            if (!d1 || !d1.valid() || d1.get() != 1) return 410;
+            iommu::UniqueDomainId d2 = std::move(d1);
+            if (d1.valid() || d1.get() != 0 || !d2.valid() || d2.get() != 1) return 411;
+            d2.reset();
+            if (d2.valid() || d2.get() != 0) return 412;
+        }
+
+        // IoPageTableEntry / IoPageTable encapsulation (no external set/clear or non-const operator[])
+        {
+            auto can_entry_set_raw = []<typename E>(E*) consteval -> bool {
+                return requires(E& e) { e.set(0ULL, 1ULL); };
+            };
+            auto can_entry_set_frame = []<typename E>(E*) consteval -> bool {
+                return requires(E& e, PhysFrame f) { e.set(f, 1ULL); };
+            };
+            auto can_entry_clear = []<typename E>(E*) consteval -> bool {
+                return requires(E& e) { e.clear(); };
+            };
+            auto can_table_nonconst_idx = []<typename T>(T*) consteval -> bool {
+                return requires(T& t) { static_cast<IoPageTableEntry&>(t[0]); };
+            };
+            static_assert(!can_entry_set_raw(static_cast<IoPageTableEntry*>(nullptr)));
+            static_assert(!can_entry_set_frame(static_cast<IoPageTableEntry*>(nullptr)));
+            static_assert(!can_entry_clear(static_cast<IoPageTableEntry*>(nullptr)));
+            static_assert(!can_table_nonconst_idx(static_cast<IoPageTable*>(nullptr)));
+        }
+
+        // PciDeviceEntry::configure_msi must reject CDT descendants before releasing existing binding
+        {
+            test_ram->reset();
+            PhysFrame cfg_phys{};
+            void* cfg_ptr = test_ram->alloc_back_pages(1, cfg_phys, true);
+            if (!cfg_ptr) return 413;
+            auto cfg_virt = reinterpret_cast<std::uintptr_t>(cfg_ptr);
+            auto w16 = [&](std::uint16_t off, std::uint16_t v) {
+                *reinterpret_cast<volatile std::uint16_t*>(cfg_virt + off) = v;
+            };
+            w16(0x06, 1U << 4);
+            *reinterpret_cast<volatile std::uint8_t*>(cfg_virt + 0x34) = 0x80;
+            w16(0x80, 0x0005U); // MSI Cap ID=0x05, Next=0
+            w16(0x82, 0x0080U); // 64-bit capable
+
+            PciDeviceEntry msi_dev{};
+            msi_dev.config_virt = cfg_virt;
+            msi_dev.msi.present = true;
+            msi_dev.msi.cap_offset = 0x80;
+            msi_dev.msi.is_64bit = true;
+
+            IRQHandler msi_irq;
+            msi_irq.init(121);
+            Capability root_irq_cap, desc_irq_cap;
+            init_irq_handler_slot(&root_irq_cap, 121, &msi_irq);
+            if (msi_dev.configure_msi(0, &root_irq_cap) != 0) return 414;
+            if (!msi_dev.irq_active[0] || msi_dev.irq_cslots[0].is_null()) return 415;
+
+            init_irq_handler_slot(&desc_irq_cap, 121, &msi_irq);
+            cdt_insert_child(&msi_dev.irq_cslots[0], &desc_irq_cap);
+            if (msi_dev.configure_msi(0, &desc_irq_cap) != SYS_ERR_INVALID) return 416;
+            if (!msi_dev.irq_active[0] || msi_dev.irq_cslots[0].is_null()) return 417;
+
+            cdt_remove_and_reparent(&desc_irq_cap);
+            cdt_remove_and_reparent(&msi_dev.irq_cslots[0]);
+            cdt_remove_and_reparent(&root_irq_cap);
+            iommu::flush_iotlb_if_pending();
+            test_ram->reset();
+        }
+
+        // CpuLocal::tlb_flush_pending state transition
+        {
+            bool saved_pending = get_cpu_local().tlb_flush_pending;
+            get_cpu_local().tlb_flush_pending = false;
+            mark_tlb_flush_pending();
+            if (!get_cpu_local().tlb_flush_pending) return 418;
+            flush_tlb_if_pending();
+            if (get_cpu_local().tlb_flush_pending) return 419;
+            get_cpu_local().tlb_flush_pending = saved_pending;
+        }
     }
 
     // Reclaim test_ram slice cleanly

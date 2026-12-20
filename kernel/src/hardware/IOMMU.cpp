@@ -1118,6 +1118,38 @@ int test_iommu_internal_invariants() {
     if (is_qi_ring_full(0, 2ULL << 4)) return 4;
     if (!is_qi_ring_full(255, 0ULL)) return 5;
     if (is_qi_ring_full(254, 0ULL)) return 6;
+
+    // 3. Deferred-free DID bitmap: idempotency, bounds, full-pool reclaim without silent drop
+    std::uint64_t used_dids[DID_BITMAP_WORDS]{};
+    std::uint64_t pending_dids[DID_BITMAP_WORDS]{};
+    for (auto& w : used_dids) w = ~0ULL; // mark all DIDs (including reserved 0) used
+
+    // Out-of-range and reserved DID 0 must be ignored
+    did_bitmap_mark_pending(pending_dids, 0, MAX_DOMAINS);
+    did_bitmap_mark_pending(pending_dids, MAX_DOMAINS, MAX_DOMAINS);
+    if (did_bitmap_has_pending(pending_dids)) return 7;
+
+    // Duplicate defer-free of the same DID is idempotent
+    did_bitmap_mark_pending(pending_dids, 42, MAX_DOMAINS);
+    did_bitmap_mark_pending(pending_dids, 42, MAX_DOMAINS);
+    if (!did_bitmap_has_pending(pending_dids)) return 8;
+    did_bitmap_reclaim_pending(used_dids, pending_dids);
+    if (did_bitmap_has_pending(pending_dids)) return 9;
+    if ((used_dids[0] & (1ULL << 42)) != 0 || (used_dids[0] & 1ULL) == 0) return 10;
+
+    // Defer-free every usable DID plus extra duplicates (> MAX_DOMAINS calls total)
+    for (auto& w : used_dids) w = ~0ULL;
+    for (std::uint16_t did = 1; did < MAX_DOMAINS; ++did) {
+        did_bitmap_mark_pending(pending_dids, did, MAX_DOMAINS);
+    }
+    did_bitmap_mark_pending(pending_dids, 1, MAX_DOMAINS);
+    did_bitmap_mark_pending(pending_dids, MAX_DOMAINS - 1, MAX_DOMAINS);
+    did_bitmap_reclaim_pending(used_dids, pending_dids);
+    if (did_bitmap_has_pending(pending_dids)) return 11;
+    if (used_dids[0] != 1ULL) return 12;
+    for (std::size_t w = 1; w < DID_BITMAP_WORDS; ++w) {
+        if (used_dids[w] != 0ULL) return 12;
+    }
     return 0;
 }
 #endif
