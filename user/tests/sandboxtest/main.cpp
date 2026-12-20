@@ -69,15 +69,15 @@ static void run_manifest_sandboxing_tests(const std::uint8_t* initrd_ptr, std::u
             oz::sys_cspace_cap_insert(test_proc.cspace_cap, delegated_slot, test_file_send,
                                       oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
 
-            // Bind baton and run sandboxed process to completion
-            std::uint32_t test_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(test_proc.tcb_cap, test_baton);
+            // Bind sched and run sandboxed process to completion
+            std::uint32_t test_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(test_proc.tcb_cap, test_sched);
 
-            oz::SchedResult res = oz::sys_baton_switch(test_baton, 100000);
+            oz::SchedResult res = oz::sys_sched_node_switch(test_sched, 100000);
             bool clean_exit = (res.reason == oz::SchedReason::ORPHANED);
             TEST_REPORT("SANDBOX", "manifest_test execution and self-check clean exit (0)", clean_exit);
 
-            oz::sys_cap_delete(test_baton);
+            oz::sys_cap_delete(test_sched);
         }
 
         oz::sys_cap_delete(test_file_send);
@@ -113,15 +113,15 @@ static void run_cat_sandboxing_tests(const std::uint8_t* initrd_ptr, std::uint64
         oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 1, cons_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
         oz::sys_cspace_cap_insert(cat_proc.cspace_cap, 2, dummy_file_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
 
-        std::uint32_t cat_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cat_proc.tcb_cap, cat_baton);
+        std::uint32_t cat_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cat_proc.tcb_cap, cat_sched);
 
         // Run cat: since dummy_file_send has no responses, cat will attempt to read and exit/terminate
-        oz::SchedResult res = oz::sys_baton_switch(cat_baton, 100000);
+        oz::SchedResult res = oz::sys_sched_node_switch(cat_sched, 100000);
         bool cat_ran = (res.reason != oz::SchedReason::TIMEOUT && res.reason != oz::SchedReason::NONE);
         TEST_REPORT("SANDBOX", "Sandboxed cat executed under restricted CSpace", cat_ran);
 
-        oz::sys_cap_delete(cat_baton);
+        oz::sys_cap_delete(cat_sched);
     }
 
     oz::sys_cap_delete(cons_send);

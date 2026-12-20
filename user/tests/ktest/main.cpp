@@ -78,21 +78,21 @@ static int ktest_bind_ep_notif(std::uint32_t ep, std::uint32_t recv_notif, std::
     return res;
 }
 
-static int ktest_bind_baton_notif(std::uint32_t baton, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+static int ktest_bind_sched_node_notif(std::uint32_t sched, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
     if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
-        return oz::sys_baton_bind_notification(baton, 0, 0, 0);
+        return oz::sys_sched_node_bind_notification(sched, 0, 0, 0);
     }
     oz::CapInfo info{};
     if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
     if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
-        return oz::sys_baton_bind_notification(baton, recv_notif, lo, hi);
+        return oz::sys_sched_node_bind_notification(sched, recv_notif, lo, hi);
     }
     if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
         return oz::SYS_ERR_INVALID_TYPE;
     }
     std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
     if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
-    int res = oz::sys_baton_bind_notification(baton, send_cap, lo, hi);
+    int res = oz::sys_sched_node_bind_notification(sched, send_cap, lo, hi);
     oz::sys_cap_delete(send_cap);
     return res;
 }
@@ -613,7 +613,7 @@ static void run_capability_semantics_tests() {
 }
 
 // =============================================================================
-// 2. Baton Scheduling Context Tests
+// 2. SchedNode Scheduling Context Tests
 // =============================================================================
 struct KtestWorkerSlot {
     std::uint32_t tcb_cap;
@@ -669,18 +669,18 @@ static volatile bool g_rebind_t2_entered = false;
 static volatile bool g_rebind_t1_resumed = false;
 static std::uint32_t g_rebind_t1_tcb = 0;
 static std::uint32_t g_rebind_t2_tcb = 0;
-static std::uint32_t g_rebind_shared_baton = 0;
+static std::uint32_t g_rebind_shared_sched = 0;
 
 static void test_rebind_t1_thread() {
     g_rebind_t1_entered = true;
-    oz::sys_tcb_bind_baton(g_rebind_t2_tcb, g_rebind_shared_baton);
+    oz::sys_tcb_bind_sched_node(g_rebind_t2_tcb, g_rebind_shared_sched);
     g_rebind_t1_resumed = true;
     worker_exit();
 }
 
 static void test_rebind_t2_thread() {
     g_rebind_t2_entered = true;
-    oz::sys_tcb_bind_baton(g_rebind_t1_tcb, g_rebind_shared_baton);
+    oz::sys_tcb_bind_sched_node(g_rebind_t1_tcb, g_rebind_shared_sched);
     worker_exit();
 }
 
@@ -764,7 +764,7 @@ static void test_irq_replenish_handler_entry() {
     worker_exit();
 }
 
-// Helpers for Dual Baton & Nonblocking IPC Tests
+// Helpers for Dual SchedNode & Nonblocking IPC Tests
 static volatile bool g_forced_block_ran = false;
 static volatile std::uint32_t g_forced_block_ep = 0;
 static void test_forced_block_worker() {
@@ -781,7 +781,7 @@ static void test_safety_guard_worker() {
     oz::IPCMessage rep{};
     int res = oz::sys_reply_and_recv(g_safety_srv_ep, nullptr, &req, 0);
     if (res == 0) {
-        std::int64_t exit_ret = oz::sys_tcb_bind_baton(current_worker_tcb_cap(), 0);
+        std::int64_t exit_ret = oz::sys_tcb_bind_sched_node(current_worker_tcb_cap(), 0);
         g_safety_guard_exit_res = static_cast<int>(exit_ret);
         rep.data[0] = 0x7777;
         oz::sys_reply_and_recv(g_safety_srv_ep, &rep, nullptr, 0);
@@ -937,9 +937,9 @@ static void test_h_explicit_worker() {
 }
 
 static volatile int g_h_deadlock_res = 0;
-static std::uint32_t g_h_parent_baton = 0;
+static std::uint32_t g_h_parent_sched = 0;
 static void test_h_deadlock_child() {
-    oz::SchedResult res = oz::sys_baton_switch(g_h_parent_baton, 10000);
+    oz::SchedResult res = oz::sys_sched_node_switch(g_h_parent_sched, 10000);
     g_h_deadlock_res = static_cast<int>(res.reason);
     worker_exit();
 }
@@ -950,10 +950,10 @@ static void test_h_deadlock_parent() {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, c_stack, 0x7000d8000000ULL, 0x03, 16384);
     ktest_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_deadlock_child), c_stack_top);
-    std::uint32_t c_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(c_tcb, c_baton);
+    std::uint32_t c_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(c_tcb, c_sched);
 
-    oz::sys_baton_switch(c_baton, 50000);
+    oz::sys_sched_node_switch(c_sched, 50000);
     worker_exit();
 }
 
@@ -961,7 +961,7 @@ static volatile bool g_h_worker_started = false;
 static volatile bool g_h_timeout_occurred = false;
 static volatile bool g_h_worker_resumed = false;
 static volatile bool g_h_subsched_finished = false;
-static std::uint32_t g_h_worker_baton = 0;
+static std::uint32_t g_h_worker_sched = 0;
 
 static void test_h_worker_thread() {
     g_h_worker_started = true;
@@ -973,7 +973,7 @@ static void test_h_worker_thread() {
 }
 
 static void test_h_subsched_thread() {
-    oz::sys_baton_switch(g_h_worker_baton, 200000);
+    oz::sys_sched_node_switch(g_h_worker_sched, 200000);
     g_h_subsched_finished = true;
     worker_exit();
 }
@@ -983,11 +983,11 @@ static void test_h_crash_worker() {
     worker_exit();
 }
 
-static void run_baton_scheduling_tests() {
-    oz::sys_debug_print("\n\r--- 2. Baton Scheduling Context Tests ---\n\r");
+static void run_sched_scheduling_tests() {
+    oz::sys_debug_print("\n\r--- 2. SchedNode Scheduling Context Tests ---\n\r");
 
     // 1. Rebind-and-Switch cooperative thread switching
-    g_rebind_shared_baton = oz::sys_baton_create(oz::CAP_RAM);
+    g_rebind_shared_sched = oz::sys_sched_node_create(oz::CAP_RAM);
 
     g_rebind_t1_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t t1_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -1007,17 +1007,17 @@ static void run_baton_scheduling_tests() {
     g_rebind_t2_entered = false;
     g_rebind_t1_resumed = false;
 
-    oz::sys_tcb_bind_baton(g_rebind_t1_tcb, g_rebind_shared_baton);
-    oz::SchedResult res = oz::sys_baton_switch(g_rebind_shared_baton, 100000);
+    oz::sys_tcb_bind_sched_node(g_rebind_t1_tcb, g_rebind_shared_sched);
+    oz::SchedResult res = oz::sys_sched_node_switch(g_rebind_shared_sched, 100000);
     bool rebind_ok = (g_rebind_t1_entered && g_rebind_t2_entered && g_rebind_t1_resumed &&
                       (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Rebind-and-Switch cooperative thread switching", rebind_ok);
 
-    // 2. Test budget == 0 Notification Wakeup + sys_baton_switch Replenishment
+    // 2. Test budget == 0 Notification Wakeup + sys_sched_node_switch Replenishment
     std::uint32_t zero_notif = oz::sys_notification_create(oz::CAP_RAM);
-    std::uint32_t zero_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t zero_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     static constexpr std::uint64_t ZERO_BADGE = (1ULL << 8);
-    ktest_bind_baton_notif(zero_baton, zero_notif, ZERO_BADGE);
+    ktest_bind_sched_node_notif(zero_sched, zero_notif, ZERO_BADGE);
 
     std::uint32_t zero_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t zero_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -1026,20 +1026,20 @@ static void run_baton_scheduling_tests() {
     ktest_tcb_configure(zero_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_zero_worker_thread), zero_stack_top);
 
-    oz::sys_tcb_bind_baton(zero_tcb, zero_baton);
-    oz::SchedResult zres = oz::sys_baton_switch(zero_baton);
+    oz::sys_tcb_bind_sched_node(zero_tcb, zero_sched);
+    oz::SchedResult zres = oz::sys_sched_node_switch(zero_sched);
 
     std::uint64_t polled_badge = 0;
     bool notif_received = (oz::sys_notification_poll(zero_notif, &polled_badge) == 0 && (polled_badge & ZERO_BADGE));
-    bool budget_wakeup_ok = (!g_zero_worker_ran && zres.reason == oz::SYS_BATON_SWITCH_TIMEOUT && notif_received);
+    bool budget_wakeup_ok = (!g_zero_worker_ran && zres.reason == oz::SchedReason::TIMEOUT && notif_received);
     TEST_REPORT("KTEST", "budget == 0 Notification wakeup", budget_wakeup_ok);
 
-    zres = oz::sys_baton_switch(zero_baton, 50000);
+    zres = oz::sys_sched_node_switch(zero_sched, 50000);
     bool replenish_ok = (g_zero_worker_ran &&
                          (zres.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "sys_baton_switch quantum replenishment and execution", replenish_ok);
+    TEST_REPORT("KTEST", "sys_sched_node_switch quantum replenishment and execution", replenish_ok);
 
-    // 3. Test Orthogonal BindBaton & CancelIPC (BindBaton must NOT cancel IPC)
+    // 3. Test Orthogonal BindSchedNode & CancelIPC (BindSchedNode must NOT cancel IPC)
     std::uint32_t abort_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t abort_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
     std::uint64_t abort_stack_top = 0x700020000000ULL + 16384;
@@ -1051,25 +1051,25 @@ static void run_baton_scheduling_tests() {
     oz::sys_endpoint_create(oz::CAP_RAM, &ep_a0, &ep_a1);
     g_abort_ep = ep_a1;
 
-    std::uint32_t abort_baton1 = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(abort_tcb, abort_baton1);
+    std::uint32_t abort_sched1 = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(abort_tcb, abort_sched1);
 
     g_abort_worker_ran = false;
     g_abort_result = 0;
-    res = oz::sys_baton_switch(abort_baton1, 50000);
+    res = oz::sys_sched_node_switch(abort_sched1, 50000);
     bool blocked_in_ipc = (g_abort_worker_ran && res.reason == oz::SchedReason::BLOCKED);
 
-    std::uint32_t rescue_baton = oz::sys_baton_create(oz::CAP_RAM);
-    int bind_res = oz::sys_tcb_bind_baton(abort_tcb, rescue_baton);
-    oz::SchedResult blocked_res = oz::sys_baton_switch(rescue_baton, 50000);
+    std::uint32_t rescue_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    int bind_res = oz::sys_tcb_bind_sched_node(abort_tcb, rescue_sched);
+    oz::SchedResult blocked_res = oz::sys_sched_node_switch(rescue_sched, 50000);
     bool preserved_ipc = (bind_res == 0 && blocked_res.reason == oz::SchedReason::BLOCKED && g_abort_result == 0);
 
     int cancel_res = oz::sys_tcb_cancel_ipc(abort_tcb);
-    res = oz::sys_baton_switch(rescue_baton, 50000);
+    res = oz::sys_sched_node_switch(rescue_sched, 50000);
     bool abort_ipc_ok = (blocked_in_ipc && preserved_ipc && cancel_res == 0 &&
                          g_abort_result == oz::SYS_ERR_CANCELLED &&
                          (res.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "Orthogonal BindBaton + explicit CancelIPC (SYS_ERR_CANCELLED)", abort_ipc_ok);
+    TEST_REPORT("KTEST", "Orthogonal BindSchedNode + explicit CancelIPC (SYS_ERR_CANCELLED)", abort_ipc_ok);
 
     oz::sys_cap_delete(ep_a0);
     oz::sys_cap_delete(ep_a1);
@@ -1094,17 +1094,17 @@ static void run_baton_scheduling_tests() {
     g_dead_client_srv_ep = ep_s;
     g_dead_client_cli_ep = ep_c;
 
-    // Start server first with a temporary baton so it enters sys_reply_recv
-    std::uint32_t srv_init_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(orphan_srv_tcb, srv_init_baton);
-    res = oz::sys_baton_switch(srv_init_baton, 50000);
+    // Start server first with a temporary sched so it enters sys_reply_recv
+    std::uint32_t srv_init_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(orphan_srv_tcb, srv_init_sched);
+    res = oz::sys_sched_node_switch(srv_init_sched, 50000);
 
-    // Now dispatch client with client_baton
-    std::uint32_t client_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(orphan_cli_tcb, client_baton);
+    // Now dispatch client with client_sched
+    std::uint32_t client_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(orphan_cli_tcb, client_sched);
 
     g_server_first_recv_ok = false;
-    res = oz::sys_baton_switch(client_baton, 100000);
+    res = oz::sys_sched_node_switch(client_sched, 100000);
     bool dead_client_ok = (g_server_first_recv_ok && res.reason == oz::SchedReason::ORPHANED);
     TEST_REPORT("KTEST", "Dead Client Silent Drop & SchedReason::ORPHANED", dead_client_ok);
 
@@ -1133,19 +1133,19 @@ static void run_baton_scheduling_tests() {
     oz::sys_tcb_set_fault_endpoint(pf_client_tcb, ep_f);
 
     // Initial switch to pager so it enters sys_reply_recv
-    std::uint32_t pager_init_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(pf_pager_tcb, pager_init_baton);
-    res = oz::sys_baton_switch(pager_init_baton, 50000);
+    std::uint32_t pager_init_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(pf_pager_tcb, pager_init_sched);
+    res = oz::sys_sched_node_switch(pager_init_sched, 50000);
 
-    // Now give client a baton and dispatch client
-    std::uint32_t pf_client_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(pf_client_tcb, pf_client_baton);
+    // Now give client a sched and dispatch client
+    std::uint32_t pf_client_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(pf_client_tcb, pf_client_sched);
 
     g_pf_resolved = false;
     g_pf_fault_addr = 0;
     g_pf_client_success = false;
 
-    res = oz::sys_baton_switch(pf_client_baton, 100000);
+    res = oz::sys_sched_node_switch(pf_client_sched, 100000);
     bool pf_ok = (g_pf_resolved && g_pf_fault_addr == FAULT_TEST_VADDR && g_pf_client_success &&
                   (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Fault IPC Page Fault Resolution", pf_ok);
@@ -1160,7 +1160,7 @@ static void run_baton_scheduling_tests() {
     TEST_REPORT("KTEST", "Acquire IRQHandler from CAP_IRQ_CNODE & issue RecvEndpoint",
                 dummy_irq != oz::INVALID_CAP_ID && dummy_ep != oz::INVALID_CAP_ID);
 
-    std::uint32_t normal_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t normal_sched = oz::sys_sched_node_create(oz::CAP_RAM);
 
     // Reject CreateSendEndpoint on IRQ-issued RecvEndpoint
     std::uint32_t dummy_send_slot = oz::g_slot_allocator.allocate_one();
@@ -1174,7 +1174,7 @@ static void run_baton_scheduling_tests() {
     oz::g_slot_allocator.free(dummy_send_slot);
     TEST_REPORT("KTEST", "IRQ RecvEndpoint rejects CreateSendEndpoint without CREATE_SEND", no_send_ep == oz::SYS_ERR_PERM);
 
-    // Configure thread with own_baton
+    // Configure thread with own_sched
     std::uint32_t ithread = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t istack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
     std::uint64_t istack_top = 0x700050000000ULL + 16384;
@@ -1184,36 +1184,36 @@ static void run_baton_scheduling_tests() {
     ktest_tcb_configure(ithread, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_irq_replenish_handler_entry), istack_top);
 
-    std::uint32_t own_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(ithread, own_baton);
+    std::uint32_t own_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(ithread, own_sched);
 
     g_irq_replenish_step = 0;
-    oz::SchedResult ires = oz::sys_baton_switch(own_baton, 50000);
+    oz::SchedResult ires = oz::sys_sched_node_switch(own_sched, 50000);
     bool irq_resv_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Thread sys_recv on IRQ RecvEndpoint initial block", irq_resv_ok);
 
-    ires = oz::sys_baton_switch(own_baton, 50000);
+    ires = oz::sys_sched_node_switch(own_sched, 50000);
     bool irq_blocked_ok = (g_irq_replenish_step == 1 && ires.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Thread remains blocked until IRQ event/stop", irq_blocked_ok);
 
     // Budget == 0 auto-revokes RecvEndpoint and wakes waiter with SYS_ERR_CANCELLED
     int stop_ret = oz::sys_irq_configure_budget(dummy_irq, 0, 0);
-    ires = oz::sys_baton_switch(own_baton, 50000);
+    ires = oz::sys_sched_node_switch(own_sched, 50000);
     bool irq_complete_ok = (stop_ret == 0 && g_irq_replenish_step == 3 &&
                             g_test_irq_recv_res == oz::SYS_ERR_CANCELLED &&
                             (ires.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Thread unblocked with SYS_ERR_CANCELLED on ConfigureBudget(0)", irq_complete_ok);
     oz::sys_cap_delete(dummy_irq);
-    oz::sys_cap_delete(normal_baton);
+    oz::sys_cap_delete(normal_sched);
     oz::sys_cap_delete(ithread);
-    oz::sys_cap_delete(own_baton);
+    oz::sys_cap_delete(own_sched);
 }
 
 // =============================================================================
-// 3. Dual Baton & Nonblocking IPC Tests
+// 3. Dual SchedNode & Nonblocking IPC Tests
 // =============================================================================
-static void run_dual_baton_nonblocking_ipc_tests() {
-    oz::sys_debug_print("\n\r--- 3. Dual Baton & Nonblocking IPC Tests ---\n\r");
+static void run_dual_sched_nonblocking_ipc_tests() {
+    oz::sys_debug_print("\n\r--- 3. Dual SchedNode & Nonblocking IPC Tests ---\n\r");
 
     // 1. ChannelMode combination validation & rejection
     std::uint32_t ep0 = 0, ep1 = 0;
@@ -1269,20 +1269,20 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(fb_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_forced_block_worker), fb_stack_top);
 
-    std::uint32_t fb_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(fb_tcb, fb_baton);
+    std::uint32_t fb_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(fb_tcb, fb_sched);
 
     g_forced_block_ran = false;
-    oz::SchedResult fb_res = oz::sys_baton_switch(fb_baton, 50000);
+    oz::SchedResult fb_res = oz::sys_sched_node_switch(fb_sched, 50000);
     bool fb_ok = (g_forced_block_ran && fb_res.reason == oz::SchedReason::BLOCKED);
     TEST_REPORT("KTEST", "Default blocking without IPC_FLAG_NONBLOCK on nonblocking endpoint", fb_ok);
 
     oz::sys_cap_delete(fb_ep0);
     oz::sys_cap_delete(fb_ep1);
     oz::sys_cap_delete(fb_tcb);
-    oz::sys_cap_delete(fb_baton);
+    oz::sys_cap_delete(fb_sched);
 
-    // 5. Safety guard: sys_tcb_bind_baton(0) rejected while holding borrowed_baton
+    // 5. Safety guard: sys_tcb_bind_sched_node(0) rejected while holding borrowed_sched
     std::uint32_t sg_ep0 = 0, sg_ep1 = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &sg_ep0, &sg_ep1);
     g_safety_srv_ep = sg_ep1;
@@ -1294,11 +1294,11 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(sg_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_safety_guard_worker), sg_srv_stack_top);
 
-    std::uint32_t sg_init_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(sg_srv_tcb, sg_init_baton);
-    oz::sys_baton_switch(sg_init_baton, 50000);
-    oz::sys_tcb_unbind_baton(sg_srv_tcb);
-    oz::sys_cap_delete(sg_init_baton);
+    std::uint32_t sg_init_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(sg_srv_tcb, sg_init_sched);
+    oz::sys_sched_node_switch(sg_init_sched, 50000);
+    oz::sys_tcb_unbind_sched_node(sg_srv_tcb);
+    oz::sys_cap_delete(sg_init_sched);
 
     g_safety_cli_ep = sg_ep0;
     std::uint32_t sg_cli_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1308,22 +1308,22 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(sg_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_safety_guard_client), sg_cli_stack_top);
 
-    std::uint32_t sg_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(sg_cli_tcb, sg_cli_baton);
+    std::uint32_t sg_cli_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(sg_cli_tcb, sg_cli_sched);
 
     g_safety_guard_exit_res = -1;
     g_safety_client_received_reply = false;
-    oz::sys_baton_switch(sg_cli_baton, 100000);
+    oz::sys_sched_node_switch(sg_cli_sched, 100000);
     bool sg_ok = (g_safety_guard_exit_res == 0 && g_safety_client_received_reply);
-    TEST_REPORT("KTEST", "Safety guard: bind_baton(0) preserves borrowed_baton", sg_ok);
+    TEST_REPORT("KTEST", "Safety guard: bind_sched_node(0) preserves borrowed_sched", sg_ok);
 
     oz::sys_cap_delete(sg_ep0);
     oz::sys_cap_delete(sg_ep1);
     oz::sys_cap_delete(sg_srv_tcb);
     oz::sys_cap_delete(sg_cli_tcb);
-    oz::sys_cap_delete(sg_cli_baton);
+    oz::sys_cap_delete(sg_cli_sched);
 
-    // 6. Dual Baton RPC completion & Notification (Matrix No. 6 / Section 5.1)
+    // 6. Dual SchedNode RPC completion & Notification (Matrix No. 6 / Section 5.1)
     std::uint32_t nb6_s = 0, nb6_c = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &nb6_c, &nb6_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_nb_srv_ep = nb6_s;
@@ -1335,13 +1335,13 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(nb6_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nb_rpc_worker), nb6_srv_stack_top);
 
-    std::uint32_t nb6_own_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t nb6_own_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     std::uint32_t nb6_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_NB6 = 0xBEEF;
-    ktest_bind_baton_notif(nb6_own_baton, nb6_notif, BADGE_NB6);
-    oz::sys_tcb_bind_baton(nb6_srv_tcb, nb6_own_baton);
+    ktest_bind_sched_node_notif(nb6_own_sched, nb6_notif, BADGE_NB6);
+    oz::sys_tcb_bind_sched_node(nb6_srv_tcb, nb6_own_sched);
 
-    oz::SchedResult nb6_init_res = oz::sys_baton_switch(nb6_own_baton, 50000);
+    oz::SchedResult nb6_init_res = oz::sys_sched_node_switch(nb6_own_sched, 50000);
     bool srv_blocked = (nb6_init_res.reason == oz::SchedReason::BLOCKED);
 
     g_nb_cli_ep = nb6_c;
@@ -1352,29 +1352,29 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(nb6_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nb_rpc_client), nb6_cli_stack_top);
 
-    std::uint32_t nb6_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(nb6_cli_tcb, nb6_cli_baton);
+    std::uint32_t nb6_cli_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(nb6_cli_tcb, nb6_cli_sched);
 
     g_nb_client_reply_ok = false;
-    oz::sys_baton_switch(nb6_cli_baton, 100000);
+    oz::sys_sched_node_switch(nb6_cli_sched, 100000);
 
     std::uint64_t notif_val = 0;
     bool notif_ok = (oz::sys_notification_poll(nb6_notif, &notif_val) == 0 && notif_val == BADGE_NB6);
 
-    oz::SchedResult nb6_srv_res = oz::sys_baton_switch(nb6_own_baton, 50000);
+    oz::SchedResult nb6_srv_res = oz::sys_sched_node_switch(nb6_own_sched, 50000);
 
     bool test6_ok = (srv_blocked && g_nb_client_reply_ok && notif_ok && (nb6_srv_res.reason == oz::SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "Dual Baton RPC completion Notification & resume (SYS_ERR_WOULDBLOCK)", test6_ok);
+    TEST_REPORT("KTEST", "Dual SchedNode RPC completion Notification & resume (SYS_ERR_WOULDBLOCK)", test6_ok);
 
     oz::sys_cap_delete(nb6_s);
     oz::sys_cap_delete(nb6_c);
     oz::sys_cap_delete(nb6_srv_tcb);
     oz::sys_cap_delete(nb6_cli_tcb);
-    oz::sys_cap_delete(nb6_own_baton);
-    oz::sys_cap_delete(nb6_cli_baton);
+    oz::sys_cap_delete(nb6_own_sched);
+    oz::sys_cap_delete(nb6_cli_sched);
     oz::sys_cap_delete(nb6_notif);
 
-    // 7. Dead client with Dual Baton & Notification wakeup (Matrix No. 10-D / Section 5.2)
+    // 7. Dead client with Dual SchedNode & Notification wakeup (Matrix No. 10-D / Section 5.2)
     std::uint32_t dead_s = 0, dead_c = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &dead_c, &dead_s, oz::ChannelMode::BLOCKING, oz::ChannelMode::BLOCKING);
     g_dead_cli_srv_ep = dead_s;
@@ -1386,13 +1386,13 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(dead_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_dead_client_nb_server), dead_srv_stack_top);
 
-    std::uint32_t dead_own_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t dead_own_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     std::uint32_t dead_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_DEAD = 0xDEAD;
-    ktest_bind_baton_notif(dead_own_baton, dead_notif, BADGE_DEAD);
-    oz::sys_tcb_bind_baton(dead_srv_tcb, dead_own_baton);
+    ktest_bind_sched_node_notif(dead_own_sched, dead_notif, BADGE_DEAD);
+    oz::sys_tcb_bind_sched_node(dead_srv_tcb, dead_own_sched);
 
-    oz::sys_baton_switch(dead_own_baton, 50000);
+    oz::sys_sched_node_switch(dead_own_sched, 50000);
 
     g_dead_cli_ep = dead_c;
     std::uint32_t dead_cli_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1402,35 +1402,35 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(dead_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_dead_client_call), dead_cli_stack_top);
 
-    std::uint32_t dead_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(dead_cli_tcb, dead_cli_baton);
+    std::uint32_t dead_cli_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(dead_cli_tcb, dead_cli_sched);
     g_dead_cli_pause_notif = oz::sys_notification_create(oz::CAP_RAM);
 
-    oz::SchedResult d_res1 = oz::sys_baton_switch(dead_cli_baton, 100000);
+    oz::SchedResult d_res1 = oz::sys_sched_node_switch(dead_cli_sched, 100000);
     bool srv_paused = (d_res1.reason == oz::SchedReason::BLOCKED);
 
     oz::sys_cap_delete(dead_cli_tcb);
     ktest_notif_signal(g_dead_cli_pause_notif, 1);
 
-    oz::SchedResult d_res2 = oz::sys_baton_switch(dead_cli_baton);
+    oz::SchedResult d_res2 = oz::sys_sched_node_switch(dead_cli_sched);
     bool orphaned_detected = (d_res2.reason == oz::SchedReason::ORPHANED);
 
     std::uint64_t dead_notif_val = 0;
     bool dead_notif_ok = (oz::sys_notification_poll(dead_notif, &dead_notif_val) == 0 && dead_notif_val == BADGE_DEAD);
 
     g_dead_cli_srv_ran = false;
-    oz::sys_baton_switch(dead_own_baton, 50000);
+    oz::sys_sched_node_switch(dead_own_sched, 50000);
 
     bool test7_ok = (srv_paused && orphaned_detected && dead_notif_ok && g_dead_cli_srv_ran);
-    TEST_REPORT("KTEST", "Dead client ORPHANED detection & own_baton Notification recovery", test7_ok);
+    TEST_REPORT("KTEST", "Dead client ORPHANED detection & own_sched Notification recovery", test7_ok);
 
     oz::sys_cap_delete(g_dead_cli_pause_notif);
     g_dead_cli_pause_notif = 0;
     oz::sys_cap_delete(dead_s);
     oz::sys_cap_delete(dead_c);
     oz::sys_cap_delete(dead_srv_tcb);
-    oz::sys_cap_delete(dead_own_baton);
-    oz::sys_cap_delete(dead_cli_baton);
+    oz::sys_cap_delete(dead_own_sched);
+    oz::sys_cap_delete(dead_cli_sched);
     oz::sys_cap_delete(dead_notif);
 
     // 8. Nested RPC (多段呼び出し / Section 2.4)
@@ -1451,11 +1451,11 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(srv_c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nested_server_c), srv_c_stack_top);
 
-    std::uint32_t srv_c_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(srv_c_tcb, srv_c_baton);
-    oz::sys_baton_switch(srv_c_baton, 50000);
-    oz::sys_tcb_unbind_baton(srv_c_tcb);
-    oz::sys_cap_delete(srv_c_baton);
+    std::uint32_t srv_c_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(srv_c_tcb, srv_c_sched);
+    oz::sys_sched_node_switch(srv_c_sched, 50000);
+    oz::sys_tcb_unbind_sched_node(srv_c_tcb);
+    oz::sys_cap_delete(srv_c_sched);
 
     std::uint32_t srv_b_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t srv_b_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -1464,11 +1464,11 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(srv_b_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nested_server_b), srv_b_stack_top);
 
-    std::uint32_t srv_b_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(srv_b_tcb, srv_b_baton);
-    oz::sys_baton_switch(srv_b_baton, 50000);
-    oz::sys_tcb_unbind_baton(srv_b_tcb);
-    oz::sys_cap_delete(srv_b_baton);
+    std::uint32_t srv_b_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(srv_b_tcb, srv_b_sched);
+    oz::sys_sched_node_switch(srv_b_sched, 50000);
+    oz::sys_tcb_unbind_sched_node(srv_b_tcb);
+    oz::sys_cap_delete(srv_b_sched);
 
     std::uint32_t cli_a_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t cli_a_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -1477,13 +1477,13 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(cli_a_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_nested_client_a), cli_a_stack_top);
 
-    std::uint32_t cli_a_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(cli_a_tcb, cli_a_baton);
+    std::uint32_t cli_a_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(cli_a_tcb, cli_a_sched);
 
     g_nested_client_res = 0;
-    oz::sys_baton_switch(cli_a_baton, 100000);
+    oz::sys_sched_node_switch(cli_a_sched, 100000);
     bool nested_ok = (g_nested_client_res == 210);
-    TEST_REPORT("KTEST", "Nested RPC multi-hop baton propagation & distributed unwinding", nested_ok);
+    TEST_REPORT("KTEST", "Nested RPC multi-hop sched propagation & distributed unwinding", nested_ok);
 
     oz::sys_cap_delete(n_c_s);
     oz::sys_cap_delete(n_c_c);
@@ -1492,7 +1492,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     oz::sys_cap_delete(srv_c_tcb);
     oz::sys_cap_delete(srv_b_tcb);
     oz::sys_cap_delete(cli_a_tcb);
-    oz::sys_cap_delete(cli_a_baton);
+    oz::sys_cap_delete(cli_a_sched);
 
     // 9. Call 先行受信 & スケジューラ協調ディスパッチ (Matrix No. 1 / Section 3.1, 4.3)
     std::uint32_t cf_s = 0, cf_c = 0;
@@ -1507,14 +1507,14 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(cf_cli_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_call_first_client), cf_cli_stack_top);
 
-    std::uint32_t cf_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t cf_cli_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     std::uint32_t cf_cli_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_CF_CLI = 0xCA11;
-    ktest_bind_baton_notif(cf_cli_baton, cf_cli_notif, BADGE_CF_CLI);
-    oz::sys_tcb_bind_baton(cf_cli_tcb, cf_cli_baton);
+    ktest_bind_sched_node_notif(cf_cli_sched, cf_cli_notif, BADGE_CF_CLI);
+    oz::sys_tcb_bind_sched_node(cf_cli_tcb, cf_cli_sched);
 
     // Client runs FIRST: blocks on Call 先行 (C-3)
-    oz::SchedResult c_res = oz::sys_baton_switch(cf_cli_baton, 100000);
+    oz::SchedResult c_res = oz::sys_sched_node_switch(cf_cli_sched, 100000);
     bool cli_blocked = (c_res.reason == oz::SchedReason::BLOCKED);
 
     std::uint32_t cf_srv_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1524,34 +1524,34 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     ktest_tcb_configure(cf_srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_call_first_server), cf_srv_stack_top);
 
-    std::uint32_t cf_srv_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(cf_srv_tcb, cf_srv_baton);
+    std::uint32_t cf_srv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(cf_srv_tcb, cf_srv_sched);
 
-    // Server runs on own_baton, receives message (Matrix No. 1),
-    // borrows client's baton, fires client baton notification, and yields own_baton BLOCKED!
-    oz::SchedResult s_res = oz::sys_baton_switch(cf_srv_baton, 50000);
+    // Server runs on own_sched, receives message (Matrix No. 1),
+    // borrows client's sched, fires client sched notification, and yields own_sched BLOCKED!
+    oz::SchedResult s_res = oz::sys_sched_node_switch(cf_srv_sched, 50000);
     bool srv_yielded_blocked = (s_res.reason == oz::SchedReason::BLOCKED);
 
-    // Check client baton notification fired
+    // Check client sched notification fired
     std::uint64_t cli_notif_val = 0;
     bool cli_notified = (oz::sys_notification_poll(cf_cli_notif, &cli_notif_val) == 0 && cli_notif_val == BADGE_CF_CLI);
 
-    // Sched dispatches client baton (now driving server)
-    oz::SchedResult c_res2 = oz::sys_baton_switch(cf_cli_baton, 100000);
+    // Sched dispatches client sched (now driving server)
+    oz::SchedResult c_res2 = oz::sys_sched_node_switch(cf_cli_sched, 100000);
     // Server completes, direct switches to client, client gets reply and exits!
     bool cli_completed = ((c_res2.reason == oz::SchedReason::ORPHANED) &&
                           g_call_first_cli_ok && g_call_first_srv_ran);
 
     bool test9_ok = (cli_blocked && srv_yielded_blocked && cli_notified && cli_completed);
-    TEST_REPORT("KTEST", "Call-first receive: own_baton yield & client baton dispatch (Matrix No. 1)", test9_ok);
+    TEST_REPORT("KTEST", "Call-first receive: own_sched yield & client sched dispatch (Matrix No. 1)", test9_ok);
 
     oz::sys_cap_delete(cf_s);
     oz::sys_cap_delete(cf_c);
     oz::sys_cap_delete(cf_cli_tcb);
-    oz::sys_cap_delete(cf_cli_baton);
+    oz::sys_cap_delete(cf_cli_sched);
     oz::sys_cap_delete(cf_cli_notif);
     oz::sys_cap_delete(cf_srv_tcb);
-    oz::sys_cap_delete(cf_srv_baton);
+    oz::sys_cap_delete(cf_srv_sched);
 }
 
 // =============================================================================
@@ -1560,32 +1560,32 @@ static void run_dual_baton_nonblocking_ipc_tests() {
 static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_debug_print("\n\r--- 4. Hierarchical Cartesian Scheduling Tests ---\n\r");
 
-    // 1. Explicit quantum specification on sys_baton_switch(baton, quantum)
+    // 1. Explicit quantum specification on sys_sched_node_switch(sched, quantum)
     std::uint32_t ex_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t ex_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
     std::uint64_t ex_stack_top = 0x7000d0000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, ex_stack, 0x7000d0000000ULL, 0x03, 16384);
     ktest_tcb_configure(ex_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_explicit_worker), ex_stack_top);
-    std::uint32_t ex_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(ex_tcb, ex_baton);
+    std::uint32_t ex_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(ex_tcb, ex_sched);
 
     g_h_explicit_counter = 0;
     g_h_explicit_pause_notif = oz::sys_notification_create(oz::CAP_RAM);
-    // Note: No sys_baton_inject! Direct switch with explicit quantum 50000 us
-    oz::SchedResult res = oz::sys_baton_switch(ex_baton, 50000);
+    // Note: No sys_sched_inject! Direct switch with explicit quantum 50000 us
+    oz::SchedResult res = oz::sys_sched_node_switch(ex_sched, 50000);
     bool step1_ok = (g_h_explicit_counter == 1 && res.reason == oz::SchedReason::BLOCKED);
 
     // Signal notification and resume to complete
     ktest_notif_signal(g_h_explicit_pause_notif, 1);
-    res = oz::sys_baton_switch(ex_baton);
+    res = oz::sys_sched_node_switch(ex_sched);
     bool step2_ok = (g_h_explicit_counter == 2 && (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Explicit quantum switch & notification resume", step1_ok && step2_ok);
 
     oz::sys_cap_delete(g_h_explicit_pause_notif);
     g_h_explicit_pause_notif = 0;
     oz::sys_cap_delete(ex_tcb);
-    oz::sys_cap_delete(ex_baton);
+    oz::sys_cap_delete(ex_sched);
 
     // 2. Deadlock prevention on WAIT_RETURN (SYS_ERR_DEADLK)
     std::uint32_t p_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1594,16 +1594,16 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, p_stack, 0x7000dc000000ULL, 0x03, 16384);
     ktest_tcb_configure(p_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_deadlock_parent), p_stack_top);
-    g_h_parent_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(p_tcb, g_h_parent_baton);
+    g_h_parent_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(p_tcb, g_h_parent_sched);
 
     g_h_deadlock_res = 0;
-    res = oz::sys_baton_switch(g_h_parent_baton, 100000);
+    res = oz::sys_sched_node_switch(g_h_parent_sched, 100000);
     bool deadlk_ok = (g_h_deadlock_res == oz::SYS_ERR_DEADLK);
     TEST_REPORT("KTEST", "Deadlock loop prevention on WAIT_RETURN (SYS_ERR_DEADLK)", deadlk_ok);
 
     oz::sys_cap_delete(p_tcb);
-    oz::sys_cap_delete(g_h_parent_baton);
+    oz::sys_cap_delete(g_h_parent_sched);
 
     // 3. Hierarchical Upper Timeout & Direct Forwarding
     std::uint32_t w_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1612,8 +1612,8 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, w_stack, 0x7000e8000000ULL, 0x03, 16384);
     ktest_tcb_configure(w_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_worker_thread), w_stack_top);
-    g_h_worker_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(w_tcb, g_h_worker_baton);
+    g_h_worker_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(w_tcb, g_h_worker_sched);
 
     std::uint32_t sub_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t sub_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -1621,8 +1621,8 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, sub_stack, 0x7000e0000000ULL, 0x03, 16384);
     ktest_tcb_configure(sub_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_subsched_thread), sub_stack_top);
-    std::uint32_t sub_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(sub_tcb, sub_baton);
+    std::uint32_t sub_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(sub_tcb, sub_sched);
 
     g_h_worker_started = false;
     g_h_timeout_occurred = false;
@@ -1631,21 +1631,21 @@ static void run_hierarchical_cartesian_scheduling_tests() {
 
     // Give sub-scheduler only 5000 us (5 ms). Worker has 200000 us (200 ms).
     // Sub-scheduler should expire first -> Upper Timeout!
-    res = oz::sys_baton_switch(sub_baton, 5000);
+    res = oz::sys_sched_node_switch(sub_sched, 5000);
     bool upper_timeout_ok = (g_h_worker_started && !g_h_worker_resumed && res.reason == oz::SchedReason::TIMEOUT);
     TEST_REPORT("KTEST", "Hierarchical Upper Timeout preemption (O(1) SplitAt)", upper_timeout_ok);
 
     // Now resume continuation with 50000 us quantum -> Direct Forwarding to Worker!
     g_h_timeout_occurred = true;
-    res = oz::sys_baton_switch(sub_baton, 50000);
+    res = oz::sys_sched_node_switch(sub_sched, 50000);
     bool direct_forward_ok = (g_h_worker_resumed && g_h_subsched_finished &&
                               (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Continuation resumption & Direct Forwarding (ZipMerge)", direct_forward_ok);
 
     oz::sys_cap_delete(w_tcb);
-    oz::sys_cap_delete(g_h_worker_baton);
+    oz::sys_cap_delete(g_h_worker_sched);
     oz::sys_cap_delete(sub_tcb);
-    oz::sys_cap_delete(sub_baton);
+    oz::sys_cap_delete(sub_sched);
 
     // 4. Unhandled exception / crash safe unwinding (BlockedOnFault -> SchedReason::BLOCKED + FaultNotif)
     std::uint32_t cr_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -1654,12 +1654,12 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, cr_stack, 0x7000f0000000ULL, 0x03, 16384);
     ktest_tcb_configure(cr_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_h_crash_worker), cr_stack_top);
-    std::uint32_t cr_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t cr_sched = oz::sys_sched_node_create(oz::CAP_RAM);
     std::uint32_t cr_fn = oz::sys_notification_create(oz::CAP_RAM);
     ktest_bind_tcb_fault_notif(cr_tcb, cr_fn, 0xF001ULL);
-    oz::sys_tcb_bind_baton(cr_tcb, cr_baton);
+    oz::sys_tcb_bind_sched_node(cr_tcb, cr_sched);
 
-    res = oz::sys_baton_switch(cr_baton, 50000);
+    res = oz::sys_sched_node_switch(cr_sched, 50000);
     std::uint64_t cr_fn_badge = 0;
     bool fault_ok = (res.reason == oz::SchedReason::BLOCKED &&
                      oz::sys_notification_poll(cr_fn, &cr_fn_badge) == 0 &&
@@ -1669,7 +1669,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
 
     oz::sys_cap_delete(cr_fn);
     oz::sys_cap_delete(cr_tcb);
-    oz::sys_cap_delete(cr_baton);
+    oz::sys_cap_delete(cr_sched);
 
     // 5. Eliminated TCBOp::Yield (op = 14) returns SYS_ERR_INVALID
     std::int64_t yield_ret = oz::sys_invoke(oz::CAP_SELF_TCB, 14ULL);
@@ -1710,7 +1710,7 @@ static void test_self_destruct_thread() {
     if (del_res == 0 && res != 0) {
         g_self_destruct_cspace_survived = true;
     }
-    oz::sys_baton_exit(0);
+    oz::sys_sched_node_exit(0);
 }
 
 static volatile bool g_tcb_destruct_ran = false;
@@ -1970,17 +1970,17 @@ static void run_capability_lifecycle_new_spec_tests() {
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, sender_stack, 0x700070000000ULL, 0x03, 16384);
             ktest_tcb_configure(sender_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(test_lazy_ipc_sender_thread), sender_stack_top);
-            std::uint32_t sender_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(sender_tcb, sender_baton);
+            std::uint32_t sender_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(sender_tcb, sender_sched);
 
             // Switch to sender: sender calls sys_call with transferred cap and blocks because lep1 has no receiver
-            oz::sys_baton_switch(sender_baton, 50000);
+            oz::sys_sched_node_switch(sender_sched, 50000);
 
             // Cancel sender's IPC while blocked
             oz::sys_tcb_cancel_ipc(sender_tcb);
 
             // Switch back to sender so sys_call unblocks with error
-            oz::sys_baton_switch(sender_baton);
+            oz::sys_sched_node_switch(sender_sched);
 
             // Verify: transferred cap is still in CSpace and functional!
             ktest_notif_signal(g_lazy_transferred_cap, 0x777);
@@ -1992,7 +1992,7 @@ static void run_capability_lifecycle_new_spec_tests() {
 
             oz::sys_cap_delete(g_lazy_transferred_cap);
             oz::sys_cap_delete(sender_tcb);
-            oz::sys_cap_delete(sender_baton);
+            oz::sys_cap_delete(sender_sched);
             oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, sender_stack);
             oz::sys_cap_delete(sender_stack);
             oz::sys_cap_delete(lep0);
@@ -2018,17 +2018,17 @@ static void run_capability_lifecycle_new_spec_tests() {
 
         ktest_tcb_configure(sd_tcb, sd_cs, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(test_self_destruct_thread), sd_stack_top);
-        std::uint32_t sd_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sd_tcb, sd_baton);
+        std::uint32_t sd_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sd_tcb, sd_sched);
 
         // Switch to self-destruct thread
-        auto switch_res = oz::sys_baton_switch(sd_baton, 50000);
+        auto switch_res = oz::sys_sched_node_switch(sd_sched, 50000);
 
         bool cspace_destruct_ok = g_self_destruct_ran && g_self_destruct_cspace_survived &&
                                   (switch_res.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(sd_tcb);
-        oz::sys_cap_delete(sd_baton);
+        oz::sys_cap_delete(sd_sched);
         oz::sys_cap_delete(sd_cs);
         oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x700080000000ULL);
         oz::sys_cap_delete(sd_stack);
@@ -2037,7 +2037,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         g_tcb_destruct_ran = false;
         std::uint32_t ut_tcb = oz::sys_ram_slice(oz::CAP_RAM, 16);
         std::uint32_t tcb2 = oz::sys_tcb_create(ut_tcb);
-        std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t stack2 = oz::sys_frame_alloc(oz::CAP_RAM, 4);
         std::uint64_t stack2_top = 0x700088000000ULL + 16384;
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, stack2, 0x700088000000ULL, 0x03, 16384);
@@ -2045,9 +2045,9 @@ static void run_capability_lifecycle_new_spec_tests() {
         g_tcb_self_destruct_ut = ut_tcb;
         ktest_tcb_configure(tcb2, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(test_tcb_self_destruct_thread), stack2_top);
-        oz::sys_tcb_bind_baton(tcb2, b2);
+        oz::sys_tcb_bind_sched_node(tcb2, b2);
 
-        auto switch2_res = oz::sys_baton_switch(b2, 50000);
+        auto switch2_res = oz::sys_sched_node_switch(b2, 50000);
         bool tcb_destruct_ok = g_tcb_destruct_ran && (switch2_res.reason != oz::SchedReason::NONE);
 
         // RAM should have been reset when test_tcb_self_destruct_thread called sys_ram_reset
@@ -2081,11 +2081,11 @@ static void run_capability_lifecycle_new_spec_tests() {
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, s_stack, S_STACK_VA, 0x03, 16384);
             ktest_tcb_configure(s_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(test_drop_on_fail_server_thread), S_STACK_VA + 16384);
-            std::uint32_t s_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(s_tcb, s_baton);
+            std::uint32_t s_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(s_tcb, s_sched);
 
             // Switch to server: server enters sys_reply_and_recv with recv_slot = 0
-            oz::sys_baton_switch(s_baton, 50000);
+            oz::sys_sched_node_switch(s_sched, 50000);
 
             // Client sends message with has_cap = true
             oz::IPCMessage send_msg{};
@@ -2110,7 +2110,7 @@ static void run_capability_lifecycle_new_spec_tests() {
                         data_only_ok && cap_survived);
 
             oz::sys_cap_delete(s_tcb);
-            oz::sys_cap_delete(s_baton);
+            oz::sys_cap_delete(s_sched);
             oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, S_STACK_VA);
             oz::sys_cap_delete(s_stack);
             oz::sys_cap_delete(dep0);
@@ -2232,7 +2232,7 @@ static void run_hierarchical_pagetable_tests() {
         TEST_REPORT("KTEST", "Zero padding waste with separated frame/kernel RAMs", setup_ok && all_frames_ok && full_ok);
     }
 
-    // 2. Direct RamOp::Retype (Notification, RecvEndpoint, Baton, TCB, CNode) & RamOp::Reset
+    // 2. Direct RamOp::Retype (Notification, RecvEndpoint, SchedNode, TCB, CNode) & RamOp::Reset
     {
         std::uint32_t arena = oz::sys_ram_slice(oz::CAP_RAM, 2);
         bool arena_ok = (arena != oz::INVALID_CAP_ID);
@@ -2242,7 +2242,7 @@ static void run_hierarchical_pagetable_tests() {
             if (notifs[i] == oz::INVALID_CAP_ID) arena_ok = false;
         }
         std::uint32_t ep_recv = arena_ok ? oz::sys_retype_recv_endpoint(arena) : oz::INVALID_CAP_ID;
-        std::uint32_t bat = arena_ok ? oz::sys_baton_create(arena) : oz::INVALID_CAP_ID;
+        std::uint32_t bat = arena_ok ? oz::sys_sched_node_create(arena) : oz::INVALID_CAP_ID;
         std::uint32_t tcb = arena_ok ? oz::sys_tcb_create(arena) : oz::INVALID_CAP_ID;
         std::uint32_t cn  = arena_ok ? oz::sys_cnode_create(arena, 2) : oz::INVALID_CAP_ID;
         std::uint32_t fr  = arena_ok ? oz::sys_frame_alloc(arena, 1) : oz::INVALID_CAP_ID;
@@ -2850,18 +2850,18 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke PageTable MapFrame and Unmap", map_ok && unmap_ok);
     }
 
-    // 6. Baton Invocation (BindNotif via r12)
+    // 6. SchedNode Invocation (BindNotif via r12)
     {
-        std::uint32_t baton = oz::sys_baton_create(oz::CAP_RAM);
-        bool create_ok = (baton != oz::INVALID_CAP_ID);
+        std::uint32_t sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        bool create_ok = (sched != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        int ret_bind = ktest_bind_baton_notif(baton, notif, 0x777);
+        int ret_bind = ktest_bind_sched_node_notif(sched, notif, 0x777);
         bool bind_ok = (ret_bind == 0);
 
         oz::sys_cap_delete(notif);
-        oz::sys_cap_delete(baton);
-        TEST_REPORT("KTEST", "sys_invoke Baton BindNotif", create_ok && bind_ok);
+        oz::sys_cap_delete(sched);
+        TEST_REPORT("KTEST", "sys_invoke SchedNode BindNotif", create_ok && bind_ok);
     }
 
     // 7. IRQHandler Invocation (ConfigureBudget via r13 & SetNotification via r12)
@@ -2960,8 +2960,8 @@ void run_step3_ipc_tests() {
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, srv_stack, SRV_STACK_VA, 0x03, 16384);
         ktest_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(step3_ipc_server_thread), SRV_STACK_VA + 16384);
-        std::uint32_t srv_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
+        std::uint32_t srv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_sched);
 
         // Client creates a notification cap to transfer to server
         std::uint32_t client_send_cap = oz::sys_notification_create(oz::CAP_RAM);
@@ -2969,7 +2969,7 @@ void run_step3_ipc_tests() {
         clear_slot(client_recv_slot);
 
         // Start server so it waits in Recv
-        oz::sys_baton_switch(srv_baton, 50000);
+        oz::sys_sched_node_switch(srv_sched, 50000);
 
         // Client issues Call: sends client_send_cap, expects reply into client_recv_slot
         std::uint64_t send_cptr = oz::to_root_cptr(client_send_cap);
@@ -2979,7 +2979,7 @@ void run_step3_ipc_tests() {
         auto call_res = oz::sys_invoke_ipc(rax, ep_cli, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555, send_cptr, recv_cptr);
 
         // Switch back to server so it returns from Reply and exits cleanly
-        oz::sys_baton_switch(srv_baton, 50000);
+        oz::sys_sched_node_switch(srv_sched, 50000);
 
         bool call_ok = (call_res.code == 0);
         bool regs_ok = (call_res.rsi == 0xAAAA && call_res.rdx == 0xBBBB && call_res.r10 == 0xCCCC &&
@@ -3131,11 +3131,11 @@ void run_step3_ipc_tests() {
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, srv_stack, SRV2_STACK_VA, 0x03, 16384);
         ktest_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                               reinterpret_cast<std::uint64_t>(step3_ipc_server_thread), SRV2_STACK_VA + 16384);
-        std::uint32_t srv_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
+        std::uint32_t srv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_sched);
 
         // Switch to server so it waits in Recv
-        oz::sys_baton_switch(srv_baton, 50000);
+        oz::sys_sched_node_switch(srv_sched, 50000);
 
         // Send 64-bit 2-level leaf_2lvl directly via r12
         std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
@@ -3143,7 +3143,7 @@ void run_step3_ipc_tests() {
         auto call_res = oz::sys_invoke_ipc(rax, ep_cli, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555, leaf_2lvl, 0);
 
         // Switch to server to let it exit
-        oz::sys_baton_switch(srv_baton, 50000);
+        oz::sys_sched_node_switch(srv_sched, 50000);
 
         bool call_ok = (call_res.code == 0);
         int sig_res = ktest_notif_signal(s_dest, 0x999);
@@ -3155,7 +3155,7 @@ void run_step3_ipc_tests() {
         oz::sys_cap_delete(test_notif);
         oz::sys_cap_delete(child_cnode);
         oz::sys_cap_delete(srv_tcb);
-        oz::sys_cap_delete(srv_baton);
+        oz::sys_cap_delete(srv_sched);
 
         TEST_REPORT("KTEST", "64-bit 2-level CPTR capability transfer via r12 without IPC Window",
                     call_ok && srv_cap_valid && g_step3_server_got_cap);
@@ -3284,11 +3284,11 @@ void run_transparent_interception_tests() {
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, srv_stack, PROXY_STACK_VA, 0x03, 16384);
     ktest_tcb_configure(srv_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(proxy_server_thread), PROXY_STACK_VA + 16384);
-    std::uint32_t srv_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
+    std::uint32_t srv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(srv_tcb, srv_sched);
 
     // Initial switch to server so it enters Recv
-    oz::sys_baton_switch(srv_baton, 50000);
+    oz::sys_sched_node_switch(srv_sched, 50000);
 
     // c) Client issues regular sys_invoke(v_tcb, TCBOp::SetContext, ...)
     std::int64_t invoke_res = oz::sys_invoke(
@@ -3353,7 +3353,7 @@ void run_transparent_interception_tests() {
     oz::sys_cap_delete(ep_srv_err);
 
     // Switch to server to allow it to exit cleanly
-    oz::sys_baton_switch(srv_baton, 50000);
+    oz::sys_sched_node_switch(srv_sched, 50000);
 
     // Abnormal Case 4: Server teardown unblocking & error propagation
     // Deleting server endpoint closes the channel peer
@@ -3366,7 +3366,7 @@ void run_transparent_interception_tests() {
     oz::sys_cap_delete(srv_stack);
     oz::sys_cap_delete(real_tcb);
     oz::sys_cap_delete(v_tcb);
-    oz::sys_cap_delete(srv_baton);
+    oz::sys_cap_delete(srv_sched);
     oz::sys_cap_delete(srv_tcb);
 }
 
@@ -3773,7 +3773,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
 }
 
 // =============================================================================
-// 15. Thread/Baton State Machine & ReplyRecv Bugfix Tests
+// 15. Thread/SchedNode State Machine & ReplyRecv Bugfix Tests
 // =============================================================================
 static volatile std::uint32_t g_rr_ep_s = 0;
 static volatile std::uint32_t g_rr_ep_c = 0;
@@ -3866,7 +3866,7 @@ static void sm_sys_exit_worker() {
 }
 
 static void run_state_machine_and_replyrecv_tests() {
-    oz::sys_debug_print("\n\r--- 15. Thread/Baton State Machine & ReplyRecv Tests ---\n\r");
+    oz::sys_debug_print("\n\r--- 15. Thread/SchedNode State Machine & ReplyRecv Tests ---\n\r");
 
     auto make_worker = [](void (*entry)(), std::uint64_t stack_va) -> std::uint32_t {
         std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -3877,7 +3877,7 @@ static void run_state_machine_and_replyrecv_tests() {
         return tcb;
     };
 
-    // 1. ReplyRecv Phase 1 transfer error (with and without own_baton)
+    // 1. ReplyRecv Phase 1 transfer error (with and without own_sched)
     for (int with_own = 0; with_own <= 1; ++with_own) {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
@@ -3886,31 +3886,31 @@ static void run_state_machine_and_replyrecv_tests() {
 
         std::uint32_t srv_tcb = make_worker(rr_phase1_err_server_worker,
                                             with_own ? 0x700300000000ULL : 0x700301000000ULL);
-        std::uint32_t srv_init_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_init_b);
-        oz::sys_baton_switch(srv_init_b, 50000);
+        std::uint32_t srv_init_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_init_b);
+        oz::sys_sched_node_switch(srv_init_b, 50000);
         if (!with_own) {
-            oz::sys_tcb_unbind_baton(srv_tcb);
+            oz::sys_tcb_unbind_sched_node(srv_tcb);
             oz::sys_cap_delete(srv_init_b);
         }
 
         std::uint32_t cli_tcb = make_worker(rr_test_client_worker,
                                             with_own ? 0x700302000000ULL : 0x700303000000ULL);
-        std::uint32_t cli_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cli_tcb, cli_b);
+        std::uint32_t cli_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_b);
 
         g_rr_phase1_err = 0;
         g_rr_cli_ok = false;
-        oz::SchedResult cres = oz::sys_baton_switch(cli_b, 100000);
+        oz::SchedResult cres = oz::sys_sched_node_switch(cli_b, 100000);
         bool ok = (g_rr_phase1_err < 0 && g_rr_cli_ok &&
                    (cres.reason == oz::SchedReason::ORPHANED));
         if (with_own) {
-            oz::sys_baton_switch(srv_init_b, 50000);
+            oz::sys_sched_node_switch(srv_init_b, 50000);
             oz::sys_cap_delete(srv_init_b);
         } else {
-            std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, b2);
-            oz::sys_baton_switch(b2, 50000);
+            std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, b2);
+            oz::sys_sched_node_switch(b2, 50000);
             oz::sys_cap_delete(b2);
         }
         oz::sys_cap_delete(srv_tcb);
@@ -3920,12 +3920,12 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_cap_delete(ep_s);
 
         TEST_REPORT("KTEST",
-                    with_own ? "ReplyRecv Phase 1 error preserves baton & retries (own_baton != null)"
-                             : "ReplyRecv Phase 1 error preserves baton & retries (own_baton == null)",
+                    with_own ? "ReplyRecv Phase 1 error preserves sched & retries (own_sched != null)"
+                             : "ReplyRecv Phase 1 error preserves sched & retries (own_sched == null)",
                     ok);
     }
 
-    // 2. ReplyRecv Phase 2 invalid ep_cptr (with own_baton != null and == null)
+    // 2. ReplyRecv Phase 2 invalid ep_cptr (with own_sched != null and == null)
     for (int with_own = 0; with_own <= 1; ++with_own) {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
@@ -3934,41 +3934,41 @@ static void run_state_machine_and_replyrecv_tests() {
 
         std::uint32_t srv_tcb = make_worker(rr_phase2_err_server_worker,
                                             with_own ? 0x700304000000ULL : 0x700305000000ULL);
-        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t RR_BADGE = 0x1234;
         if (with_own) {
-            ktest_bind_baton_notif(srv_b, srv_notif, RR_BADGE);
+            ktest_bind_sched_node_notif(srv_b, srv_notif, RR_BADGE);
         }
-        oz::sys_tcb_bind_baton(srv_tcb, srv_b);
-        oz::sys_baton_switch(srv_b, 50000);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_b);
+        oz::sys_sched_node_switch(srv_b, 50000);
         if (!with_own) {
-            oz::sys_tcb_unbind_baton(srv_tcb);
+            oz::sys_tcb_unbind_sched_node(srv_tcb);
             oz::sys_cap_delete(srv_b);
         }
 
         std::uint32_t cli_tcb = make_worker(rr_test_client_worker,
                                             with_own ? 0x700306000000ULL : 0x700307000000ULL);
-        std::uint32_t cli_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cli_tcb, cli_b);
+        std::uint32_t cli_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_b);
 
         g_rr_phase2_err = 0;
         g_rr_cli_ok = false;
-        oz::SchedResult cres = oz::sys_baton_switch(cli_b, 100000);
+        oz::SchedResult cres = oz::sys_sched_node_switch(cli_b, 100000);
 
         bool notif_ok = true;
         if (with_own) {
             std::uint64_t badge = 0;
             notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == RR_BADGE);
-            oz::sys_baton_switch(srv_b, 50000);
+            oz::sys_sched_node_switch(srv_b, 50000);
             oz::sys_cap_delete(srv_b);
         } else {
-            std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-            ktest_bind_baton_notif(b2, srv_notif, RR_BADGE);
-            oz::sys_tcb_bind_baton(srv_tcb, b2);
+            std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+            ktest_bind_sched_node_notif(b2, srv_notif, RR_BADGE);
+            oz::sys_tcb_bind_sched_node(srv_tcb, b2);
             std::uint64_t badge = 0;
             notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == RR_BADGE);
-            oz::sys_baton_switch(b2, 50000);
+            oz::sys_sched_node_switch(b2, 50000);
             oz::sys_cap_delete(b2);
         }
 
@@ -3985,12 +3985,12 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_cap_delete(ep_s);
 
         TEST_REPORT("KTEST",
-                    with_own ? "ReplyRecv Phase 2 error returns baton & notifies (own_baton != null)"
-                             : "ReplyRecv Phase 2 error returns baton & resumes on bind (own_baton == null)",
+                    with_own ? "ReplyRecv Phase 2 error returns sched & notifies (own_sched != null)"
+                             : "ReplyRecv Phase 2 error returns sched & resumes on bind (own_sched == null)",
                     ok);
     }
 
-    // 3. Standalone Syscall::Reply (with own_baton != null and == null)
+    // 3. Standalone Syscall::Reply (with own_sched != null and == null)
     for (int with_own = 0; with_own <= 1; ++with_own) {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
@@ -3999,41 +3999,41 @@ static void run_state_machine_and_replyrecv_tests() {
 
         std::uint32_t srv_tcb = make_worker(rr_standalone_reply_server_worker,
                                             with_own ? 0x700308000000ULL : 0x700309000000ULL);
-        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t SR_BADGE = 0x5678;
         if (with_own) {
-            ktest_bind_baton_notif(srv_b, srv_notif, SR_BADGE);
+            ktest_bind_sched_node_notif(srv_b, srv_notif, SR_BADGE);
         }
-        oz::sys_tcb_bind_baton(srv_tcb, srv_b);
-        oz::sys_baton_switch(srv_b, 50000);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_b);
+        oz::sys_sched_node_switch(srv_b, 50000);
         if (!with_own) {
-            oz::sys_tcb_unbind_baton(srv_tcb);
+            oz::sys_tcb_unbind_sched_node(srv_tcb);
             oz::sys_cap_delete(srv_b);
         }
 
         std::uint32_t cli_tcb = make_worker(rr_test_client_worker,
                                             with_own ? 0x70030A000000ULL : 0x70030B000000ULL);
-        std::uint32_t cli_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cli_tcb, cli_b);
+        std::uint32_t cli_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_b);
 
         g_rr_reply_res = -1;
         g_rr_cli_ok = false;
-        oz::sys_baton_switch(cli_b, 100000);
+        oz::sys_sched_node_switch(cli_b, 100000);
 
         bool notif_ok = false;
         if (with_own) {
             std::uint64_t badge = 0;
             notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == SR_BADGE);
-            oz::sys_baton_switch(srv_b, 50000);
+            oz::sys_sched_node_switch(srv_b, 50000);
             oz::sys_cap_delete(srv_b);
         } else {
-            std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-            ktest_bind_baton_notif(b2, srv_notif, SR_BADGE);
-            oz::sys_tcb_bind_baton(srv_tcb, b2);
+            std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+            ktest_bind_sched_node_notif(b2, srv_notif, SR_BADGE);
+            oz::sys_tcb_bind_sched_node(srv_tcb, b2);
             std::uint64_t badge = 0;
             notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == SR_BADGE);
-            oz::sys_baton_switch(b2, 50000);
+            oz::sys_sched_node_switch(b2, 50000);
             oz::sys_cap_delete(b2);
         }
 
@@ -4046,29 +4046,29 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_cap_delete(ep_s);
 
         TEST_REPORT("KTEST",
-                    with_own ? "Standalone Syscall::Reply notifies own_baton"
-                             : "Standalone Syscall::Reply resumes via BindBaton (own_baton == null)",
+                    with_own ? "Standalone Syscall::Reply notifies own_sched"
+                             : "Standalone Syscall::Reply resumes via BindSchedNode (own_sched == null)",
                     ok);
     }
 
     // 4. Empty VSpace Switch faults -> BlockedOnFault, Configure preserves BlockedOnFault, ResumeFault fires Unready->Ready
     {
         std::uint32_t u_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-        std::uint32_t u_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t u_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t u_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t u_fnotif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t U_BADGE = 0xAAA1;
         static constexpr std::uint64_t U_FBADGE = 0xFA01;
-        ktest_bind_baton_notif(u_baton, u_notif, U_BADGE);
+        ktest_bind_sched_node_notif(u_sched, u_notif, U_BADGE);
         ktest_bind_tcb_fault_notif(u_tcb, u_fnotif, U_FBADGE);
-        oz::sys_tcb_bind_baton(u_tcb, u_baton);
+        oz::sys_tcb_bind_sched_node(u_tcb, u_sched);
 
-        // Fresh TCB starts Runnable -> BindBaton immediately fires 1st Ready notification
+        // Fresh TCB starts Runnable -> BindSchedNode immediately fires 1st Ready notification
         std::uint64_t pre_badge = 0;
         bool pre_notified = (oz::sys_notification_poll(u_notif, &pre_badge) == 0 && pre_badge == U_BADGE);
 
         // Switch onto empty VSpace -> instruction-fetch #PF -> BlockedOnFault + fault_notif
-        oz::SchedResult pre_sw = oz::sys_baton_switch(u_baton, 50000);
+        oz::SchedResult pre_sw = oz::sys_sched_node_switch(u_sched, 50000);
         std::uint64_t f_badge = 0;
         bool faulted_blocked = (pre_sw.reason == oz::SchedReason::BLOCKED &&
                                 oz::sys_notification_poll(u_fnotif, &f_badge) == 0 && f_badge == U_FBADGE);
@@ -4088,52 +4088,52 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint64_t post_badge = 0;
         bool post_notified = (rf_res == 0 &&
                               oz::sys_notification_poll(u_notif, &post_badge) == 0 && post_badge == U_BADGE);
-        oz::SchedResult post_sw = oz::sys_baton_switch(u_baton, 50000);
+        oz::SchedResult post_sw = oz::sys_sched_node_switch(u_sched, 50000);
         bool post_ran = (post_sw.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(u_fnotif);
         oz::sys_cap_delete(u_notif);
         oz::sys_cap_delete(u_tcb);
-        oz::sys_cap_delete(u_baton);
+        oz::sys_cap_delete(u_sched);
         TEST_REPORT("KTEST", "Empty VSpace Switch faults -> Configure preserves BlockedOnFault -> ResumeFault fires Ready",
                     pre_notified && faulted_blocked && cfg_silent && post_notified && post_ran);
     }
 
-    // 5. Blocked thread BindBaton preserves Blocked state (no state overwrite)
+    // 5. Blocked thread BindSchedNode preserves Blocked state (no state overwrite)
     {
         g_sm_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_sm_woke = false;
         std::uint32_t b_tcb = make_worker(sm_notif_wait_worker, 0x70030D000000ULL);
-        std::uint32_t b_baton1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_baton2 = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_sched1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_sched2 = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t B_BADGE = 0xBBB2;
-        ktest_bind_baton_notif(b_baton2, w_notif, B_BADGE);
+        ktest_bind_sched_node_notif(b_sched2, w_notif, B_BADGE);
 
-        oz::sys_tcb_bind_baton(b_tcb, b_baton1);
-        oz::SchedResult r1 = oz::sys_baton_switch(b_baton1, 50000);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_sched1);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b_sched1, 50000);
         bool blocked1 = (r1.reason == oz::SchedReason::BLOCKED && !g_sm_woke);
 
-        oz::sys_tcb_bind_baton(b_tcb, b_baton2);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_sched2);
         std::uint64_t poll1 = 0;
         bool no_spurious = (oz::sys_notification_poll(w_notif, &poll1) == oz::SYS_ERR_WOULDBLOCK);
-        oz::SchedResult r2 = oz::sys_baton_switch(b_baton2, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b_sched2, 50000);
         bool still_blocked = (r2.reason == oz::SchedReason::BLOCKED && !g_sm_woke);
 
         ktest_notif_signal(g_sm_notif, 1);
         std::uint64_t poll2 = 0;
         bool woke_notif = (oz::sys_notification_poll(w_notif, &poll2) == 0 && poll2 == B_BADGE);
-        oz::SchedResult r3 = oz::sys_baton_switch(b_baton2, 50000);
+        oz::SchedResult r3 = oz::sys_sched_node_switch(b_sched2, 50000);
         bool finished = (g_sm_woke && (r3.reason == oz::SchedReason::ORPHANED));
 
         oz::sys_cap_delete(g_sm_notif);
         g_sm_notif = 0;
         oz::sys_cap_delete(w_notif);
         oz::sys_cap_delete(b_tcb);
-        oz::sys_cap_delete(b_baton1);
-        oz::sys_cap_delete(b_baton2);
+        oz::sys_cap_delete(b_sched1);
+        oz::sys_cap_delete(b_sched2);
 
-        TEST_REPORT("KTEST", "Blocked thread BindBaton preserves Blocked & wakes on Signal",
+        TEST_REPORT("KTEST", "Blocked thread BindSchedNode preserves Blocked & wakes on Signal",
                     blocked1 && no_spurious && still_blocked && woke_notif && finished);
     }
 
@@ -4141,23 +4141,23 @@ static void run_state_machine_and_replyrecv_tests() {
     {
         g_sm_spin_stop = false;
         std::uint32_t sp_tcb = make_worker(sm_spin_timeout_worker, 0x70030E000000ULL);
-        std::uint32_t sp_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t sp_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t sp_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sp_tcb, sp_baton);
-        ktest_bind_baton_notif(sp_baton, sp_notif, 0xCCC3);
+        oz::sys_tcb_bind_sched_node(sp_tcb, sp_sched);
+        ktest_bind_sched_node_notif(sp_sched, sp_notif, 0xCCC3);
 
         std::uint64_t dummy = 0;
         oz::sys_notification_poll(sp_notif, &dummy); // clear initial sync
 
-        oz::SchedResult tres = oz::sys_baton_switch(sp_baton, 2000);
+        oz::SchedResult tres = oz::sys_sched_node_switch(sp_sched, 2000);
         bool timeout_ok = (tres.reason == oz::SchedReason::TIMEOUT);
         bool no_timeout_notif = (oz::sys_notification_poll(sp_notif, &dummy) == oz::SYS_ERR_WOULDBLOCK);
 
         g_sm_spin_stop = true;
-        oz::sys_baton_switch(sp_baton, 50000);
+        oz::sys_sched_node_switch(sp_sched, 50000);
         oz::sys_cap_delete(sp_notif);
         oz::sys_cap_delete(sp_tcb);
-        oz::sys_cap_delete(sp_baton);
+        oz::sys_cap_delete(sp_sched);
 
         // Also test ReplyRecv -> BlockedOnRecv spurious suppression
         std::uint32_t ep_c = 0, ep_s = 0;
@@ -4166,13 +4166,13 @@ static void run_state_machine_and_replyrecv_tests() {
         g_rr_ep_s = ep_s;
 
         std::uint32_t srv_tcb = make_worker(rr_standalone_reply_server_worker, 0x70030F000000ULL);
-        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_b);
-        ktest_bind_baton_notif(srv_b, srv_notif, 0xDDD4);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_b);
+        ktest_bind_sched_node_notif(srv_b, srv_notif, 0xDDD4);
         oz::sys_notification_poll(srv_notif, &dummy);
 
-        oz::SchedResult sres = oz::sys_baton_switch(srv_b, 50000); // enters BlockedOnRecv
+        oz::SchedResult sres = oz::sys_sched_node_switch(srv_b, 50000); // enters BlockedOnRecv
         bool srv_blocked = (sres.reason == oz::SchedReason::BLOCKED);
         bool no_recv_notif = (oz::sys_notification_poll(srv_notif, &dummy) == oz::SYS_ERR_WOULDBLOCK);
 
@@ -4189,30 +4189,30 @@ static void run_state_machine_and_replyrecv_tests() {
     // 7. Frozen subchain direct Switch rejected with SYS_ERR_DEADLK
     {
         std::uint32_t w_tcb = make_worker(test_h_worker_thread, 0x700310000000ULL);
-        g_h_worker_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w_tcb, g_h_worker_baton);
+        g_h_worker_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w_tcb, g_h_worker_sched);
 
         std::uint32_t sub_tcb = make_worker(test_h_subsched_thread, 0x700311000000ULL);
-        std::uint32_t sub_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sub_tcb, sub_baton);
+        std::uint32_t sub_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sub_tcb, sub_sched);
 
         g_h_worker_started = false;
         g_h_timeout_occurred = false;
         g_h_worker_resumed = false;
         g_h_subsched_finished = false;
 
-        oz::SchedResult ures = oz::sys_baton_switch(sub_baton, 5000);
-        oz::SchedResult direct_child = oz::sys_baton_switch(g_h_worker_baton, 50000);
+        oz::SchedResult ures = oz::sys_sched_node_switch(sub_sched, 5000);
+        oz::SchedResult direct_child = oz::sys_sched_node_switch(g_h_worker_sched, 50000);
         bool deadlk_rejected = (ures.reason == oz::SchedReason::TIMEOUT &&
                                 static_cast<std::int64_t>(direct_child.reason) == oz::SYS_ERR_DEADLK);
 
         g_h_timeout_occurred = true;
-        oz::sys_baton_switch(sub_baton, 50000);
+        oz::sys_sched_node_switch(sub_sched, 50000);
 
         oz::sys_cap_delete(w_tcb);
-        oz::sys_cap_delete(g_h_worker_baton);
+        oz::sys_cap_delete(g_h_worker_sched);
         oz::sys_cap_delete(sub_tcb);
-        oz::sys_cap_delete(sub_baton);
+        oz::sys_cap_delete(sub_sched);
 
         TEST_REPORT("KTEST", "Frozen subchain direct Switch rejected with SYS_ERR_DEADLK", deadlk_rejected);
     }
@@ -4222,13 +4222,13 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t pf_c = 0, pf_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &pf_c, &pf_s);
         std::uint32_t pf_tcb = make_worker(sm_pf_crash_worker, 0x700312000000ULL);
-        std::uint32_t pf_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t pf_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t pf_fn = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(pf_tcb, pf_c);
         ktest_bind_tcb_fault_notif(pf_tcb, pf_fn, 0xF002ULL);
-        oz::sys_tcb_bind_baton(pf_tcb, pf_baton);
+        oz::sys_tcb_bind_sched_node(pf_tcb, pf_sched);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(pf_baton, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(pf_sched, 50000);
         std::uint64_t b_pre = 0;
         bool blocked_on_pf = (r1.reason == oz::SchedReason::BLOCKED &&
                               oz::sys_notification_poll(pf_fn, &b_pre) == oz::SYS_ERR_WOULDBLOCK);
@@ -4237,7 +4237,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint64_t b_post = 0;
         bool notif_on_cancel = (oz::sys_notification_poll(pf_fn, &b_post) == 0 && b_post == 0xF002ULL);
         int cancel2_res = oz::sys_tcb_cancel_ipc(pf_tcb);
-        oz::SchedResult r2 = oz::sys_baton_switch(pf_baton, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(pf_sched, 50000);
         std::uint64_t b_resw = 0;
         bool fault_exit = (cancel_res == 0 && notif_on_cancel &&
                            cancel2_res == oz::SYS_ERR_INVALID_STATE &&
@@ -4248,7 +4248,7 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_cap_delete(pf_c);
         oz::sys_cap_delete(pf_s);
         oz::sys_cap_delete(pf_tcb);
-        oz::sys_cap_delete(pf_baton);
+        oz::sys_cap_delete(pf_sched);
 
         TEST_REPORT("KTEST", "Cancelled #PF Fault IPC falls through to BlockedOnFault",
                     blocked_on_pf && fault_exit);
@@ -4261,27 +4261,27 @@ static void run_state_machine_and_replyrecv_tests() {
         g_sm_irq_ep = irq_ep;
 
         std::uint32_t iw_tcb = make_worker(sm_irq_wait_worker, 0x700313000000ULL);
-        std::uint32_t iw_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t iw_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t iw_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t IW_BADGE = 0xEEE5;
-        ktest_bind_baton_notif(iw_baton, iw_notif, IW_BADGE);
-        oz::sys_tcb_bind_baton(iw_tcb, iw_baton);
+        ktest_bind_sched_node_notif(iw_sched, iw_notif, IW_BADGE);
+        oz::sys_tcb_bind_sched_node(iw_tcb, iw_sched);
 
         std::uint64_t dummy = 0;
         oz::sys_notification_poll(iw_notif, &dummy);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(iw_baton, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(iw_sched, 50000);
         bool blocked_irq = (r1.reason == oz::SchedReason::BLOCKED);
 
         oz::sys_irq_configure_budget(irq_cap, 0, 0);
         std::uint64_t badge = 0;
         bool woke_on_del = (oz::sys_notification_poll(iw_notif, &badge) == 0 && badge == IW_BADGE);
-        oz::SchedResult r2 = oz::sys_baton_switch(iw_baton, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(iw_sched, 50000);
         bool exited_clean = (r2.reason == oz::SchedReason::ORPHANED && g_sm_irq_wait_res == oz::SYS_ERR_CANCELLED);
 
         oz::sys_cap_delete(iw_notif);
         oz::sys_cap_delete(iw_tcb);
-        oz::sys_cap_delete(iw_baton);
+        oz::sys_cap_delete(iw_sched);
         oz::sys_cap_delete(irq_cap);
 
         TEST_REPORT("KTEST", "IRQ ConfigureBudget(0) unblocks waiting thread with SYS_ERR_CANCELLED",
@@ -4292,7 +4292,7 @@ static void run_state_machine_and_replyrecv_tests() {
     {
         std::uint32_t child_vs = oz::sys_vspace_create(oz::CAP_RAM);
         std::uint32_t v_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-        std::uint32_t v_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t v_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t v_fnotif = oz::sys_notification_create(oz::CAP_RAM);
 
         std::uint32_t code_fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
@@ -4309,10 +4309,10 @@ static void run_state_machine_and_replyrecv_tests() {
 
         ktest_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x00400000ULL, 0x700319001000ULL);
         ktest_bind_tcb_fault_notif(v_tcb, v_fnotif, 0xFA02ULL);
-        oz::sys_tcb_bind_baton(v_tcb, v_baton);
+        oz::sys_tcb_bind_sched_node(v_tcb, v_sched);
 
         // Before destroying child_vs -> runs cleanly until TIMEOUT (no fault)
-        oz::SchedResult pre_sw = oz::sys_baton_switch(v_baton, 2000);
+        oz::SchedResult pre_sw = oz::sys_sched_node_switch(v_sched, 2000);
         std::uint64_t pre_fb = 0;
         bool ran_ok = (pre_sw.reason == oz::SchedReason::TIMEOUT &&
                        oz::sys_notification_poll(v_fnotif, &pre_fb) == oz::SYS_ERR_WOULDBLOCK);
@@ -4320,14 +4320,14 @@ static void run_state_machine_and_replyrecv_tests() {
         // Evict child_vs -> next Switch executes on empty VSpace -> #PF -> BlockedOnFault
         oz::sys_cap_revoke(child_vs);
         oz::sys_cap_delete(child_vs);
-        oz::SchedResult sw = oz::sys_baton_switch(v_baton, 50000);
+        oz::SchedResult sw = oz::sys_sched_node_switch(v_sched, 50000);
         std::uint64_t post_fb = 0;
         bool faulted_ok = (sw.reason == oz::SchedReason::BLOCKED &&
                            oz::sys_notification_poll(v_fnotif, &post_fb) == 0 && post_fb == 0xFA02ULL);
 
         oz::sys_cap_delete(v_fnotif);
         oz::sys_cap_delete(v_tcb);
-        oz::sys_cap_delete(v_baton);
+        oz::sys_cap_delete(v_sched);
         oz::sys_cap_delete(code_ro);
         oz::sys_cap_revoke(code_fr);
         oz::sys_cap_delete(code_fr);
@@ -4344,7 +4344,7 @@ static void run_state_machine_and_replyrecv_tests() {
                     r_exit == oz::SYS_ERR_INVALID && r_bind == oz::SYS_ERR_INVALID);
     }
 
-    // 12. sys_exit(0) & sys_exit(42) signal CAP_EXIT_NOTIF and return SchedReason::ORPHANED via BindBaton(0)
+    // 12. sys_exit(0) & sys_exit(42) signal CAP_EXIT_NOTIF and return SchedReason::ORPHANED via BindSchedNode(0)
     {
         bool exit0_ok = false;
         bool exit42_ok = false;
@@ -4365,10 +4365,10 @@ static void run_state_machine_and_replyrecv_tests() {
 
             ktest_tcb_configure(ex_tcb, ex_cs, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(sm_sys_exit_worker), stack_va + 16384);
-            std::uint32_t ex_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(ex_tcb, ex_baton);
+            std::uint32_t ex_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(ex_tcb, ex_sched);
 
-            oz::SchedResult ex_res = oz::sys_baton_switch(ex_baton, 50000);
+            oz::SchedResult ex_res = oz::sys_sched_node_switch(ex_sched, 50000);
             std::uint64_t exit_badge = 0;
             int poll_res = oz::sys_notification_poll(exit_notif, &exit_badge);
 
@@ -4379,11 +4379,11 @@ static void run_state_machine_and_replyrecv_tests() {
             else exit42_ok = ok;
 
             oz::sys_cap_delete(ex_tcb);
-            oz::sys_cap_delete(ex_baton);
+            oz::sys_cap_delete(ex_sched);
             oz::sys_cap_delete(ex_cs);
             oz::sys_cap_delete(exit_notif);
         }
-        TEST_REPORT("KTEST", "sys_exit(0/42) signals CAP_EXIT_NOTIF and parks via BindBaton(0)",
+        TEST_REPORT("KTEST", "sys_exit(0/42) signals CAP_EXIT_NOTIF and parks via BindSchedNode(0)",
                     exit0_ok && exit42_ok);
     }
 }
@@ -4503,10 +4503,10 @@ static void s2_rflags_syscall_worker() {
 }
 
 static volatile std::uint32_t g_s2_chain_b_tcb = 0;
-static volatile std::uint32_t g_s2_chain_c_baton = 0;
+static volatile std::uint32_t g_s2_chain_c_sched = 0;
 static volatile bool g_s2_chain_c_ran = false;
 static void s2_chain_b_worker() {
-    oz::sys_baton_switch(g_s2_chain_c_baton, 50000);
+    oz::sys_sched_node_switch(g_s2_chain_c_sched, 50000);
     worker_exit();
 }
 
@@ -4516,10 +4516,10 @@ static void s2_chain_c_worker() {
     worker_exit();
 }
 
-static volatile std::uint32_t g_s2_self_baton_cap = 0;
-static volatile int g_s2_self_baton_del_res = -1;
-static void s2_self_baton_del_worker() {
-    g_s2_self_baton_del_res = oz::sys_cap_delete(g_s2_self_baton_cap);
+static volatile std::uint32_t g_s2_self_sched_cap = 0;
+static volatile int g_s2_self_sched_del_res = -1;
+static void s2_self_sched_del_worker() {
+    g_s2_self_sched_del_res = oz::sys_cap_delete(g_s2_self_sched_cap);
     // TCB remains alive and Runnable; exits cleanly once rebound
     worker_exit();
 }
@@ -4569,25 +4569,25 @@ static void run_single_kernel_stack_tests() {
         g_s2_wait2_res = 0;
         std::uint32_t t1 = make_worker(s2_notif_wait1_worker, 0x700400000000ULL);
         std::uint32_t t2 = make_worker(s2_notif_wait2_worker, 0x700401000000ULL);
-        std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-        // Bind baton b1 to the SAME notification to exercise reverse-unbind-before-wake
-        ktest_bind_baton_notif(b1, g_s2_notif, 0x1111);
-        oz::sys_tcb_bind_baton(t1, b1);
-        oz::sys_tcb_bind_baton(t2, b2);
+        std::uint32_t b1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        // Bind sched b1 to the SAME notification to exercise reverse-unbind-before-wake
+        ktest_bind_sched_node_notif(b1, g_s2_notif, 0x1111);
+        oz::sys_tcb_bind_sched_node(t1, b1);
+        oz::sys_tcb_bind_sched_node(t2, b2);
         std::uint64_t dummy = 0;
         oz::sys_notification_poll(g_s2_notif, &dummy); // Clear initial Unready->Ready notification
 
-        oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
-        oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b1, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b2, 50000);
         bool both_blocked = (r1.reason == oz::SchedReason::BLOCKED && r2.reason == oz::SchedReason::BLOCKED);
 
         oz::sys_cap_revoke(g_s2_notif);
         oz::sys_cap_delete(g_s2_notif);
         g_s2_notif = 0;
 
-        oz::SchedResult d1 = oz::sys_baton_switch(b1, 50000);
-        oz::SchedResult d2 = oz::sys_baton_switch(b2, 50000);
+        oz::SchedResult d1 = oz::sys_sched_node_switch(b1, 50000);
+        oz::SchedResult d2 = oz::sys_sched_node_switch(b2, 50000);
 
         bool cancelled_ok = (g_s2_wait1_res == oz::SYS_ERR_CANCELLED &&
                              g_s2_wait2_res == oz::SYS_ERR_CANCELLED &&
@@ -4608,18 +4608,18 @@ static void run_single_kernel_stack_tests() {
         g_s2_wait1_res = -1;
         g_s2_wait1_badge = 0;
         std::uint32_t t = make_worker(s2_notif_wait1_worker, 0x700402000000ULL);
-        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t, b);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t, b);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b, 50000);
         ktest_notif_signal(g_s2_notif, 0);
-        oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
         bool stayed_blocked = (r1.reason == oz::SchedReason::BLOCKED &&
                                r2.reason == oz::SchedReason::BLOCKED &&
                                g_s2_wait1_res == -1);
 
         ktest_notif_signal(g_s2_notif, 0x42ULL);
-        oz::SchedResult r3 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r3 = oz::sys_sched_node_switch(b, 50000);
         bool woke_on_nonzero = (g_s2_wait1_res == 0 &&
                                 g_s2_wait1_badge == 0x42ULL &&
                                 r3.reason == oz::SchedReason::ORPHANED);
@@ -4647,16 +4647,16 @@ static void run_single_kernel_stack_tests() {
         g_s2_pf_pager_saw_cap = true;
 
         std::uint32_t ptcb = make_worker(s2_pf_gpr_pager_worker, 0x700403000000ULL);
-        std::uint32_t pbat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(ptcb, pbat);
-        oz::sys_baton_switch(pbat, 50000);
+        std::uint32_t pbat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(ptcb, pbat);
+        oz::sys_sched_node_switch(pbat, 50000);
 
         std::uint32_t ctcb = make_worker(s2_pf_gpr_worker, 0x700404000000ULL);
-        std::uint32_t cbat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t cbat = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(ctcb, ep_c);
-        oz::sys_tcb_bind_baton(ctcb, cbat);
+        oz::sys_tcb_bind_sched_node(ctcb, cbat);
 
-        oz::SchedResult cres = oz::sys_baton_switch(cbat, 100000);
+        oz::SchedResult cres = oz::sys_sched_node_switch(cbat, 100000);
         bool gprs_ok = (g_s2_pf_post_regs[0]  == 0xDEAD000100000001ULL) &&
                        (g_s2_pf_post_regs[1]  == 0x1111222233334444ULL) &&
                        (g_s2_pf_post_regs[2]  == 0x2222333344445555ULL) &&
@@ -4689,13 +4689,13 @@ static void run_single_kernel_stack_tests() {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t t = make_worker(sm_pf_crash_worker, 0x700405000000ULL);
-        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(t, ep_c);
         ktest_bind_tcb_fault_notif(t, fn, 0xF003ULL);
-        oz::sys_tcb_bind_baton(t, b);
+        oz::sys_tcb_bind_sched_node(t, b);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b, 50000);
         std::uint64_t b_pre = 0;
         bool pre_ok = (oz::sys_notification_poll(fn, &b_pre) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(ep_s);
@@ -4703,7 +4703,7 @@ static void run_single_kernel_stack_tests() {
         std::uint64_t b_post = 0;
         bool post_ok = (oz::sys_notification_poll(fn, &b_post) == 0 && b_post == 0xF003ULL);
         int cancel_after = oz::sys_tcb_cancel_ipc(t);
-        oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
 
         oz::sys_cap_delete(fn);
         oz::sys_cap_delete(t);
@@ -4719,9 +4719,9 @@ static void run_single_kernel_stack_tests() {
     {
         g_s2_rflags_ok = false;
         std::uint32_t t = make_worker(s2_rflags_syscall_worker, 0x700406000000ULL);
-        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t, b);
-        oz::SchedResult res = oz::sys_baton_switch(b, 50000);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t, b);
+        oz::SchedResult res = oz::sys_sched_node_switch(b, 50000);
 
         oz::sys_cap_delete(t);
         oz::sys_cap_delete(b);
@@ -4733,16 +4733,16 @@ static void run_single_kernel_stack_tests() {
     {
         g_s2_chain_c_ran = false;
         std::uint32_t t_c = make_worker(s2_chain_c_worker, 0x700407000000ULL);
-        std::uint32_t b_c = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_c, b_c);
-        g_s2_chain_c_baton = b_c;
+        std::uint32_t b_c = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_c, b_c);
+        g_s2_chain_c_sched = b_c;
 
         std::uint32_t t_b = make_worker(s2_chain_b_worker, 0x700408000000ULL);
-        std::uint32_t b_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_b, b_b);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_b, b_b);
         g_s2_chain_b_tcb = t_b;
 
-        oz::SchedResult res = oz::sys_baton_switch(b_b, 100000);
+        oz::SchedResult res = oz::sys_sched_node_switch(b_b, 100000);
         oz::sys_cap_delete(b_b);
         oz::sys_cap_delete(t_c);
         oz::sys_cap_delete(b_c);
@@ -4750,27 +4750,27 @@ static void run_single_kernel_stack_tests() {
                     g_s2_chain_c_ran && res.reason == oz::SchedReason::ORPHANED);
     }
 
-    // 7. Self Baton deletion & Reply capability drop destruction on single kernel stack
+    // 7. Self SchedNode deletion & Reply capability drop destruction on single kernel stack
     {
-        // (a) Self Baton deletion: worker deletes own baton cap, survives & completes when rebound
-        g_s2_self_baton_del_res = -1;
-        std::uint32_t t = make_worker(s2_self_baton_del_worker, 0x700409000000ULL);
-        std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
-        g_s2_self_baton_cap = b1;
-        oz::sys_tcb_bind_baton(t, b1);
+        // (a) Self SchedNode deletion: worker deletes own sched cap, survives & completes when rebound
+        g_s2_self_sched_del_res = -1;
+        std::uint32_t t = make_worker(s2_self_sched_del_worker, 0x700409000000ULL);
+        std::uint32_t b1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_s2_self_sched_cap = b1;
+        oz::sys_tcb_bind_sched_node(t, b1);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
-        std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t, b2);
-        oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b1, 50000);
+        std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t, b2);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b2, 50000);
 
         oz::sys_cap_delete(t);
         oz::sys_cap_delete(b2);
-        bool self_baton_ok = (g_s2_self_baton_del_res == 0 &&
+        bool self_sched_ok = (g_s2_self_sched_del_res == 0 &&
                               r1.reason == oz::SchedReason::ORPHANED &&
                               r2.reason == oz::SchedReason::ORPHANED);
 
-        // (b) Reply capability drop triggering ~TCB / ~Baton cleanup via deferred cdt_remove_and_reparent
+        // (b) Reply capability drop triggering ~TCB / ~SchedNode cleanup via deferred cdt_remove_and_reparent
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         g_s2_drop_cli_ep = ep_c;
@@ -4778,17 +4778,17 @@ static void run_single_kernel_stack_tests() {
         g_s2_drop_cli_done = false;
 
         std::uint32_t stcb = make_worker(s2_drop_reply_server_worker, 0x70040A000000ULL);
-        std::uint32_t sbat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(stcb, sbat);
-        oz::sys_baton_switch(sbat, 50000);
+        std::uint32_t sbat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(stcb, sbat);
+        oz::sys_sched_node_switch(sbat, 50000);
 
         std::uint32_t ctcb = make_worker(s2_drop_reply_client_worker, 0x70040B000000ULL);
-        std::uint32_t cbat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(ctcb, cbat);
+        std::uint32_t cbat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(ctcb, cbat);
 
-        // Pass the sole Baton cap cbat in g_s2_drop_cap -> Reply drop destroys it cleanly!
+        // Pass the sole SchedNode cap cbat in g_s2_drop_cap -> Reply drop destroys it cleanly!
         g_s2_drop_cap = cbat;
-        oz::SchedResult dr = oz::sys_baton_switch(cbat, 100000);
+        oz::SchedResult dr = oz::sys_sched_node_switch(cbat, 100000);
         bool drop_ok = (dr.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(ep_c);
@@ -4797,8 +4797,8 @@ static void run_single_kernel_stack_tests() {
         oz::sys_cap_delete(sbat);
         oz::sys_cap_delete(ctcb);
 
-        TEST_REPORT("KTEST", "Self Baton deletion & Reply cap-drop destruction handled safely",
-                    self_baton_ok && drop_ok);
+        TEST_REPORT("KTEST", "Self SchedNode deletion & Reply cap-drop destruction handled safely",
+                    self_sched_ok && drop_ok);
     }
 }
 
@@ -4942,13 +4942,13 @@ void run_cnode_and_endpoint_rights_tests() {
         g_cr_srv_got_msg = false;
 
         std::uint32_t wtcb = ktest_make_worker(cr_echo_reply_worker, 0x70040C000000ULL);
-        std::uint32_t wbat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(wtcb, wbat);
-        oz::sys_baton_switch(wbat, 50000);
+        std::uint32_t wbat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wtcb, wbat);
+        oz::sys_sched_node_switch(wbat, 50000);
 
         auto msg_ok_res = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call),
                                              send_msg_only, 0xCAFE, 0, 0, 0, 0);
-        oz::sys_baton_switch(wbat, 50000);
+        oz::sys_sched_node_switch(wbat, 50000);
         oz::sys_cap_delete(wtcb);
         oz::sys_cap_delete(wbat);
 
@@ -4959,13 +4959,13 @@ void run_cnode_and_endpoint_rights_tests() {
         g_cr_srv_got_msg = false;
 
         std::uint32_t wtcb2 = ktest_make_worker(cr_echo_reply_worker, 0x70040D000000ULL);
-        std::uint32_t wbat2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(wtcb2, wbat2);
-        oz::sys_baton_switch(wbat2, 50000);
+        std::uint32_t wbat2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wtcb2, wbat2);
+        oz::sys_sched_node_switch(wbat2, 50000);
 
         std::uint64_t gr_call_rax = oz::pack_ipc_ctrl(oz::Syscall::Call);
         auto gr_res = oz::sys_invoke_ipc(gr_call_rax, send_grant_reply, 0xCAFE, 0, 0, 0, 0, 0, oz::to_root_cptr(cli_recv_slot));
-        oz::sys_baton_switch(wbat2, 50000);
+        oz::sys_sched_node_switch(wbat2, 50000);
         oz::sys_cap_delete(wtcb2);
         oz::sys_cap_delete(wbat2);
 
@@ -5011,7 +5011,7 @@ void run_cnode_and_endpoint_rights_tests() {
 static std::uint32_t g_ts_ep_cli = 0;
 static std::uint32_t g_ts_ep_srv = 0;
 static std::uint32_t g_ts_other_tcb = 0;
-static std::uint32_t g_ts_borrowed_baton = 0;
+static std::uint32_t g_ts_borrowed_sched = 0;
 static std::uint32_t g_ts_block_notif = 0;
 static volatile std::int64_t g_ts_srv_bind_borrowed_res = 0;
 static volatile std::int64_t g_ts_srv_self_cfg_res = 0;
@@ -5022,9 +5022,9 @@ static volatile bool g_ts_srv_checked = false;
 static void ts_srv_borrowed_worker() {
     oz::IPCMessage req{}, rep{};
     oz::sys_recv(g_ts_ep_srv, &req);
-    // While running on client's borrowed_baton:
-    // 1. BindBaton(other, borrowed_baton) must return SYS_ERR_BUSY (no Rebind-and-Switch)
-    g_ts_srv_bind_borrowed_res = oz::sys_tcb_bind_baton(g_ts_other_tcb, g_ts_borrowed_baton);
+    // While running on client's borrowed_sched:
+    // 1. BindSchedNode(other, borrowed_sched) must return SYS_ERR_BUSY (no Rebind-and-Switch)
+    g_ts_srv_bind_borrowed_res = oz::sys_tcb_bind_sched_node(g_ts_other_tcb, g_ts_borrowed_sched);
     // 2. Configure(self, ...) must return SYS_ERR_BUSY
     std::uint32_t self_tcb = current_worker_tcb_cap();
     g_ts_srv_self_cfg_res = oz::sys_tcb_configure(
@@ -5057,16 +5057,16 @@ static void ts_reconfig_v1_worker() {
 }
 
 static std::uint32_t g_ts_rebind_target_tcb = 0;
-static std::uint32_t g_ts_rebind_sub_baton = 0;
+static std::uint32_t g_ts_rebind_sub_sched = 0;
 static volatile std::int64_t g_ts_rebind_blk_res = -1;
 
 static void ts_rebind_empty_worker() {
-    oz::sys_tcb_bind_baton(g_ts_rebind_target_tcb, g_ts_rebind_sub_baton);
+    oz::sys_tcb_bind_sched_node(g_ts_rebind_target_tcb, g_ts_rebind_sub_sched);
     worker_exit();
 }
 
 static void ts_rebind_blocked_worker() {
-    g_ts_rebind_blk_res = oz::sys_tcb_bind_baton(g_ts_rebind_target_tcb, g_ts_rebind_sub_baton);
+    g_ts_rebind_blk_res = oz::sys_tcb_bind_sched_node(g_ts_rebind_target_tcb, g_ts_rebind_sub_sched);
     worker_exit();
 }
 
@@ -5075,10 +5075,10 @@ static void ts_reconfig_v2_worker() {
     worker_exit();
 }
 
-void run_tcb_configure_and_bind_baton_safety_tests() {
-    oz::sys_debug_print("\n\r--- 18. TCBOp::Configure Atomicity & BindBaton Safety Tests ---\n\r");
+void run_tcb_configure_and_bind_sched_safety_tests() {
+    oz::sys_debug_print("\n\r--- 18. TCBOp::Configure Atomicity & BindSchedNode Safety Tests ---\n\r");
 
-    // 1. Borrowed baton protection (running on borrowed_baton rejects BindBaton, IDLE rebind via call_root succeeds)
+    // 1. Borrowed sched protection (running on borrowed_sched rejects BindSchedNode, IDLE rebind via call_root succeeds)
     {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
@@ -5089,26 +5089,26 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         g_ts_other_tcb = other_tcb;
 
         std::uint32_t srv_tcb = ktest_make_worker(ts_srv_borrowed_worker, 0x700411000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000); // srv enters Recv
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000); // srv enters Recv
 
         std::uint32_t cli_tcb = ktest_make_worker(ts_cli_call_worker, 0x700412000000ULL);
-        std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-        g_ts_borrowed_baton = cli_bat;
-        oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+        std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_ts_borrowed_sched = cli_bat;
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
 
         g_ts_srv_bind_borrowed_res = 0;
         g_ts_srv_self_cfg_res = 0;
         g_ts_srv_checked = false;
         g_ts_restarted_ok = false;
         g_ts_spin_for_idle = true;
-        oz::SchedResult sw_to = oz::sys_baton_switch(cli_bat, 10000); // times out -> cli_bat is IDLE while borrowed by srv
-        std::int64_t idle_bind_res = oz::sys_tcb_bind_baton(other_tcb, cli_bat);
-        oz::SchedResult sw_other = oz::sys_baton_switch(cli_bat, 50000);
-        std::int64_t rebind_cli_res = oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+        oz::SchedResult sw_to = oz::sys_sched_node_switch(cli_bat, 10000); // times out -> cli_bat is IDLE while borrowed by srv
+        std::int64_t idle_bind_res = oz::sys_tcb_bind_sched_node(other_tcb, cli_bat);
+        oz::SchedResult sw_other = oz::sys_sched_node_switch(cli_bat, 50000);
+        std::int64_t rebind_cli_res = oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
         g_ts_spin_for_idle = false;
-        oz::SchedResult sw_done = oz::sys_baton_switch(cli_bat, 50000);
+        oz::SchedResult sw_done = oz::sys_sched_node_switch(cli_bat, 50000);
 
         oz::sys_cap_delete(cli_tcb);
         oz::sys_cap_delete(cli_bat);
@@ -5118,7 +5118,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::sys_cap_delete(ep_c);
         oz::sys_cap_delete(ep_s);
 
-        TEST_REPORT("KTEST", "Borrowed baton (running rejects BindBaton/Configure, IDLE rebind via call_root succeeds & resumes)",
+        TEST_REPORT("KTEST", "Borrowed sched (running rejects BindSchedNode/Configure, IDLE rebind via call_root succeeds & resumes)",
                     sw_to.reason == oz::SchedReason::TIMEOUT &&
                     g_ts_srv_checked &&
                     idle_bind_res == 0 &&
@@ -5137,36 +5137,36 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         ktest_bind_tcb_fault_notif(uncfg_tcb, uncfg_fn, 0xFA03ULL);
 
         std::uint32_t sub_tcb = ktest_make_worker(ts_rebind_empty_worker, 0x700416000000ULL);
-        std::uint32_t sub_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t sub_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_ts_rebind_target_tcb = uncfg_tcb;
-        g_ts_rebind_sub_baton = sub_bat;
-        oz::sys_tcb_bind_baton(sub_tcb, sub_bat);
-        oz::SchedResult r_sw = oz::sys_baton_switch(sub_bat, 50000);
+        g_ts_rebind_sub_sched = sub_bat;
+        oz::sys_tcb_bind_sched_node(sub_tcb, sub_bat);
+        oz::SchedResult r_sw = oz::sys_sched_node_switch(sub_bat, 50000);
         std::uint64_t uncfg_fb = 0;
         bool empty_rebind_ok = (r_sw.reason == oz::SchedReason::BLOCKED &&
                                 oz::sys_notification_poll(uncfg_fn, &uncfg_fb) == 0 && uncfg_fb == 0xFA03ULL);
 
         g_ts_block_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t blk_tcb = ktest_make_worker(ts_reconfig_v1_worker, 0x700413000000ULL);
-        std::uint32_t blk_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(blk_tcb, blk_bat);
-        oz::sys_baton_switch(blk_bat, 50000); // blk_tcb is now Blocked on g_ts_block_notif
+        std::uint32_t blk_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(blk_tcb, blk_bat);
+        oz::sys_sched_node_switch(blk_bat, 50000); // blk_tcb is now Blocked on g_ts_block_notif
 
         std::uint32_t blk_sw_tcb = ktest_make_worker(ts_rebind_blocked_worker, 0x700417000000ULL);
-        std::uint32_t blk_sw_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t blk_sw_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_ts_rebind_target_tcb = blk_tcb;
-        g_ts_rebind_sub_baton = blk_sw_bat;
+        g_ts_rebind_sub_sched = blk_sw_bat;
         g_ts_rebind_blk_res = -1;
-        oz::sys_tcb_bind_baton(blk_sw_tcb, blk_sw_bat);
-        oz::SchedResult r_blk_sw = oz::sys_baton_switch(blk_sw_bat, 50000);
+        oz::sys_tcb_bind_sched_node(blk_sw_tcb, blk_sw_bat);
+        oz::SchedResult r_blk_sw = oz::sys_sched_node_switch(blk_sw_bat, 50000);
 
         // Resume blk_sw_tcb on detached blk_bat so it stores g_ts_rebind_blk_res and exits
-        oz::sys_tcb_bind_baton(blk_sw_tcb, blk_bat);
-        oz::SchedResult r_sw_done = oz::sys_baton_switch(blk_bat, 50000);
+        oz::sys_tcb_bind_sched_node(blk_sw_tcb, blk_bat);
+        oz::SchedResult r_sw_done = oz::sys_sched_node_switch(blk_bat, 50000);
 
         // Unblock and clean up blk_tcb (now owning blk_sw_bat)
         ktest_notif_signal(g_ts_block_notif, 1);
-        oz::SchedResult r_blk_done = oz::sys_baton_switch(blk_sw_bat, 50000);
+        oz::SchedResult r_blk_done = oz::sys_sched_node_switch(blk_sw_bat, 50000);
 
         oz::sys_cap_delete(blk_sw_tcb);
         oz::sys_cap_delete(blk_sw_bat);
@@ -5204,8 +5204,8 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, w_stk, 0x700414000000ULL, 0x03, 16384);
         ktest_tcb_configure(w_tcb, cn_good, oz::CAP_SELF_VSPACE,
                             reinterpret_cast<std::uint64_t>(ts_atom_wait_and_sig_worker), 0x700414004000ULL);
-        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+        std::uint32_t w_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_bat);
 
         // (a) Invalid RIP must fail with SYS_ERR_INVALID and eliminated op=1 returns SYS_ERR_INVALID;
         //     original root_cslot (cn_good) MUST NOT be affected
@@ -5213,7 +5213,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         std::int64_t old_cfg_res = oz::sys_invoke(w_tcb, 1ULL); // eliminated TCBOp::Configure
 
         // (b) Run w_tcb until Blocked on g_ts_block_notif, then try SetCSpace/SetVSpace/SetContext -> SYS_ERR_INVALID_STATE
-        oz::sys_baton_switch(w_bat, 50000);
+        oz::sys_sched_node_switch(w_bat, 50000);
         std::int64_t blk_cs_res  = oz::sys_tcb_set_cspace(w_tcb, cn_bad);
         std::int64_t blk_vs_res  = oz::sys_tcb_set_vspace(w_tcb, oz::CAP_SELF_VSPACE);
         std::int64_t blk_ctx_res = oz::sys_tcb_set_context(
@@ -5221,7 +5221,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
 
         // Wake w_tcb and switch to it: if cn_good was preserved, it signals sig_notif with 0x777!
         ktest_notif_signal(g_ts_block_notif, 1);
-        oz::sys_baton_switch(w_bat, 50000);
+        oz::sys_sched_node_switch(w_bat, 50000);
         std::uint64_t sig_val = 0;
         bool cslot_preserved = (oz::sys_notification_poll(sig_notif, &sig_val) == 0 && sig_val == 0x777);
 
@@ -5245,16 +5245,16 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
     {
         std::uint32_t vs1 = oz::sys_vspace_create(oz::CAP_RAM);
         std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-        std::uint32_t d_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t d_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t d_fn = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(dummy_tcb, d_fn, 0xFA04ULL);
-        oz::sys_tcb_bind_baton(dummy_tcb, d_bat);
+        oz::sys_tcb_bind_sched_node(dummy_tcb, d_bat);
         ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, vs1,
                             reinterpret_cast<std::uint64_t>(ts_reconfig_v1_worker), 0x700415004000ULL);
         // Destroy vs1 -> Switch faults on empty VSpace -> BlockedOnFault
         oz::sys_cap_revoke(vs1);
         oz::sys_cap_delete(vs1);
-        oz::SchedResult pre_sw = oz::sys_baton_switch(d_bat, 50000);
+        oz::SchedResult pre_sw = oz::sys_sched_node_switch(d_bat, 50000);
         std::uint64_t d_fb = 0;
         bool fault_after_vs_del = (pre_sw.reason == oz::SchedReason::BLOCKED &&
                                    oz::sys_notification_poll(d_fn, &d_fb) == 0 && d_fb == 0xFA04ULL);
@@ -5266,7 +5266,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         int recfg_res = ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                                             reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700415004000ULL);
         int rf_res = oz::sys_tcb_resume_fault(dummy_tcb);
-        oz::SchedResult post_sw = oz::sys_baton_switch(d_bat, 50000);
+        oz::SchedResult post_sw = oz::sys_sched_node_switch(d_bat, 50000);
 
         oz::sys_cap_delete(d_fn);
         oz::sys_cap_delete(d_bat);
@@ -5278,7 +5278,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
     }
 }
 
-static std::uint32_t g_fs_child_baton = 0;
+static std::uint32_t g_fs_child_sched = 0;
 static volatile bool g_fs_c_ran_after_b_del = false;
 static volatile bool g_fs_b_entered = false;
 static volatile bool g_fs_c_entered = false;
@@ -5296,13 +5296,13 @@ static void fs_c_worker() {
 
 static void fs_b_worker() {
     g_fs_b_entered = true;
-    oz::SchedResult r = oz::sys_baton_switch(g_fs_child_baton, 50000);
+    oz::SchedResult r = oz::sys_sched_node_switch(g_fs_child_sched, 50000);
     g_fs_b_sw_reason = r.reason;
     worker_exit();
 }
 
-static void fs_suicide_baton_worker() {
-    oz::sys_cap_delete(g_fs_child_baton);
+static void fs_suicide_sched_worker() {
+    oz::sys_cap_delete(g_fs_child_sched);
     worker_exit();
 }
 
@@ -5317,16 +5317,16 @@ void run_frozen_subchain_lifecycle_tests() {
         g_fs_c_spin = true;
 
         std::uint32_t c_tcb = ktest_make_worker(fs_c_worker, 0x700420000000ULL);
-        std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(c_tcb, c_bat);
-        g_fs_child_baton = c_bat;
+        std::uint32_t c_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_bat);
+        g_fs_child_sched = c_bat;
 
         std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700421000000ULL);
-        std::uint32_t b_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(b_tcb, b_bat);
+        std::uint32_t b_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_bat);
 
         // Switch to B with short quantum (10ms) while B switches to C (50ms) -> B times out -> WAIT_START!
-        oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+        oz::SchedResult r_to = oz::sys_sched_node_switch(b_bat, 10000);
 
         // Destroy frozen root B while C is inside frozen subchain
         oz::sys_cap_delete(b_bat);
@@ -5334,7 +5334,7 @@ void run_frozen_subchain_lifecycle_tests() {
 
         // Now C must be IDLE and directly switchable!
         g_fs_c_spin = false;
-        oz::SchedResult r_c = oz::sys_baton_switch(c_bat, 50000);
+        oz::SchedResult r_c = oz::sys_sched_node_switch(c_bat, 50000);
 
         oz::sys_cap_delete(c_bat);
         oz::sys_cap_delete(c_tcb);
@@ -5345,27 +5345,27 @@ void run_frozen_subchain_lifecycle_tests() {
                     r_c.reason == oz::SchedReason::ORPHANED && g_fs_c_ran_after_b_del);
     }
 
-    // 2. Destroy frozen tail C's Baton / TCB / VSpace -> A calls Switch(B) and B resumes cleanly
+    // 2. Destroy frozen tail C's SchedNode / TCB / VSpace -> A calls Switch(B) and B resumes cleanly
     {
         bool bat_del_ok = false, tcb_del_ok = false, vs_del_ok = false;
 
-        // (a) Destroy C's Baton while frozen under WAIT_START B
+        // (a) Destroy C's SchedNode while frozen under WAIT_START B
         {
             g_fs_c_spin = true;
             std::uint32_t c_tcb = ktest_make_worker(fs_c_worker, 0x700422000000ULL);
-            std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(c_tcb, c_bat);
-            g_fs_child_baton = c_bat;
+            std::uint32_t c_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(c_tcb, c_bat);
+            g_fs_child_sched = c_bat;
 
             std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700423000000ULL);
-            std::uint32_t b_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(b_tcb, b_bat);
+            std::uint32_t b_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(b_tcb, b_bat);
 
-            oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::SchedResult r_to = oz::sys_sched_node_switch(b_bat, 10000);
             oz::sys_cap_revoke(c_bat);
-            oz::sys_cap_delete(c_bat); // destroy frozen tail C's Baton
+            oz::sys_cap_delete(c_bat); // destroy frozen tail C's SchedNode
             g_fs_b_sw_reason = oz::SchedReason::TIMEOUT;
-            oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
+            oz::SchedResult r_res = oz::sys_sched_node_switch(b_bat, 50000);
 
             oz::sys_cap_delete(b_bat);
             oz::sys_cap_delete(b_tcb);
@@ -5379,18 +5379,18 @@ void run_frozen_subchain_lifecycle_tests() {
         {
             g_fs_c_spin = true;
             std::uint32_t c_tcb = ktest_make_worker(fs_c_worker, 0x700424000000ULL);
-            std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(c_tcb, c_bat);
-            g_fs_child_baton = c_bat;
+            std::uint32_t c_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(c_tcb, c_bat);
+            g_fs_child_sched = c_bat;
 
             std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700425000000ULL);
-            std::uint32_t b_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(b_tcb, b_bat);
+            std::uint32_t b_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(b_tcb, b_bat);
 
-            oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::SchedResult r_to = oz::sys_sched_node_switch(b_bat, 10000);
             oz::sys_cap_delete(c_tcb); // destroy frozen tail C's TCB
             g_fs_b_sw_reason = oz::SchedReason::TIMEOUT;
-            oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
+            oz::SchedResult r_res = oz::sys_sched_node_switch(b_bat, 50000);
 
             oz::sys_cap_delete(b_bat);
             oz::sys_cap_delete(b_tcb);
@@ -5405,8 +5405,8 @@ void run_frozen_subchain_lifecycle_tests() {
             g_fs_c_spin = true;
             std::uint32_t c_vs = oz::sys_vspace_create(oz::CAP_RAM);
             std::uint32_t c_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-            std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(c_tcb, c_bat);
+            std::uint32_t c_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(c_tcb, c_bat);
             // Configure C on c_vs; C runs from shared text/stack? Wait: C needs stack mapped in c_vs!
             // Instead map a stack page in c_vs AND copy/alias code? Better: map shared code? No, just spin at user IP in c_vs?
             // Actually, ktest code is at 0x400000; easiest is to map a small code/stack page in c_vs or map CAP_SELF_VSPACE?
@@ -5422,17 +5422,17 @@ void run_frozen_subchain_lifecycle_tests() {
             std::uint32_t c_stk = oz::sys_frame_alloc(oz::CAP_RAM, 1);
             oz::sys_vspace_map_with_pagetables(c_vs, oz::CAP_RAM, c_stk, 0x700427000000ULL, 0x03, 4096);
             oz::sys_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, c_vs, 0x00400000ULL, 0x700427001000ULL);
-            g_fs_child_baton = c_bat;
+            g_fs_child_sched = c_bat;
 
             std::uint32_t b_tcb = ktest_make_worker(fs_b_worker, 0x700428000000ULL);
-            std::uint32_t b_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(b_tcb, b_bat);
+            std::uint32_t b_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(b_tcb, b_bat);
 
-            oz::SchedResult r_to = oz::sys_baton_switch(b_bat, 10000);
+            oz::SchedResult r_to = oz::sys_sched_node_switch(b_bat, 10000);
             oz::sys_cap_revoke(c_vs);
             oz::sys_cap_delete(c_vs); // evict C's VSpace while frozen under B
             g_fs_b_sw_reason = oz::SchedReason::ORPHANED;
-            oz::SchedResult r_res = oz::sys_baton_switch(b_bat, 50000);
+            oz::SchedResult r_res = oz::sys_sched_node_switch(b_bat, 50000);
 
             oz::sys_cap_delete(b_bat);
             oz::sys_cap_delete(b_tcb);
@@ -5446,27 +5446,27 @@ void run_frozen_subchain_lifecycle_tests() {
                          r_res.reason == oz::SchedReason::ORPHANED);
         }
 
-        TEST_REPORT("KTEST", "Frozen tail C Baton/TCB/VSpace destruction unwinds safely to B",
+        TEST_REPORT("KTEST", "Frozen tail C SchedNode/TCB/VSpace destruction unwinds safely to B",
                     bat_del_ok && tcb_del_ok && vs_del_ok);
     }
 
-    // 3. Running child destroys its own Baton -> parent resumes with SchedReason::ORPHANED
+    // 3. Running child destroys its own SchedNode -> parent resumes with SchedReason::ORPHANED
     {
-        std::uint32_t c_tcb = ktest_make_worker(fs_suicide_baton_worker, 0x700429000000ULL);
-        std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(c_tcb, c_bat);
-        g_fs_child_baton = c_bat;
+        std::uint32_t c_tcb = ktest_make_worker(fs_suicide_sched_worker, 0x700429000000ULL);
+        std::uint32_t c_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_bat);
+        g_fs_child_sched = c_bat;
 
-        oz::SchedResult r = oz::sys_baton_switch(c_bat, 50000);
+        oz::SchedResult r = oz::sys_sched_node_switch(c_bat, 50000);
         oz::sys_cap_delete(c_tcb);
 
-        TEST_REPORT("KTEST", "Running child Baton destruction returns SchedReason::ORPHANED to parent",
+        TEST_REPORT("KTEST", "Running child SchedNode destruction returns SchedReason::ORPHANED to parent",
                     r.reason == oz::SchedReason::ORPHANED);
     }
 }
 
 // -----------------------------------------------------------------------------
-// IPC Call Chain (CallNode) & Orthogonal CancelIPC/BindBaton Tests
+// IPC Call Chain (CallNode) & Orthogonal CancelIPC/BindSchedNode Tests
 // -----------------------------------------------------------------------------
 static std::uint32_t g_cc_ep1_send = 0;
 static std::uint32_t g_cc_ep1_recv = 0;
@@ -5475,7 +5475,7 @@ static std::uint32_t g_cc_ep2_recv = 0;
 static std::uint32_t g_cc_notif = 0;
 static std::uint32_t g_cc_s1_tcb = 0;
 static std::uint32_t g_cc_c_tcb = 0;
-static std::uint32_t g_cc_shared_baton = 0;
+static std::uint32_t g_cc_shared_sched = 0;
 
 static volatile bool g_cc_c_ok = false;
 static volatile int g_cc_c_call_ret = 0;
@@ -5574,7 +5574,7 @@ static void cc_self_cancel_s1() {
 }
 
 static void cc_rebind_helper_h() {
-    oz::sys_tcb_bind_baton(g_cc_s1_tcb, g_cc_shared_baton);
+    oz::sys_tcb_bind_sched_node(g_cc_s1_tcb, g_cc_shared_sched);
     worker_exit();
 }
 
@@ -5605,17 +5605,17 @@ void run_ipc_call_chain_tests() {
         std::uint32_t s1_tcb = ktest_make_worker(cc_roundtrip_s1, 0x700431000000ULL);
         std::uint32_t c_tcb  = ktest_make_worker(cc_roundtrip_c,  0x700432000000ULL);
 
-        std::uint32_t b_s2 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_c  = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c  = oz::sys_sched_node_create(oz::CAP_RAM);
 
-        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_tcb_bind_baton(c_tcb, b_c);
+        oz::sys_tcb_bind_sched_node(s2_tcb, b_s2);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
 
-        oz::sys_baton_switch(b_s2, 50000);
-        oz::sys_baton_switch(b_s1, 50000);
-        oz::SchedResult r = oz::sys_baton_switch(b_c, 100000);
+        oz::sys_sched_node_switch(b_s2, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
+        oz::SchedResult r = oz::sys_sched_node_switch(b_c, 100000);
 
         TEST_REPORT("KTEST", "3-hop Call chain C -> S1 -> S2 roundtrip",
                     g_cc_c_ok && r.reason == oz::SchedReason::ORPHANED);
@@ -5647,23 +5647,23 @@ void run_ipc_call_chain_tests() {
         std::uint32_t s1_tcb = ktest_make_worker(cc_call_s2_then_reply_c, 0x700434000000ULL);
         std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x700435000000ULL);
 
-        std::uint32_t b_s2 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_c  = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c  = oz::sys_sched_node_create(oz::CAP_RAM);
 
-        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_tcb_bind_baton(c_tcb, b_c);
+        oz::sys_tcb_bind_sched_node(s2_tcb, b_s2);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
 
-        oz::sys_baton_switch(b_s2, 50000);
-        oz::sys_baton_switch(b_s1, 50000);
-        oz::SchedResult r1 = oz::sys_baton_switch(b_c, 100000); // stops when S2 waits on notif
+        oz::sys_sched_node_switch(b_s2, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b_c, 100000); // stops when S2 waits on notif
 
         int cret = oz::sys_tcb_cancel_ipc(s1_tcb);
-        oz::SchedResult r2 = oz::sys_baton_switch(b_c, 100000); // resumes S1 -> replies 0x5555 to C
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b_c, 100000); // resumes S1 -> replies 0x5555 to C
 
         ktest_notif_signal(g_cc_notif, 1);
-        oz::SchedResult r3 = oz::sys_baton_switch(b_s2, 50000); // S2 continues on own b_s2
+        oz::SchedResult r3 = oz::sys_sched_node_switch(b_s2, 50000); // S2 continues on own b_s2
 
         bool ok = (r1.reason == oz::SchedReason::BLOCKED &&
                    cret == 0 &&
@@ -5702,18 +5702,18 @@ void run_ipc_call_chain_tests() {
         std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x700438000000ULL);
         g_cc_s1_tcb = s1_tcb;
 
-        std::uint32_t b_s2 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_c  = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c  = oz::sys_sched_node_create(oz::CAP_RAM);
 
-        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_tcb_bind_baton(c_tcb, b_c);
+        oz::sys_tcb_bind_sched_node(s2_tcb, b_s2);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
 
-        oz::sys_baton_switch(b_s2, 50000);
-        oz::sys_baton_switch(b_s1, 50000);
-        oz::SchedResult r1 = oz::sys_baton_switch(b_c, 100000); // S2 calls CancelIPC(S1) -> S1 replies -> C finishes!
-        oz::SchedResult r2 = oz::sys_baton_switch(b_s2, 50000); // S2 finishes after handback
+        oz::sys_sched_node_switch(b_s2, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b_c, 100000); // S2 calls CancelIPC(S1) -> S1 replies -> C finishes!
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b_s2, 50000); // S2 finishes after handback
 
         bool ok = (g_cc_s1_saw_cancel_before_s2_resumed &&
                    g_cc_s1_call_ret == oz::SYS_ERR_CANCELLED &&
@@ -5737,9 +5737,9 @@ void run_ipc_call_chain_tests() {
         oz::sys_cap_delete(g_cc_ep2_recv);
     }
 
-    // 3. Passive server S2 (own_baton == nullptr) promoted root of S2 -> S3:
-    //    3a. Normal BindBaton(S2, B_new) continues S3 without cancelling S2
-    //    3b. Rebind-and-Switch BindBaton(S2, B_h) dispatches S3 directly
+    // 3. Passive server S2 (own_sched == nullptr) promoted root of S2 -> S3:
+    //    3a. Normal BindSchedNode(S2, B_new) continues S3 without cancelling S2
+    //    3b. Rebind-and-Switch BindSchedNode(S2, B_h) dispatches S3 directly
     //    3c. CancelIPC(S2) cancels S2 and detaches S3
     {
         auto run_promoted_case = [&](int mode) -> bool {
@@ -5754,55 +5754,55 @@ void run_ipc_call_chain_tests() {
             std::uint32_t s2_tcb = ktest_make_worker(cc_call_s2_then_reply_c, 0x70043a000000ULL);
             std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x70043b000000ULL);
 
-            std::uint32_t b_init1 = oz::sys_baton_create(oz::CAP_RAM);
-            std::uint32_t b_init2 = oz::sys_baton_create(oz::CAP_RAM);
-            std::uint32_t b_c     = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b_init1 = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t b_init2 = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t b_c     = oz::sys_sched_node_create(oz::CAP_RAM);
 
-            oz::sys_tcb_bind_baton(s3_tcb, b_init1);
-            oz::sys_tcb_bind_baton(s2_tcb, b_init2);
-            oz::sys_tcb_bind_baton(c_tcb, b_c);
+            oz::sys_tcb_bind_sched_node(s3_tcb, b_init1);
+            oz::sys_tcb_bind_sched_node(s2_tcb, b_init2);
+            oz::sys_tcb_bind_sched_node(c_tcb, b_c);
 
-            oz::sys_baton_switch(b_init1, 50000);
-            oz::sys_baton_switch(b_init2, 50000);
-            oz::sys_tcb_unbind_baton(s3_tcb);
-            oz::sys_tcb_unbind_baton(s2_tcb);
+            oz::sys_sched_node_switch(b_init1, 50000);
+            oz::sys_sched_node_switch(b_init2, 50000);
+            oz::sys_tcb_unbind_sched_node(s3_tcb);
+            oz::sys_tcb_unbind_sched_node(s2_tcb);
 
             // Form C -> S2 -> S3, pause at notif inside S3
-            oz::sys_baton_switch(b_c, 100000);
-            // Cut C <-> S2 so passive S2 -> S3 is promoted root with S2->own_baton == nullptr
+            oz::sys_sched_node_switch(b_c, 100000);
+            // Cut C <-> S2 so passive S2 -> S3 is promoted root with S2->own_sched == nullptr
             oz::sys_tcb_cancel_ipc(c_tcb);
-            oz::sys_baton_switch(b_c, 50000); // finish C cleanly
+            oz::sys_sched_node_switch(b_c, 50000); // finish C cleanly
 
             bool ok = false;
             if (mode == 0) {
-                std::uint32_t b_new = oz::sys_baton_create(oz::CAP_RAM);
-                int bres = oz::sys_tcb_bind_baton(s2_tcb, b_new);
+                std::uint32_t b_new = oz::sys_sched_node_create(oz::CAP_RAM);
+                int bres = oz::sys_tcb_bind_sched_node(s2_tcb, b_new);
                 ktest_notif_signal(g_cc_notif, 1);
-                oz::SchedResult r = oz::sys_baton_switch(b_new, 100000);
+                oz::SchedResult r = oz::sys_sched_node_switch(b_new, 100000);
                 ok = (bres == 0 && g_cc_s2_ok && g_cc_s1_ok && g_cc_s1_call_ret == 0 &&
                       r.reason == oz::SchedReason::ORPHANED);
                 oz::sys_cap_delete(b_new);
             } else if (mode == 1) {
                 g_cc_s1_tcb = s2_tcb;
                 std::uint32_t h_tcb = ktest_make_worker(cc_rebind_helper_h, 0x70043c000000ULL);
-                std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-                g_cc_shared_baton = b_h;
-                oz::sys_tcb_bind_baton(h_tcb, b_h);
+                std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+                g_cc_shared_sched = b_h;
+                oz::sys_tcb_bind_sched_node(h_tcb, b_h);
                 ktest_notif_signal(g_cc_notif, 1);
-                oz::SchedResult r = oz::sys_baton_switch(b_h, 100000);
+                oz::SchedResult r = oz::sys_sched_node_switch(b_h, 100000);
                 ok = (g_cc_s2_ok && g_cc_s1_ok && g_cc_s1_call_ret == 0 &&
                       r.reason == oz::SchedReason::ORPHANED);
                 oz::sys_cap_delete(h_tcb);
                 oz::sys_cap_delete(b_h);
             } else {
                 int cret = oz::sys_tcb_cancel_ipc(s2_tcb);
-                std::uint32_t b_s2 = oz::sys_baton_create(oz::CAP_RAM);
-                std::uint32_t b_s3 = oz::sys_baton_create(oz::CAP_RAM);
-                oz::sys_tcb_bind_baton(s2_tcb, b_s2);
-                oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
-                oz::sys_tcb_bind_baton(s3_tcb, b_s3);
+                std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
+                std::uint32_t b_s3 = oz::sys_sched_node_create(oz::CAP_RAM);
+                oz::sys_tcb_bind_sched_node(s2_tcb, b_s2);
+                oz::SchedResult r_s2 = oz::sys_sched_node_switch(b_s2, 50000);
+                oz::sys_tcb_bind_sched_node(s3_tcb, b_s3);
                 ktest_notif_signal(g_cc_notif, 1);
-                oz::SchedResult r_s3 = oz::sys_baton_switch(b_s3, 50000);
+                oz::SchedResult r_s3 = oz::sys_sched_node_switch(b_s3, 50000);
                 ok = (cret == 0 && g_cc_s1_ok && g_cc_s1_call_ret == oz::SYS_ERR_CANCELLED &&
                       r_s2.reason == oz::SchedReason::ORPHANED && g_cc_s2_ok &&
                       r_s3.reason == oz::SchedReason::ORPHANED);
@@ -5824,7 +5824,7 @@ void run_ipc_call_chain_tests() {
             return ok;
         };
 
-        TEST_REPORT("KTEST", "Promoted passive S2->S3: BindBaton continues S3 without cancel",
+        TEST_REPORT("KTEST", "Promoted passive S2->S3: BindSchedNode continues S3 without cancel",
                     run_promoted_case(0));
         TEST_REPORT("KTEST", "Promoted passive S2->S3: Rebind-and-Switch dispatches S3",
                     run_promoted_case(1));
@@ -5844,23 +5844,23 @@ void run_ipc_call_chain_tests() {
         std::uint32_t s1_tcb = ktest_make_worker(cc_call_s2_then_reply_c, 0x70043e000000ULL);
         std::uint32_t c_tcb  = ktest_make_worker(cc_c_expect_val_or_fail, 0x70043f000000ULL);
 
-        std::uint32_t b_s2 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_c  = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c  = oz::sys_sched_node_create(oz::CAP_RAM);
 
-        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_tcb_bind_baton(c_tcb, b_c);
+        oz::sys_tcb_bind_sched_node(s2_tcb, b_s2);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
 
-        oz::sys_baton_switch(b_s2, 50000);
-        oz::sys_baton_switch(b_s1, 50000);
-        oz::sys_baton_switch(b_c, 100000);
+        oz::sys_sched_node_switch(b_s2, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
+        oz::sys_sched_node_switch(b_c, 100000);
 
         oz::sys_cap_delete(s1_tcb); // destroy middle S1!
-        oz::SchedResult r_c = oz::sys_baton_switch(b_c, 50000);
+        oz::SchedResult r_c = oz::sys_sched_node_switch(b_c, 50000);
 
         ktest_notif_signal(g_cc_notif, 1);
-        oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
+        oz::SchedResult r_s2 = oz::sys_sched_node_switch(b_s2, 50000);
 
         bool ok = (g_cc_c_call_ret == oz::SYS_ERR_CANCELLED &&
                    r_c.reason == oz::SchedReason::ORPHANED &&
@@ -5891,22 +5891,22 @@ void run_ipc_call_chain_tests() {
         std::uint32_t c_tcb  = ktest_make_worker(cc_roundtrip_c,  0x700442000000ULL);
         g_cc_c_tcb = c_tcb;
 
-        std::uint32_t b_s2 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_c  = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c  = oz::sys_sched_node_create(oz::CAP_RAM);
 
-        oz::sys_tcb_bind_baton(s2_tcb, b_s2);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_tcb_bind_baton(c_tcb, b_c);
+        oz::sys_tcb_bind_sched_node(s2_tcb, b_s2);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_tcb_bind_sched_node(c_tcb, b_c);
 
-        oz::sys_baton_switch(b_s2, 50000);
-        oz::sys_baton_switch(b_s1, 50000);
-        oz::SchedResult r = oz::sys_baton_switch(b_c, 100000);
+        oz::sys_sched_node_switch(b_s2, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
+        oz::SchedResult r = oz::sys_sched_node_switch(b_c, 100000);
         bool preempted_immediately = (r.reason == oz::SchedReason::ORPHANED && g_cc_s1_ok && !g_cc_s2_ok);
 
-        oz::SchedResult r_s2_blocked = oz::sys_baton_switch(b_s2, 50000);
-        oz::SchedResult r_s1 = oz::sys_baton_switch(b_s1, 50000);
-        oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
+        oz::SchedResult r_s2_blocked = oz::sys_sched_node_switch(b_s2, 50000);
+        oz::SchedResult r_s1 = oz::sys_sched_node_switch(b_s1, 50000);
+        oz::SchedResult r_s2 = oz::sys_sched_node_switch(b_s2, 50000);
         bool s2_resumed_cleanly = (r_s2_blocked.reason == oz::SchedReason::BLOCKED &&
                                    g_cc_s2_ok &&
                                    r_s1.reason == oz::SchedReason::ORPHANED &&
@@ -5928,7 +5928,7 @@ void run_ipc_call_chain_tests() {
 }
 
 // -----------------------------------------------------------------------------
-// Embedded Virtual IRQ Baton & RecvEndpoint Tests (§3.2)
+// Embedded Virtual IRQ SchedNode & RecvEndpoint Tests (§3.2)
 // -----------------------------------------------------------------------------
 static std::uint32_t g_vi_irq_ep = 0;
 static std::uint32_t g_vi_notif = 0;
@@ -6011,8 +6011,8 @@ static void vi_spin_handler() {
     worker_exit();
 }
 
-void run_irq_virtual_baton_tests() {
-    oz::sys_debug_print("\n\r--- 21. IRQ Embedded Virtual Baton & RecvEndpoint Tests ---\n\r");
+void run_irq_virtual_sched_tests() {
+    oz::sys_debug_print("\n\r--- 21. IRQ Embedded Virtual SchedNode & RecvEndpoint Tests ---\n\r");
 
     // 1. ObjectRights::RecvEndpoint separation (IRQ vs Normal RecvEndpoint)
     {
@@ -6050,9 +6050,9 @@ void run_irq_virtual_baton_tests() {
         g_vi_fast_count = 0;
 
         std::uint32_t h_tcb = ktest_make_worker(vi_fast_handler, 0x700450000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000); // H enters sys_recv(g_vi_irq_ep)
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000); // H enters sys_recv(g_vi_irq_ep)
 
         oz::sys_irq_trigger(irq);
         for (int i = 0; i < 1000 && g_vi_fast_count < 1; ++i) {
@@ -6069,7 +6069,7 @@ void run_irq_virtual_baton_tests() {
         bool sig_ok = (oz::sys_notification_poll(g_vi_notif, &badge) == 0 && (badge & 2));
 
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(g_vi_notif);
@@ -6093,17 +6093,17 @@ void run_irq_virtual_baton_tests() {
         g_vi_h_finished_demoted = false;
 
         std::uint32_t s1_tcb = ktest_make_worker(vi_s1_server, 0x700451000000ULL);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_baton_switch(b_s1, 50000); // S1 waiting in recv_waiter
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_sched_node_switch(b_s1, 50000); // S1 waiting in recv_waiter
 
         std::uint32_t h_tcb = ktest_make_worker(vi_call_handler, 0x700452000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t h_ready_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t H_READY_BADGE = 0xCAFE;
-        ktest_bind_baton_notif(b_h, h_ready_notif, H_READY_BADGE);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000); // H waiting in irq recv_waiter
+        ktest_bind_sched_node_notif(b_h, h_ready_notif, H_READY_BADGE);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000); // H waiting in irq recv_waiter
 
         // 3a. Fast Path Call: R_IRQ -> H -> S1 -> Reply -> ReplyRecv without blocking
         oz::sys_irq_trigger(irq);
@@ -6112,7 +6112,7 @@ void run_irq_virtual_baton_tests() {
         }
         bool fast_call_ok = (g_vi_s1_count == 1 && !g_vi_h_after_call);
 
-        // 3b. Block inside S1 -> demote R_IRQ -> H -> S1 to H->own_baton (b_h), resume ktest!
+        // 3b. Block inside S1 -> demote R_IRQ -> H -> S1 to H->own_sched (b_h), resume ktest!
         g_vi_demote_mode = true;
         oz::sys_irq_trigger(irq);
         for (int i = 0; i < 1000 && g_vi_demote_s1_entered == 0; ++i) {
@@ -6120,11 +6120,11 @@ void run_irq_virtual_baton_tests() {
         }
         bool demoted_immediately = (g_vi_s1_count == 2 && g_vi_demote_s1_entered == 1 && !g_vi_h_after_call);
 
-        // Unblock S1, verify H->own_baton Ready notification & resume promoted H -> S1 chain
+        // Unblock S1, verify H->own_sched Ready notification & resume promoted H -> S1 chain
         ktest_notif_signal(g_vi_block_notif, 1);
         std::uint64_t h_badge = 0;
         bool h_notified = (oz::sys_notification_poll(h_ready_notif, &h_badge) == 0 && h_badge == H_READY_BADGE);
-        oz::SchedResult r_demoted = oz::sys_baton_switch(b_h, 50000);
+        oz::SchedResult r_demoted = oz::sys_sched_node_switch(b_h, 50000);
         bool demoted_finished = (g_vi_h_finished_demoted && r_demoted.reason == oz::SchedReason::BLOCKED);
 
         // Case B Auto-Unmask on ReplyRecv must let a 3rd Fast Path IRQ fire cleanly!
@@ -6137,8 +6137,8 @@ void run_irq_virtual_baton_tests() {
         oz::sys_irq_configure_budget(irq, 0, 0);
         oz::sys_cap_delete(g_vi_s1_recv);
         oz::sys_cap_delete(g_vi_s1_send);
-        oz::sys_baton_switch(b_s1, 50000);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(s1_tcb);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_s1);
@@ -6172,9 +6172,9 @@ void run_irq_virtual_baton_tests() {
         g_vi_spin_entered = false;
         g_vi_spin_stop = false;
         std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700453000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000); // H enters recv(g_vi_irq_ep)
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000); // H enters recv(g_vi_irq_ep)
 
         oz::sys_irq_trigger(irq);
         std::uint64_t ex_badge = 0;
@@ -6197,7 +6197,7 @@ void run_irq_virtual_baton_tests() {
         int ep_dead3 = oz::sys_recv(new_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
 
         g_vi_spin_stop = true;
-        oz::sys_baton_switch(b_h, 50000); // let demoted H finish cleanly on b_h
+        oz::sys_sched_node_switch(b_h, 50000); // let demoted H finish cleanly on b_h
 
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_h);
@@ -6224,9 +6224,9 @@ void run_irq_virtual_baton_tests() {
         g_vi_spin_entered = false;
         g_vi_spin_stop = false;
         std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700454000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         oz::sys_irq_trigger(irq);
         std::uint64_t ex_badge = 0;
@@ -6239,7 +6239,7 @@ void run_irq_virtual_baton_tests() {
         bool mint_badge_exact = (g_vi_spin_entered && ex_badge == MINT_BADGE);
 
         g_vi_spin_stop = true;
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(minted_notif);
@@ -6385,7 +6385,7 @@ static void run_ram_slab_shadow_pt_tests() {
         bool non_zero_arg_rejected =
             (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvEndpoint), 1) == oz::SYS_ERR_INVALID) &&
             (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvNotification), 1) == oz::SYS_ERR_INVALID) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Baton), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::SchedNode), 1) == oz::SYS_ERR_INVALID) &&
             (call_retype(static_cast<std::uint64_t>(oz::ObjectType::TCB), 1) == oz::SYS_ERR_INVALID);
 
         bool invalid_type_rejected =
@@ -6564,13 +6564,13 @@ static void run_ipc_64bit_cptr_abi_tests() {
         g_abi_reply_r12_preserved = false;
 
         std::uint32_t srv_tcb = ktest_make_worker(abi_6word_echo_worker, 0x700500000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
                                       0x1111ULL, 0x2222ULL, 0x3333ULL, 0x4444ULL, 0x5555ULL, 0x6666ULL, 0);
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         bool rep_6word_ok = (rep.code == 0 &&
                              rep.rsi == 0xAAAAULL && rep.rdx == 0xBBBBULL && rep.r10 == 0xCCCCULL &&
@@ -6629,14 +6629,14 @@ static void run_ipc_64bit_cptr_abi_tests() {
         g_abi_reply_r12_preserved = true;
 
         std::uint32_t srv_tcb = ktest_make_worker(abi_cap64_receiver_worker, 0x700501000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         auto rep = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
             ep_c, 0x101ULL, 0x202ULL, 0x303ULL, 0x404ULL, 0x505ULL, cptr_send42, 0);
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         // Verify capability arrived at 42-bit guarded slot cn3[10] and works!
         int sig_ok = (ktest_notif_signal(cptr_recv42, 0x88ULL) == 0);
@@ -6708,15 +6708,15 @@ static void run_ipc_64bit_cptr_abi_tests() {
 
             std::uint32_t srv_tcb = ktest_make_worker(abi_phase2_async_cancel_server_worker,
                                                       via_destroy ? 0x700502000000ULL : 0x700503000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000); // Server blocks on initial Recv
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000); // Server blocks on initial Recv
 
             std::uint32_t cli_tcb = ktest_make_worker(abi_phase2_client_worker,
                                                       via_destroy ? 0x700504000000ULL : 0x700505000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            oz::sys_baton_switch(cli_bat, 50000); // Client calls -> Server completes Phase 1 -> blocks on Phase 2 Recv
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            oz::sys_sched_node_switch(cli_bat, 50000); // Client calls -> Server completes Phase 1 -> blocks on Phase 2 Recv
 
             if (via_destroy) {
                 oz::sys_cap_delete(ep_s);
@@ -6724,7 +6724,7 @@ static void run_ipc_64bit_cptr_abi_tests() {
             } else {
                 oz::sys_tcb_cancel_ipc(srv_tcb);
             }
-            oz::sys_baton_switch(srv_bat, 50000); // Dispatch woken server so g_abi_p2_cancel_err settles
+            oz::sys_sched_node_switch(srv_bat, 50000); // Dispatch woken server so g_abi_p2_cancel_err settles
 
             bool ok = (oz::is_reply_completed_error(g_abi_p2_cancel_err) &&
                        oz::unwrap_recv_phase_error(g_abi_p2_cancel_err) == oz::SYS_ERR_CANCELLED);
@@ -6911,11 +6911,11 @@ static void run_ipc_recv_placeholder_tests() {
         g_ph_recv_cptr = oz::to_root_cptr(occ);
         g_ph_worker_res = 0;
         std::uint32_t srv_tcb = ktest_make_worker(ph_replyrecv_phase2_occupied_worker, 0x700600000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000);
         auto cli_rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0x42ULL);
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         bool ok = (r_recv_occ.code == oz::SYS_ERR_SLOT_OCCUPIED &&
                    r_recv_root.code == oz::SYS_ERR_PERM &&
@@ -6948,9 +6948,9 @@ static void run_ipc_recv_placeholder_tests() {
         g_ph_worker_res = 0;
 
         std::uint32_t srv_tcb = ktest_make_worker(ph_recv_with_slot_worker, 0x700601000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000); // Worker blocks in BlockedOnRecv with Placeholder in reserved_slot
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000); // Worker blocks in BlockedOnRecv with Placeholder in reserved_slot
 
         oz::CapInfo info{};
         int id_ok = oz::sys_cap_identify(reserved_slot, &info);
@@ -6971,7 +6971,7 @@ static void run_ipc_recv_placeholder_tests() {
 
         std::int64_t del_res = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
                                               oz::to_root_cptr(reserved_slot));
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         bool p1_ok = (id_ok == 0 && info.type == static_cast<std::uint8_t>(oz::CapType::Placeholder) &&
                       info.rights == 0 &&
@@ -6987,15 +6987,15 @@ static void run_ipc_recv_placeholder_tests() {
         // Now test ReplyRecv Phase 2 external Delete -> -103
         g_ph_worker_res = 0;
         std::uint32_t srv2_tcb = ktest_make_worker(ph_replyrecv_phase2_occupied_worker, 0x700602000000ULL);
-        std::uint32_t srv2_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv2_tcb, srv2_bat);
-        oz::sys_baton_switch(srv2_bat, 50000);
+        std::uint32_t srv2_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv2_tcb, srv2_bat);
+        oz::sys_sched_node_switch(srv2_bat, 50000);
         auto cli_r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0x44ULL);
         oz::CapInfo info2{};
         int id2 = oz::sys_cap_identify(reserved_slot, &info2);
         std::int64_t del2 = oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
                                            oz::to_root_cptr(reserved_slot));
-        oz::sys_baton_switch(srv2_bat, 50000);
+        oz::sys_sched_node_switch(srv2_bat, 50000);
 
         bool p2_ok = (cli_r.code == 0 && id2 == 0 &&
                       info2.type == static_cast<std::uint8_t>(oz::CapType::Placeholder) &&
@@ -7031,13 +7031,13 @@ static void run_ipc_recv_placeholder_tests() {
         g_ph_worker_res = -1;
 
         std::uint32_t srv_tcb = ktest_make_worker(ph_midcall_delete_server_worker, 0x700603000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
                                       0x1234ULL, 0, 0, 0, 0, 0, oz::to_root_cptr(reserved_slot));
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         oz::CapInfo dropped_info{};
         bool cap_dropped_cleanly = (oz::sys_cap_identify(rep_notif, &dropped_info) != 0);
@@ -7072,13 +7072,13 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_worker_res = -1;
 
             std::uint32_t srv_tcb = ktest_make_worker(ph_capless_recv_and_reply_worker, 0x700604000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000); // BlockedOnRecv with Placeholder in r_slot
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000); // BlockedOnRecv with Placeholder in r_slot
 
             auto rep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
                                           0x1111ULL, 0, 0, 0, 0, 0, oz::to_root_cptr(r_slot2));
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             capless_ok = (g_ph_worker_ok && rep.code == 0 && !rep.has_cap && rep.rsi == 0x8181ULL &&
                           verify_slot_clean(r_slot, sample) && verify_slot_clean(r_slot2, sample));
@@ -7104,15 +7104,15 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_worker_res2 = 0;
 
             std::uint32_t pg_tcb = ktest_make_worker(ph_pf_pager_worker, 0x700605000000ULL);
-            std::uint32_t pg_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(pg_tcb, pg_bat);
-            oz::sys_baton_switch(pg_bat, 50000); // Pager blocks on Recv with Placeholder in r_slot
+            std::uint32_t pg_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(pg_tcb, pg_bat);
+            oz::sys_sched_node_switch(pg_bat, 50000); // Pager blocks on Recv with Placeholder in r_slot
 
             std::uint32_t ft_tcb = ktest_make_worker(ph_pf_faulting_worker, 0x700606000000ULL);
             oz::sys_tcb_set_fault_endpoint(ft_tcb, ep_f);
-            std::uint32_t ft_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(ft_tcb, ft_bat);
-            oz::sys_baton_switch(ft_bat, 50000);
+            std::uint32_t ft_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(ft_tcb, ft_bat);
+            oz::sys_sched_node_switch(ft_bat, 50000);
 
             pf_ok = (g_ph_worker_res == 0 && g_ph_pf_addr == PH_FAULT_VA && g_ph_worker_ok &&
                      g_ph_worker_res2 == 1 && verify_slot_clean(r_slot, sample));
@@ -7154,9 +7154,9 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_worker_res = 0;
 
             std::uint32_t cli_tcb = ktest_make_worker(ph_call_cap_with_slot_worker, 0x700607000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            oz::sys_baton_switch(cli_bat, 50000); // Client queues as send_waiter with Placeholder in r_slot
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            oz::sys_sched_node_switch(cli_bat, 50000); // Client queues as send_waiter with Placeholder in r_slot
 
             oz::CapInfo ph_chk{};
             bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
@@ -7164,7 +7164,7 @@ static void run_ipc_recv_placeholder_tests() {
             oz::sys_cap_revoke(send_n); // Externally revoke children (clears sender's ipc_send_slot -> CANCELLED on pop)
 
             auto srv_nb = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
-            oz::sys_baton_switch(cli_bat, 50000);
+            oz::sys_sched_node_switch(cli_bat, 50000);
 
             send_revoked_ok = (had_ph && srv_nb.code == oz::SYS_ERR_WOULDBLOCK &&
                                g_ph_worker_res == oz::SYS_ERR_CANCELLED && verify_slot_clean(r_slot, sample));
@@ -7188,24 +7188,24 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_recv_cptr = oz::to_root_cptr(r_slot);
             g_ph_worker_res = 0;
             std::uint32_t rtcb = ktest_make_worker(ph_recv_with_slot_worker, 0x700608000000ULL);
-            std::uint32_t rbat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(rtcb, rbat);
-            oz::sys_baton_switch(rbat, 50000);
+            std::uint32_t rbat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(rtcb, rbat);
+            oz::sys_sched_node_switch(rbat, 50000);
             oz::sys_tcb_cancel_ipc(rtcb);
             bool c_recv_clean = verify_slot_clean(r_slot, sample);
-            oz::sys_baton_switch(rbat, 50000);
+            oz::sys_sched_node_switch(rbat, 50000);
 
             // Cancel BlockedOnCall (send_waiter)
             g_ph_recv_cptr = oz::to_root_cptr(r_slot2);
             std::int64_t r_res = g_ph_worker_res;
             g_ph_worker_res = 0;
             std::uint32_t ctcb = ktest_make_worker(ph_call_with_slot_worker, 0x700609000000ULL);
-            std::uint32_t cbat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(ctcb, cbat);
-            oz::sys_baton_switch(cbat, 50000);
+            std::uint32_t cbat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(ctcb, cbat);
+            oz::sys_sched_node_switch(cbat, 50000);
             oz::sys_tcb_cancel_ipc(ctcb);
             bool c_call_clean = verify_slot_clean(r_slot2, sample);
-            oz::sys_baton_switch(cbat, 50000);
+            oz::sys_sched_node_switch(cbat, 50000);
 
             cancel_ok = (r_res == oz::SYS_ERR_CANCELLED && g_ph_worker_res == oz::SYS_ERR_CANCELLED &&
                          c_recv_clean && c_call_clean);
@@ -7228,12 +7228,12 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_recv_cptr = oz::to_root_cptr(r_slot);
             g_ph_worker_res = 0;
             std::uint32_t t1 = ktest_make_worker(ph_recv_with_slot_worker, 0x70060A000000ULL);
-            std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(t1, b1);
-            oz::sys_baton_switch(b1, 50000);
+            std::uint32_t b1 = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(t1, b1);
+            oz::sys_sched_node_switch(b1, 50000);
             oz::sys_cap_delete(ep_s1); // on_recv_cap_destroyed -> recv_cap_count_ == 0
             bool r_clean = verify_slot_clean(r_slot, sample);
-            oz::sys_baton_switch(b1, 50000);
+            oz::sys_sched_node_switch(b1, 50000);
             std::int64_t r1_code = g_ph_worker_res;
             oz::sys_cap_delete(ep_c1);
             oz::sys_cap_delete(b1);
@@ -7246,12 +7246,12 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_recv_cptr = oz::to_root_cptr(r_slot2);
             g_ph_worker_res = 0;
             std::uint32_t t2 = ktest_make_worker(ph_call_with_slot_worker, 0x70060B000000ULL);
-            std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(t2, b2);
-            oz::sys_baton_switch(b2, 50000);
+            std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(t2, b2);
+            oz::sys_sched_node_switch(b2, 50000);
             oz::sys_cap_delete(ep_s2); // wakes send_waiter & clears Placeholder
             bool s_clean = verify_slot_clean(r_slot2, sample);
-            oz::sys_baton_switch(b2, 50000);
+            oz::sys_sched_node_switch(b2, 50000);
             oz::sys_cap_delete(ep_c2);
             oz::sys_cap_delete(b2);
             oz::sys_cap_delete(t2);
@@ -7267,10 +7267,10 @@ static void run_ipc_recv_placeholder_tests() {
             oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t c_vs = oz::sys_vspace_create(oz::CAP_RAM);
             std::uint32_t c_tcb = oz::sys_tcb_create(oz::CAP_RAM);
-            std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t c_bat = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t c_fn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(c_tcb, c_fn, 0xFA05ULL);
-            oz::sys_tcb_bind_baton(c_tcb, c_bat);
+            oz::sys_tcb_bind_sched_node(c_tcb, c_bat);
 
             // Tiny x86_64 code in c_vs:
             //   mov eax, SYS_RECV(2); mov edi, to_root_cptr(ep_s); movabs r13, recv_cptr; syscall; jmp $
@@ -7298,7 +7298,7 @@ static void run_ipc_recv_placeholder_tests() {
             oz::sys_vspace_map_with_pagetables(c_vs, oz::CAP_RAM, c_stk, 0x70060D000000ULL, 0x03, 4096);
             oz::sys_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, c_vs, 0x00400000ULL, 0x70060D001000ULL);
 
-            auto sw = oz::sys_baton_switch(c_bat, 50000); // Blocks on Recv -> Placeholder placed in r_slot
+            auto sw = oz::sys_sched_node_switch(c_bat, 50000); // Blocks on Recv -> Placeholder placed in r_slot
             oz::CapInfo ph_chk{};
             bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
                            ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
@@ -7313,16 +7313,16 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_ep_cli = ep_c;
             g_ph_worker_res = 0;
             std::uint32_t cli_tcb = ktest_make_worker(ph_call_exit_worker, 0x700612000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            auto call_sw = oz::sys_baton_switch(cli_bat, 50000);
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            auto call_sw = oz::sys_sched_node_switch(cli_bat, 50000);
             std::uint64_t c_fb = 0;
             bool faulted_on_wake = (call_sw.reason == oz::SchedReason::BLOCKED &&
                                     oz::sys_notification_poll(c_fn, &c_fb) == 0 && c_fb == 0xFA05ULL &&
                                     verify_slot_clean(r_slot, sample));
 
             oz::sys_cap_delete(c_tcb); // Unwinds Call chain -> cli_tcb wakes with SYS_ERR_CANCELLED
-            oz::sys_baton_switch(cli_bat, 50000);
+            oz::sys_sched_node_switch(cli_bat, 50000);
             vs_destroy_ok = (sw.reason == oz::SchedReason::BLOCKED && had_ph && ph_kept &&
                              faulted_on_wake && g_ph_worker_res == oz::SYS_ERR_CANCELLED);
 
@@ -7353,14 +7353,14 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_worker_res2 = -1;
 
             std::uint32_t srv_tcb = ktest_make_worker(ph_busy_server_hold_worker, 0x70060E000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000); // Server blocks on Recv
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000); // Server blocks on Recv
 
             std::uint32_t cli_tcb = ktest_make_worker(ph_call_with_slot_worker, 0x70060F000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            oz::sys_baton_switch(cli_bat, 50000); // Client Calls -> Server blocks on hold_notif
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            oz::sys_sched_node_switch(cli_bat, 50000); // Client Calls -> Server blocks on hold_notif
 
             oz::CapInfo ph_chk{};
             bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
@@ -7368,7 +7368,7 @@ static void run_ipc_recv_placeholder_tests() {
 
             oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> teardown_call_chain_on_death cleans client's Placeholder
             bool cleaned_on_death = verify_slot_clean(r_slot, sample);
-            oz::sys_baton_switch(cli_bat, 50000);
+            oz::sys_sched_node_switch(cli_bat, 50000);
 
             srv_death_ok = (had_ph && g_ph_worker_res2 == 0 && g_ph_worker_res == oz::SYS_ERR_CANCELLED &&
                             cleaned_on_death);
@@ -7394,12 +7394,12 @@ static void run_ipc_recv_placeholder_tests() {
             g_ph_worker_res = 0;
 
             std::uint32_t tcb = ktest_make_worker(ph_recv_with_slot_worker, 0x700610000000ULL);
-            std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(tcb, bat);
-            oz::sys_baton_switch(bat, 50000); // Blocks in Recv with Placeholder at sub_cn[5]
+            std::uint32_t bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(tcb, bat);
+            oz::sys_sched_node_switch(bat, 50000); // Blocks in Recv with Placeholder at sub_cn[5]
 
             oz::sys_cap_delete(sub_cn); // ~CNode() triggers release_and_clear() on Placeholder -> wakes with -3
-            oz::sys_baton_switch(bat, 50000); // Let woken worker run to sys_park() cleanly without UAF
+            oz::sys_sched_node_switch(bat, 50000); // Let woken worker run to sys_park() cleanly without UAF
 
             cnode_destroy_ok = (g_ph_worker_res == oz::SYS_ERR_CANCELLED);
 
@@ -7504,7 +7504,7 @@ static void ct_reply_cpdel_perm_err_worker() {
         oz::pack_ipc_ctrl(oz::Syscall::Reply, false, oz::IpcSendCapMode::COPY_DELETE),
         0, 0, 0, 0, 0, 0, g_ct_send_cptr, 0);
     g_ct_res = r_bad.code;
-    // Server baton must be preserved, so normal Reply now succeeds
+    // Server sched must be preserved, so normal Reply now succeeds
     auto r_ok = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xC1ULL);
     g_ct_ok = (r_ok.code == 0);
     oz::sys_park();
@@ -7676,9 +7676,9 @@ static void run_ipc_cap_transfer_semantics_tests() {
         g_ct_ok = false;
 
         std::uint32_t srv_tcb = ktest_make_worker(ct_call_copy_verify_worker, 0x700700000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         // Step 1: Call(Copy)
         auto rep1 = oz::sys_invoke_ipc(
@@ -7688,7 +7688,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         oz::CapInfo copy_info{};
         bool copy_survived = (oz::sys_cap_identify(srv_slot, &copy_info) == 0);
         raw_del(srv_slot);
-        oz::sys_baton_switch(srv_bat, 50000); // Let server advance to next Recv
+        oz::sys_sched_node_switch(srv_bat, 50000); // Let server advance to next Recv
 
         // Step 2: Call(CopyRevoke)
         auto rep2 = oz::sys_invoke_ipc(
@@ -7700,13 +7700,13 @@ static void run_ipc_cap_transfer_semantics_tests() {
         bool srv_revoked = (oz::sys_cap_identify(srv_slot, &revoked_info) != 0);
         oz::CapInfo src_info{};
         bool src_survived = (oz::sys_cap_identify(src_n, &src_info) == 0);
-        oz::sys_baton_switch(srv_bat, 50000); // Let server advance to next Recv
+        oz::sys_sched_node_switch(srv_bat, 50000); // Let server advance to next Recv
 
         // Step 3: Call(CopyRevoke) when server passes IPC_RECV_SLOT_NONE
         auto rep3 = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
             ep_c, 0x3333ULL, 0, 0, 0, 0, oz::to_root_cptr(src_n), 0);
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         bool ok = (g_ct_ok && rep1.code == 0 && rep1.rsi == 0x101ULL && copy_survived &&
                    rep2.code == 0 && rep2.rsi == 0x202ULL && mid_polled && srv_revoked && src_survived &&
@@ -7738,23 +7738,23 @@ static void run_ipc_cap_transfer_semantics_tests() {
 
             std::uint32_t srv_tcb = ktest_make_worker(ct_reply_mode_server_worker,
                                                       with_recv ? 0x700701000000ULL : 0x700702000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             auto c1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0, 0, 0, 0, 0, 0,
                                          with_recv ? oz::to_root_cptr(cli_r1) : 0ULL);
             oz::CapInfo info1{};
             bool after_copy_alive = (oz::sys_cap_identify(srv_n, &info1) == 0);
             bool c1_cap_ok = with_recv ? (c1.has_cap && oz::sys_cap_identify(cli_r1, &info1) == 0) : !c1.has_cap;
-            oz::sys_baton_switch(srv_bat, 50000); // Let server advance to Call 2 Recv
+            oz::sys_sched_node_switch(srv_bat, 50000); // Let server advance to Call 2 Recv
 
             auto c2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 0, 0, 0, 0, 0, 0,
                                          with_recv ? oz::to_root_cptr(cli_r2) : 0ULL);
             oz::CapInfo info2{};
             bool after_cpdel_gone = (oz::sys_cap_identify(srv_n, &info2) != 0);
             bool c2_cap_ok = with_recv ? (c2.has_cap && oz::sys_cap_identify(cli_r2, &info2) == 0) : !c2.has_cap;
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             modes_ok = modes_ok && g_ct_ok && c1.code == 0 && c1.rsi == 0xA1ULL && after_copy_alive && c1_cap_ok &&
                        c2.code == 0 && c2.rsi == 0xA2ULL && after_cpdel_gone && c2_cap_ok;
@@ -7786,16 +7786,16 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_ok = false;
 
             std::uint32_t srv_tcb = ktest_make_worker(ct_replyrecv_reuse_server_worker, 0x700703000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             auto r1 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c,
                                          0, 0, 0, 0, 0, 0, oz::to_root_cptr(cli_recv));
             auto r2 = oz::sys_invoke_ipc(
                 oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
                 ep_c, 0, 0, 0, 0, 0, oz::to_root_cptr(cli2_send), 0);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             std::uint64_t badge2 = 0;
             bool badge_ok = (oz::sys_notification_poll(cli2_send, &badge2) == 0 && badge2 == 0x77ULL);
@@ -7839,11 +7839,11 @@ static void run_ipc_cap_transfer_semantics_tests() {
                 g_ct_ok = false;
                 std::uint32_t srv_tcb = ktest_make_worker(ct_reply_cpdel_perm_err_worker,
                                                           c == 0 ? 0x700704000000ULL : 0x700705000000ULL);
-                std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-                oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-                oz::sys_baton_switch(srv_bat, 50000);
+                std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+                oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+                oz::sys_sched_node_switch(srv_bat, 50000);
                 auto crep = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 1);
-                oz::sys_baton_switch(srv_bat, 50000);
+                oz::sys_sched_node_switch(srv_bat, 50000);
                 bool res_ok = (g_ct_res == oz::SYS_ERR_PERM && g_ct_ok && crep.code == 0 && crep.rsi == 0xC1ULL);
                 if (c == 0) case_root = res_ok; else case_norem = res_ok;
                 oz::sys_cap_delete(srv_bat);
@@ -7885,9 +7885,9 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_sub_cnode = sub_cn;
 
             std::uint32_t srv_tcb = ktest_make_worker(ct_malicious_server_worker, 0x700706000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             // 1: Server stashes copy & sub-CNode copy -> all revoked on Reply
             auto r1 = oz::sys_invoke_ipc(
@@ -7898,7 +7898,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
             bool stashed_gone = (oz::sys_cap_identify(srv_recv, &chk) != 0 &&
                                  oz::sys_cap_identify(stash1, &chk) != 0 &&
                                  oz::sys_cap_identify(sub0, &chk) != 0);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             // 2: Server attempts self-return of lent CopyRevoke cap directly
             auto r2 = oz::sys_invoke_ipc(
@@ -7906,7 +7906,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
                 ep_c, 2, 0, 0, 0, 0, oz::to_root_cptr(src_n), oz::to_root_cptr(cli_recv1));
             bool self_ret_skipped = (r2.code == 0 && r2.rsi == 0xD2ULL && !r2.has_cap &&
                                      oz::sys_cap_identify(cli_recv1, &chk) != 0);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             // 3: Server derives grandchild stash2 and attempts self-return
             auto r3 = oz::sys_invoke_ipc(
@@ -7916,7 +7916,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
                                       oz::sys_cap_identify(cli_recv2, &chk) != 0 &&
                                       oz::sys_cap_identify(stash2, &chk) != 0);
 
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
             sec1_ok = (r1.code == 0 && r1.rsi == 0xD1ULL && stashed_gone &&
                        self_ret_skipped && grand_ret_skipped &&
                        oz::sys_cap_identify(src_n, &chk) == 0);
@@ -7957,9 +7957,9 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_stash_slot = stash;
 
             std::uint32_t srv_tcb = ktest_make_worker(ct_cnode_pass_server_worker, 0x700707000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             auto r1 = oz::sys_invoke_ipc(
                 oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
@@ -7968,12 +7968,12 @@ static void run_ipc_cap_transfer_semantics_tests() {
             bool got_n3 = (r1.code == 0 && r1.rsi == 0xE1ULL && r1.has_cap &&
                            oz::sys_cap_identify(cli_recv, &chk) == 0 &&
                            oz::sys_cap_identify(srv_recv, &chk) != 0);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             auto r2 = oz::sys_invoke_ipc(
                 oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
                 ep_c, 2, 0, 0, 0, 0, oz::to_root_cptr(lent_cn), 0);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             // lent_cn cap in srv_recv was revoked, while copied-out child in stash survives!
             bool stash_survived = (oz::sys_cap_identify(srv_recv, &chk) != 0 &&
@@ -8005,11 +8005,11 @@ static void run_ipc_cap_transfer_semantics_tests() {
             std::uint32_t ep_c = 0, ep_s = 0;
             oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t srv_tcb = ktest_make_worker(ct_self_tcb_copydelete_server_worker, 0x700708000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
             g_ct_ep_srv = ep_s;
             g_ct_send_cptr = oz::to_root_cptr(srv_tcb);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 1, 0, 0, 0, 0, 0, 0);
             oz::CapInfo chk{};
@@ -8028,21 +8028,21 @@ static void run_ipc_cap_transfer_semantics_tests() {
             std::uint32_t ep_c = 0, ep_s = 0;
             oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
             std::uint32_t srv_tcb = ktest_make_worker(ct_delete_client_server_worker, 0x700709000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
             g_ct_ep_srv = ep_s;
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070A000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
             g_ct_ep_cli = ep_c;
             g_ct_send_cptr = oz::to_root_cptr(cli_tcb);
             g_ct_recv_cptr = 0; // Refuses cap -> CopyDelete deletes sole cli_tcb cap!
             g_ct_ok = false;
 
-            oz::SchedResult cres = oz::sys_baton_switch(cli_bat, 50000);
-            oz::sys_baton_switch(srv_bat, 50000);
+            oz::SchedResult cres = oz::sys_sched_node_switch(cli_bat, 50000);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             oz::CapInfo chk{};
             bool id_gone = (oz::sys_cap_identify(cli_tcb, &chk) != 0);
@@ -8074,17 +8074,17 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_hold_notif = hold_n;
 
             std::uint32_t srv_tcb = ktest_make_worker(ct_stash_and_die_server_worker, 0x70070B000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000); // Server blocks on Recv
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000); // Server blocks on Recv
 
             g_ct_send_cptr = oz::to_root_cptr(src_n);
             g_ct_recv_cptr = oz::to_root_cptr(cli_recv);
             g_ct_res = 0;
             std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070F000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            oz::sys_baton_switch(cli_bat, 50000); // Client Calls with CopyRevoke -> server stashes & waits on hold_n
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            oz::sys_sched_node_switch(cli_bat, 50000); // Client Calls with CopyRevoke -> server stashes & waits on hold_n
 
             oz::CapInfo chk{};
             bool stashed_during_call = (oz::sys_cap_identify(stash, &chk) == 0);
@@ -8093,7 +8093,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
                                      oz::sys_cap_identify(srv_recv, &chk) != 0 &&
                                      oz::sys_cap_identify(cli_recv, &chk) != 0 &&
                                      oz::sys_cap_identify(src_n, &chk) == 0);
-            oz::sys_baton_switch(cli_bat, 50000);
+            oz::sys_sched_node_switch(cli_bat, 50000);
 
             srv_die_revoke_ok = (stashed_during_call && revoked_on_death && g_ct_res == oz::SYS_ERR_CANCELLED);
 
@@ -8126,24 +8126,24 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_ok = false;
 
             std::uint32_t srv_tcb = ktest_make_worker(ct_pin_cnode_server_worker, 0x700710000000ULL);
-            std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-            oz::sys_baton_switch(srv_bat, 50000);
+            std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+            oz::sys_sched_node_switch(srv_bat, 50000);
 
             g_ct_send_cptr = oz::to_root_cptr(cli_cnode);
             g_ct_recv_cptr = oz::compose_cptr(cli_cnode, 2, 4);
             g_ct_res = -1;
             std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x700711000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            oz::sys_baton_switch(cli_bat, 50000); // Client lends cli_cnode (CopyRevoke) + Placeholder in cli_cnode[2]
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            oz::sys_sched_node_switch(cli_bat, 50000); // Client lends cli_cnode (CopyRevoke) + Placeholder in cli_cnode[2]
 
             // Now delete root cap to cli_cnode; only ipc_send_slot + srv_recv remain! Set g_ct_send_cptr for server Reply
             oz::sys_cap_delete(cli_cnode);
             g_ct_send_cptr = oz::to_root_cptr(rep_n);
             ktest_notif_signal(hold_n, 1);
-            oz::sys_baton_switch(cli_bat, 50000); // srv runs on borrowed cli_bat: Reply returns cli_bat -> cli_tcb exits
-            oz::sys_baton_switch(srv_bat, 50000); // srv completes & sets g_ct_ok
+            oz::sys_sched_node_switch(cli_bat, 50000); // srv runs on borrowed cli_bat: Reply returns cli_bat -> cli_tcb exits
+            oz::sys_sched_node_switch(srv_bat, 50000); // srv completes & sets g_ct_ok
 
             pin_race_ok = (g_ct_ok && g_ct_res == 0);
 
@@ -8173,13 +8173,13 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_res = 0;
 
             std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070C000000ULL);
-            std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
-            oz::sys_baton_switch(cli_bat, 50000); // Queued as send_waiter with ipc_send_slot staged under send_copy
+            std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
+            oz::sys_sched_node_switch(cli_bat, 50000); // Queued as send_waiter with ipc_send_slot staged under send_copy
 
             oz::sys_cap_revoke(src_n); // Externally revokes send_copy -> client->ipc_send_slot becomes Null!
             auto nb_r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
-            oz::sys_baton_switch(cli_bat, 50000);
+            oz::sys_sched_node_switch(cli_bat, 50000);
 
             oz::CapInfo chk{};
             queue_rev_ok = (nb_r.code == oz::SYS_ERR_WOULDBLOCK && g_ct_res == oz::SYS_ERR_CANCELLED &&
@@ -8210,14 +8210,14 @@ static void run_ipc_cap_transfer_semantics_tests() {
         g_ct_ep_srv = ep_s;
         g_ct_recv_cptr = oz::to_root_cptr(srv_recv);
         std::uint32_t irq_srv_tcb = ktest_make_worker(ct_irq_roundtrip_worker, 0x70070D000000ULL);
-        std::uint32_t irq_srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(irq_srv_tcb, irq_srv_bat);
-        oz::sys_baton_switch(irq_srv_bat, 50000);
+        std::uint32_t irq_srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(irq_srv_tcb, irq_srv_bat);
+        oz::sys_sched_node_switch(irq_srv_bat, 50000);
 
         auto irq_rep = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
             ep_c, 1, 0, 0, 0, 0, oz::to_root_cptr(irq_cap), oz::to_root_cptr(cli_recv));
-        oz::sys_baton_switch(irq_srv_bat, 50000);
+        oz::sys_sched_node_switch(irq_srv_bat, 50000);
 
         std::uint32_t irq_ep_check = oz::sys_irq_configure_budget_ep(cli_recv, 50000);
         bool irq_ok = (irq_cap != oz::INVALID_CAP_ID && irq_rep.code == 0 && irq_rep.has_cap &&
@@ -8244,9 +8244,9 @@ static void run_ipc_cap_transfer_semantics_tests() {
         g_ct_res = -1;
 
         std::uint32_t hsrv_tcb = ktest_make_worker(ct_highlevel_server_worker, 0x70070E000000ULL);
-        std::uint32_t hsrv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(hsrv_tcb, hsrv_bat);
-        oz::sys_baton_switch(hsrv_bat, 50000);
+        std::uint32_t hsrv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(hsrv_tcb, hsrv_bat);
+        oz::sys_sched_node_switch(hsrv_bat, 50000);
 
         oz::EndpointHandle cep = oz::EndpointHandle::from(oz::to_root_cptr(hep_c));
         oz::ipc::Request<std::uint64_t> req{};
@@ -8254,7 +8254,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         req.with_cap(oz::to_root_cptr(cli_notif), true /* copy_revoke */);
         auto hresp = oz::ipc::call_recv_cap<std::uint64_t, void>(cep, req);
         oz::sys_cap_delete(hep_s); // Wake ServerLoop out of next Recv cleanly
-        oz::sys_baton_switch(hsrv_bat, 50000);
+        oz::sys_sched_node_switch(hsrv_bat, 50000);
 
         std::uint64_t badge = 0;
         oz::CapInfo chk{};
@@ -8341,12 +8341,12 @@ static void m11_proxy_server_worker() {
                 }
             } else if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::SetContext)) {
                 status = oz::TCBHandle::borrow(g_m11_real_tcb).set_context(req.rdx, req.r10);
-            } else if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::BindBaton)) {
+            } else if (req.rsi == static_cast<std::uint64_t>(oz::TCBOp::BindSchedNode)) {
                 if (req.has_cap) {
-                    status = oz::TCBHandle::borrow(g_m11_real_tcb).bind_baton(g_m11_srv_recv_slot);
+                    status = oz::TCBHandle::borrow(g_m11_real_tcb).bind_sched_node(g_m11_srv_recv_slot);
                     oz::sys_invoke(oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete), in_cptr);
                 } else {
-                    status = oz::TCBHandle::borrow(g_m11_real_tcb).bind_baton(0);
+                    status = oz::TCBHandle::borrow(g_m11_real_tcb).bind_sched_node(0);
                 }
             }
         } else if (req.badge == M11_PROXY_RAM && req.rsi == static_cast<std::uint64_t>(oz::RamOp::Retype)) {
@@ -8419,7 +8419,7 @@ static void run_kernel_invocation_unification_tests() {
         std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 16);
         std::uint32_t recvep = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
         std::uint32_t base_notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t sched = oz::sys_sched_node_create(oz::CAP_RAM);
 
         auto run_client_sequence = [&](std::uint64_t h_pt, std::uint64_t h_tcb, std::uint64_t h_ram,
                                        std::uint64_t h_rep, std::uint64_t h_deriv, std::uint64_t h_cnode,
@@ -8429,8 +8429,8 @@ static void run_kernel_invocation_unification_tests() {
             std::int64_t r_vs  = oz::TCBHandle::borrow(h_tcb).set_vspace(oz::CAP_SELF_VSPACE);
             std::int64_t r_ctx = oz::TCBHandle::borrow(h_tcb).set_context(
                 reinterpret_cast<std::uint64_t>(m11_dummy_tcb_target), 0x700800004000ULL);
-            std::int64_t r_bb1 = oz::TCBHandle::borrow(h_tcb).bind_baton(baton);
-            std::int64_t r_bb0 = oz::TCBHandle::borrow(h_tcb).bind_baton(0);
+            std::int64_t r_bb1 = oz::TCBHandle::borrow(h_tcb).bind_sched_node(sched);
+            std::int64_t r_bb0 = oz::TCBHandle::borrow(h_tcb).bind_sched_node(0);
 
             std::uint32_t s_fr = oz::g_slot_allocator.allocate_one();
             std::uint32_t s_se = oz::g_slot_allocator.allocate_one();
@@ -8520,9 +8520,9 @@ static void run_kernel_invocation_unification_tests() {
         g_m11_proxy_log_len = 0;
 
         std::uint32_t srv_tcb = ktest_make_worker(m11_proxy_server_worker, 0x700801000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000);
 
         // Unmap pt entry 5 from earlier direct test before proxy repeats MapFrame(5)
         oz::PageTableHandle::borrow(oz::to_root_cptr(pt)).unmap(5);
@@ -8555,13 +8555,13 @@ static void run_kernel_invocation_unification_tests() {
 
         oz::sys_cap_delete(ep_srv);
         oz::sys_cap_delete(ep_cli);
-        oz::sys_baton_switch(srv_bat, 50000);
+        oz::sys_sched_node_switch(srv_bat, 50000);
         oz::sys_cap_delete(srv_bat);
         oz::sys_cap_delete(srv_tcb);
         oz::g_slot_allocator.free(srv_recv_slot);
         oz::g_slot_allocator.free(srv_out_slot);
         oz::sys_cap_delete(tcb_proxied);
-        oz::sys_cap_delete(baton);
+        oz::sys_cap_delete(sched);
         oz::sys_cap_delete(base_notif);
         oz::sys_cap_delete(recvep);
         oz::sys_cap_delete(ram);
@@ -8590,13 +8590,13 @@ static void run_kernel_invocation_unification_tests() {
         std::uint32_t tcb_nogrant = oz::sys_cap_mint(
             tcb,
             oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::ALL).raw());
-        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t bat = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t bat_nogrant = oz::sys_cap_mint(
             bat,
-            oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::ALL).raw());
+            oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::SchedNode::ALL).raw());
         std::uint32_t bat_nodup = oz::sys_cap_mint(
             bat,
-            oz::CapRights::for_baton(oz::SlotRights::REVOKE, oz::CommRights::GRANT, oz::ObjectRights::Baton::ALL).raw());
+            oz::CapRights::for_sched_node(oz::SlotRights::REVOKE, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::ALL).raw());
 
         std::uint32_t ep_cli = 0, ep_srv = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_cli, &ep_srv,
@@ -8612,13 +8612,13 @@ static void run_kernel_invocation_unification_tests() {
             copy_ctrl, oz::to_root_cptr(pt), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
             0, 0, 0, 0, oz::to_root_cptr(frame_nogrant), 0);
         auto real_bat_nogrant = oz::sys_invoke_ipc(
-            copy_ctrl, oz::to_root_cptr(tcb), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            copy_ctrl, oz::to_root_cptr(tcb), static_cast<std::uint64_t>(oz::TCBOp::BindSchedNode),
             0, 0, 0, 0, oz::to_root_cptr(bat_nogrant), 0);
         auto proxy_map_nogrant = oz::sys_invoke_ipc(
             copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
             0, 0, 0, 0, oz::to_root_cptr(frame_nogrant), 0);
         auto proxy_bat_nogrant = oz::sys_invoke_ipc(
-            copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::TCBOp::BindSchedNode),
             0, 0, 0, 0, oz::to_root_cptr(bat_nogrant), 0);
 
         // (b) Non-GRANT receiver rejected at Tier-1 when CapMode != NONE on BOTH Real Objects & SendEndpoint
@@ -8626,7 +8626,7 @@ static void run_kernel_invocation_unification_tests() {
             copy_ctrl, oz::to_root_cptr(pt_nogrant), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
             0, 0, 0, 0, oz::to_root_cptr(frame), 0);
         auto real_recv_tcb_nogrant = oz::sys_invoke_ipc(
-            copy_ctrl, oz::to_root_cptr(tcb_nogrant), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            copy_ctrl, oz::to_root_cptr(tcb_nogrant), static_cast<std::uint64_t>(oz::TCBOp::BindSchedNode),
             0, 0, 0, 0, oz::to_root_cptr(bat), 0);
         auto proxy_recv_nogrant = oz::sys_invoke_ipc(
             copy_ctrl, oz::to_root_cptr(ep_cli_nogrant), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
@@ -8637,15 +8637,15 @@ static void run_kernel_invocation_unification_tests() {
             copy_ctrl, oz::to_root_cptr(pt), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
             0, 0, 0, 0, oz::to_root_cptr(frame_nodup), 0);
         auto real_bat_nodup = oz::sys_invoke_ipc(
-            copy_ctrl, oz::to_root_cptr(tcb), static_cast<std::uint64_t>(oz::TCBOp::BindBaton),
+            copy_ctrl, oz::to_root_cptr(tcb), static_cast<std::uint64_t>(oz::TCBOp::BindSchedNode),
             0, 0, 0, 0, oz::to_root_cptr(bat_nodup), 0);
         auto proxy_map_nodup = oz::sys_invoke_ipc(
             copy_ctrl, oz::to_root_cptr(ep_cli), static_cast<std::uint64_t>(oz::PTOp::MapFrame),
             0, 0, 0, 0, oz::to_root_cptr(frame_nodup), 0);
 
         // (d) Non-GRANT receiver with CapMode::NONE unbind succeeds
-        int bind_ok = oz::sys_tcb_bind_baton(tcb, bat);
-        int unbind_nogrant_ok = oz::sys_tcb_bind_baton(tcb_nogrant, 0);
+        int bind_ok = oz::sys_tcb_bind_sched_node(tcb, bat);
+        int unbind_nogrant_ok = oz::sys_tcb_bind_sched_node(tcb_nogrant, 0);
 
         oz::sys_cap_delete(ep_cli_nogrant);
         oz::sys_cap_delete(ep_cli);
@@ -8946,7 +8946,7 @@ static void cr_2d_srv_worker() {
 
 static void cr_3a_sub_worker() {
     for (int i = 0; i < 64; ++i) {
-        oz::sys_baton_switch(g_cr_reg_b_child, 2000);
+        oz::sys_sched_node_switch(g_cr_reg_b_child, 2000);
     }
     worker_exit();
 }
@@ -8960,7 +8960,7 @@ static void cr_3a_child_worker() {
 
 static void cr_3b_mid_worker() {
     for (int i = 0; i < 4; ++i) {
-        oz::SchedResult r = oz::sys_baton_switch(g_cr_reg_b_leaf, 500);
+        oz::SchedResult r = oz::sys_sched_node_switch(g_cr_reg_b_leaf, 500);
         if (i == 0) g_cr_reg_3b_mid_res = static_cast<int>(r.reason);
     }
     while (!g_cr_reg_3b_stop) {
@@ -9058,7 +9058,7 @@ static void run_code_review_regression_tests() {
             std::uint64_t tcb520 = oz::compose_cptr(sub_cn, 519, 10);
             std::uint32_t vs520 = oz::sys_vspace_create(sub_ram);
             std::uint32_t fn520 = oz::sys_notification_create(oz::CAP_RAM);
-            std::uint32_t bat520 = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t bat520 = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t code_fr520 = oz::sys_frame_alloc(oz::CAP_RAM, 1);
             constexpr std::uint64_t TMP520_VA = 0x700900400000ULL;
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, code_fr520, TMP520_VA, 0x03, 4096);
@@ -9073,16 +9073,16 @@ static void run_code_review_regression_tests() {
             std::uint32_t fn520_s = oz::sys_notification_create_sender(fn520);
             std::int64_t r_fn = oz::TCBHandle::borrow(tcb520).set_fault_notification(fn520_s, 0x5201ULL);
             oz::sys_cap_delete(fn520_s);
-            std::int64_t r_bat = oz::TCBHandle::borrow(tcb520).bind_baton(bat520);
+            std::int64_t r_bat = oz::TCBHandle::borrow(tcb520).bind_sched_node(bat520);
 
-            oz::SchedResult pre_sw = oz::sys_baton_switch(bat520, 2000);
+            oz::SchedResult pre_sw = oz::sys_sched_node_switch(bat520, 2000);
             std::uint64_t fb520 = 0;
             bool pre_ran = (pre_sw.reason == oz::SchedReason::TIMEOUT &&
                             oz::sys_notification_poll(fn520, &fb520) == oz::SYS_ERR_WOULDBLOCK);
 
             oz::sys_cap_revoke(vs520);
             oz::sys_cap_delete(vs520);
-            oz::SchedResult post_sw = oz::sys_baton_switch(bat520, 50000);
+            oz::SchedResult post_sw = oz::sys_sched_node_switch(bat520, 50000);
             bool post_fault = (post_sw.reason == oz::SchedReason::BLOCKED &&
                                oz::sys_notification_poll(fn520, &fb520) == 0 && fb520 == 0x5201ULL);
             evict_520_ok = (r_vs == 0 && r_cs == 0 && r_ctx == 0 && r_fn == 0 && r_bat == 0 &&
@@ -9136,14 +9136,14 @@ static void run_code_review_regression_tests() {
         std::uint32_t hw_c = 0, hw_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &hw_c, &hw_s);
         std::uint32_t hw_tcb = ktest_make_worker(cr_call_hold_self_worker, 0x700901000000ULL);
-        std::uint32_t hw_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t hw_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_cr_reg_ep_c_for_call = hw_c;
         g_cr_reg_tmp_cap = hw_tcb;
-        oz::sys_tcb_bind_baton(hw_tcb, hw_bat);
-        oz::sys_baton_switch(hw_bat, 50000); // hw_tcb blocks in hw_s->send_waiter holding hw_tcb copy
+        oz::sys_tcb_bind_sched_node(hw_tcb, hw_bat);
+        oz::sys_sched_node_switch(hw_bat, 50000); // hw_tcb blocks in hw_s->send_waiter holding hw_tcb copy
         oz::sys_cap_delete(hw_tcb);
         oz::sys_cap_delete(hw_s); // cancels send_waiter & drops last ref to hw_tcb cleanly
-        oz::SchedResult hw_sw = oz::sys_baton_switch(hw_bat, 50000);
+        oz::SchedResult hw_sw = oz::sys_sched_node_switch(hw_bat, 50000);
         oz::sys_cap_delete(hw_c);
         oz::sys_cap_delete(hw_bat);
         bool hw_ok = (hw_sw.reason == oz::SchedReason::ORPHANED);
@@ -9152,7 +9152,7 @@ static void run_code_review_regression_tests() {
                     created_520 && evict_520_ok && self_cn_ok && rr_ok && set_cs_ok && hw_ok);
     }
 
-    // Group 2: Multi-hop A->B->C teardown, active Call CancelIPC, #PF pending_fault & BindBaton (Critical-3,4 / High-10,11 / Medium-3)
+    // Group 2: Multi-hop A->B->C teardown, active Call CancelIPC, #PF pending_fault & BindSchedNode (Critical-3,4 / High-10,11 / Medium-3)
     {
         // 2a. A->B->C where C Reply(CopyDelete, B_tcb) with B's r13 == 0
         std::uint32_t ep_bc = 0, ep_bs = 0, ep_cc = 0, ep_cs = 0;
@@ -9161,24 +9161,24 @@ static void run_code_review_regression_tests() {
         std::uint32_t t_a = ktest_make_worker(cr_2a_cli_worker, 0x700902000000ULL);
         std::uint32_t t_b = ktest_make_worker(cr_2a_mid_worker, 0x700903000000ULL);
         std::uint32_t t_c = ktest_make_worker(cr_2a_leaf_worker, 0x700904000000ULL);
-        std::uint32_t b_a = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_b = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t b_c = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_c = oz::sys_sched_node_create(oz::CAP_RAM);
 
         g_cr_reg_ep_b = ep_bs;
         g_cr_reg_ep_c = ep_cs;
         g_cr_reg_b_tcb = t_b;
         g_cr_reg_2a_cli_res = 0;
 
-        oz::sys_tcb_bind_baton(t_c, b_c);
-        oz::sys_baton_switch(b_c, 50000);
-        oz::sys_tcb_bind_baton(t_b, b_b);
-        oz::sys_baton_switch(b_b, 50000);
+        oz::sys_tcb_bind_sched_node(t_c, b_c);
+        oz::sys_sched_node_switch(b_c, 50000);
+        oz::sys_tcb_bind_sched_node(t_b, b_b);
+        oz::sys_sched_node_switch(b_b, 50000);
 
         g_cr_reg_ep_b = ep_bc;
         g_cr_reg_ep_c = ep_cc;
-        oz::sys_tcb_bind_baton(t_a, b_a);
-        oz::SchedResult r2a = oz::sys_baton_switch(b_a, 50000);
+        oz::sys_tcb_bind_sched_node(t_a, b_a);
+        oz::SchedResult r2a = oz::sys_sched_node_switch(b_a, 50000);
         bool ok_2a = (r2a.reason == oz::SchedReason::ORPHANED && g_cr_reg_2a_cli_res == oz::SYS_ERR_CANCELLED);
 
         oz::sys_cap_delete(t_c);
@@ -9201,9 +9201,9 @@ static void run_code_review_regression_tests() {
         clear_slot(srv_slot);
 
         std::uint32_t t_2b_srv = ktest_make_worker(cr_2b_srv_worker, 0x700916000000ULL);
-        std::uint32_t b_2b_srv = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_2b_srv = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t t_2b = ktest_make_worker(cr_2b_cli_worker, 0x700905000000ULL);
-        std::uint32_t b_2b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_2b = oz::sys_sched_node_create(oz::CAP_RAM);
 
         g_cr_reg_ep_b = ce_s;
         g_cr_reg_ep_c = ce_c;
@@ -9219,13 +9219,13 @@ static void run_code_review_regression_tests() {
         g_cr_reg_2b_cli_res2 = -1;
         g_cr_reg_2b_rcv2_res = -1;
 
-        oz::sys_tcb_bind_baton(t_2b_srv, b_2b_srv);
-        oz::sys_baton_switch(b_2b_srv, 50000);
-        oz::sys_tcb_bind_baton(t_2b, b_2b);
-        oz::sys_baton_switch(b_2b, 50000);
-        oz::sys_baton_switch(b_2b_srv, 50000); // Srv observes revoked secret & blocks in rx2
-        oz::SchedResult cli_fin = oz::sys_baton_switch(b_2b, 50000); // Cli sees CANCELLED, ph cleared, completes Call #2 & exits
-        oz::SchedResult srv_fin = oz::sys_baton_switch(b_2b_srv, 50000); // Srv runs worker_exit() -> ORPHANED
+        oz::sys_tcb_bind_sched_node(t_2b_srv, b_2b_srv);
+        oz::sys_sched_node_switch(b_2b_srv, 50000);
+        oz::sys_tcb_bind_sched_node(t_2b, b_2b);
+        oz::sys_sched_node_switch(b_2b, 50000);
+        oz::sys_sched_node_switch(b_2b_srv, 50000); // Srv observes revoked secret & blocks in rx2
+        oz::SchedResult cli_fin = oz::sys_sched_node_switch(b_2b, 50000); // Cli sees CANCELLED, ph cleared, completes Call #2 & exits
+        oz::SchedResult srv_fin = oz::sys_sched_node_switch(b_2b_srv, 50000); // Srv runs worker_exit() -> ORPHANED
         bool ok_2b = (g_cr_reg_2b_srv_got_secret && g_cr_reg_2b_cancel_res == 0 &&
                       g_cr_reg_2b_secret_revoked && g_cr_reg_2b_ph_cleared &&
                       g_cr_reg_2b_cli_res1 == oz::SYS_ERR_CANCELLED && g_cr_reg_2b_rcv2_res == 0 &&
@@ -9252,9 +9252,9 @@ static void run_code_review_regression_tests() {
         std::uint32_t pt_p = ktest_make_worker(cr_2c_pager_worker, 0x700906000000ULL);
         std::uint32_t pt_b = ktest_make_worker(cr_2c_mid_worker,   0x700907000000ULL);
         std::uint32_t pt_a = ktest_make_worker(cr_2c_cli_worker,   0x700908000000ULL);
-        std::uint32_t pb_p = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t pb_b = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t pb_a = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t pb_p = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t pb_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t pb_a = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t pf_bn = oz::sys_notification_create(oz::CAP_RAM);
 
         g_cr_reg_ep_p = pf_fs;
@@ -9264,21 +9264,21 @@ static void run_code_review_regression_tests() {
         oz::sys_tcb_set_fault_endpoint(pt_b, pf_fc);
         ktest_bind_tcb_fault_notif(pt_b, pf_bn, 0x2C02ULL);
 
-        oz::sys_tcb_bind_baton(pt_p, pb_p);
-        oz::sys_baton_switch(pb_p, 50000);
-        oz::sys_tcb_bind_baton(pt_b, pb_b);
-        oz::sys_baton_switch(pb_b, 50000);
+        oz::sys_tcb_bind_sched_node(pt_p, pb_p);
+        oz::sys_sched_node_switch(pb_p, 50000);
+        oz::sys_tcb_bind_sched_node(pt_b, pb_b);
+        oz::sys_sched_node_switch(pb_b, 50000);
 
         g_cr_reg_ep_b = pf_bc;
-        oz::sys_tcb_bind_baton(pt_a, pb_a);
-        oz::SchedResult r2c = oz::sys_baton_switch(pb_a, 50000);
+        oz::sys_tcb_bind_sched_node(pt_a, pb_a);
+        oz::SchedResult r2c = oz::sys_sched_node_switch(pb_a, 50000);
         std::uint64_t pf_bn_badge = 0;
         bool b_faulted = (r2c.reason == oz::SchedReason::BLOCKED &&
                           oz::sys_notification_poll(pf_bn, &pf_bn_badge) == 0 &&
                           pf_bn_badge == 0x2C02ULL &&
                           g_cr_reg_2c_a_res == 0);
         oz::sys_cap_delete(pt_b);
-        oz::SchedResult r2c_after = oz::sys_baton_switch(pb_a, 50000);
+        oz::SchedResult r2c_after = oz::sys_sched_node_switch(pb_a, 50000);
         bool ok_2c = (b_faulted &&
                       r2c_after.reason == oz::SchedReason::ORPHANED &&
                       g_cr_reg_2c_a_res == oz::SYS_ERR_CANCELLED);
@@ -9294,7 +9294,7 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(pf_fc);
         oz::sys_cap_delete(pf_fs);
 
-        // 2d. High-10: TCBOp::BindBaton(C, b_s) clears S->own_baton so destroying S doesn't hurt C
+        // 2d. High-10: TCBOp::BindSchedNode(C, b_s) clears S->own_sched so destroying S doesn't hurt C
         std::uint32_t d_ep_c = 0, d_ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &d_ep_c, &d_ep_s);
         g_cr_reg_ep_b = d_ep_c;
@@ -9302,17 +9302,17 @@ static void run_code_review_regression_tests() {
         g_cr_reg_2d_s_replied = false;
         std::uint32_t d_st = ktest_make_worker(cr_2d_srv_worker, 0x700909000000ULL);
         std::uint32_t d_ct = ktest_make_worker(cr_2d_cli_worker, 0x70090A000000ULL);
-        std::uint32_t d_sb = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t d_cb = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(d_st, d_sb);
-        oz::sys_baton_switch(d_sb, 50000); // S in recv_waiter; d_sb dormant on S
-        oz::sys_tcb_bind_baton(d_ct, d_cb);
-        oz::SchedResult r2d_to = oz::sys_baton_switch(d_cb, 1000); // C->S active, times out
-        int rebind_res = oz::sys_tcb_bind_baton(d_ct, d_sb);     // transfer d_sb to C
-        oz::SchedResult r2d_cb_det = oz::sys_baton_switch(d_cb, 50000); // d_cb was detached
-        oz::SchedResult r2d_fin = oz::sys_baton_switch(d_sb, 50000);    // finishes S -> Reply -> C on d_sb
+        std::uint32_t d_sb = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t d_cb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(d_st, d_sb);
+        oz::sys_sched_node_switch(d_sb, 50000); // S in recv_waiter; d_sb dormant on S
+        oz::sys_tcb_bind_sched_node(d_ct, d_cb);
+        oz::SchedResult r2d_to = oz::sys_sched_node_switch(d_cb, 1000); // C->S active, times out
+        int rebind_res = oz::sys_tcb_bind_sched_node(d_ct, d_sb);     // transfer d_sb to C
+        oz::SchedResult r2d_cb_det = oz::sys_sched_node_switch(d_cb, 50000); // d_cb was detached
+        oz::SchedResult r2d_fin = oz::sys_sched_node_switch(d_sb, 50000);    // finishes S -> Reply -> C on d_sb
         oz::sys_cap_delete(d_st); // Must not disrupt C/d_sb even though d_st previously owned d_sb!
-        int post_bind_ok = oz::sys_tcb_bind_baton(d_ct, 0);
+        int post_bind_ok = oz::sys_tcb_bind_sched_node(d_ct, 0);
         oz::sys_cap_delete(d_ct);
         oz::sys_cap_delete(d_sb);
         oz::sys_cap_delete(d_cb);
@@ -9322,26 +9322,26 @@ static void run_code_review_regression_tests() {
                       r2d_cb_det.reason == oz::SchedReason::ORPHANED &&
                       r2d_fin.reason == oz::SchedReason::ORPHANED && post_bind_ok == 0);
 
-        TEST_REPORT("KTEST", "CR-G2: Multi-hop A->B->C, active CancelIPC, #PF teardown & BindBaton ownership",
+        TEST_REPORT("KTEST", "CR-G2: Multi-hop A->B->C, active CancelIPC, #PF teardown & BindSchedNode ownership",
                     ok_2a && ok_2b && ok_2c && ok_2d);
     }
 
-    // Group 3: Hierarchical baton budget, WAIT_START 0-budget resume & IRQ abnormal paths (Critical-8,9,10,11 / High-8)
+    // Group 3: Hierarchical sched budget, WAIT_START 0-budget resume & IRQ abnormal paths (Critical-8,9,10,11 / High-8)
     {
         // 3a. Critical-8: Root -> Sub(10ms) -> Child(2ms) cumulative timeout
         g_cr_reg_3a_stop = false;
         std::uint32_t t_ch = ktest_make_worker(cr_3a_child_worker, 0x70090B000000ULL);
-        std::uint32_t b_ch = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_ch, b_ch);
+        std::uint32_t b_ch = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_ch, b_ch);
         g_cr_reg_b_child = b_ch;
 
         std::uint32_t t_sb = ktest_make_worker(cr_3a_sub_worker, 0x70090C000000ULL);
-        std::uint32_t b_sb = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_sb, b_sb);
+        std::uint32_t b_sb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_sb, b_sb);
 
-        oz::SchedResult r_hier = oz::sys_baton_switch(b_sb, 10000);
+        oz::SchedResult r_hier = oz::sys_sched_node_switch(b_sb, 10000);
         g_cr_reg_3a_stop = true;
-        oz::sys_baton_switch(b_ch, 50000);
+        oz::sys_sched_node_switch(b_ch, 50000);
         oz::sys_cap_delete(t_ch);
         oz::sys_cap_delete(t_sb);
         oz::sys_cap_delete(b_ch);
@@ -9352,22 +9352,22 @@ static void run_code_review_regression_tests() {
         g_cr_reg_3b_stop = false;
         g_cr_reg_3b_mid_res = -1;
         std::uint32_t t_lf = ktest_make_worker(cr_3b_leaf_worker, 0x70090D000000ULL);
-        std::uint32_t b_lf = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_lf, b_lf);
+        std::uint32_t b_lf = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_lf, b_lf);
         g_cr_reg_b_leaf = b_lf;
 
         std::uint32_t t_md = ktest_make_worker(cr_3b_mid_worker, 0x70090E000000ULL);
-        std::uint32_t b_md = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_md, b_md);
+        std::uint32_t b_md = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_md, b_md);
 
-        oz::SchedResult r_tie = oz::sys_baton_switch(b_md, 500);   // freeze B->C with B exhausted
-        oz::SchedResult r_res0 = oz::sys_baton_switch(b_md, 2000); // resume C (eff == 0 -> 1 tick timeout)
+        oz::SchedResult r_tie = oz::sys_sched_node_switch(b_md, 500);   // freeze B->C with B exhausted
+        oz::SchedResult r_res0 = oz::sys_sched_node_switch(b_md, 2000); // resume C (eff == 0 -> 1 tick timeout)
         // Scenario B: B exhausted (remaining == 0), destroy frozen leaf C and Switch(B, 0) must not hang
-        oz::sys_baton_switch(b_md, 500); // freeze B->C again
+        oz::sys_sched_node_switch(b_md, 500); // freeze B->C again
         oz::sys_cap_delete(b_lf);
-        oz::SchedResult r_zero_arg = oz::sys_baton_switch(b_md, 0);
+        oz::SchedResult r_zero_arg = oz::sys_sched_node_switch(b_md, 0);
         g_cr_reg_3b_stop = true;
-        oz::sys_baton_switch(b_md, 50000);
+        oz::sys_sched_node_switch(b_md, 50000);
         oz::sys_cap_delete(t_lf);
         oz::sys_cap_delete(t_md);
         oz::sys_cap_delete(b_md);
@@ -9382,11 +9382,11 @@ static void run_code_review_regression_tests() {
         std::uint32_t irq_ud = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x50);
         g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_ud, 50000);
         std::uint32_t h_ud = ktest_make_worker(cr_3c_ud_handler, 0x70090F000000ULL);
-        std::uint32_t b_ud = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_ud = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t ud_fn = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(h_ud, ud_fn, 0x3C01ULL);
-        oz::sys_tcb_bind_baton(h_ud, b_ud);
-        oz::sys_baton_switch(b_ud, 50000);
+        oz::sys_tcb_bind_sched_node(h_ud, b_ud);
+        oz::sys_sched_node_switch(b_ud, 50000);
         oz::sys_irq_trigger(irq_ud);
         std::uint64_t ud_fn_badge = 0;
         bool ud_notified = (oz::sys_notification_poll(ud_fn, &ud_fn_badge) == 0 && ud_fn_badge == 0x3C01ULL);
@@ -9414,14 +9414,14 @@ static void run_code_review_regression_tests() {
         std::uint32_t f_c = 0, f_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
         std::uint32_t h_pf = ktest_make_worker(cr_3c_pf_handler, 0x700910000000ULL);
-        std::uint32_t b_pf = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_pf = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(h_pf, f_c);
-        oz::sys_tcb_bind_baton(h_pf, b_pf);
-        oz::sys_baton_switch(b_pf, 50000);
+        oz::sys_tcb_bind_sched_node(h_pf, b_pf);
+        oz::sys_sched_node_switch(b_pf, 50000);
         oz::sys_irq_trigger(irq_pf);
-        // Cartesian tree must still allow normal baton switches
-        std::uint32_t chk_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::SchedResult chk_sw = oz::sys_baton_switch(chk_b, 50000);
+        // Cartesian tree must still allow normal sched switches
+        std::uint32_t chk_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::SchedResult chk_sw = oz::sys_sched_node_switch(chk_b, 50000);
         oz::sys_irq_configure_budget(irq_pf, 0, 0);
         oz::sys_cap_delete(chk_b);
         oz::sys_cap_delete(f_s);
@@ -9436,11 +9436,11 @@ static void run_code_review_regression_tests() {
         g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_sd, 50000);
         g_cr_reg_3c_selfdel_ok = false;
         std::uint32_t h_sd = ktest_make_worker(cr_3c_selfdel_handler, 0x700911000000ULL);
-        std::uint32_t b_sd = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_sd, b_sd);
-        oz::sys_baton_switch(b_sd, 50000);
+        std::uint32_t b_sd = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_sd, b_sd);
+        oz::sys_sched_node_switch(b_sd, 50000);
         oz::sys_irq_trigger(irq_sd);
-        oz::sys_baton_switch(b_sd, 50000); // finish demoted h_sd
+        oz::sys_sched_node_switch(b_sd, 50000); // finish demoted h_sd
         oz::sys_cap_delete(h_sd);
         oz::sys_cap_delete(b_sd);
         bool ok_3c = (ud_notified && ep_ud_recv == oz::SYS_ERR_WOULDBLOCK &&
@@ -9610,9 +9610,9 @@ static void run_code_review_regression_tests() {
         std::uint32_t h5_fn = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(t_h5, h5_fn, 0x4505ULL);
         oz::sys_cap_delete(h5_s);
-        std::uint32_t b_h5 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_h5, b_h5);
-        oz::SchedResult h5_r = oz::sys_baton_switch(b_h5, 50000);
+        std::uint32_t b_h5 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_h5, b_h5);
+        oz::SchedResult h5_r = oz::sys_sched_node_switch(b_h5, 50000);
         std::uint64_t h5_badge = 0;
         bool h5_fn_ok = (oz::sys_notification_poll(h5_fn, &h5_badge) == 0 && h5_badge == 0x4505ULL &&
                          oz::sys_tcb_cancel_ipc(t_h5) == oz::SYS_ERR_INVALID_STATE);
@@ -9665,11 +9665,11 @@ static void run_code_review_regression_tests() {
             oz::sys_cspace_cap_insert(cn_s1, oz::CAP_SELF_TCB, t_s1, oz::CapRights::ALL.raw(), 12);
             int cp_cn1 = oz::sys_cap_copy(1, cn_s1, oz::CapRights::ALL.raw());
             int set_cs1 = oz::sys_tcb_set_cspace(t_s1, 1);
-            std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
             g_cr_reg_5_slot1_poll_res = -1;
             g_cr_reg_5_slot1_badge = 0;
-            oz::sys_tcb_bind_baton(t_s1, b_s1);
-            oz::SchedResult r_s1 = oz::sys_baton_switch(b_s1, 50000);
+            oz::sys_tcb_bind_sched_node(t_s1, b_s1);
+            oz::SchedResult r_s1 = oz::sys_sched_node_switch(b_s1, 50000);
             int del_cn1 = oz::sys_cap_delete(1);
             oz::sys_cap_delete(t_s1);
             oz::sys_cap_delete(b_s1);
@@ -9694,7 +9694,7 @@ static void run_code_review_regression_tests() {
             {
                 auto n_fail = oz::RecvNotificationHandle::create(tiny_ram);
                 auto t_fail = oz::TCBHandle::create(tiny_ram);
-                auto b_fail = oz::BatonHandle::create(tiny_ram);
+                auto b_fail = oz::SchedNodeHandle::create(tiny_ram);
                 auto c_fail = oz::CNodeHandle::create(4, tiny_ram);
                 h16_ok = (!n_fail.is_valid() && !t_fail.is_valid() && !b_fail.is_valid() && !c_fail.is_valid());
             }
@@ -9732,19 +9732,19 @@ static void run_code_review_regression_tests() {
 
         std::uint32_t sl_srv_t = ktest_make_worker(cr_5_sl_worker, 0x700913000000ULL);
         std::uint32_t sl_cli_t = ktest_make_worker(cr_5_sl_cli_worker, 0x700914000000ULL);
-        std::uint32_t sl_srv_b = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t sl_cli_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sl_srv_t, sl_srv_b);
+        std::uint32_t sl_srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t sl_cli_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sl_srv_t, sl_srv_b);
 
         std::uint32_t peek_slot = oz::g_slot_allocator.allocate_one();
         oz::g_slot_allocator.free(peek_slot);
         oz::sys_cap_copy(peek_slot, n_empty.cap(), oz::CapRights::ALL.raw()); // silently occupy peek_slot!
 
-        oz::sys_baton_switch(sl_srv_b, 50000); // recovers occupied peek_slot via Recv then enters blocking Recv
-        oz::sys_tcb_bind_baton(sl_cli_t, sl_cli_b);
-        oz::sys_baton_switch(sl_cli_b, 50000); // sends cap & gets reply cleanly
+        oz::sys_sched_node_switch(sl_srv_b, 50000); // recovers occupied peek_slot via Recv then enters blocking Recv
+        oz::sys_tcb_bind_sched_node(sl_cli_t, sl_cli_b);
+        oz::sys_sched_node_switch(sl_cli_b, 50000); // sends cap & gets reply cleanly
         oz::sys_cap_delete(sl_ep_s);
-        oz::sys_baton_switch(sl_srv_b, 50000); // wakes ServerLoop cleanly on EP death
+        oz::sys_sched_node_switch(sl_srv_b, 50000); // wakes ServerLoop cleanly on EP death
         bool m8_ok = (bad_err != oz::OzError::Success && g_cr_reg_5_sl_empty_cap_seen &&
                       g_cr_reg_5_sl_err != oz::OzError::Success);
         oz::sys_cap_delete(peek_slot);
@@ -9764,12 +9764,12 @@ static void run_code_review_regression_tests() {
         g_cr_reg_low5_slot = l5_slot;
         g_cr_reg_5_low5_res = -1;
         std::uint32_t l5_srv = ktest_make_worker(cr_5_low5_srv_worker, 0x700915000000ULL);
-        std::uint32_t l5_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(l5_srv, l5_bat);
-        oz::sys_baton_switch(l5_bat, 50000);
+        std::uint32_t l5_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(l5_srv, l5_bat);
+        oz::sys_sched_node_switch(l5_bat, 50000);
         oz::IPCMessage l5_req{}, l5_resp{};
         bool l5_call_ok = oz::sys_call(l5_c, &l5_req, &l5_resp);
-        oz::sys_baton_switch(l5_bat, 50000); // let l5_srv finish storing g_cr_reg_5_low5_res
+        oz::sys_sched_node_switch(l5_bat, 50000); // let l5_srv finish storing g_cr_reg_5_low5_res
         oz::g_slot_allocator.free(l5_slot);
         oz::sys_cap_delete(l5_srv);
         oz::sys_cap_delete(l5_bat);
@@ -9815,7 +9815,7 @@ static void spm_cptr_root_cli_nodup_worker() {
         g_spm_ep_cli, 1, 0, 0, 0, 0, oz::CPTR_ROOT, 0);
     g_spm_worker_res = res.code;
     oz::sys_invoke(oz::encode_cptr(oz::CAP_SELF_TCB, 12),
-                   static_cast<std::uint64_t>(oz::TCBOp::BindBaton));
+                   static_cast<std::uint64_t>(oz::TCBOp::BindSchedNode));
     while (true) {
         __asm__ volatile("pause");
     }
@@ -9873,33 +9873,33 @@ static void run_strict_permission_model_tests() {
                     sv_deny == oz::SYS_ERR_PERM && sv_ok == 0 && vs_mt_deny == oz::SYS_ERR_PERM);
     }
 
-    // 2. ObjectRights::Tcb & ObjectRights::Baton fine-grained separation
+    // 2. ObjectRights::Tcb & ObjectRights::SchedNode fine-grained separation
     {
         std::uint32_t t   = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t vs  = oz::sys_vspace_create(oz::CAP_RAM);
-        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t bat = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t ntf = oz::sys_notification_create(oz::CAP_RAM);
 
         std::uint32_t t_cfg  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::CONFIGURE).raw());
         std::uint32_t t_ctx  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
-        std::uint32_t t_bb   = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::BIND_BATON).raw());
+        std::uint32_t t_bb   = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Tcb::BIND_SCHED_NODE).raw());
         std::uint32_t t_can  = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CANCEL_IPC).raw());
         std::uint32_t t_read = oz::sys_cap_mint(t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::READ_STATE).raw());
 
-        std::uint32_t b_use = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::USE).raw());
-        std::uint32_t b_bn  = oz::sys_cap_mint(bat, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::BIND_NOTIF).raw());
+        std::uint32_t b_use = oz::sys_cap_mint(bat, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::USE).raw());
+        std::uint32_t b_bn  = oz::sys_cap_mint(bat, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::BIND_NOTIF).raw());
 
         std::uint64_t tid = 0, cpu = 0;
         bool tcb_ok = (oz::sys_tcb_set_vspace(t_cfg, vs) == 0 &&
                        oz::sys_tcb_set_cspace(t_cfg, oz::CAP_SELF_CSPACE) == 0 &&
                        oz::sys_tcb_set_context(t_cfg, 0x400000ULL, 0x700920001000ULL) == oz::SYS_ERR_PERM &&
-                       oz::sys_tcb_bind_baton(t_cfg, b_use) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_bind_sched_node(t_cfg, b_use) == oz::SYS_ERR_PERM &&
                        oz::sys_tcb_get_id(t_cfg, &tid) == oz::SYS_ERR_PERM &&
                        oz::sys_tcb_set_context(t_ctx, 0x400000ULL, 0x700920001000ULL) == 0 &&
                        oz::sys_tcb_set_vspace(t_ctx, vs) == oz::SYS_ERR_PERM &&
-                       oz::sys_tcb_bind_baton(t_bb, b_bn) == oz::SYS_ERR_PERM &&
-                       oz::sys_tcb_bind_baton(t_bb, b_use) == 0 &&
-                       oz::sys_tcb_bind_baton(t_bb, 0) == 0 &&
+                       oz::sys_tcb_bind_sched_node(t_bb, b_bn) == oz::SYS_ERR_PERM &&
+                       oz::sys_tcb_bind_sched_node(t_bb, b_use) == 0 &&
+                       oz::sys_tcb_bind_sched_node(t_bb, 0) == 0 &&
                        oz::sys_tcb_cancel_ipc(t_bb) == oz::SYS_ERR_PERM &&
                        oz::sys_tcb_cancel_ipc(t_can) == oz::SYS_ERR_INVALID_STATE &&
                        oz::sys_tcb_get_id(t_can, &tid) == oz::SYS_ERR_PERM &&
@@ -9907,13 +9907,13 @@ static void run_strict_permission_model_tests() {
                        oz::sys_tcb_get_cpu_time(t_read, &cpu) == 0 &&
                        oz::sys_tcb_cancel_ipc(t_read) == oz::SYS_ERR_PERM);
 
-        oz::SchedResult sw_use = oz::sys_baton_switch(b_use, 100);
-        oz::SchedResult sw_bn  = oz::sys_baton_switch(b_bn, 100);
-        bool baton_ok = (static_cast<std::int64_t>(sw_use.reason) == static_cast<std::int64_t>(oz::SchedReason::ORPHANED) &&
+        oz::SchedResult sw_use = oz::sys_sched_node_switch(b_use, 100);
+        oz::SchedResult sw_bn  = oz::sys_sched_node_switch(b_bn, 100);
+        bool sched_ok = (static_cast<std::int64_t>(sw_use.reason) == static_cast<std::int64_t>(oz::SchedReason::ORPHANED) &&
                          static_cast<std::int64_t>(sw_bn.reason) == oz::SYS_ERR_PERM &&
-                         ktest_bind_baton_notif(b_use, ntf, 1) == oz::SYS_ERR_PERM &&
-                         ktest_bind_baton_notif(b_bn, ntf, 1) == 0 &&
-                         ktest_bind_baton_notif(b_bn, 0, 0) == 0);
+                         ktest_bind_sched_node_notif(b_use, ntf, 1) == oz::SYS_ERR_PERM &&
+                         ktest_bind_sched_node_notif(b_bn, ntf, 1) == 0 &&
+                         ktest_bind_sched_node_notif(b_bn, 0, 0) == 0);
 
         oz::sys_cap_delete(b_bn);
         oz::sys_cap_delete(b_use);
@@ -9927,8 +9927,8 @@ static void run_strict_permission_model_tests() {
         oz::sys_cap_delete(vs);
         oz::sys_cap_delete(t);
 
-        TEST_REPORT("KTEST", "ObjectRights::{Tcb, Baton} fine-grained permission enforcement",
-                    tcb_ok && baton_ok);
+        TEST_REPORT("KTEST", "ObjectRights::{Tcb, SchedNode} fine-grained permission enforcement",
+                    tcb_ok && sched_ok);
     }
 
     // 3. CPTR_ROOT IPC Call(Copy)/Reply(Copy) allowed; !DUPLICATE root_cslot & Reply(CopyDelete, CPTR_ROOT) rejected
@@ -9946,9 +9946,9 @@ static void run_strict_permission_model_tests() {
         g_spm_got_cap = false;
 
         std::uint32_t srv_t = ktest_make_worker(spm_cptr_root_srv_worker, 0x700921000000ULL);
-        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_t, srv_b);
-        oz::sys_baton_switch(srv_b, 50000);
+        std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_t, srv_b);
+        oz::sys_sched_node_switch(srv_b, 50000);
 
         auto call_res = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
@@ -9959,7 +9959,7 @@ static void run_strict_permission_model_tests() {
                               oz::sys_cap_identify(cli_recv, &cli_id) == 0 &&
                               cli_id.type == static_cast<std::uint8_t>(oz::CapType::CNode));
         if (call_res.has_cap) oz::sys_cap_delete(cli_recv);
-        oz::sys_baton_switch(srv_b, 50000);
+        oz::sys_sched_node_switch(srv_b, 50000);
 
         bool call_root_ok = (g_spm_got_cap && g_spm_worker_res == 1);
 
@@ -9996,11 +9996,11 @@ static void run_strict_permission_model_tests() {
         std::uint32_t rights_without_grant = oz::CapRights::for_cnode(
             oz::SlotRights::DUPLICATE, oz::CommRights::NONE, oz::ObjectRights::CNode::ALL).raw();
         int set_nogrant_ok = oz::sys_tcb_set_cspace(nodup_t, child_cn, rights_without_grant);
-        std::uint32_t nodup_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(nodup_t, nodup_b);
+        std::uint32_t nodup_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(nodup_t, nodup_b);
         g_spm_ep_cli = oz::encode_cptr(1, 12);
         g_spm_worker_res = 0;
-        oz::sys_baton_switch(nodup_b, 50000);
+        oz::sys_sched_node_switch(nodup_b, 50000);
         bool nogrant_rejected = (set_nodup_err == oz::SYS_ERR_PERM &&
                                  set_nogrant_direct.code == oz::SYS_ERR_PERM &&
                                  set_escalate_err == oz::SYS_ERR_PERM &&
@@ -10140,14 +10140,14 @@ static void run_sse_fpu_isolation_tests() {
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, stk, STK_VA, oz::MapFrameFlags::WRITABLE, 16384);
         ktest_tcb_configure(tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                             reinterpret_cast<std::uint64_t>(fpu_clean_worker_entry), STK_VA + 16384 - 8);
-        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(tcb, bat);
+        std::uint32_t bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(tcb, bat);
 
         __builtin_memset(g_fpu_init_fxsave, 0xFF, sizeof(g_fpu_init_fxsave));
         std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
         std::uint64_t bat_cptr = oz::to_root_cptr(bat);
-        std::uint64_t op = static_cast<std::uint64_t>(oz::BatonOp::Switch);
-        // Load secret pattern & dirty MXCSR right before BatonOp::Switch syscall
+        std::uint64_t op = static_cast<std::uint64_t>(oz::SchedNodeOp::Switch);
+        // Load secret pattern & dirty MXCSR right before SchedNodeOp::Switch syscall
         __asm__ volatile(
             "xor %%r10d, %%r10d\n"
             "xor %%r8d, %%r8d\n"
@@ -10179,8 +10179,8 @@ static void run_sse_fpu_isolation_tests() {
         // Re-init same TCB with SetContext after child dirtied its xmm/MXCSR -> must reset cleanly!
         __builtin_memset(g_fpu_init_fxsave, 0xFF, sizeof(g_fpu_init_fxsave));
         oz::sys_tcb_set_context(tcb, reinterpret_cast<std::uint64_t>(fpu_clean_worker_entry), STK_VA + 16384 - 8);
-        oz::sys_tcb_bind_baton(tcb, bat);
-        oz::sys_baton_switch(bat, 50000);
+        oz::sys_tcb_bind_sched_node(tcb, bat);
+        oz::sys_sched_node_switch(bat, 50000);
         bool reinit_clean = check_clean_fxsave(g_fpu_init_fxsave);
 
         oz::sys_cap_delete(bat);
@@ -10192,7 +10192,7 @@ static void run_sse_fpu_isolation_tests() {
                     first_boot_clean && reinit_clean);
     }
 
-    // 2. Preservation across BatonOp::Switch, IPC Call/Reply & IRQ preemption
+    // 2. Preservation across SchedNodeOp::Switch, IPC Call/Reply & IRQ preemption
     {
         auto verify_fxsave_matches = [](const std::uint8_t* got, const std::uint8_t* expected) -> bool {
             if (got[0] != expected[0] || got[1] != expected[1]) return false;
@@ -10204,15 +10204,15 @@ static void run_sse_fpu_isolation_tests() {
             return true;
         };
 
-        // (a) BatonOp::Switch
+        // (a) SchedNodeOp::Switch
         std::uint32_t t_sw = ktest_make_worker(fpu_clobber_switch_worker, 0x700931000000ULL);
-        std::uint32_t b_sw = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_sw, b_sw);
+        std::uint32_t b_sw = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_sw, b_sw);
         {
             __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
             std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
             std::uint64_t bat_cptr = oz::to_root_cptr(b_sw);
-            std::uint64_t op = static_cast<std::uint64_t>(oz::BatonOp::Switch);
+            std::uint64_t op = static_cast<std::uint64_t>(oz::SchedNodeOp::Switch);
             __asm__ volatile(
                 "xor %%r10d, %%r10d\n"
                 "xor %%r8d, %%r8d\n"
@@ -10235,9 +10235,9 @@ static void run_sse_fpu_isolation_tests() {
         oz::sys_endpoint_create(oz::CAP_RAM, &g_fpu_ep_cli, &g_fpu_ep_srv);
         g_fpu_srv_ran = false;
         std::uint32_t t_ipc = ktest_make_worker(fpu_ipc_srv_worker, 0x700932000000ULL);
-        std::uint32_t b_ipc = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_ipc, b_ipc);
-        oz::sys_baton_switch(b_ipc, 50000);
+        std::uint32_t b_ipc = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_ipc, b_ipc);
+        oz::sys_sched_node_switch(b_ipc, 50000);
         {
             __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
             std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
@@ -10258,7 +10258,7 @@ static void run_sse_fpu_isolation_tests() {
             );
         }
         bool ipc_preserved = g_fpu_srv_ran && verify_fxsave_matches(g_fpu_out_fxsave, g_fpu_pat_a);
-        oz::sys_baton_switch(b_ipc, 50000);
+        oz::sys_sched_node_switch(b_ipc, 50000);
         oz::sys_cap_delete(b_ipc);
         oz::sys_cap_delete(t_ipc);
         oz::sys_cap_delete(g_fpu_ep_cli);
@@ -10269,9 +10269,9 @@ static void run_sse_fpu_isolation_tests() {
         g_fpu_irq_ep = oz::sys_irq_configure_budget_ep(g_fpu_irq_cap, 50000);
         g_fpu_irq_handled = false;
         std::uint32_t t_irq = ktest_make_worker(fpu_irq_handler_worker, 0x700933000000ULL);
-        std::uint32_t b_irq = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_irq, b_irq);
-        oz::sys_baton_switch(b_irq, 50000);
+        std::uint32_t b_irq = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_irq, b_irq);
+        oz::sys_sched_node_switch(b_irq, 50000);
         {
             __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
             std::uint64_t ctrl = oz::pack_ipc_ctrl(oz::Syscall::Call);
@@ -10293,12 +10293,12 @@ static void run_sse_fpu_isolation_tests() {
         }
         bool irq_preserved = g_fpu_irq_handled && verify_fxsave_matches(g_fpu_out_fxsave, g_fpu_pat_c);
         oz::sys_irq_configure_budget(g_fpu_irq_cap, 0, 0);
-        oz::sys_baton_switch(b_irq, 50000);
+        oz::sys_sched_node_switch(b_irq, 50000);
         oz::sys_cap_delete(b_irq);
         oz::sys_cap_delete(t_irq);
         oz::sys_cap_delete(g_fpu_irq_cap);
 
-        TEST_REPORT("KTEST", "Eager FPU/SSE preservation across BatonOp::Switch, IPC Call/Reply & IRQ preemption",
+        TEST_REPORT("KTEST", "Eager FPU/SSE preservation across SchedNodeOp::Switch, IPC Call/Reply & IRQ preemption",
                     switch_preserved && ipc_preserved && irq_preserved);
     }
 }
@@ -10330,10 +10330,10 @@ static void cdt_loan_server_worker() {
         int bres = -1;
         int mchk = -1;
         switch (mode) {
-            case 1: // SetVSpace: bind rslot then switch to target baton to verify live execution
+            case 1: // SetVSpace: bind rslot then switch to target sched to verify live execution
                 bres = oz::sys_tcb_set_vspace(g_cdt_target_obj, rslot);
                 if (bres == 0) {
-                    oz::SchedResult sw = oz::sys_baton_switch(static_cast<std::uint32_t>(g_cdt_extra_arg), 2000);
+                    oz::SchedResult sw = oz::sys_sched_node_switch(static_cast<std::uint32_t>(g_cdt_extra_arg), 2000);
                     mchk = static_cast<int>(sw.reason);
                 }
                 break;
@@ -10343,8 +10343,8 @@ static void cdt_loan_server_worker() {
             case 3: // SetFaultNotif (replaced eliminated BindSchedNotif)
                 bres = oz::sys_tcb_set_fault_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
                 break;
-            case 4: // BindBaton
-                bres = oz::sys_tcb_bind_baton(g_cdt_target_obj, rslot);
+            case 4: // BindSchedNode
+                bres = oz::sys_tcb_bind_sched_node(g_cdt_target_obj, rslot);
                 break;
             case 5: // RecvNotificationOp::BindParent
                 bres = oz::sys_notification_bind_parent(g_cdt_target_obj, rslot, g_cdt_extra_arg);
@@ -10355,8 +10355,8 @@ static void cdt_loan_server_worker() {
             case 6: // RecvEndpointOp::BindNotification
                 bres = oz::sys_endpoint_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
                 break;
-            case 7: // BatonOp::BindNotif
-                bres = oz::sys_baton_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+            case 7: // SchedNodeOp::BindNotif
+                bres = oz::sys_sched_node_bind_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
                 break;
             case 8: // IRQOp::SetNotification
                 bres = oz::sys_irq_set_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
@@ -10445,9 +10445,9 @@ static void run_cdt_binding_cslot_tests() {
     oz::sys_endpoint_create(oz::CAP_RAM, &srv_c, &srv_s);
     g_cdt_srv_ep = srv_s;
     std::uint32_t srv_tcb = ktest_make_worker(cdt_loan_server_worker, 0x700940000000ULL);
-    std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-    oz::sys_baton_switch(srv_bat, 50000); // parks server in ReplyAndRecv
+    std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+    oz::sys_sched_node_switch(srv_bat, 50000); // parks server in ReplyAndRecv
 
     auto loan_call = [&](std::uint64_t mode, std::uint32_t cap) -> int {
         g_cdt_srv_bind_res = -1;
@@ -10467,9 +10467,9 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_tcb_set_cspace(tcb, oz::CAP_SELF_CSPACE);
         oz::sys_tcb_set_context(tcb, 0x00400000ULL, 0x700941001000ULL);
         std::uint32_t tfn = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t tbat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t tbat = oz::sys_sched_node_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(tcb, tfn, 0xCD11ULL);
-        oz::sys_tcb_bind_baton(tcb, tbat);
+        oz::sys_tcb_bind_sched_node(tcb, tbat);
 
         std::uint32_t vs = oz::sys_vspace_create(oz::CAP_RAM);
         std::uint32_t code_fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
@@ -10485,7 +10485,7 @@ static void run_cdt_binding_cslot_tests() {
         int cr = loan_call(1, vs);
         std::uint64_t fb = 0;
         bool mid_silent = (oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
-        oz::SchedResult after_reply_sw = oz::sys_baton_switch(tbat, 50000);
+        oz::SchedResult after_reply_sw = oz::sys_sched_node_switch(tbat, 50000);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
                                g_cdt_srv_mid_check == static_cast<int>(oz::SchedReason::TIMEOUT) &&
                                mid_silent &&
@@ -10494,11 +10494,11 @@ static void run_cdt_binding_cslot_tests() {
 
         int b2 = oz::sys_tcb_set_vspace(tcb, vs);
         int rf2 = oz::sys_tcb_resume_fault(tcb);
-        oz::SchedResult sw2 = oz::sys_baton_switch(tbat, 2000);
+        oz::SchedResult sw2 = oz::sys_sched_node_switch(tbat, 2000);
         bool pre_rev_ok = (sw2.reason == oz::SchedReason::TIMEOUT &&
                            oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_revoke(vs);
-        oz::SchedResult after_rev_sw = oz::sys_baton_switch(tbat, 50000);
+        oz::SchedResult after_rev_sw = oz::sys_sched_node_switch(tbat, 50000);
         bool revoke_ok = (b2 == 0 && rf2 == 0 && pre_rev_ok &&
                           after_rev_sw.reason == oz::SchedReason::BLOCKED &&
                           oz::sys_notification_poll(tfn, &fb) == 0 && fb == 0xCD11ULL);
@@ -10507,11 +10507,11 @@ static void run_cdt_binding_cslot_tests() {
         int b3 = oz::sys_tcb_set_vspace(tcb, vs_child);
         int rf3 = oz::sys_tcb_resume_fault(tcb);
         oz::sys_cap_delete(vs_child); // reparented to vs, binding preserved
-        oz::SchedResult sw3 = oz::sys_baton_switch(tbat, 2000);
+        oz::SchedResult sw3 = oz::sys_sched_node_switch(tbat, 2000);
         bool del_child_ok = (sw3.reason == oz::SchedReason::TIMEOUT &&
                              oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(vs); // reparented to Ram, binding still preserved
-        oz::SchedResult sw4 = oz::sys_baton_switch(tbat, 2000);
+        oz::SchedResult sw4 = oz::sys_sched_node_switch(tbat, 2000);
         bool del_parent_ok = (sw4.reason == oz::SchedReason::TIMEOUT &&
                               oz::sys_notification_poll(tfn, &fb) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(tbat);
@@ -10533,12 +10533,12 @@ static void run_cdt_binding_cslot_tests() {
 
         // (a) CopyRevoke auto-unbinds before #PF runs
         std::uint32_t ft1 = ktest_make_worker(cdt_fault_worker, 0x700942000000ULL);
-        std::uint32_t fb1 = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t fb1 = oz::sys_sched_node_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(ft1, ft_fn, 0xCD01ULL);
-        oz::sys_tcb_bind_baton(ft1, fb1);
+        oz::sys_tcb_bind_sched_node(ft1, fb1);
         g_cdt_target_obj = ft1;
         int cr = loan_call(2, fep_c);
-        oz::SchedResult r1 = oz::sys_baton_switch(fb1, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(fb1, 50000);
         std::uint64_t b_cd1 = 0;
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
                                r1.reason == oz::SchedReason::BLOCKED &&
@@ -10550,13 +10550,13 @@ static void run_cdt_binding_cslot_tests() {
 
         // (b) CNodeOp::Revoke on minted fault ep unbinds immediately
         std::uint32_t ft2 = ktest_make_worker(cdt_fault_worker, 0x700943000000ULL);
-        std::uint32_t fb2 = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t fb2 = oz::sys_sched_node_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(ft2, ft_fn, 0xCD02ULL);
-        oz::sys_tcb_bind_baton(ft2, fb2);
+        oz::sys_tcb_bind_sched_node(ft2, fb2);
         std::uint32_t fep_mint = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xFACE);
         oz::sys_tcb_set_fault_endpoint(ft2, fep_mint);
         oz::sys_cap_revoke(fep_c);
-        oz::SchedResult r2 = oz::sys_baton_switch(fb2, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(fb2, 50000);
         std::uint64_t b_cd2 = 0;
         bool revoke_ok = (r2.reason == oz::SchedReason::BLOCKED &&
                           oz::sys_notification_poll(ft_fn, &b_cd2) == 0 &&
@@ -10572,17 +10572,17 @@ static void run_cdt_binding_cslot_tests() {
         g_cdt_fault_recv_badge = 0;
         g_cdt_fault_recv_vec = 0;
         std::uint32_t pg_tcb = ktest_make_worker(cdt_fault_pager_worker, 0x700944800000ULL);
-        std::uint32_t pg_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(pg_tcb, pg_bat);
-        oz::sys_baton_switch(pg_bat, 50000); // Pager blocks waiting on fep_s
+        std::uint32_t pg_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(pg_tcb, pg_bat);
+        oz::sys_sched_node_switch(pg_bat, 50000); // Pager blocks waiting on fep_s
 
         std::uint32_t ft3 = ktest_make_worker(cdt_fault_worker, 0x700944000000ULL);
-        std::uint32_t fb3 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(ft3, fb3);
+        std::uint32_t fb3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(ft3, fb3);
         std::uint32_t fep_tmp = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xBADC);
         oz::sys_tcb_set_fault_endpoint(ft3, fep_tmp);
         oz::sys_cap_delete(fep_tmp); // fault_ep_cslot reparented to fep_c, kept alive
-        oz::SchedResult r3 = oz::sys_baton_switch(fb3, 2000);
+        oz::SchedResult r3 = oz::sys_sched_node_switch(fb3, 2000);
         bool delete_reparent_ok = (r3.reason == oz::SchedReason::TIMEOUT &&
                                    g_cdt_fault_recv_res == 0 &&
                                    g_cdt_fault_recv_badge == 0xBADCULL &&
@@ -10606,11 +10606,11 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t n1_send = oz::sys_notification_create_sender(n1);
         std::uint32_t n1_wait = oz::sys_cap_mint(n1, oz::CapRights::ALL.raw());
         std::uint32_t w_tcb = ktest_make_worker(cdt_notif_waiter_worker, 0x700945000000ULL);
-        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+        std::uint32_t w_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_bat);
         g_cdt_target_obj = n1_wait;
         g_cdt_waiter_res = 0;
-        oz::SchedResult sw1 = oz::sys_baton_switch(w_bat, 50000);
+        oz::SchedResult sw1 = oz::sys_sched_node_switch(w_bat, 50000);
         oz::sys_cap_delete(n1_wait);
 
         std::uint32_t target_tcb = oz::sys_tcb_create(oz::CAP_RAM);
@@ -10619,7 +10619,7 @@ static void run_cdt_binding_cslot_tests() {
         int cr = loan_call(3, n1_send);
         oz::sys_cap_delete(n1_send);
         oz::sys_cap_delete(n1); // recv_cap_count_ == 0 -> wakes w1 with CANCELLED immediately!
-        oz::SchedResult sw1_end = oz::sys_baton_switch(w_bat, 50000);
+        oz::SchedResult sw1_end = oz::sys_sched_node_switch(w_bat, 50000);
         bool copy_revoke_ok = (sw1.reason == oz::SchedReason::BLOCKED &&
                                cr == 0 && g_cdt_srv_bind_res == 0 &&
                                sw1_end.reason == oz::SchedReason::ORPHANED &&
@@ -10633,21 +10633,21 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t n2_send = oz::sys_notification_create_sender(n2);
         std::uint32_t n2_child = oz::sys_cap_mint(n2_send, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw(), 0x77);
         std::uint32_t w2_tcb = ktest_make_worker(cdt_notif_waiter_worker, 0x700946000000ULL);
-        std::uint32_t w2_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w2_tcb, w2_bat);
+        std::uint32_t w2_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w2_tcb, w2_bat);
         g_cdt_target_obj = n2;
         g_cdt_waiter_res = 0;
-        oz::sys_baton_switch(w2_bat, 50000);
+        oz::sys_sched_node_switch(w2_bat, 50000);
 
         std::uint32_t t2 = oz::sys_tcb_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(t2, n2_child, 0);
         oz::sys_cap_revoke(n2_send); // revokes n2_child and t2->fault_notif_cslot
         ktest_bind_tcb_fault_notif(t2, n2_send, 0x88);
         oz::sys_cap_delete(n2_send); // reparents fault_notif_cslot under n2
-        oz::SchedResult sw2_mid = oz::sys_baton_switch(w2_bat, 50000);
+        oz::SchedResult sw2_mid = oz::sys_sched_node_switch(w2_bat, 50000);
         bool alive_after_delete = (sw2_mid.reason == oz::SchedReason::BLOCKED && g_cdt_waiter_res == 0);
         oz::sys_cap_delete(n2); // recv_cap_count_ == 0 -> wakes w2 with CANCELLED!
-        oz::SchedResult sw2_end = oz::sys_baton_switch(w2_bat, 50000);
+        oz::SchedResult sw2_end = oz::sys_sched_node_switch(w2_bat, 50000);
         bool woke_after_recv_delete = (sw2_end.reason == oz::SchedReason::ORPHANED &&
                                        g_cdt_waiter_res == oz::SYS_ERR_CANCELLED);
         oz::sys_cap_delete(t2);
@@ -10659,28 +10659,28 @@ static void run_cdt_binding_cslot_tests() {
                     copy_revoke_ok && alive_after_delete && woke_after_recv_delete);
     }
 
-    // (4) TCBOp::BindBaton: Call(COPY_REVOKE), Revoke, Delete reparent
+    // (4) TCBOp::BindSchedNode: Call(COPY_REVOKE), Revoke, Delete reparent
     {
         std::uint32_t tcb = ktest_make_worker(cdt_spin_worker, 0x700947000000ULL);
-        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_cdt_target_obj = tcb;
         int cr = loan_call(4, bat);
-        oz::SchedResult sw_after_reply = oz::sys_baton_switch(bat, 10000);
+        oz::SchedResult sw_after_reply = oz::sys_sched_node_switch(bat, 10000);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
                                sw_after_reply.reason == oz::SchedReason::ORPHANED);
 
         std::uint32_t bat_child = oz::sys_cap_mint(bat, oz::CapRights::ALL.raw());
-        oz::sys_tcb_bind_baton(tcb, bat_child);
-        oz::SchedResult sw_bound = oz::sys_baton_switch(bat, 2000);
+        oz::sys_tcb_bind_sched_node(tcb, bat_child);
+        oz::SchedResult sw_bound = oz::sys_sched_node_switch(bat, 2000);
         oz::sys_cap_revoke(bat);
-        oz::SchedResult sw_revoked = oz::sys_baton_switch(bat, 2000);
+        oz::SchedResult sw_revoked = oz::sys_sched_node_switch(bat, 2000);
         bool revoke_ok = (sw_bound.reason == oz::SchedReason::TIMEOUT &&
                           sw_revoked.reason == oz::SchedReason::ORPHANED);
 
         std::uint32_t bat_child2 = oz::sys_cap_mint(bat, oz::CapRights::ALL.raw());
-        oz::sys_tcb_bind_baton(tcb, bat_child2);
+        oz::sys_tcb_bind_sched_node(tcb, bat_child2);
         oz::sys_cap_delete(bat_child2); // reparented to bat, binding stays!
-        oz::SchedResult sw_reparented = oz::sys_baton_switch(bat, 2000);
+        oz::SchedResult sw_reparented = oz::sys_sched_node_switch(bat, 2000);
         bool delete_reparent_ok = (sw_reparented.reason == oz::SchedReason::TIMEOUT);
 
         oz::sys_cap_delete(bat_child);
@@ -10688,7 +10688,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(bat);
         oz::sys_cap_delete(tcb);
 
-        TEST_REPORT("KTEST", "CDT Binding [4/8] TCBOp::BindBaton (CopyRevoke/Revoke/Delete reparent)",
+        TEST_REPORT("KTEST", "CDT Binding [4/8] TCBOp::BindSchedNode (CopyRevoke/Revoke/Delete reparent)",
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
     }
 
@@ -10748,9 +10748,9 @@ static void run_cdt_binding_cslot_tests() {
         // Trigger a blocking Call on ep_c -> since bound_notif_cslot was auto-revoked, n must NOT signal!
         g_cdt_target_obj = ep_c;
         std::uint32_t sc_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700948000000ULL);
-        std::uint32_t sc_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sc_tcb, sc_bat);
-        oz::sys_baton_switch(sc_bat, 50000);
+        std::uint32_t sc_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sc_tcb, sc_bat);
+        oz::sys_sched_node_switch(sc_bat, 50000);
         std::uint64_t badge = 0;
         int poll_after_reply = oz::sys_notification_poll(n, &badge);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
@@ -10762,9 +10762,9 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_endpoint_bind_notification(ep_s, n_child, 0x222);
         oz::sys_cap_revoke(n);
         std::uint32_t sc2_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700949000000ULL);
-        std::uint32_t sc2_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sc2_tcb, sc2_bat);
-        oz::sys_baton_switch(sc2_bat, 50000);
+        std::uint32_t sc2_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sc2_tcb, sc2_bat);
+        oz::sys_sched_node_switch(sc2_bat, 50000);
         int poll_after_rev = oz::sys_notification_poll(n, &badge);
         bool revoke_ok = (poll_after_rev == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(sc2_bat);
@@ -10774,9 +10774,9 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_endpoint_bind_notification(ep_s, n_child2, 0x444);
         oz::sys_cap_delete(n_child2);
         std::uint32_t sc3_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x70094A000000ULL);
-        std::uint32_t sc3_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(sc3_tcb, sc3_bat);
-        oz::sys_baton_switch(sc3_bat, 50000);
+        std::uint32_t sc3_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sc3_tcb, sc3_bat);
+        oz::sys_sched_node_switch(sc3_bat, 50000);
         int poll_after_del = oz::sys_notification_poll(n, &badge);
         bool delete_reparent_ok = (poll_after_del == 0 && badge == 0x444);
         oz::sys_cap_delete(n_child);
@@ -10791,9 +10791,9 @@ static void run_cdt_binding_cslot_tests() {
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
     }
 
-    // (7) BatonOp::BindNotif: Call(COPY_REVOKE), Revoke, Delete reparent
+    // (7) SchedNodeOp::BindNotif: Call(COPY_REVOKE), Revoke, Delete reparent
     {
-        std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t bat = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t tcb = ktest_make_worker(cdt_spin_worker, 0x70094B000000ULL);
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t ns = oz::sys_notification_create_sender(n);
@@ -10801,26 +10801,26 @@ static void run_cdt_binding_cslot_tests() {
         g_cdt_target_obj = bat;
         g_cdt_extra_arg = 0x11;
         int cr = loan_call(7, ns);
-        // Reply auto-revoked bat->bound_notif_cslot; BindBaton transitions Unready->Ready but does NOT signal unbound n
-        oz::sys_tcb_bind_baton(tcb, bat);
+        // Reply auto-revoked bat->bound_notif_cslot; BindSchedNode transitions Unready->Ready but does NOT signal unbound n
+        oz::sys_tcb_bind_sched_node(tcb, bat);
         std::uint64_t badge = 0;
         int poll_after_reply = oz::sys_notification_poll(n, &badge);
-        oz::sys_tcb_bind_baton(tcb, 0);
+        oz::sys_tcb_bind_sched_node(tcb, 0);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
                                poll_after_reply == oz::SYS_ERR_WOULDBLOCK);
 
         std::uint32_t n_child = oz::sys_notification_create_sender(n);
-        oz::sys_baton_bind_notification(bat, n_child, 0x22);
+        oz::sys_sched_node_bind_notification(bat, n_child, 0x22);
         oz::sys_cap_revoke(n);
-        oz::sys_tcb_bind_baton(tcb, bat);
+        oz::sys_tcb_bind_sched_node(tcb, bat);
         int poll_after_rev = oz::sys_notification_poll(n, &badge);
-        oz::sys_tcb_bind_baton(tcb, 0);
+        oz::sys_tcb_bind_sched_node(tcb, 0);
         bool revoke_ok = (poll_after_rev == oz::SYS_ERR_WOULDBLOCK);
 
         std::uint32_t n_child2 = oz::sys_notification_create_sender(n);
-        oz::sys_baton_bind_notification(bat, n_child2, 0x44);
+        oz::sys_sched_node_bind_notification(bat, n_child2, 0x44);
         oz::sys_cap_delete(n_child2);
-        oz::sys_tcb_bind_baton(tcb, bat);
+        oz::sys_tcb_bind_sched_node(tcb, bat);
         int poll_after_del = oz::sys_notification_poll(n, &badge);
         bool delete_reparent_ok = (poll_after_del == 0 && badge == 0x44);
 
@@ -10831,7 +10831,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(ns);
         oz::sys_cap_delete(n);
 
-        TEST_REPORT("KTEST", "CDT Binding [7/8] BatonOp::BindNotif (CopyRevoke/Revoke/Delete reparent)",
+        TEST_REPORT("KTEST", "CDT Binding [7/8] SchedNodeOp::BindNotif (CopyRevoke/Revoke/Delete reparent)",
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
     }
 
@@ -10846,9 +10846,9 @@ static void run_cdt_binding_cslot_tests() {
             g_cdt_irq_entered = false;
             g_cdt_irq_stop = false;
             std::uint32_t h_tcb = ktest_make_worker(cdt_irq_spin_handler, 0x70094C000000ULL);
-            std::uint32_t h_bat = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(h_tcb, h_bat);
-            oz::sys_baton_switch(h_bat, 50000);
+            std::uint32_t h_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(h_tcb, h_bat);
+            oz::sys_sched_node_switch(h_bat, 50000);
             int trig_res = 0;
             if (trigger_in_caller) {
                 trig_res = oz::sys_irq_trigger(irq);
@@ -10860,7 +10860,7 @@ static void run_cdt_binding_cslot_tests() {
             }
             g_cdt_irq_stop = true;
             oz::sys_irq_configure_budget(irq, 0, 0);
-            oz::sys_baton_switch(h_bat, 50000);
+            oz::sys_sched_node_switch(h_bat, 50000);
             oz::sys_cap_delete(h_bat);
             oz::sys_cap_delete(h_tcb);
             return trig_res == 0 && g_cdt_irq_entered;
@@ -10874,9 +10874,9 @@ static void run_cdt_binding_cslot_tests() {
         g_cdt_irq_entered = false;
         g_cdt_irq_stop = false;
         std::uint32_t h1_tcb = ktest_make_worker(cdt_irq_spin_handler, 0x70094C000000ULL);
-        std::uint32_t h1_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h1_tcb, h1_bat);
-        oz::sys_baton_switch(h1_bat, 50000);
+        std::uint32_t h1_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h1_tcb, h1_bat);
+        oz::sys_sched_node_switch(h1_bat, 50000);
         int cr = loan_call(8, ns);
         std::uint64_t b1 = 0;
         for (int i = 0; i < 500000; ++i) {
@@ -10885,7 +10885,7 @@ static void run_cdt_binding_cslot_tests() {
         }
         g_cdt_irq_stop = true;
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_baton_switch(h1_bat, 50000);
+        oz::sys_sched_node_switch(h1_bat, 50000);
         oz::sys_cap_delete(h1_bat);
         oz::sys_cap_delete(h1_tcb);
 
@@ -11118,25 +11118,25 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_pf_va = 0x555600001000ULL;
             g_fhr_step1_done = false;
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A00000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(t, fn, 0xA101ULL);
-            ktest_bind_baton_notif(b, bn, 0xB101ULL);
-            oz::sys_tcb_bind_baton(t, b);
+            ktest_bind_sched_node_notif(b, bn, 0xB101ULL);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r1 = oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             bool p1 = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA101ULL);
             int cancel1 = oz::sys_tcb_cancel_ipc(t);
-            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
             bool no_resig = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             std::uint64_t bnb = 0;
             oz::sys_notification_poll(bn, &bnb); // drain any initial
             int res_ret = oz::sys_tcb_resume_fault(t);
             bool bn_fired = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB101ULL);
-            oz::SchedResult r3 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r3 = oz::sys_sched_node_switch(b, 50000);
             bool refaulted = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA101ULL);
 
             pf_ok = (r1.reason == oz::SchedReason::BLOCKED && p1 &&
@@ -11152,21 +11152,21 @@ static void run_fault_handling_redesign_tests() {
         }
         {
             std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A01000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(t, fn, 0xA102ULL);
-            ktest_bind_baton_notif(b, bn, 0xB102ULL);
-            oz::sys_tcb_bind_baton(t, b);
+            ktest_bind_sched_node_notif(b, bn, 0xB102ULL);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r1 = oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             bool p1 = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA102ULL);
             std::uint64_t bnb = 0;
             oz::sys_notification_poll(bn, &bnb);
             int res_ret = oz::sys_tcb_resume_fault(t);
             bool bn_fired = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB102ULL);
-            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
             bool refaulted = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA102ULL);
 
             ud_ok = (r1.reason == oz::SchedReason::BLOCKED && p1 &&
@@ -11202,17 +11202,17 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_step1_done = false;
 
             std::uint32_t pg_t = ktest_make_worker(fhr_direct_pager_worker, 0x700A02000000ULL);
-            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(pg_t, pg_b);
-            oz::sys_baton_switch(pg_b, 50000); // Pager waiting in Recv
+            std::uint32_t pg_b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(pg_t, pg_b);
+            oz::sys_sched_node_switch(pg_b, 50000); // Pager waiting in Recv
 
             std::uint32_t w_t = ktest_make_worker(fhr_pf_then_ud_worker, 0x700A03000000ULL);
-            std::uint32_t w_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t w_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t w_fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(w_t, f_c, (1u << 6) | (1u << 14));
             ktest_bind_tcb_fault_notif(w_t, w_fn, 0xA201ULL);
-            oz::sys_tcb_bind_baton(w_t, w_b);
-            oz::SchedResult wr = oz::sys_baton_switch(w_b, 50000);
+            oz::sys_tcb_bind_sched_node(w_t, w_b);
+            oz::SchedResult wr = oz::sys_sched_node_switch(w_b, 50000);
             std::uint64_t bdg = 0;
             direct_ok = (wr.reason == oz::SchedReason::BLOCKED &&
                          g_fhr_step1_done &&
@@ -11246,18 +11246,18 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_step1_done = false;
 
             std::uint32_t w_t = ktest_make_worker(fhr_pf_then_ud_worker, 0x700A04000000ULL);
-            std::uint32_t w_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t w_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t pg_t = ktest_make_worker(fhr_delayed_pager_worker, 0x700A05000000ULL);
-            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t pg_b = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(w_t, f_c, (1u << 6) | (1u << 14));
-            oz::sys_tcb_bind_baton(w_t, w_b);
-            oz::sys_tcb_bind_baton(pg_t, pg_b);
+            oz::sys_tcb_bind_sched_node(w_t, w_b);
+            oz::sys_tcb_bind_sched_node(pg_t, pg_b);
 
-            oz::SchedResult r_w1 = oz::sys_baton_switch(w_b, 50000); // #PF blocks in send_waiter
-            oz::SchedResult r_p1 = oz::sys_baton_switch(pg_b, 50000); // Pager Recv (#PF) -> moves to w_b
-            oz::SchedResult r_w2 = oz::sys_baton_switch(w_b, 50000); // Pager Reply -> worker hits #UD & blocks in send_waiter
-            oz::SchedResult r_p2 = oz::sys_baton_switch(pg_b, 50000); // Pager delayed Recv (#UD) -> moves to w_b
-            oz::SchedResult r_w3 = oz::sys_baton_switch(w_b, 50000); // Pager records #UD payload & parks
+            oz::SchedResult r_w1 = oz::sys_sched_node_switch(w_b, 50000); // #PF blocks in send_waiter
+            oz::SchedResult r_p1 = oz::sys_sched_node_switch(pg_b, 50000); // Pager Recv (#PF) -> moves to w_b
+            oz::SchedResult r_w2 = oz::sys_sched_node_switch(w_b, 50000); // Pager Reply -> worker hits #UD & blocks in send_waiter
+            oz::SchedResult r_p2 = oz::sys_sched_node_switch(pg_b, 50000); // Pager delayed Recv (#UD) -> moves to w_b
+            oz::SchedResult r_w3 = oz::sys_sched_node_switch(w_b, 50000); // Pager records #UD payload & parks
 
             delayed_ok = (r_w1.reason == oz::SchedReason::BLOCKED &&
                           r_p1.reason == oz::SchedReason::BLOCKED &&
@@ -11282,13 +11282,13 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t f_c = 0, f_s = 0;
             oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
             std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A06000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, 0); // default #PF only
             ktest_bind_tcb_fault_notif(t, fn, 0xA203ULL);
-            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r = oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             oz::IPCMessage rx{};
             fallback_ok = (r.reason == oz::SchedReason::BLOCKED &&
@@ -11355,9 +11355,9 @@ static void run_fault_handling_redesign_tests() {
         std::uint32_t tw = ktest_make_worker(fhr_ud_only_worker, 0x700A07000000ULL);
         int rf_runnable = oz::sys_tcb_resume_fault(tw);
         oz::sys_tcb_set_fault_notification(tw, n_mint_badge, 0x1111ULL);
-        std::uint32_t wb = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(tw, wb);
-        oz::sys_baton_switch(wb, 50000);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(tw, wb);
+        oz::sys_sched_node_switch(wb, 50000);
         std::uint64_t got_badge = 0;
         bool mint_override_ok = (oz::sys_notification_poll(n, &got_badge) == 0 && got_badge == 0xBEEFULL);
 
@@ -11397,9 +11397,9 @@ static void run_fault_handling_redesign_tests() {
         // (a) Late-attach level notification
         {
             std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A08000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(t, b);
-            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(t, b);
+            oz::SchedResult r = oz::sys_sched_node_switch(b, 50000);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             int bind_res = ktest_bind_tcb_fault_notif(t, fn, 0x4444ULL);
             std::uint64_t bdg = 0;
@@ -11418,14 +11418,14 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_loan_bind_res = -1;
 
             std::uint32_t t1 = ktest_make_worker(fhr_ud_only_worker, 0x700A09000000ULL);
-            std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(t1, b1);
+            std::uint32_t b1 = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(t1, b1);
             g_fhr_loan_target_tcb = t1;
 
             std::uint32_t ls_t = ktest_make_worker(fhr_loan_srv_worker, 0x700A0A000000ULL);
-            std::uint32_t ls_b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(ls_t, ls_b);
-            oz::sys_baton_switch(ls_b, 50000);
+            std::uint32_t ls_b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(ls_t, ls_b);
+            oz::sys_sched_node_switch(ls_b, 50000);
 
             oz::SysInvokeResult lcall_res = oz::sys_invoke_ipc(
                 oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
@@ -11434,7 +11434,7 @@ static void run_fault_handling_redesign_tests() {
                 oz::to_root_cptr(fn), 0);
             int lcall = static_cast<int>(lcall_res.code);
             // After Reply, CopyRevoke revoked rslot -> fault_notif_cslot cleared
-            oz::sys_baton_switch(b1, 50000);
+            oz::sys_sched_node_switch(b1, 50000);
             std::uint64_t bdg = 0;
             bool cr_ok = (lcall == 0 && g_fhr_loan_bind_res == 0 &&
                           oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
@@ -11446,7 +11446,7 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_notification_poll(fn, &bdg); // drain level signal from t1 already BlockedOnFault
             oz::sys_cap_revoke(fn);
             oz::sys_tcb_resume_fault(t1);
-            oz::sys_baton_switch(b1, 50000);
+            oz::sys_sched_node_switch(b1, 50000);
             bool rev_ok = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             // Delete reparent preserves delivery to fn
@@ -11456,7 +11456,7 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_notification_poll(fn, &bdg); // drain level signal
             oz::sys_cap_delete(fn_tmp);
             oz::sys_tcb_resume_fault(t1);
-            oz::sys_baton_switch(b1, 50000);
+            oz::sys_sched_node_switch(b1, 50000);
             bool del_ok = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0x4503ULL);
 
             cdt_ok = (cr_ok && rev_ok && del_ok);
@@ -11483,23 +11483,23 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_step1_done = false;
             std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A0B000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(t, fn, 0xA501ULL);
-            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r1 = oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
                             oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA501ULL);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600004000ULL, 0x03, 4096);
-            ktest_bind_baton_notif(b, bn, 0xB501ULL);
+            ktest_bind_sched_node_notif(b, bn, 0xB501ULL);
             int rf = oz::sys_tcb_resume_fault(t);
             std::uint64_t bnb = 0;
             bool bn_ok = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB501ULL);
-            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
             resume_ok = (faulted && rf == 0 && bn_ok &&
                          r2.reason == oz::SchedReason::ORPHANED && g_fhr_step1_done);
 
@@ -11514,25 +11514,25 @@ static void run_fault_handling_redesign_tests() {
         {
             g_fhr_recovered = false;
             std::uint32_t t = ktest_make_worker(fhr_ud_only_worker, 0x700A0C000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(t, fn, 0xA502ULL);
-            oz::sys_tcb_bind_baton(t, b);
-            oz::sys_baton_switch(b, 50000);
+            oz::sys_tcb_bind_sched_node(t, b);
+            oz::sys_sched_node_switch(b, 50000);
 
-            ktest_bind_baton_notif(b, bn, 0xB502ULL);
+            ktest_bind_sched_node_notif(b, bn, 0xB502ULL);
             int svs = oz::sys_tcb_set_vspace(t, oz::CAP_SELF_VSPACE);
             std::uint64_t bnb = 0;
             bool vs_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
-            oz::SchedResult r_vs_still = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r_vs_still = oz::sys_sched_node_switch(b, 50000);
             int sctx = oz::sys_tcb_set_context(
                 t, reinterpret_cast<std::uint64_t>(fhr_recovery_target_entry), 0x700A0C000000ULL + 16384);
             bool ctx_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
-            oz::SchedResult r_ctx_still = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r_ctx_still = oz::sys_sched_node_switch(b, 50000);
             int rf_b = oz::sys_tcb_resume_fault(t);
             bool rf_notified = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB502ULL);
-            oz::SchedResult r_fin = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r_fin = oz::sys_sched_node_switch(b, 50000);
             setctx_ok = (svs == 0 && vs_unready &&
                          r_vs_still.reason == oz::SchedReason::BLOCKED &&
                          sctx == 0 && ctx_unready &&
@@ -11565,28 +11565,28 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
 
             std::uint32_t s_t = ktest_make_worker(fhr_chain_srv_worker, 0x700A0D000000ULL);
-            std::uint32_t s_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t s_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t s_fn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(s_t, s_fn, 0xA601ULL);
-            oz::sys_tcb_bind_baton(s_t, s_b);
-            oz::sys_baton_switch(s_b, 50000);
+            oz::sys_tcb_bind_sched_node(s_t, s_b);
+            oz::sys_sched_node_switch(s_b, 50000);
 
             std::uint32_t a_t = ktest_make_worker(fhr_chain_cli_worker, 0x700A0E000000ULL);
-            std::uint32_t a_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t a_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t a_bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(a_t, a_b);
+            oz::sys_tcb_bind_sched_node(a_t, a_b);
 
-            oz::SchedResult r1 = oz::sys_baton_switch(a_b, 50000);
+            oz::SchedResult r1 = oz::sys_sched_node_switch(a_b, 50000);
             std::uint64_t bdg = 0;
             bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
                             oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA601ULL);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600005000ULL, 0x03, 4096);
-            ktest_bind_baton_notif(a_b, a_bn, 0xB601ULL);
+            ktest_bind_sched_node_notif(a_b, a_bn, 0xB601ULL);
             int rf = oz::sys_tcb_resume_fault(s_t);
             std::uint64_t abnb = 0;
             bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB601ULL);
-            oz::SchedResult r2 = oz::sys_baton_switch(a_b, 50000);
+            oz::SchedResult r2 = oz::sys_sched_node_switch(a_b, 50000);
             c1_recover_ok = (faulted && rf == 0 && ab_ok &&
                              r2.reason == oz::SchedReason::ORPHANED &&
                              g_fhr_chain_cli_res == 0 && g_fhr_chain_cli_val == 0xCAFEBABEULL);
@@ -11612,27 +11612,27 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_chain_cli_res = 0;
 
             std::uint32_t s_t = ktest_make_worker(fhr_chain_srv_worker, 0x700A0F000000ULL);
-            std::uint32_t s_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t s_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t s_fn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(s_t, s_fn, 0xA602ULL);
-            oz::sys_tcb_bind_baton(s_t, s_b);
-            oz::sys_baton_switch(s_b, 50000);
+            oz::sys_tcb_bind_sched_node(s_t, s_b);
+            oz::sys_sched_node_switch(s_b, 50000);
 
             std::uint32_t a_t = ktest_make_worker(fhr_chain_cli_worker, 0x700A10000000ULL);
-            std::uint32_t a_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t a_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t a_bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(a_t, a_b);
+            oz::sys_tcb_bind_sched_node(a_t, a_b);
 
-            oz::SchedResult r1 = oz::sys_baton_switch(a_b, 50000);
+            oz::SchedResult r1 = oz::sys_sched_node_switch(a_b, 50000);
             std::uint64_t bdg = 0;
             bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
                             oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA602ULL);
 
-            ktest_bind_baton_notif(a_b, a_bn, 0xB602ULL);
+            ktest_bind_sched_node_notif(a_b, a_bn, 0xB602ULL);
             oz::sys_cap_delete(s_t); // destroy S while BlockedOnFault in A -> S
             std::uint64_t abnb = 0;
             bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB602ULL);
-            oz::SchedResult r2 = oz::sys_baton_switch(a_b, 50000);
+            oz::SchedResult r2 = oz::sys_sched_node_switch(a_b, 50000);
             c1_kill_ok = (faulted && ab_ok &&
                           r2.reason == oz::SchedReason::ORPHANED &&
                           g_fhr_chain_cli_res == oz::SYS_ERR_CANCELLED);
@@ -11663,12 +11663,12 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t fr = oz::sys_frame_alloc(oz::CAP_RAM, 1);
 
             std::uint32_t h_t = ktest_make_worker(fhr_irq_handler_worker, 0x700A11000000ULL);
-            std::uint32_t h_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t h_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t h_bn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(h_t, h_fn, 0xA701ULL);
-            oz::sys_tcb_bind_baton(h_t, h_b);
-            oz::sys_baton_switch(h_b, 50000);
+            oz::sys_tcb_bind_sched_node(h_t, h_b);
+            oz::sys_sched_node_switch(h_b, 50000);
 
             oz::sys_irq_trigger(irq);
             std::uint64_t bdg = 0;
@@ -11679,11 +11679,11 @@ static void run_fault_handling_redesign_tests() {
             bool stayed_masked = (oz::sys_notification_poll(h_fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600006000ULL, 0x03, 4096);
-            ktest_bind_baton_notif(h_b, h_bn, 0xB701ULL);
+            ktest_bind_sched_node_notif(h_b, h_bn, 0xB701ULL);
             int rf = oz::sys_tcb_resume_fault(h_t);
             std::uint64_t hbnb = 0;
             bool bn_ok = (oz::sys_notification_poll(h_bn, &hbnb) == 0 && hbnb == 0xB701ULL);
-            oz::SchedResult r_res = oz::sys_baton_switch(h_b, 50000); // completes 1st IRQ, ReplyRecv delivers pending 2nd IRQ & unmasks/blocks
+            oz::SchedResult r_res = oz::sys_sched_node_switch(h_b, 50000); // completes 1st IRQ, ReplyRecv delivers pending 2nd IRQ & unmasks/blocks
             bool first_two_done = (r_res.reason == oz::SchedReason::BLOCKED && g_fhr_irq_count == 2);
 
             oz::sys_irq_trigger(irq); // 3rd IRQ now unmasked and delivered!
@@ -11707,11 +11707,11 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_irq_ud_mode = true;
 
             std::uint32_t h_t = ktest_make_worker(fhr_irq_handler_worker, 0x700A12000000ULL);
-            std::uint32_t h_b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t h_b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(h_t, h_fn, 0xA702ULL);
-            oz::sys_tcb_bind_baton(h_t, h_b);
-            oz::sys_baton_switch(h_b, 50000);
+            oz::sys_tcb_bind_sched_node(h_t, h_b);
+            oz::sys_sched_node_switch(h_b, 50000);
 
             oz::sys_irq_trigger(irq);
             std::uint64_t bdg = 0;
@@ -11725,9 +11725,9 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
             g_fhr_irq_ep = new_ep;
             std::uint32_t h2_t = ktest_make_worker(fhr_irq_healthy_worker, 0x700A13000000ULL);
-            std::uint32_t h2_b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(h2_t, h2_b);
-            oz::sys_baton_switch(h2_b, 50000);
+            std::uint32_t h2_b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(h2_t, h2_b);
+            oz::sys_sched_node_switch(h2_b, 50000);
 
             oz::sys_irq_trigger(irq);
             irq_restart_ok = (faulted && stop_res == 0 && new_ep != oz::INVALID_CAP_ID &&
@@ -11752,12 +11752,12 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
             g_fhr_pf_va = 0x555600007000ULL;
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A14000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
             ktest_bind_tcb_fault_notif(t, fn, 0xA801ULL);
-            oz::sys_tcb_bind_baton(t, b);
-            oz::sys_baton_switch(b, 50000);
+            oz::sys_tcb_bind_sched_node(t, b);
+            oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             bool pre = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
             int c_res = oz::sys_tcb_cancel_ipc(t);
@@ -11772,12 +11772,12 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t f_mint = oz::sys_cap_mint(f_c, oz::CapRights::ALL.raw(), 0x11);
             g_fhr_pf_va = 0x555600007000ULL;
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A15000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_mint, (1u << 14));
             ktest_bind_tcb_fault_notif(t, fn, 0xA802ULL);
-            oz::sys_tcb_bind_baton(t, b);
-            oz::sys_baton_switch(b, 50000);
+            oz::sys_tcb_bind_sched_node(t, b);
+            oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             bool pre = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
             oz::sys_cap_revoke(f_c);
@@ -11793,13 +11793,13 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t f_mint = oz::sys_cap_mint(f_c, oz::CapRights::ALL.raw(), 0x22);
             g_fhr_pf_va = 0x555600007000ULL;
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A16000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_mint, (1u << 14));
             ktest_bind_tcb_fault_notif(t, fn, 0xA803ULL);
             oz::sys_cap_revoke(f_c); // while Runnable
-            oz::sys_tcb_bind_baton(t, b);
-            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            oz::sys_tcb_bind_sched_node(t, b);
+            oz::SchedResult r = oz::sys_sched_node_switch(b, 50000);
             std::uint64_t bdg = 0;
             revoke_run_ok = (r.reason == oz::SchedReason::BLOCKED &&
                              oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA803ULL);
@@ -11813,12 +11813,12 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
             g_fhr_pf_va = 0x555600007000ULL;
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A17000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
             ktest_bind_tcb_fault_notif(t, fn, 0xA804ULL);
-            oz::sys_tcb_bind_baton(t, b);
-            oz::sys_baton_switch(b, 50000);
+            oz::sys_tcb_bind_sched_node(t, b);
+            oz::sys_sched_node_switch(b, 50000);
             oz::sys_cap_delete(f_s);
             oz::sys_cap_delete(f_c);
             std::uint64_t bdg = 0;
@@ -11833,23 +11833,23 @@ static void run_fault_handling_redesign_tests() {
             g_fhr_pf_va = 0x555600007000ULL;
 
             std::uint32_t pg_t = ktest_make_worker(cdt_fault_pager_worker, 0x700A18000000ULL);
-            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(pg_t, pg_b);
-            oz::sys_baton_switch(pg_b, 50000); // Pager waiting in ReplyRecv on f_s
+            std::uint32_t pg_b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(pg_t, pg_b);
+            oz::sys_sched_node_switch(pg_b, 50000); // Pager waiting in ReplyRecv on f_s
 
             std::uint32_t t = ktest_make_worker(fhr_pf_only_worker, 0x700A19000000ULL);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
             ktest_bind_tcb_fault_notif(t, fn, 0xA805ULL);
-            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r1 = oz::sys_baton_switch(b, 2000); // Pager spins holding t's Fault IPC -> TIMEOUT
+            oz::SchedResult r1 = oz::sys_sched_node_switch(b, 2000); // Pager spins holding t's Fault IPC -> TIMEOUT
             std::uint64_t bdg = 0;
             bool pre = (r1.reason == oz::SchedReason::TIMEOUT &&
                         oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
             oz::sys_cap_delete(pg_t); // destroy Pager while t's call chain is frozen under b!
-            oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
             pager_del_ok = (pre && r2.reason == oz::SchedReason::BLOCKED &&
                             oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA805ULL);
 
@@ -11863,7 +11863,7 @@ static void run_fault_handling_redesign_tests() {
 }
 
 // =============================================================================
-// 32. Empty VSpace Execution & Baton Purification Tests
+// 32. Empty VSpace Execution & SchedNode Purification Tests
 // =============================================================================
 static std::uint32_t g_ev_pager_ep_s = 0;
 static std::uint32_t g_ev_park_notif = 0;
@@ -11901,7 +11901,7 @@ static void ev_self_revoke_worker() {
 }
 
 static void run_empty_vspace_execution_tests() {
-    oz::sys_debug_print("\n\r--- 32. Empty VSpace Execution & Baton Purification Tests ---\n\r");
+    oz::sys_debug_print("\n\r--- 32. Empty VSpace Execution & SchedNode Purification Tests ---\n\r");
 
     // 1. Empty VSpace execution delivers hardware #PF (vec=14, CR2=rip) to Fault EP
     {
@@ -11922,17 +11922,17 @@ static void run_empty_vspace_execution_tests() {
             g_ev_fault_rip = 0xDEADULL;
 
             std::uint32_t pg_t = ktest_make_worker(ev_fault_ep_pager_worker, 0x700B01000000ULL);
-            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(pg_t, pg_b);
-            oz::sys_baton_switch(pg_b, 50000); // parks pager in Recv on fep_s
+            std::uint32_t pg_b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(pg_t, pg_b);
+            oz::sys_sched_node_switch(pg_b, 50000); // parks pager in Recv on fep_s
 
             std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             std::uint32_t fep_badged = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xE001ULL);
             oz::sys_tcb_set_fault_endpoint(t, fep_badged, (1u << 14));
-            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r = oz::sys_sched_node_switch(b, 50000);
             zero_rip_ok = (r.reason == oz::SchedReason::BLOCKED &&
                            g_ev_fault_recv_res == 0 &&
                            g_ev_fault_badge == 0xE001ULL &&
@@ -11943,7 +11943,7 @@ static void run_empty_vspace_execution_tests() {
 
             oz::sys_cap_delete(t);
             ktest_notif_signal(park_n, 1);
-            oz::sys_baton_switch(pg_b, 50000);
+            oz::sys_sched_node_switch(pg_b, 50000);
             oz::sys_cap_delete(b);
             oz::sys_cap_delete(fep_badged);
             oz::sys_cap_delete(pg_b);
@@ -11968,18 +11968,18 @@ static void run_empty_vspace_execution_tests() {
             g_ev_fault_rip = 0;
 
             std::uint32_t pg_t = ktest_make_worker(ev_fault_ep_pager_worker, 0x700B02000000ULL);
-            std::uint32_t pg_b = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(pg_t, pg_b);
-            oz::sys_baton_switch(pg_b, 50000);
+            std::uint32_t pg_b = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(pg_t, pg_b);
+            oz::sys_sched_node_switch(pg_b, 50000);
 
             std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
-            std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+            std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
             int sctx = oz::sys_tcb_set_context(t, 0x00401230ULL, 0x700B00001000ULL);
             std::uint32_t fep_badged = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xE002ULL);
             oz::sys_tcb_set_fault_endpoint(t, fep_badged, (1u << 14));
-            oz::sys_tcb_bind_baton(t, b);
+            oz::sys_tcb_bind_sched_node(t, b);
 
-            oz::SchedResult r = oz::sys_baton_switch(b, 50000);
+            oz::SchedResult r = oz::sys_sched_node_switch(b, 50000);
             custom_rip_ok = (sctx == 0 &&
                              r.reason == oz::SchedReason::BLOCKED &&
                              g_ev_fault_recv_res == 0 &&
@@ -11991,7 +11991,7 @@ static void run_empty_vspace_execution_tests() {
 
             oz::sys_cap_delete(t);
             ktest_notif_signal(park_n, 1);
-            oz::sys_baton_switch(pg_b, 50000);
+            oz::sys_sched_node_switch(pg_b, 50000);
             oz::sys_cap_delete(b);
             oz::sys_cap_delete(fep_badged);
             oz::sys_cap_delete(pg_b);
@@ -12018,11 +12018,11 @@ static void run_empty_vspace_execution_tests() {
         ktest_tcb_configure(w_tcb, oz::CAP_SELF_CSPACE, self_vs_child,
                             reinterpret_cast<std::uint64_t>(ev_self_revoke_worker), 0x700B03000000ULL + 16384);
         std::uint32_t w_fn = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t w_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(w_tcb, w_fn, 0xE003ULL);
-        oz::sys_tcb_bind_baton(w_tcb, w_bat);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_bat);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(w_bat, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(w_bat, 50000);
         std::uint64_t bdg = 0;
         bool self_evicted = (r1.reason == oz::SchedReason::BLOCKED &&
                              g_ev_self_before && !g_ev_self_after &&
@@ -12031,7 +12031,7 @@ static void run_empty_vspace_execution_tests() {
         // Re-bind CAP_SELF_VSPACE + ResumeFault -> resumes right after syscall and finishes cleanly
         int svs = oz::sys_tcb_set_vspace(w_tcb, oz::CAP_SELF_VSPACE);
         int rf = oz::sys_tcb_resume_fault(w_tcb);
-        oz::SchedResult r2 = oz::sys_baton_switch(w_bat, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(w_bat, 50000);
         bool recovered = (svs == 0 && rf == 0 &&
                           r2.reason == oz::SchedReason::ORPHANED && g_ev_self_after);
 
@@ -12047,18 +12047,18 @@ static void run_empty_vspace_execution_tests() {
     // 3. BlockedOnFault with vspace_cslot == Null allows ResumeFault(0) and re-faults on re-Switch
     {
         std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
-        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(t, fn, 0xE004ULL);
-        oz::sys_tcb_bind_baton(t, b);
+        oz::sys_tcb_bind_sched_node(t, b);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b, 50000);
         std::uint64_t b1 = 0;
         bool first_fault = (r1.reason == oz::SchedReason::BLOCKED &&
                             oz::sys_notification_poll(fn, &b1) == 0 && b1 == 0xE004ULL);
 
         int rf = oz::sys_tcb_resume_fault(t);
-        oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b, 50000);
         std::uint64_t b2 = 0;
         bool second_fault = (rf == 0 &&
                              r2.reason == oz::SchedReason::BLOCKED &&
@@ -12074,7 +12074,7 @@ static void run_empty_vspace_execution_tests() {
 }
 
 // =============================================================================
-// 33. IRQ Baton Domain Unification Tests
+// 33. IRQ SchedNode Domain Unification Tests
 // =============================================================================
 static std::uint32_t g_idu_irq_cap = 0;
 static std::uint32_t g_idu_irq_ep = 0;
@@ -12082,11 +12082,11 @@ static std::uint32_t g_idu_irq2_cap = 0;
 static std::uint32_t g_idu_irq2_ep = 0;
 static std::uint32_t g_idu_s1_send = 0;
 static std::uint32_t g_idu_s1_recv = 0;
-static std::uint32_t g_idu_child_baton = 0;
-static std::uint32_t g_idu_grandchild_baton = 0;
+static std::uint32_t g_idu_child_sched = 0;
+static std::uint32_t g_idu_grandchild_sched = 0;
 static std::uint32_t g_idu_block_notif = 0;
 static std::uint32_t g_idu_target_tcb = 0;
-static std::uint32_t g_idu_target_baton = 0;
+static std::uint32_t g_idu_target_sched = 0;
 static std::uint32_t g_idu_cancel_target_tcb = 0;
 
 static volatile bool g_idu_stop = false;
@@ -12149,7 +12149,7 @@ static void idu_switch_handler() {
     oz::IPCMessage msg{}, rep{};
     if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
         while (!g_idu_stop) {
-            oz::SchedResult sw = oz::sys_baton_switch(g_idu_child_baton, 20000);
+            oz::SchedResult sw = oz::sys_sched_node_switch(g_idu_child_sched, 20000);
             if (sw.reason == oz::SchedReason::BLOCKED) {
                 g_idu_h_switch_done = true;
             }
@@ -12178,7 +12178,7 @@ static void idu_grandchild_spin_worker() {
 }
 
 static void idu_child_to_grandchild_worker() {
-    oz::sys_baton_switch(g_idu_grandchild_baton, 50000);
+    oz::sys_sched_node_switch(g_idu_grandchild_sched, 50000);
     g_idu_child_finished = true;
     worker_exit();
 }
@@ -12186,7 +12186,7 @@ static void idu_child_to_grandchild_worker() {
 static void idu_switch_and_record_handler() {
     oz::IPCMessage msg{}, rep{};
     if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
-        g_idu_h_sw_res = oz::sys_baton_switch(g_idu_child_baton, 50000);
+        g_idu_h_sw_res = oz::sys_sched_node_switch(g_idu_child_sched, 50000);
         oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
     }
     worker_exit();
@@ -12201,7 +12201,7 @@ static void idu_child_delete_irq_worker() {
 static void idu_switch_short_child_handler() {
     oz::IPCMessage msg{}, rep{};
     if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
-        g_idu_h_sw_res = oz::sys_baton_switch(g_idu_child_baton, 10000);
+        g_idu_h_sw_res = oz::sys_sched_node_switch(g_idu_child_sched, 10000);
         oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
     }
     worker_exit();
@@ -12236,7 +12236,7 @@ static void idu_s1_cancel_h_worker() {
 static void idu_bind_and_cancel_handler() {
     oz::IPCMessage msg{}, rep{};
     if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
-        g_idu_h_bind_ret = oz::sys_tcb_bind_baton(g_idu_target_tcb, g_idu_target_baton);
+        g_idu_h_bind_ret = oz::sys_tcb_bind_sched_node(g_idu_target_tcb, g_idu_target_sched);
         g_idu_h_call_ret = static_cast<int>(oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call), g_idu_s1_send).code);
         oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
@@ -12329,8 +12329,8 @@ static void idu_timed_work_worker() {
     }
 }
 
-static void run_irq_baton_domain_unification_tests() {
-    oz::sys_debug_print("\n\r--- 33. IRQ Baton Domain Unification Tests ---\n\r");
+static void run_irq_sched_domain_unification_tests() {
+    oz::sys_debug_print("\n\r--- 33. IRQ SchedNode Domain Unification Tests ---\n\r");
 
     // 1. IRQ Fast Path Call/Reply budget accounting (no budget evasion across Fast Path)
     {
@@ -12344,14 +12344,14 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_s1_calls = 0;
 
         std::uint32_t s1_tcb = ktest_make_worker(idu_spin_s1_worker, 0x700C00000000ULL);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_baton_switch(b_s1, 50000);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_sched_node_switch(b_s1, 50000);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_fast_call_loop_handler, 0x700C01000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         oz::sys_irq_trigger(irq);
         std::uint64_t badge = 0;
@@ -12365,10 +12365,10 @@ static void run_irq_baton_domain_unification_tests() {
         int ep_revoked = oz::sys_recv(g_idu_irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
 
         g_idu_stop = true;
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(g_idu_s1_recv);
         oz::sys_cap_delete(g_idu_s1_send);
-        oz::sys_baton_switch(b_s1, 50000);
+        oz::sys_sched_node_switch(b_s1, 50000);
         oz::sys_cap_delete(s1_tcb);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_s1);
@@ -12380,7 +12380,7 @@ static void run_irq_baton_domain_unification_tests() {
                     g_idu_s1_calls > 0 && badge == 0xBD01ULL && ep_revoked != 0);
     }
 
-    // 2. IRQ BatonOp::Switch completion & ReplyRecv auto-unmask
+    // 2. IRQ SchedNodeOp::Switch completion & ReplyRecv auto-unmask
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x71);
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
@@ -12390,13 +12390,13 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h_switch_done = false;
 
         std::uint32_t c_tcb = ktest_make_worker(idu_child_block_worker, 0x700C02000000ULL);
-        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
+        g_idu_child_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, g_idu_child_sched);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_switch_handler, 0x700C03000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         oz::sys_irq_trigger(irq);
         bool first_ok = (g_idu_h_switch_done && g_idu_child_runs == 1);
@@ -12409,17 +12409,17 @@ static void run_irq_baton_domain_unification_tests() {
 
         g_idu_stop = true;
         ktest_notif_signal(g_idu_block_notif, 1);
-        oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_sched_node_switch(g_idu_child_sched, 50000);
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(c_tcb);
         oz::sys_cap_delete(h_tcb);
-        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(g_idu_child_sched);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(g_idu_block_notif);
         oz::sys_cap_delete(irq);
 
-        TEST_REPORT("KTEST", "IDU [2/7] IRQ BatonOp::Switch completes & ReplyRecv auto-unmasks",
+        TEST_REPORT("KTEST", "IDU [2/7] IRQ SchedNodeOp::Switch completes & ReplyRecv auto-unmasks",
                     first_ok && second_ok);
     }
 
@@ -12436,17 +12436,17 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h_sw_res = {};
 
         std::uint32_t c_tcb = ktest_make_worker(idu_child_spin_worker, 0x700C04000000ULL);
-        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        g_idu_child_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t c_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_baton_notif(g_idu_child_baton, c_notif, 0xC001ULL);
-        oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
+        ktest_bind_sched_node_notif(g_idu_child_sched, c_notif, 0xC001ULL);
+        oz::sys_tcb_bind_sched_node(c_tcb, g_idu_child_sched);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_switch_and_record_handler, 0x700C05000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t h_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_baton_notif(b_h, h_notif, 0xA001ULL);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        ktest_bind_sched_node_notif(b_h, h_notif, 0xA001ULL);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         oz::sys_irq_trigger(irq1);
         std::uint64_t ex1_b = 0, c1_b = 0, h1_b = 0;
@@ -12458,15 +12458,15 @@ static void run_irq_baton_domain_unification_tests() {
         oz::sys_notification_poll(h_notif, &h1_b);
 
         g_idu_stop = true;
-        oz::SchedResult r_c1 = oz::sys_baton_switch(g_idu_child_baton, 50000);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::SchedResult r_c1 = oz::sys_sched_node_switch(g_idu_child_sched, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         bool ok_3a = (ex1_b == 0xBD02ULL && c1_b == 0xC001ULL && h1_b == 0xA001ULL &&
                       g_idu_child_finished && r_c1.reason == oz::SchedReason::ORPHANED &&
                       g_idu_h_sw_res.reason == oz::SchedReason::TIMEOUT);
 
         oz::sys_cap_delete(c_tcb);
         oz::sys_cap_delete(h_tcb);
-        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(g_idu_child_sched);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(c_notif);
         oz::sys_cap_delete(h_notif);
@@ -12485,19 +12485,19 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h_sw_res = {};
 
         std::uint32_t gc_tcb = ktest_make_worker(idu_grandchild_spin_worker, 0x700C06000000ULL);
-        g_idu_grandchild_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(gc_tcb, g_idu_grandchild_baton);
+        g_idu_grandchild_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(gc_tcb, g_idu_grandchild_sched);
 
         std::uint32_t c2_tcb = ktest_make_worker(idu_child_to_grandchild_worker, 0x700C07000000ULL);
-        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        g_idu_child_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t c2_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_baton_notif(g_idu_child_baton, c2_notif, 0xC002ULL);
-        oz::sys_tcb_bind_baton(c2_tcb, g_idu_child_baton);
+        ktest_bind_sched_node_notif(g_idu_child_sched, c2_notif, 0xC002ULL);
+        oz::sys_tcb_bind_sched_node(c2_tcb, g_idu_child_sched);
 
         std::uint32_t h2_tcb = ktest_make_worker(idu_switch_and_record_handler, 0x700C08000000ULL);
-        std::uint32_t b_h2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h2_tcb, b_h2);
-        oz::sys_baton_switch(b_h2, 50000);
+        std::uint32_t b_h2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h2_tcb, b_h2);
+        oz::sys_sched_node_switch(b_h2, 50000);
 
         oz::sys_irq_trigger(irq2);
         std::uint64_t ex2_b = 0, c2_b = 0;
@@ -12508,8 +12508,8 @@ static void run_irq_baton_domain_unification_tests() {
         oz::sys_notification_poll(c2_notif, &c2_b);
 
         g_idu_stop = true;
-        oz::SchedResult r_c2 = oz::sys_baton_switch(g_idu_child_baton, 0);
-        oz::sys_baton_switch(b_h2, 50000);
+        oz::SchedResult r_c2 = oz::sys_sched_node_switch(g_idu_child_sched, 0);
+        oz::sys_sched_node_switch(b_h2, 50000);
         bool ok_3b = (ex2_b == 0xBD03ULL && c2_b == 0xC002ULL &&
                       g_idu_grandchild_finished && g_idu_child_finished &&
                       r_c2.reason == oz::SchedReason::ORPHANED &&
@@ -12518,8 +12518,8 @@ static void run_irq_baton_domain_unification_tests() {
         oz::sys_cap_delete(gc_tcb);
         oz::sys_cap_delete(c2_tcb);
         oz::sys_cap_delete(h2_tcb);
-        oz::sys_cap_delete(g_idu_grandchild_baton);
-        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(g_idu_grandchild_sched);
+        oz::sys_cap_delete(g_idu_child_sched);
         oz::sys_cap_delete(b_h2);
         oz::sys_cap_delete(c2_notif);
         oz::sys_cap_delete(ex2);
@@ -12548,28 +12548,28 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h_sw_res = {};
 
         std::uint32_t c_tcb = ktest_make_worker(idu_child_delete_irq_worker, 0x700C09000000ULL);
-        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
+        g_idu_child_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t c_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_baton_notif(g_idu_child_baton, c_notif, 0xC004ULL);
-        oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
+        ktest_bind_sched_node_notif(g_idu_child_sched, c_notif, 0xC004ULL);
+        oz::sys_tcb_bind_sched_node(c_tcb, g_idu_child_sched);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_switch_short_child_handler, 0x700C0A000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         oz::sys_irq_trigger(irq_sole);
         std::uint64_t c4_b = 0;
         oz::sys_notification_poll(c_notif, &c4_b);
-        oz::SchedResult r_c4 = oz::sys_baton_switch(g_idu_child_baton, 50000);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::SchedResult r_c4 = oz::sys_sched_node_switch(g_idu_child_sched, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         bool ok_4a = (c4_b == 0xC004ULL && g_idu_child_finished && g_idu_del_ret == 0 &&
                       r_c4.reason == oz::SchedReason::ORPHANED &&
                       g_idu_h_sw_res.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(c_tcb);
         oz::sys_cap_delete(h_tcb);
-        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(g_idu_child_sched);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(c_notif);
         oz::g_slot_allocator.free(irq_sole);
@@ -12584,14 +12584,14 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h1_count = 0;
 
         std::uint32_t c2_tcb = ktest_make_worker(idu_child_kill_h_and_retrigger_worker, 0x700C0B000000ULL);
-        g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(c2_tcb, g_idu_child_baton);
+        g_idu_child_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c2_tcb, g_idu_child_sched);
 
         std::uint32_t h2_tcb = ktest_make_worker(idu_switch_short_child_handler, 0x700C0C000000ULL);
         g_idu_target_tcb = h2_tcb;
-        std::uint32_t b_h2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h2_tcb, b_h2);
-        oz::sys_baton_switch(b_h2, 50000);
+        std::uint32_t b_h2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h2_tcb, b_h2);
+        oz::sys_sched_node_switch(b_h2, 50000);
 
         oz::sys_irq_trigger(irq_b);
         // After T_child kills H2, retriggers irq_b (must NOT double-push domain), and blocks on notif,
@@ -12599,21 +12599,21 @@ static void run_irq_baton_domain_unification_tests() {
         int cfg_stop = oz::sys_irq_configure_budget(irq_b, 0, 0);
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_b, 50000);
         std::uint32_t h3_tcb = ktest_make_worker(idu_healthy_recv_handler, 0x700C0D000000ULL);
-        std::uint32_t b_h3 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h3_tcb, b_h3);
-        oz::sys_baton_switch(b_h3, 50000);
+        std::uint32_t b_h3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h3_tcb, b_h3);
+        oz::sys_sched_node_switch(b_h3, 50000);
         oz::sys_irq_trigger(irq_b);
 
         bool ok_4b = (g_idu_del_ret == 0 && g_idu_child_finished &&
                       cfg_stop == 0 && g_idu_h1_count == 1);
 
         ktest_notif_signal(g_idu_block_notif, 1);
-        oz::sys_baton_switch(g_idu_child_baton, 50000);
+        oz::sys_sched_node_switch(g_idu_child_sched, 50000);
         oz::sys_irq_configure_budget(irq_b, 0, 0);
-        oz::sys_baton_switch(b_h3, 50000);
+        oz::sys_sched_node_switch(b_h3, 50000);
         oz::sys_cap_delete(c2_tcb);
         oz::sys_cap_delete(h3_tcb);
-        oz::sys_cap_delete(g_idu_child_baton);
+        oz::sys_cap_delete(g_idu_child_sched);
         oz::sys_cap_delete(b_h2);
         oz::sys_cap_delete(b_h3);
         oz::sys_cap_delete(g_idu_block_notif);
@@ -12623,7 +12623,7 @@ static void run_irq_baton_domain_unification_tests() {
                     ok_4a && ok_4b);
     }
 
-    // 5. IRQ TCBOp::BindBaton & R_IRQ -> H -> S1 TCBOp::CancelIPC(H)
+    // 5. IRQ TCBOp::BindSchedNode & R_IRQ -> H -> S1 TCBOp::CancelIPC(H)
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x76);
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
@@ -12634,30 +12634,30 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_s1_cancel_ret = -1;
 
         std::uint32_t dummy_tcb = ktest_make_worker(idu_child_spin_worker, 0x700C0E000000ULL);
-        std::uint32_t dummy_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t dummy_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_idu_target_tcb = dummy_tcb;
-        g_idu_target_baton = dummy_bat;
+        g_idu_target_sched = dummy_bat;
 
         std::uint32_t s1_tcb = ktest_make_worker(idu_s1_cancel_h_worker, 0x700C0F000000ULL);
-        std::uint32_t b_s1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(s1_tcb, b_s1);
-        oz::sys_baton_switch(b_s1, 50000);
+        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
+        oz::sys_sched_node_switch(b_s1, 50000);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_bind_and_cancel_handler, 0x700C10000000ULL);
         g_idu_cancel_target_tcb = h_tcb;
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         oz::sys_irq_trigger(irq);
-        oz::SchedResult r_s1 = oz::sys_baton_switch(b_s1, 50000);
+        oz::SchedResult r_s1 = oz::sys_sched_node_switch(b_s1, 50000);
         bool ok_5 = (g_idu_h_bind_ret == 0 &&
                      g_idu_s1_cancel_ret == 0 &&
                      g_idu_h_call_ret == oz::SYS_ERR_CANCELLED &&
                      r_s1.reason == oz::SchedReason::ORPHANED);
 
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(dummy_tcb);
         oz::sys_cap_delete(dummy_bat);
         oz::sys_cap_delete(s1_tcb);
@@ -12668,10 +12668,10 @@ static void run_irq_baton_domain_unification_tests() {
         oz::sys_cap_delete(g_idu_s1_send);
         oz::sys_cap_delete(irq);
 
-        TEST_REPORT("KTEST", "IDU [5/7] IRQ TCBOp::BindBaton & R_IRQ->H->S1 CancelIPC(H)", ok_5);
+        TEST_REPORT("KTEST", "IDU [5/7] IRQ TCBOp::BindSchedNode & R_IRQ->H->S1 CancelIPC(H)", ok_5);
     }
 
-    // 6. Nested IRQ & paused-domain Thread / Baton / outer-IRQ-H1 destruction
+    // 6. Nested IRQ & paused-domain Thread / SchedNode / outer-IRQ-H1 destruction
     {
         // 6a. Nested IRQ: H1 triggers irq2 -> H2 completes -> returns to H1 -> returns to ktest
         std::uint32_t irq1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
@@ -12683,22 +12683,22 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h2_count = 0;
 
         std::uint32_t h2_tcb = ktest_make_worker(idu_nested_inner_handler, 0x700C11000000ULL);
-        std::uint32_t b_h2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h2_tcb, b_h2);
-        oz::sys_baton_switch(b_h2, 50000);
+        std::uint32_t b_h2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h2_tcb, b_h2);
+        oz::sys_sched_node_switch(b_h2, 50000);
 
         std::uint32_t h1_tcb = ktest_make_worker(idu_nested_outer_handler, 0x700C12000000ULL);
-        std::uint32_t b_h1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h1_tcb, b_h1);
-        oz::sys_baton_switch(b_h1, 50000);
+        std::uint32_t b_h1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h1_tcb, b_h1);
+        oz::sys_sched_node_switch(b_h1, 50000);
 
         oz::sys_irq_trigger(irq1);
         bool ok_6a = (g_idu_h1_count == 1 && g_idu_h2_count == 1);
 
         oz::sys_irq_configure_budget(irq2, 0, 0);
         oz::sys_irq_configure_budget(irq1, 0, 0);
-        oz::sys_baton_switch(b_h2, 50000);
-        oz::sys_baton_switch(b_h1, 50000);
+        oz::sys_sched_node_switch(b_h2, 50000);
+        oz::sys_sched_node_switch(b_h1, 50000);
         oz::sys_cap_delete(h2_tcb);
         oz::sys_cap_delete(h1_tcb);
         oz::sys_cap_delete(b_h2);
@@ -12706,43 +12706,43 @@ static void run_irq_baton_domain_unification_tests() {
         oz::sys_cap_delete(irq2);
         oz::sys_cap_delete(irq1);
 
-        // 6b. Paused-domain Thread & Baton destruction by IRQ handler
+        // 6b. Paused-domain Thread & SchedNode destruction by IRQ handler
         std::uint32_t irq_d = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x79);
         g_idu_irq_cap = irq_d;
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_d, 50000);
         g_idu_stop = false;
 
         std::uint32_t hd_tcb = ktest_make_worker(idu_kill_paused_target_handler, 0x700C13000000ULL);
-        std::uint32_t b_hd = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(hd_tcb, b_hd);
-        oz::sys_baton_switch(b_hd, 50000);
+        std::uint32_t b_hd = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(hd_tcb, b_hd);
+        oz::sys_sched_node_switch(b_hd, 50000);
 
         // Destroy paused worker's TCB
         std::uint32_t w1_tcb = ktest_make_worker(idu_paused_trigger_worker, 0x700C14000000ULL);
-        std::uint32_t b_w1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w1_tcb, b_w1);
+        std::uint32_t b_w1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w1_tcb, b_w1);
         g_idu_revoke_target = false;
         g_idu_target_tcb = w1_tcb;
         g_idu_del_ret = -1;
-        oz::SchedResult r_w1 = oz::sys_baton_switch(b_w1, 50000);
+        oz::SchedResult r_w1 = oz::sys_sched_node_switch(b_w1, 50000);
         bool ok_6b_tcb = (g_idu_del_ret == 0 && r_w1.reason == oz::SchedReason::ORPHANED);
         oz::sys_cap_delete(b_w1);
 
-        // Destroy paused worker's Baton
+        // Destroy paused worker's SchedNode
         std::uint32_t w2_tcb = ktest_make_worker(idu_paused_trigger_worker, 0x700C15000000ULL);
-        std::uint32_t b_w2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w2_tcb, b_w2);
+        std::uint32_t b_w2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w2_tcb, b_w2);
         g_idu_revoke_target = true;
         g_idu_target_tcb = b_w2;
         g_idu_del_ret = -1;
-        oz::SchedResult r_w2 = oz::sys_baton_switch(b_w2, 50000);
+        oz::SchedResult r_w2 = oz::sys_sched_node_switch(b_w2, 50000);
         g_idu_revoke_target = false;
         bool ok_6b_bat = (g_idu_del_ret == 0 && r_w2.reason == oz::SchedReason::ORPHANED);
         oz::sys_cap_delete(w2_tcb);
 
         g_idu_stop = true;
         oz::sys_irq_configure_budget(irq_d, 0, 0);
-        oz::sys_baton_switch(b_hd, 50000);
+        oz::sys_sched_node_switch(b_hd, 50000);
         oz::sys_cap_delete(hd_tcb);
         oz::sys_cap_delete(b_hd);
         oz::sys_cap_delete(irq_d);
@@ -12757,29 +12757,29 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_del_ret = -1;
 
         std::uint32_t ho_tcb = ktest_make_worker(idu_nested_outer_handler, 0x700C16000000ULL);
-        std::uint32_t b_ho = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(ho_tcb, b_ho);
-        oz::sys_baton_switch(b_ho, 50000);
+        std::uint32_t b_ho = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(ho_tcb, b_ho);
+        oz::sys_sched_node_switch(b_ho, 50000);
         g_idu_target_tcb = ho_tcb;
 
         std::uint32_t hi_tcb = ktest_make_worker(idu_kill_outer_h1_inner_handler, 0x700C17000000ULL);
-        std::uint32_t b_hi = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(hi_tcb, b_hi);
-        oz::sys_baton_switch(b_hi, 50000);
+        std::uint32_t b_hi = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(hi_tcb, b_hi);
+        oz::sys_sched_node_switch(b_hi, 50000);
 
         oz::sys_irq_trigger(irq_o);
         bool ok_6c = (g_idu_del_ret == 0 && g_idu_h1_count == 0);
 
         oz::sys_irq_configure_budget(irq_i, 0, 0);
         oz::sys_irq_configure_budget(irq_o, 0, 0);
-        oz::sys_baton_switch(b_hi, 50000);
+        oz::sys_sched_node_switch(b_hi, 50000);
         oz::sys_cap_delete(hi_tcb);
         oz::sys_cap_delete(b_hi);
         oz::sys_cap_delete(b_ho);
         oz::sys_cap_delete(irq_i);
         oz::sys_cap_delete(irq_o);
 
-        TEST_REPORT("KTEST", "IDU [6/7] Nested IRQ & paused-domain Thread/Baton/outer-H1 destruction",
+        TEST_REPORT("KTEST", "IDU [6/7] Nested IRQ & paused-domain Thread/SchedNode/outer-H1 destruction",
                     ok_6a && ok_6b_tcb && ok_6b_bat && ok_6c);
     }
 
@@ -12792,25 +12792,25 @@ static void run_irq_baton_domain_unification_tests() {
         g_idu_h1_count = 0;
 
         std::uint32_t h_tcb = ktest_make_worker(idu_heavy_irq_handler, 0x700C18000000ULL);
-        std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h_tcb, b_h);
-        oz::sys_baton_switch(b_h, 50000);
+        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_sched_node_switch(b_h, 50000);
 
         std::uint32_t w_tcb = ktest_make_worker(idu_timed_work_worker, 0x700C19000000ULL);
-        std::uint32_t b_w = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w_tcb, b_w);
+        std::uint32_t b_w = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w_tcb, b_w);
 
         // Baseline: 8000us without IRQs
         g_idu_work_iters = 0;
         g_idu_work_trigger_irq = false;
-        oz::SchedResult r_base = oz::sys_baton_switch(b_w, 8000);
+        oz::SchedResult r_base = oz::sys_sched_node_switch(b_w, 8000);
         std::uint64_t tsc_base = 0;
         oz::sys_tcb_get_cpu_time(w_tcb, &tsc_base);
 
         // With 15 heavy IRQs inside an 8000us slice
         g_idu_work_iters = 0;
         g_idu_work_trigger_irq = true;
-        oz::SchedResult r_irq = oz::sys_baton_switch(b_w, 8000);
+        oz::SchedResult r_irq = oz::sys_sched_node_switch(b_w, 8000);
         std::uint64_t tsc_after = 0, h_tsc = 0;
         oz::sys_tcb_get_cpu_time(w_tcb, &tsc_after);
         oz::sys_tcb_get_cpu_time(h_tcb, &h_tsc);
@@ -12825,7 +12825,7 @@ static void run_irq_baton_domain_unification_tests() {
 
         g_idu_stop = true;
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_baton_switch(b_h, 50000);
+        oz::sys_sched_node_switch(b_h, 50000);
         oz::sys_cap_delete(w_tcb);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_w);
@@ -13421,7 +13421,7 @@ static void hard_promo_cli_worker() {
 
 static std::uint32_t g_hard_irq_ep = 0;
 static std::uint32_t g_hard_irq_h1_tcb = 0;
-static std::uint32_t g_hard_irq_killer_baton = 0;
+static std::uint32_t g_hard_irq_killer_sched = 0;
 static volatile int g_hard_irq_kill_count = 0;
 
 static void hard_irq_killer_worker() {
@@ -13432,7 +13432,7 @@ static void hard_irq_killer_worker() {
 static void hard_irq_victim_worker() {
     oz::IPCMessage msg{};
     if (oz::sys_recv(g_hard_irq_ep, &msg) == 0) {
-        oz::sys_baton_switch(g_hard_irq_killer_baton, 10000);
+        oz::sys_sched_node_switch(g_hard_irq_killer_sched, 10000);
     }
     worker_exit();
 }
@@ -13469,8 +13469,8 @@ static void hard_zero_budget_worker() {
 }
 
 static constexpr std::size_t HARD_CHAIN_LEN = 31;
-static std::uint32_t g_hard_chain_batons[HARD_CHAIN_LEN]{};
-static std::uint32_t g_hard_chain_extra_baton = 0;
+static std::uint32_t g_hard_chain_scheds[HARD_CHAIN_LEN]{};
+static std::uint32_t g_hard_chain_extra_sched = 0;
 static volatile std::size_t g_hard_chain_idx = 0;
 static volatile std::int64_t g_hard_chain_deadlk_res = 0;
 
@@ -13478,9 +13478,9 @@ static void hard_chain_worker() {
     std::size_t idx = g_hard_chain_idx;
     if (idx + 1 < HARD_CHAIN_LEN) {
         g_hard_chain_idx = idx + 1;
-        oz::sys_baton_switch(g_hard_chain_batons[idx + 1], 50000);
+        oz::sys_sched_node_switch(g_hard_chain_scheds[idx + 1], 50000);
     } else {
-        oz::SchedResult over = oz::sys_baton_switch(g_hard_chain_extra_baton, 12345);
+        oz::SchedResult over = oz::sys_sched_node_switch(g_hard_chain_extra_sched, 12345);
         g_hard_chain_deadlk_res = static_cast<std::int64_t>(over.reason);
     }
     worker_exit();
@@ -13588,25 +13588,25 @@ void run_hardening_regression_tests() {
         oz::sys_cap_delete(irq);
     }
 
-    // 3. promote_call_subchain BatonNotifyTx ordering (wakeup notification on client destruction)
+    // 3. promote_call_subchain SchedNodeNotifyTx ordering (wakeup notification on client destruction)
     {
         oz::sys_endpoint_create(oz::CAP_RAM, &g_hard_promo_cli_ep, &g_hard_promo_srv_ep);
         g_hard_promo_spin = true;
         g_hard_promo_entered = false;
 
         std::uint32_t srv_tcb = ktest_make_worker(hard_promo_srv_worker, 0x700D00000000ULL);
-        std::uint32_t srv_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t srv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_baton_notif(srv_baton, srv_notif, 0x5A01ULL);
-        oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
-        oz::sys_baton_switch(srv_baton, 50000); // srv enters Recv(g_hard_promo_srv_ep)
+        ktest_bind_sched_node_notif(srv_sched, srv_notif, 0x5A01ULL);
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_sched);
+        oz::sys_sched_node_switch(srv_sched, 50000); // srv enters Recv(g_hard_promo_srv_ep)
         std::uint64_t drain_bdg = 0;
         oz::sys_notification_poll(srv_notif, &drain_bdg); // clear initial bind readiness edge
 
         std::uint32_t cli_tcb = ktest_make_worker(hard_promo_cli_worker, 0x700D01000000ULL);
-        std::uint32_t cli_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cli_tcb, cli_baton);
-        oz::SchedResult cr = oz::sys_baton_switch(cli_baton, 2000); // cli calls srv, srv spins until TIMEOUT
+        std::uint32_t cli_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_sched);
+        oz::SchedResult cr = oz::sys_sched_node_switch(cli_sched, 2000); // cli calls srv, srv spins until TIMEOUT
 
         std::uint64_t bdg_before = 0;
         bool not_ready_before = (oz::sys_notification_poll(srv_notif, &bdg_before) == oz::SYS_ERR_WOULDBLOCK);
@@ -13616,15 +13616,15 @@ void run_hardening_regression_tests() {
         bool notif_fired = (oz::sys_notification_poll(srv_notif, &bdg_after) == 0 && bdg_after == 0x5A01ULL);
 
         g_hard_promo_spin = false;
-        oz::SchedResult sr = oz::sys_baton_switch(srv_baton, 50000);
+        oz::SchedResult sr = oz::sys_sched_node_switch(srv_sched, 50000);
 
         TEST_REPORT("KTEST", "Hardening [3/8] promote_call_subchain wakeup notif on client death",
                     g_hard_promo_entered && cr.reason == oz::SchedReason::TIMEOUT &&
                     not_ready_before && notif_fired && sr.reason == oz::SchedReason::ORPHANED);
 
-        oz::sys_cap_delete(cli_baton);
+        oz::sys_cap_delete(cli_sched);
         oz::sys_cap_delete(srv_tcb);
-        oz::sys_cap_delete(srv_baton);
+        oz::sys_cap_delete(srv_sched);
         oz::sys_cap_delete(srv_notif);
         oz::sys_cap_delete(g_hard_promo_srv_ep);
         oz::sys_cap_delete(g_hard_promo_cli_ep);
@@ -13637,20 +13637,20 @@ void run_hardening_regression_tests() {
         g_hard_irq_kill_count = 0;
 
         std::uint32_t killer_tcb = ktest_make_worker(hard_irq_killer_worker, 0x700D02000000ULL);
-        g_hard_irq_killer_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(killer_tcb, g_hard_irq_killer_baton);
+        g_hard_irq_killer_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(killer_tcb, g_hard_irq_killer_sched);
 
         g_hard_irq_h1_tcb = ktest_make_worker(hard_irq_victim_worker, 0x700D03000000ULL);
-        std::uint32_t h1_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(g_hard_irq_h1_tcb, h1_baton);
-        oz::sys_baton_switch(h1_baton, 50000); // H1 enters Recv
+        std::uint32_t h1_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(g_hard_irq_h1_tcb, h1_sched);
+        oz::sys_sched_node_switch(h1_sched, 50000); // H1 enters Recv
 
         oz::sys_irq_trigger(irq); // H1 gets IRQ -> switches to killer_tcb -> deletes H1 while inside V_IRQ
 
         std::uint32_t h2_tcb = ktest_make_worker(hard_irq_survivor_worker, 0x700D04000000ULL);
-        std::uint32_t h2_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(h2_tcb, h2_baton);
-        oz::sys_baton_switch(h2_baton, 50000); // H2 enters Recv
+        std::uint32_t h2_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h2_tcb, h2_sched);
+        oz::sys_sched_node_switch(h2_sched, 50000); // H2 enters Recv
 
         oz::sys_irq_trigger(irq); // Must be delivered (IRQ unmasked after H1 death!)
 
@@ -13658,10 +13658,10 @@ void run_hardening_regression_tests() {
                     g_hard_irq_kill_count == 1);
 
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_cap_delete(h2_baton);
+        oz::sys_cap_delete(h2_sched);
         oz::sys_cap_delete(h2_tcb);
-        oz::sys_cap_delete(h1_baton);
-        oz::sys_cap_delete(g_hard_irq_killer_baton);
+        oz::sys_cap_delete(h1_sched);
+        oz::sys_cap_delete(g_hard_irq_killer_sched);
         oz::sys_cap_delete(killer_tcb);
         oz::sys_cap_delete(g_hard_irq_ep);
         oz::sys_cap_delete(irq);
@@ -13678,15 +13678,15 @@ void run_hardening_regression_tests() {
         oz::sys_irq_trigger(irq);
 
         std::uint32_t w_tcb = ktest_make_worker(hard_pending_irq_reply_worker, 0x700D05000000ULL);
-        std::uint32_t w_baton = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t w_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_baton_notif(w_baton, w_notif, 0x8201ULL);
-        oz::sys_tcb_bind_baton(w_tcb, w_baton);
+        ktest_bind_sched_node_notif(w_sched, w_notif, 0x8201ULL);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_sched);
 
-        oz::SchedResult r1 = oz::sys_baton_switch(w_baton, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(w_sched, 50000);
         std::uint64_t w_bdg = 0;
         bool notif_ok = (oz::sys_notification_poll(w_notif, &w_bdg) == 0 && w_bdg == 0x8201ULL);
-        oz::SchedResult r2 = oz::sys_baton_switch(w_baton, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(w_sched, 50000);
 
         TEST_REPORT("KTEST", "Hardening [5/8] Pending IRQ on initial Recv & Syscall::Reply domain pop",
                     r1.reason == oz::SchedReason::BLOCKED && notif_ok &&
@@ -13695,7 +13695,7 @@ void run_hardening_regression_tests() {
 
         oz::sys_irq_configure_budget(irq, 0, 0);
         oz::sys_cap_delete(w_notif);
-        oz::sys_cap_delete(w_baton);
+        oz::sys_cap_delete(w_sched);
         oz::sys_cap_delete(w_tcb);
         oz::sys_cap_delete(g_hard_pend_ep);
         oz::sys_cap_delete(irq);
@@ -13722,39 +13722,39 @@ void run_hardening_regression_tests() {
         oz::sys_cap_delete(n_parent);
     }
 
-    // 7. BatonOp::Switch depth overflow preserves 0 budget & Switch(quantum>0) replenishes
+    // 7. SchedNodeOp::Switch depth overflow preserves 0 budget & Switch(quantum>0) replenishes
     {
         g_hard_chain_idx = 0;
         g_hard_chain_deadlk_res = 0;
         std::uint32_t tcbs[HARD_CHAIN_LEN]{};
         for (std::size_t i = 0; i < HARD_CHAIN_LEN; ++i) {
             tcbs[i] = ktest_make_worker(hard_chain_worker, 0x700D10000000ULL + (i * 0x1000000ULL));
-            g_hard_chain_batons[i] = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(tcbs[i], g_hard_chain_batons[i]);
+            g_hard_chain_scheds[i] = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(tcbs[i], g_hard_chain_scheds[i]);
         }
 
         g_hard_zero_ran = 0;
         std::uint32_t z_tcb = ktest_make_worker(hard_zero_budget_worker, 0x700D30000000ULL);
-        g_hard_chain_extra_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(z_tcb, g_hard_chain_extra_baton);
+        g_hard_chain_extra_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(z_tcb, g_hard_chain_extra_sched);
 
-        oz::SchedResult chain_res = oz::sys_baton_switch(g_hard_chain_batons[0], 50000);
-        // After DEADLK, g_hard_chain_extra_baton must still have remaining == 0 (TIMEOUT)
-        oz::SchedResult after_deadlk = oz::sys_baton_switch(g_hard_chain_extra_baton, 0);
+        oz::SchedResult chain_res = oz::sys_sched_node_switch(g_hard_chain_scheds[0], 50000);
+        // After DEADLK, g_hard_chain_extra_sched must still have remaining == 0 (TIMEOUT)
+        oz::SchedResult after_deadlk = oz::sys_sched_node_switch(g_hard_chain_extra_sched, 0);
         bool zero_before = (g_hard_zero_ran == 0);
-        // Now replenish & switch via BatonOp::Switch(quantum_us > 0)
-        oz::SchedResult after_rep = oz::sys_baton_switch(g_hard_chain_extra_baton, 50000);
+        // Now replenish & switch via SchedNodeOp::Switch(time_limit_us > 0)
+        oz::SchedResult after_rep = oz::sys_sched_node_switch(g_hard_chain_extra_sched, 50000);
 
-        TEST_REPORT("KTEST", "Hardening [7/8] BatonOp::Switch DEADLK no-mutation & zero-budget replenishment",
+        TEST_REPORT("KTEST", "Hardening [7/8] SchedNodeOp::Switch DEADLK no-mutation & zero-budget replenishment",
                     chain_res.reason == oz::SchedReason::ORPHANED &&
                     g_hard_chain_deadlk_res == oz::SYS_ERR_DEADLK &&
                     after_deadlk.reason == oz::SchedReason::TIMEOUT && zero_before &&
                     after_rep.reason == oz::SchedReason::ORPHANED && g_hard_zero_ran == 1);
 
-        oz::sys_cap_delete(g_hard_chain_extra_baton);
+        oz::sys_cap_delete(g_hard_chain_extra_sched);
         oz::sys_cap_delete(z_tcb);
         for (std::size_t i = 0; i < HARD_CHAIN_LEN; ++i) {
-            oz::sys_cap_delete(g_hard_chain_batons[i]);
+            oz::sys_cap_delete(g_hard_chain_scheds[i]);
             oz::sys_cap_delete(tcbs[i]);
         }
     }
@@ -13874,21 +13874,21 @@ static void h2_frozen_spin_worker() {
 static std::uint32_t g_h2_frozen_root_b = 0;
 static std::uint32_t g_h2_frozen_tail_b = 0;
 static void h2_frozen_root_worker() {
-    oz::sys_baton_switch(g_h2_frozen_tail_b, 50000);
+    oz::sys_sched_node_switch(g_h2_frozen_tail_b, 50000);
     worker_exit();
 }
 
 static constexpr std::size_t H2_CHAIN_LEN = 30;
-static std::uint32_t g_h2_chain_batons[H2_CHAIN_LEN]{};
+static std::uint32_t g_h2_chain_scheds[H2_CHAIN_LEN]{};
 static volatile std::size_t g_h2_chain_idx = 0;
 static volatile std::int64_t g_h2_bypass_res = 0;
 static void h2_chain_bypass_worker() {
     std::size_t idx = g_h2_chain_idx;
     if (idx + 1 < H2_CHAIN_LEN) {
         g_h2_chain_idx = idx + 1;
-        oz::sys_baton_switch(g_h2_chain_batons[idx + 1], 50000);
+        oz::sys_sched_node_switch(g_h2_chain_scheds[idx + 1], 50000);
     } else {
-        oz::SchedResult r = oz::sys_baton_switch(g_h2_frozen_root_b, 50000);
+        oz::SchedResult r = oz::sys_sched_node_switch(g_h2_frozen_root_b, 50000);
         g_h2_bypass_res = static_cast<std::int64_t>(r.reason);
     }
     worker_exit();
@@ -13898,7 +13898,7 @@ static std::uint32_t g_h2_wr_mid_next_b = 0;
 static std::uint32_t g_h2_wr_mid_b_to_revoke = 0;
 static volatile std::int64_t g_h2_wr_reason = -1;
 static void h2_wait_return_mid_worker() {
-    oz::SchedResult r = oz::sys_baton_switch(g_h2_wr_mid_next_b, 50000);
+    oz::SchedResult r = oz::sys_sched_node_switch(g_h2_wr_mid_next_b, 50000);
     g_h2_wr_reason = static_cast<std::int64_t>(r.reason);
     worker_exit();
 }
@@ -14074,16 +14074,16 @@ void run_hardening_suite2_regression_tests() {
     {
         oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_cancel_ep_c, &g_h2_cancel_ep_s);
         std::uint32_t w1_tcb = ktest_make_worker(h2_cancel_copy_revoke_worker, 0x700E00000000ULL);
-        std::uint32_t w1_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w1_tcb, w1_baton);
+        std::uint32_t w1_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w1_tcb, w1_sched);
         std::uint32_t w1_copy = oz::g_slot_allocator.allocate_one();
         oz::sys_cap_copy(w1_copy, w1_tcb, oz::CapRights::ALL.raw());
         g_h2_cancel_cap = w1_copy;
         g_h2_cancel_res = -999;
 
-        oz::sys_baton_switch(w1_baton, 50000); // w1 blocks on Call sending w1_copy with COPY_REVOKE
+        oz::sys_sched_node_switch(w1_sched, 50000); // w1 blocks on Call sending w1_copy with COPY_REVOKE
         int cancel_ok = oz::sys_tcb_cancel_ipc(w1_tcb);
-        oz::SchedResult sr1 = oz::sys_baton_switch(w1_baton, 50000);
+        oz::SchedResult sr1 = oz::sys_sched_node_switch(w1_sched, 50000);
 
         // ~Thread() cleanup of ipc_send_slot while BlockedOnCall with COPY_REVOKE
         std::uint32_t fr_orig = oz::sys_frame_alloc(oz::CAP_RAM, 1);
@@ -14091,19 +14091,19 @@ void run_hardening_suite2_regression_tests() {
         oz::sys_cap_copy(fr_copy, fr_orig, oz::CapRights::ALL.raw());
         g_h2_cancel_cap = fr_copy;
         std::uint32_t w2_tcb = ktest_make_worker(h2_cancel_copy_revoke_worker, 0x700E01000000ULL);
-        std::uint32_t w2_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(w2_tcb, w2_baton);
-        oz::sys_baton_switch(w2_baton, 50000);
+        std::uint32_t w2_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w2_tcb, w2_sched);
+        oz::sys_sched_node_switch(w2_sched, 50000);
         oz::sys_cap_delete(w2_tcb); // destroys Thread while ipc_send_slot holds COPY_REVOKE child of fr_copy
         std::uint64_t fr_sz = oz::sys_frame_size(fr_orig);
 
-        oz::sys_cap_delete(w2_baton);
+        oz::sys_cap_delete(w2_sched);
         oz::sys_cap_delete(fr_copy);
         oz::g_slot_allocator.free(fr_copy);
         oz::sys_cap_delete(fr_orig);
         oz::sys_cap_delete(w1_copy);
         oz::g_slot_allocator.free(w1_copy);
-        oz::sys_cap_delete(w1_baton);
+        oz::sys_cap_delete(w1_sched);
         oz::sys_cap_delete(w1_tcb);
         oz::sys_cap_delete(g_h2_cancel_ep_s);
         oz::sys_cap_delete(g_h2_cancel_ep_c);
@@ -14113,34 +14113,34 @@ void run_hardening_suite2_regression_tests() {
                     sr1.reason == oz::SchedReason::ORPHANED && fr_sz == 4096);
     }
 
-    // [3/6] BatonOp::Switch depth bypass guard, IDLE own_baton Revoke & WAIT_RETURN ORPHANED
+    // [3/6] SchedNodeOp::Switch depth bypass guard, IDLE own_sched Revoke & WAIT_RETURN ORPHANED
     {
         // 3a. Depth bypass attempt on WAIT_START frozen subchain (depth 31 + 2 > 32)
         g_h2_frozen_spin = 1;
         std::uint32_t ft_tcb = ktest_make_worker(h2_frozen_spin_worker, 0x700E02000000ULL);
-        g_h2_frozen_tail_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(ft_tcb, g_h2_frozen_tail_b);
+        g_h2_frozen_tail_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(ft_tcb, g_h2_frozen_tail_b);
 
         std::uint32_t fr_tcb = ktest_make_worker(h2_frozen_root_worker, 0x700E03000000ULL);
-        g_h2_frozen_root_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(fr_tcb, g_h2_frozen_root_b);
-        oz::SchedResult fr_r = oz::sys_baton_switch(g_h2_frozen_root_b, 2000); // times out & freezes root_b -> tail_b (sub_depth=2)
+        g_h2_frozen_root_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(fr_tcb, g_h2_frozen_root_b);
+        oz::SchedResult fr_r = oz::sys_sched_node_switch(g_h2_frozen_root_b, 2000); // times out & freezes root_b -> tail_b (sub_depth=2)
 
         g_h2_chain_idx = 0;
         g_h2_bypass_res = 0;
         std::uint32_t c_tcbs[H2_CHAIN_LEN]{};
         for (std::size_t i = 0; i < H2_CHAIN_LEN; ++i) {
             c_tcbs[i] = ktest_make_worker(h2_chain_bypass_worker, 0x700E10000000ULL + (i * 0x1000000ULL));
-            g_h2_chain_batons[i] = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(c_tcbs[i], g_h2_chain_batons[i]);
+            g_h2_chain_scheds[i] = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(c_tcbs[i], g_h2_chain_scheds[i]);
         }
-        oz::sys_baton_switch(g_h2_chain_batons[0], 50000);
+        oz::sys_sched_node_switch(g_h2_chain_scheds[0], 50000);
         bool depth_rejected = (fr_r.reason == oz::SchedReason::TIMEOUT) &&
                               (g_h2_bypass_res == oz::SYS_ERR_DEADLK);
 
         g_h2_frozen_spin = 0;
         for (std::size_t i = 0; i < H2_CHAIN_LEN; ++i) {
-            oz::sys_cap_delete(g_h2_chain_batons[i]);
+            oz::sys_cap_delete(g_h2_chain_scheds[i]);
             oz::sys_cap_delete(c_tcbs[i]);
         }
         oz::sys_cap_delete(g_h2_frozen_root_b);
@@ -14148,58 +14148,58 @@ void run_hardening_suite2_regression_tests() {
         oz::sys_cap_delete(fr_tcb);
         oz::sys_cap_delete(ft_tcb);
 
-        // 3b. IDLE own_baton Revoke while in Call chain clears Baton::thread (leaf)
+        // 3b. IDLE own_sched Revoke while in Call chain clears SchedNode::thread (leaf)
         oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_idle_cli_ep, &g_h2_idle_srv_ep);
         std::uint32_t blk_ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_idle_blk_ep_c, &blk_ep_s);
         std::uint32_t isrv_tcb = ktest_make_worker(h2_idle_srv_worker, 0x700E30000000ULL);
-        std::uint32_t isrv_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(isrv_tcb, isrv_baton);
-        oz::sys_baton_switch(isrv_baton, 50000);
+        std::uint32_t isrv_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(isrv_tcb, isrv_sched);
+        oz::sys_sched_node_switch(isrv_sched, 50000);
 
         std::uint32_t icli_tcb = ktest_make_worker(h2_idle_cli_worker, 0x700E31000000ULL);
-        std::uint32_t icli_baton = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t icli_baton_child = oz::g_slot_allocator.allocate_one();
-        oz::sys_cap_copy(icli_baton_child, icli_baton, oz::CapRights::ALL.raw());
-        oz::sys_tcb_bind_baton(icli_tcb, icli_baton_child);
+        std::uint32_t icli_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t icli_sched_child = oz::g_slot_allocator.allocate_one();
+        oz::sys_cap_copy(icli_sched_child, icli_sched, oz::CapRights::ALL.raw());
+        oz::sys_tcb_bind_sched_node(icli_tcb, icli_sched_child);
 
-        // cli calls srv -> srv blocks on Call to g_h2_idle_blk_ep_c -> returns to main with icli_baton IDLE & thread==isrv_tcb!
-        oz::SchedResult ic_r = oz::sys_baton_switch(icli_baton, 50000);
-        // Revoking icli_baton destroys icli_baton_child and icli_tcb->own_baton_cslot while icli_baton is IDLE & thread==leaf!
-        oz::sys_cap_revoke(icli_baton);
-        oz::g_slot_allocator.free(icli_baton_child);
-        oz::SchedResult ic_after = oz::sys_baton_switch(icli_baton, 50000); // old_baton->thread must be null (ORPHANED)
+        // cli calls srv -> srv blocks on Call to g_h2_idle_blk_ep_c -> returns to main with icli_sched IDLE & thread==isrv_tcb!
+        oz::SchedResult ic_r = oz::sys_sched_node_switch(icli_sched, 50000);
+        // Revoking icli_sched destroys icli_sched_child and icli_tcb->own_sched_cslot while icli_sched is IDLE & thread==leaf!
+        oz::sys_cap_revoke(icli_sched);
+        oz::g_slot_allocator.free(icli_sched_child);
+        oz::SchedResult ic_after = oz::sys_sched_node_switch(icli_sched, 50000); // old_sched->thread must be null (ORPHANED)
         bool idle_revoke_ok = (ic_r.reason == oz::SchedReason::BLOCKED && ic_after.reason == oz::SchedReason::ORPHANED);
 
-        oz::sys_cap_delete(icli_baton);
+        oz::sys_cap_delete(icli_sched);
         oz::sys_cap_delete(icli_tcb);
-        oz::sys_cap_delete(isrv_baton);
+        oz::sys_cap_delete(isrv_sched);
         oz::sys_cap_delete(isrv_tcb);
         oz::sys_cap_delete(blk_ep_s);
         oz::sys_cap_delete(g_h2_idle_blk_ep_c);
         oz::sys_cap_delete(g_h2_idle_srv_ep);
         oz::sys_cap_delete(g_h2_idle_cli_ep);
 
-        // 3c. WAIT_RETURN baton detach sets SchedReason::ORPHANED
+        // 3c. WAIT_RETURN sched detach sets SchedReason::ORPHANED
         std::uint32_t wr_mid_tcb = ktest_make_worker(h2_wait_return_mid_worker, 0x700E32000000ULL);
-        std::uint32_t wr_mid_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t wr_mid_b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t wr_mid_b_child = oz::g_slot_allocator.allocate_one();
         oz::sys_cap_copy(wr_mid_b_child, wr_mid_b, oz::CapRights::ALL.raw());
-        oz::sys_tcb_bind_baton(wr_mid_tcb, wr_mid_b_child);
+        oz::sys_tcb_bind_sched_node(wr_mid_tcb, wr_mid_b_child);
 
         g_h2_wr_reason = -1;
         std::uint32_t wr_tail_tcb = ktest_make_worker(h2_wait_return_tail_worker, 0x700E34000000ULL);
-        std::uint32_t wr_tail_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(wr_tail_tcb, wr_tail_b);
+        std::uint32_t wr_tail_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wr_tail_tcb, wr_tail_b);
         g_h2_wr_mid_next_b = wr_tail_b;
         g_h2_wr_mid_b_to_revoke = wr_mid_b;
-        // wr_mid switches to wr_tail (putting wr_mid_b in WAIT_RETURN); wr_tail revokes wr_mid_b -> orphan_baton_waiter(wr_mid_tcb)!
-        oz::sys_baton_switch(wr_mid_b, 50000);
+        // wr_mid switches to wr_tail (putting wr_mid_b in WAIT_RETURN); wr_tail revokes wr_mid_b -> orphan_sched_waiter(wr_mid_tcb)!
+        oz::sys_sched_node_switch(wr_mid_b, 50000);
         oz::g_slot_allocator.free(wr_mid_b_child);
         oz::sys_cap_delete(wr_mid_b);
-        std::uint32_t wr_rebind_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(wr_mid_tcb, wr_rebind_b);
-        oz::sys_baton_switch(wr_rebind_b, 50000);
+        std::uint32_t wr_rebind_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wr_mid_tcb, wr_rebind_b);
+        oz::sys_sched_node_switch(wr_rebind_b, 50000);
         bool wr_orphaned_ok = (g_h2_wr_reason == static_cast<std::int64_t>(oz::SchedReason::ORPHANED));
 
         oz::sys_cap_delete(wr_rebind_b);
@@ -14219,20 +14219,20 @@ void run_hardening_suite2_regression_tests() {
         g_h2_irq_hi_ep = oz::sys_irq_configure_budget_ep(g_h2_irq_hi, 50000);
 
         std::uint32_t hi_tcb = ktest_make_worker(h2_irq_hi_worker, 0x700E40000000ULL);
-        std::uint32_t hi_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(hi_tcb, hi_baton);
-        oz::sys_baton_switch(hi_baton, 50000); // hi_tcb waits on irq_hi_ep
+        std::uint32_t hi_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(hi_tcb, hi_sched);
+        oz::sys_sched_node_switch(hi_sched, 50000); // hi_tcb waits on irq_hi_ep
 
         g_h2_lo_next_got = 0;
         g_h2_lo_tcb = ktest_make_worker(h2_irq_lo_victim_worker, 0x700E42000000ULL);
-        std::uint32_t lo_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(g_h2_lo_tcb, lo_b);
-        oz::sys_baton_switch(lo_b, 50000); // 1st in FIFO on irq_lo_ep
+        std::uint32_t lo_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(g_h2_lo_tcb, lo_b);
+        oz::sys_sched_node_switch(lo_b, 50000); // 1st in FIFO on irq_lo_ep
 
         std::uint32_t lo_next_tcb = ktest_make_worker(h2_irq_lo_next_worker, 0x700E41000000ULL);
-        std::uint32_t lo_next_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(lo_next_tcb, lo_next_b);
-        oz::sys_baton_switch(lo_next_b, 50000); // 2nd in FIFO on irq_lo_ep
+        std::uint32_t lo_next_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(lo_next_tcb, lo_next_b);
+        oz::sys_sched_node_switch(lo_next_b, 50000); // 2nd in FIFO on irq_lo_ep
 
         g_h2_hi_action = 1;
         oz::sys_irq_trigger(g_h2_irq_lo); // lo_victim runs inside V_IRQ -> triggers irq_hi -> pauses irq_lo -> hi kills lo_tcb & triggers irq_lo -> unwindPausedDomain -> re-delivers to lo_next!
@@ -14247,27 +14247,27 @@ void run_hardening_suite2_regression_tests() {
         oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_call_cli_ep, &g_h2_call_srv_ep);
         std::uint32_t lo2_tcb = ktest_make_worker(h2_irq_lo_blocked_caller, 0x700E44000000ULL);
         oz::sys_tcb_set_fault_endpoint(lo2_tcb, g_h2_call_cli_ep);
-        std::uint32_t lo2_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(lo2_tcb, lo2_b);
-        oz::sys_baton_switch(lo2_b, 50000); // 1st in FIFO on irq_lo_ep
+        std::uint32_t lo2_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(lo2_tcb, lo2_b);
+        oz::sys_sched_node_switch(lo2_b, 50000); // 1st in FIFO on irq_lo_ep
 
         std::uint32_t bys_tcb = ktest_make_worker(h2_irq_lo_bystander_worker, 0x700E45000000ULL);
-        std::uint32_t bys_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(bys_tcb, bys_b);
-        oz::sys_baton_switch(bys_b, 50000); // 2nd in FIFO on irq_lo_ep
+        std::uint32_t bys_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(bys_tcb, bys_b);
+        oz::sys_sched_node_switch(bys_b, 50000); // 2nd in FIFO on irq_lo_ep
 
         g_h2_srv_b_tcb = ktest_make_worker(h2_irq_lo_callee_srv, 0x700E46000000ULL);
-        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(g_h2_srv_b_tcb, srv_b);
-        oz::sys_baton_switch(srv_b, 50000); // waits on g_h2_call_srv_ep
+        std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(g_h2_srv_b_tcb, srv_b);
+        oz::sys_sched_node_switch(srv_b, 50000); // waits on g_h2_call_srv_ep
 
         // Re-arm hi_tcb
-        oz::sys_cap_delete(hi_baton);
+        oz::sys_cap_delete(hi_sched);
         oz::sys_cap_delete(hi_tcb);
         hi_tcb = ktest_make_worker(h2_irq_hi_worker, 0x700E40000000ULL);
-        hi_baton = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(hi_tcb, hi_baton);
-        oz::sys_baton_switch(hi_baton, 50000);
+        hi_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(hi_tcb, hi_sched);
+        oz::sys_sched_node_switch(hi_sched, 50000);
 
         g_h2_hi_action = 2;
         oz::sys_irq_trigger(g_h2_irq_lo); // lo2 runs -> faults to srv -> srv triggers irq_hi -> hi kills srv_b -> lo2 stays BlockedOnFault -> irq_lo unwinds with inflight_handler == lo2 != nullptr!
@@ -14281,7 +14281,7 @@ void run_hardening_suite2_regression_tests() {
         oz::sys_cap_delete(bys_tcb);
         oz::sys_cap_delete(lo2_b);
         oz::sys_cap_delete(lo2_tcb);
-        oz::sys_cap_delete(hi_baton);
+        oz::sys_cap_delete(hi_sched);
         oz::sys_cap_delete(hi_tcb);
         oz::sys_cap_delete(g_h2_call_srv_ep);
         oz::sys_cap_delete(g_h2_call_cli_ep);
@@ -14301,7 +14301,7 @@ void run_hardening_suite2_regression_tests() {
         std::uint32_t nts = oz::sys_notification_create_sender(nt);
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(ram, &ep_c, &ep_s);
-        std::uint32_t btn = oz::sys_baton_create(ram);
+        std::uint32_t btn = oz::sys_sched_node_create(ram);
         std::uint32_t tcb = oz::sys_tcb_create(ram);
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x87);
 
@@ -14309,9 +14309,9 @@ void run_hardening_suite2_regression_tests() {
         int e_ok    = oz::sys_endpoint_bind_notification(ep_s, nts, 0x11);
         int e_unb   = ktest_bind_ep_notif(ep_s, 0, 0);
 
-        int b_zero  = oz::sys_baton_bind_notification(btn, nts, 0);
-        int b_ok    = oz::sys_baton_bind_notification(btn, nts, 0x22);
-        int b_unb   = ktest_bind_baton_notif(btn, 0, 0);
+        int b_zero  = oz::sys_sched_node_bind_notification(btn, nts, 0);
+        int b_ok    = oz::sys_sched_node_bind_notification(btn, nts, 0x22);
+        int b_unb   = ktest_bind_sched_node_notif(btn, 0, 0);
 
         int t_zero  = oz::sys_tcb_set_fault_notification(tcb, nts, 0);
         int t_ok    = oz::sys_tcb_set_fault_notification(tcb, nts, 0x33);
@@ -14457,7 +14457,7 @@ void run_hardening_suite2_regression_tests() {
 }
 
 // =============================================================================
-// 38. Baton-Centric Unified Dispatch Exit Regression Tests
+// 38. SchedNode-Centric Unified Dispatch Exit Regression Tests
 // =============================================================================
 static std::uint32_t g_ude_notif = 0;
 static volatile int g_ude_wait_res = -999;
@@ -14516,39 +14516,39 @@ static void ude_chain_cli_worker() {
 }
 
 static void ude_rebind_srv_worker() {
-    g_ude_w_bind_res = oz::sys_tcb_bind_baton(g_ude_srv_tcb, g_ude_w_bat);
+    g_ude_w_bind_res = oz::sys_tcb_bind_sched_node(g_ude_srv_tcb, g_ude_w_bat);
     worker_exit();
 }
 
-void run_baton_unified_dispatch_exit_tests() {
-    oz::sys_debug_print("\n\r--- 38. Baton-Centric Unified Dispatch Exit Tests ---\n\r");
+void run_sched_unified_dispatch_exit_tests() {
+    oz::sys_debug_print("\n\r--- 38. SchedNode-Centric Unified Dispatch Exit Tests ---\n\r");
 
     // 1. NotifOp::Wait unified exit (block -> signal resume, block -> notif delete CANCELLED resume)
     {
         g_ude_notif = oz::sys_notification_create(oz::CAP_RAM);
 
         std::uint32_t t1 = ktest_make_worker(ude_notif_wait_worker, 0x700F00000000ULL);
-        std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t1, b1);
+        std::uint32_t b1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t1, b1);
 
         g_ude_wait_res = -999;
         g_ude_wait_badge = 0;
-        oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
+        oz::SchedResult r1 = oz::sys_sched_node_switch(b1, 50000);
         ktest_notif_signal(g_ude_notif, 0xCAFE01ULL);
-        oz::SchedResult r1_res = oz::sys_baton_switch(b1, 50000);
+        oz::SchedResult r1_res = oz::sys_sched_node_switch(b1, 50000);
         bool sig_ok = (r1.reason == oz::SchedReason::BLOCKED &&
                        r1_res.reason == oz::SchedReason::ORPHANED &&
                        g_ude_wait_res == 0 && g_ude_wait_badge == 0xCAFE01ULL);
 
         std::uint32_t t2 = ktest_make_worker(ude_notif_wait_worker, 0x700F01000000ULL);
-        std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t2, b2);
+        std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t2, b2);
 
         g_ude_wait_res = -999;
-        oz::SchedResult r2 = oz::sys_baton_switch(b2, 50000);
+        oz::SchedResult r2 = oz::sys_sched_node_switch(b2, 50000);
         oz::sys_cap_delete(g_ude_notif);
         g_ude_notif = 0;
-        oz::SchedResult r2_res = oz::sys_baton_switch(b2, 50000);
+        oz::SchedResult r2_res = oz::sys_sched_node_switch(b2, 50000);
         bool del_ok = (r2.reason == oz::SchedReason::BLOCKED &&
                        r2_res.reason == oz::SchedReason::ORPHANED &&
                        g_ude_wait_res == oz::SYS_ERR_CANCELLED);
@@ -14568,24 +14568,24 @@ void run_baton_unified_dispatch_exit_tests() {
         std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
 
         std::uint32_t cli_tcb = ktest_make_worker(ude_fault_client_worker, 0x700F02000000ULL);
-        std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_ude_fault_client_tcb = cli_tcb;
         oz::sys_tcb_set_fault_endpoint(cli_tcb, g_ude_fault_ep_c, (1u << 14));
         ktest_bind_tcb_fault_notif(cli_tcb, fn, 0xFB01ULL);
-        oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
 
         std::uint32_t pager_tcb = ktest_make_worker(ude_fault_pager_worker, 0x700F03000000ULL);
-        std::uint32_t pager_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(pager_tcb, pager_bat);
-        oz::sys_baton_switch(pager_bat, 50000); // pager waits in Recv
+        std::uint32_t pager_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(pager_tcb, pager_bat);
+        oz::sys_sched_node_switch(pager_bat, 50000); // pager waits in Recv
 
         g_ude_cancel_fault_res = -999;
-        oz::SchedResult r_cli = oz::sys_baton_switch(cli_bat, 50000);
+        oz::SchedResult r_cli = oz::sys_sched_node_switch(cli_bat, 50000);
         std::uint64_t fbdg = 0;
         bool notif_ok = (oz::sys_notification_poll(fn, &fbdg) == 0 && fbdg == 0xFB01ULL);
 
         // Resume pager on pager_bat so it stores g_ude_cancel_fault_res and exits
-        oz::SchedResult r_pager = oz::sys_baton_switch(pager_bat, 50000);
+        oz::SchedResult r_pager = oz::sys_sched_node_switch(pager_bat, 50000);
 
         oz::sys_cap_delete(pager_bat);
         oz::sys_cap_delete(pager_tcb);
@@ -14604,42 +14604,42 @@ void run_baton_unified_dispatch_exit_tests() {
                     g_ude_cancel_fault_res == 0);
     }
 
-    // 3. Active-baton mismatch (BindBaton/Switch onto other-chain server) & target==S IDLE rebind
+    // 3. Active-sched mismatch (BindSchedNode/Switch onto other-chain server) & target==S IDLE rebind
     {
         oz::sys_endpoint_create(oz::CAP_RAM, &g_ude_chain_ep_c, &g_ude_chain_ep_s);
 
         std::uint32_t srv_tcb = ktest_make_worker(ude_chain_srv_worker, 0x700F04000000ULL);
-        std::uint32_t srv_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_ude_srv_tcb = srv_tcb;
-        oz::sys_tcb_bind_baton(srv_tcb, srv_bat);
-        oz::sys_baton_switch(srv_bat, 50000); // S waits in Recv
+        oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
+        oz::sys_sched_node_switch(srv_bat, 50000); // S waits in Recv
 
         std::uint32_t cli_tcb = ktest_make_worker(ude_chain_cli_worker, 0x700F05000000ULL);
-        std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
+        std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
 
         g_ude_srv_entered = false;
         g_ude_srv_spin = true;
         g_ude_srv_finished = false;
-        oz::SchedResult r_to = oz::sys_baton_switch(cli_bat, 10000); // C -> S times out; cli_bat IDLE, S Runnable on cli_bat
+        oz::SchedResult r_to = oz::sys_sched_node_switch(cli_bat, 10000); // C -> S times out; cli_bat IDLE, S Runnable on cli_bat
 
-        // (3a) W rebinds its running baton w_bat onto S (whose active_baton is cli_bat != w_bat)
+        // (3a) W rebinds its running sched w_bat onto S (whose active_sched is cli_bat != w_bat)
         std::uint32_t w_tcb = ktest_make_worker(ude_rebind_srv_worker, 0x700F06000000ULL);
-        std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t w_bat = oz::sys_sched_node_create(oz::CAP_RAM);
         g_ude_w_bat = w_bat;
         g_ude_w_bind_res = -999;
-        oz::sys_tcb_bind_baton(w_tcb, w_bat);
-        oz::SchedResult r_w_rebind = oz::sys_baton_switch(w_bat, 50000);
-        oz::SchedResult r_w_idle_sw = oz::sys_baton_switch(w_bat, 50000);
-        oz::sys_tcb_bind_baton(w_tcb, w_bat);
-        oz::SchedResult r_w_done = oz::sys_baton_switch(w_bat, 50000);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_bat);
+        oz::SchedResult r_w_rebind = oz::sys_sched_node_switch(w_bat, 50000);
+        oz::SchedResult r_w_idle_sw = oz::sys_sched_node_switch(w_bat, 50000);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_bat);
+        oz::SchedResult r_w_done = oz::sys_sched_node_switch(w_bat, 50000);
 
         // (3b) Rebind IDLE cli_bat directly to S (target_thread == S while C -> S)
-        std::int64_t rebind_s_res = oz::sys_tcb_bind_baton(srv_tcb, cli_bat);
-        oz::SchedResult r_s_mismatch = oz::sys_baton_switch(cli_bat, 50000);
+        std::int64_t rebind_s_res = oz::sys_tcb_bind_sched_node(srv_tcb, cli_bat);
+        oz::SchedResult r_s_mismatch = oz::sys_sched_node_switch(cli_bat, 50000);
         std::int64_t cancel_c_res = oz::sys_tcb_cancel_ipc(cli_tcb);
         g_ude_srv_spin = false;
-        oz::SchedResult r_s_done = oz::sys_baton_switch(cli_bat, 50000);
+        oz::SchedResult r_s_done = oz::sys_sched_node_switch(cli_bat, 50000);
 
         oz::sys_cap_delete(w_bat);
         oz::sys_cap_delete(w_tcb);
@@ -14652,7 +14652,7 @@ void run_baton_unified_dispatch_exit_tests() {
         g_ude_chain_ep_c = 0;
         g_ude_chain_ep_s = 0;
 
-        TEST_REPORT("KTEST", "UnifiedExit [3/3] Active-baton mismatch (BindBaton/Switch) BLOCKED & target==S IDLE rebind",
+        TEST_REPORT("KTEST", "UnifiedExit [3/3] Active-sched mismatch (BindSchedNode/Switch) BLOCKED & target==S IDLE rebind",
                     r_to.reason == oz::SchedReason::TIMEOUT &&
                     g_ude_srv_entered &&
                     r_w_rebind.reason == oz::SchedReason::BLOCKED &&
@@ -14780,7 +14780,7 @@ static void run_notification_redesign_tests() {
                     m_lo == 0x01ULL && m_hi == (1ULL << 63) && bsn_gone);
     }
 
-    // [2/5] 128-bit mask accumulation, {0,0} no-op, and 128-bit propagation across Endpoint/Baton/BindParent
+    // [2/5] 128-bit mask accumulation, {0,0} no-op, and 128-bit propagation across Endpoint/SchedNode/BindParent
     {
         std::uint32_t s = 0, r = 0;
         oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
@@ -14794,21 +14794,21 @@ static void run_notification_redesign_tests() {
         bool accum_ok = (empty_poll == oz::SYS_ERR_WOULDBLOCK && ok_poll == 0 &&
                          lo == ((1ULL << 0) | (1ULL << 63)) && hi == ((1ULL << 0) | (1ULL << 63)));
 
-        std::uint32_t btn = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t btn = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t w = ktest_make_worker(cdt_spin_worker, 0x700F10000000ULL);
-        oz::sys_baton_bind_notification(btn, s, 0xAAAA0001ULL, 0xBBBB0002ULL);
-        oz::sys_tcb_bind_baton(w, btn);
+        oz::sys_sched_node_bind_notification(btn, s, 0xAAAA0001ULL, 0xBBBB0002ULL);
+        oz::sys_tcb_bind_sched_node(w, btn);
         lo = hi = 0;
         int bp_poll = oz::sys_notification_poll(r, &lo, &hi);
-        bool baton_128_ok = (bp_poll == 0 && lo == 0xAAAA0001ULL && hi == 0xBBBB0002ULL);
+        bool sched_128_ok = (bp_poll == 0 && lo == 0xAAAA0001ULL && hi == 0xBBBB0002ULL);
 
         oz::sys_cap_delete(btn);
         oz::sys_cap_delete(w);
         oz::sys_cap_delete(s);
         oz::sys_cap_delete(r);
 
-        TEST_REPORT("KTEST", "Notif107 [2/5] 128-bit mask accumulation, zero no-op & Baton 128-bit signal",
-                    accum_ok && baton_128_ok);
+        TEST_REPORT("KTEST", "Notif107 [2/5] 128-bit mask accumulation, zero no-op & SchedNode 128-bit signal",
+                    accum_ok && sched_128_ok);
     }
 
     // [3/5] RecvNotification extinction (recv_cap_count_ == 0) while SendNotification survives
@@ -14818,12 +14818,12 @@ static void run_notification_redesign_tests() {
         g_n107_wait_notif = r;
         g_n107_wait_res = -999;
         std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x700F11000000ULL);
-        std::uint32_t wb = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(wt, wb);
-        oz::SchedResult r_blk = oz::sys_baton_switch(wb, 50000);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt, wb);
+        oz::SchedResult r_blk = oz::sys_sched_node_switch(wb, 50000);
 
         oz::sys_cap_delete(r); // Last RecvNotification gone while `s` still holds ref_count_
-        oz::SchedResult r_woke = oz::sys_baton_switch(wb, 50000);
+        oz::SchedResult r_woke = oz::sys_sched_node_switch(wb, 50000);
         int sig_after = oz::sys_notification_signal(s, 0xDEADULL, 0xBEEFULL);
 
         oz::sys_cap_delete(s);
@@ -14889,17 +14889,17 @@ static void run_notification_redesign_tests() {
         g_n107_wait_lo = 0xDEAD;
         g_n107_wait_hi = 0xBEEF;
         std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x700F12000000ULL);
-        std::uint32_t wb = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(wb, bn_s, 0x77ULL, 0);
-        oz::sys_tcb_bind_baton(wt, wb);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_sched_node_bind_notification(wb, bn_s, 0x77ULL, 0);
+        oz::sys_tcb_bind_sched_node(wt, wb);
         std::uint64_t drain = 0;
         oz::sys_notification_poll(bn_r, &drain);
 
-        oz::SchedResult r_blk = oz::sys_baton_switch(wb, 50000);
+        oz::SchedResult r_blk = oz::sys_sched_node_switch(wb, 50000);
         int cancel_res = oz::sys_tcb_cancel_ipc(wt);
         std::uint64_t bn_lo = 0;
         int bn_poll = oz::sys_notification_poll(bn_r, &bn_lo);
-        oz::SchedResult r_woke = oz::sys_baton_switch(wb, 50000);
+        oz::SchedResult r_woke = oz::sys_sched_node_switch(wb, 50000);
 
         // Cancelled waiter must be detached from waiter queue: subsequent signal stays buffered
         oz::sys_notification_signal(s, 0x1234ULL, 0x5678ULL);
@@ -14909,9 +14909,9 @@ static void run_notification_redesign_tests() {
         // Thread destroyed while BlockedOnNotif detaches cleanly in O(1)
         g_n107_wait_notif = r;
         std::uint32_t wt2 = ktest_make_worker(n107_wait_worker, 0x700F13000000ULL);
-        std::uint32_t wb2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(wt2, wb2);
-        oz::sys_baton_switch(wb2, 50000);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        oz::sys_sched_node_switch(wb2, 50000);
         oz::sys_cap_delete(wb2);
         oz::sys_cap_delete(wt2);
         oz::sys_notification_signal(s, 0x99ULL, 0xAAULL);
@@ -14953,11 +14953,11 @@ static void p108_wait_notif_worker() {
     worker_exit();
 }
 
-static std::uint32_t g_p108_child_baton = 0;
-static std::uint64_t g_p108_child_quantum = 0;
+static std::uint32_t g_p108_child_sched = 0;
+static std::uint64_t g_p108_child_time_limit = 0;
 static volatile oz::SchedReason g_p108_parent_switch_reason = oz::SchedReason::NONE;
 static void p108_delegator_worker() {
-    oz::SchedResult r = oz::sys_baton_switch(g_p108_child_baton, g_p108_child_quantum);
+    oz::SchedResult r = oz::sys_sched_node_switch(g_p108_child_sched, g_p108_child_time_limit);
     g_p108_parent_switch_reason = r.reason;
     worker_exit();
 }
@@ -15012,38 +15012,38 @@ static void p108_recovery_worker() {
 static void run_pull_state_query_tests() {
     oz::sys_debug_print("\n\r--- [Pull State Query Tests (Issue 0108)] ---\n\r");
 
-    // [1/5] BatonOp::GetState: state/dispatch_state/remaining, TIMEOUT/BLOCKED/ORPHANED, PEEK vs consume, WAIT_START
+    // [1/5] SchedNodeOp::GetState: state/dispatch_state/remaining, TIMEOUT/BLOCKED/ORPHANED, PEEK vs consume, WAIT_START
     {
-        // Root baton reports RUNNING / Active / infinite
-        oz::BatonStateInfo root_info{};
-        int r_root = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_info, true);
+        // Root sched reports RUNNING / Active / infinite
+        oz::SchedNodeStateInfo root_info{};
+        int r_root = oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_info, true);
         bool root_ok = (r_root == 0 &&
-                        root_info.state == oz::BatonState::RUNNING &&
-                        root_info.dispatch_state == oz::BatonDispatchState::Active &&
+                        root_info.state == oz::SchedNodeState::RUNNING &&
+                        root_info.dispatch_state == oz::SchedNodeDispatchState::Active &&
                         root_info.is_infinite &&
                         root_info.remaining_us == ~0ULL);
 
         // Unbound -> Ready -> TIMEOUT (peek preserves, consume clears)
-        std::uint32_t b_to = oz::sys_baton_create(oz::CAP_RAM);
-        oz::BatonStateInfo b_unbound{};
-        int r_unb = oz::sys_baton_get_state(b_to, &b_unbound, true);
+        std::uint32_t b_to = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::SchedNodeStateInfo b_unbound{};
+        int r_unb = oz::sys_sched_node_get_state(b_to, &b_unbound, true);
 
         std::uint32_t t_to = ktest_make_worker(p108_busy_loop_worker, 0x700F20000000ULL);
-        oz::sys_tcb_bind_baton(t_to, b_to);
-        oz::BatonStateInfo b_ready{};
-        int r_rdy = oz::sys_baton_get_state(b_to, &b_ready, true);
+        oz::sys_tcb_bind_sched_node(t_to, b_to);
+        oz::SchedNodeStateInfo b_ready{};
+        int r_rdy = oz::sys_sched_node_get_state(b_to, &b_ready, true);
 
-        oz::SchedResult sw_to = oz::sys_baton_switch(b_to, 5000);
-        oz::BatonStateInfo root_peek{}, root_consume{}, root_after{}, b_after_to{};
-        int r_peek = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_peek, true);
-        int r_cons = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_consume, false);
-        int r_clr  = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_after, false);
-        int r_bto  = oz::sys_baton_get_state(b_to, &b_after_to, true);
+        oz::SchedResult sw_to = oz::sys_sched_node_switch(b_to, 5000);
+        oz::SchedNodeStateInfo root_peek{}, root_consume{}, root_after{}, b_after_to{};
+        int r_peek = oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_peek, true);
+        int r_cons = oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_consume, false);
+        int r_clr  = oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_after, false);
+        int r_bto  = oz::sys_sched_node_get_state(b_to, &b_after_to, true);
 
-        bool timeout_ok = (r_unb == 0 && b_unbound.state == oz::BatonState::IDLE &&
-                           b_unbound.dispatch_state == oz::BatonDispatchState::Unready &&
-                           r_rdy == 0 && b_ready.state == oz::BatonState::IDLE &&
-                           b_ready.dispatch_state == oz::BatonDispatchState::Ready &&
+        bool timeout_ok = (r_unb == 0 && b_unbound.state == oz::SchedNodeState::IDLE &&
+                           b_unbound.dispatch_state == oz::SchedNodeDispatchState::Unready &&
+                           r_rdy == 0 && b_ready.state == oz::SchedNodeState::IDLE &&
+                           b_ready.dispatch_state == oz::SchedNodeDispatchState::Ready &&
                            sw_to.reason == oz::SchedReason::TIMEOUT &&
                            r_peek == 0 && root_peek.last_unwind_reason == oz::SchedReason::TIMEOUT &&
                            root_peek.last_unwind_detail > 0 &&
@@ -15051,8 +15051,8 @@ static void run_pull_state_query_tests() {
                            root_consume.last_unwind_detail == root_peek.last_unwind_detail &&
                            r_clr == 0 && root_after.last_unwind_reason == oz::SchedReason::NONE &&
                            root_after.last_unwind_detail == 0 &&
-                           r_bto == 0 && b_after_to.state == oz::BatonState::IDLE &&
-                           b_after_to.dispatch_state == oz::BatonDispatchState::Ready &&
+                           r_bto == 0 && b_after_to.state == oz::SchedNodeState::IDLE &&
+                           b_after_to.dispatch_state == oz::SchedNodeDispatchState::Ready &&
                            b_after_to.remaining_us == 0);
 
         oz::sys_cap_delete(b_to);
@@ -15063,28 +15063,28 @@ static void run_pull_state_query_tests() {
         oz::sys_notification_create_pair(oz::CAP_RAM, &ns, &nr);
         g_p108_wait_notif = nr;
         std::uint32_t t_blk = ktest_make_worker(p108_wait_notif_worker, 0x700F21000000ULL);
-        std::uint32_t b_blk = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(t_blk, b_blk);
+        std::uint32_t b_blk = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_blk, b_blk);
 
-        oz::SchedResult sw_blk = oz::sys_baton_switch(b_blk, 50000);
-        oz::BatonStateInfo root_blk{}, b_blocked{}, b_recovered{};
-        oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_blk, false);
-        oz::sys_baton_get_state(b_blk, &b_blocked, true);
+        oz::SchedResult sw_blk = oz::sys_sched_node_switch(b_blk, 50000);
+        oz::SchedNodeStateInfo root_blk{}, b_blocked{}, b_recovered{};
+        oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_blk, false);
+        oz::sys_sched_node_get_state(b_blk, &b_blocked, true);
 
         oz::sys_notification_signal(ns, 0x1ULL, 0);
-        oz::sys_baton_get_state(b_blk, &b_recovered, true);
+        oz::sys_sched_node_get_state(b_blk, &b_recovered, true);
 
         bool blocked_ok = (sw_blk.reason == oz::SchedReason::BLOCKED &&
                            root_blk.last_unwind_reason == oz::SchedReason::BLOCKED &&
-                           b_blocked.state == oz::BatonState::IDLE &&
-                           b_blocked.dispatch_state == oz::BatonDispatchState::Unready &&
-                           b_recovered.state == oz::BatonState::IDLE &&
-                           b_recovered.dispatch_state == oz::BatonDispatchState::Ready);
+                           b_blocked.state == oz::SchedNodeState::IDLE &&
+                           b_blocked.dispatch_state == oz::SchedNodeDispatchState::Unready &&
+                           b_recovered.state == oz::SchedNodeState::IDLE &&
+                           b_recovered.dispatch_state == oz::SchedNodeDispatchState::Ready);
 
         // ORPHANED unwind when worker exits
-        oz::SchedResult sw_orph = oz::sys_baton_switch(b_blk, 50000);
-        oz::BatonStateInfo root_orph{};
-        oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_orph, false);
+        oz::SchedResult sw_orph = oz::sys_sched_node_switch(b_blk, 50000);
+        oz::SchedNodeStateInfo root_orph{};
+        oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &root_orph, false);
         bool orphaned_ok = (sw_orph.reason == oz::SchedReason::ORPHANED &&
                             root_orph.last_unwind_reason == oz::SchedReason::ORPHANED);
 
@@ -15096,24 +15096,24 @@ static void run_pull_state_query_tests() {
         // Frozen subchain (WAIT_START): parent_b -> child_b; parent_b times out -> WAIT_START; destroy child_b -> ORPHANED recorded on parent_b
         std::uint32_t p_t = ktest_make_worker(p108_delegator_worker, 0x700F22000000ULL);
         std::uint32_t c_t = ktest_make_worker(p108_busy_loop_worker, 0x700F23000000ULL);
-        std::uint32_t p_b = oz::sys_baton_create(oz::CAP_RAM);
-        std::uint32_t c_b = oz::sys_baton_create(oz::CAP_RAM);
-        g_p108_child_baton = c_b;
-        g_p108_child_quantum = 50000;
+        std::uint32_t p_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t c_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        g_p108_child_sched = c_b;
+        g_p108_child_time_limit = 50000;
         g_p108_parent_switch_reason = oz::SchedReason::NONE;
-        oz::sys_tcb_bind_baton(p_t, p_b);
-        oz::sys_tcb_bind_baton(c_t, c_b);
+        oz::sys_tcb_bind_sched_node(p_t, p_b);
+        oz::sys_tcb_bind_sched_node(c_t, c_b);
 
-        oz::SchedResult sw_frz = oz::sys_baton_switch(p_b, 5000);
-        oz::BatonStateInfo p_frozen{}, p_after_child_rev{};
-        int r_frz = oz::sys_baton_get_state(p_b, &p_frozen, true);
+        oz::SchedResult sw_frz = oz::sys_sched_node_switch(p_b, 5000);
+        oz::SchedNodeStateInfo p_frozen{}, p_after_child_rev{};
+        int r_frz = oz::sys_sched_node_get_state(p_b, &p_frozen, true);
         oz::sys_cap_revoke(c_b);
-        int r_after_rev = oz::sys_baton_get_state(p_b, &p_after_child_rev, true);
+        int r_after_rev = oz::sys_sched_node_get_state(p_b, &p_after_child_rev, true);
 
         bool frozen_ok = (sw_frz.reason == oz::SchedReason::TIMEOUT &&
-                          r_frz == 0 && p_frozen.state == oz::BatonState::WAIT_START &&
+                          r_frz == 0 && p_frozen.state == oz::SchedNodeState::WAIT_START &&
                           r_after_rev == 0 &&
-                          p_after_child_rev.state == oz::BatonState::IDLE &&
+                          p_after_child_rev.state == oz::SchedNodeState::IDLE &&
                           p_after_child_rev.last_unwind_reason == oz::SchedReason::ORPHANED);
 
         oz::sys_cap_delete(c_b);
@@ -15121,39 +15121,39 @@ static void run_pull_state_query_tests() {
         oz::sys_cap_delete(p_t);
         oz::sys_cap_delete(c_t);
 
-        TEST_REPORT("KTEST", "Pull108 [1/5] BatonOp::GetState states, TIMEOUT/BLOCKED/ORPHANED, PEEK & WAIT_START",
+        TEST_REPORT("KTEST", "Pull108 [1/5] SchedNodeOp::GetState states, TIMEOUT/BLOCKED/ORPHANED, PEEK & WAIT_START",
                     root_ok && timeout_ok && blocked_ok && orphaned_ok && frozen_ok);
     }
 
-    // [2/5] BatonOp::GetState: rights, flags & input-cap validation
+    // [2/5] SchedNodeOp::GetState: rights, flags & input-cap validation
     {
-        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t b_use = oz::sys_cap_mint(
-            b, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::USE).raw());
+            b, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::USE).raw());
         std::uint32_t b_bn = oz::sys_cap_mint(
-            b, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::BIND_NOTIF).raw());
+            b, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::BIND_NOTIF).raw());
         std::uint32_t b_rs = oz::sys_cap_mint(
-            b, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::READ_STATE).raw());
+            b, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::SchedNode::READ_STATE).raw());
 
-        oz::BatonStateInfo info{};
-        int e_use = oz::sys_baton_get_state(b_use, &info, true);
-        int e_bn  = oz::sys_baton_get_state(b_bn, &info, true);
-        int ok_rs = oz::sys_baton_get_state(b_rs, &info, true);
+        oz::SchedNodeStateInfo info{};
+        int e_use = oz::sys_sched_node_get_state(b_use, &info, true);
+        int e_bn  = oz::sys_sched_node_get_state(b_bn, &info, true);
+        int ok_rs = oz::sys_sched_node_get_state(b_rs, &info, true);
 
         auto bad_flag = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::to_root_cptr(b),
-            static_cast<std::uint64_t>(oz::BatonOp::GetState),
+            static_cast<std::uint64_t>(oz::SchedNodeOp::GetState),
             0x2ULL);
         auto bad_cap = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
             oz::to_root_cptr(b),
-            static_cast<std::uint64_t>(oz::BatonOp::GetState),
+            static_cast<std::uint64_t>(oz::SchedNodeOp::GetState),
             0, 0, 0, 0,
             oz::to_root_cptr(b_use));
 
-        oz::BatonStateInfo h_info{};
-        auto h = oz::BatonHandle::borrow_root_slot(b_rs);
+        oz::SchedNodeStateInfo h_info{};
+        auto h = oz::SchedNodeHandle::borrow_root_slot(b_rs);
         std::int64_t h_res = h.get_state(&h_info, true);
 
         oz::sys_cap_delete(b_use);
@@ -15161,11 +15161,11 @@ static void run_pull_state_query_tests() {
         oz::sys_cap_delete(b_rs);
         oz::sys_cap_delete(b);
 
-        TEST_REPORT("KTEST", "Pull108 [2/5] BatonOp::GetState rights, flags & input-cap validation",
+        TEST_REPORT("KTEST", "Pull108 [2/5] SchedNodeOp::GetState rights, flags & input-cap validation",
                     e_use == oz::SYS_ERR_PERM && e_bn == oz::SYS_ERR_PERM && ok_rs == 0 &&
                     bad_flag.code == 0 && static_cast<std::int64_t>(bad_flag.rsi) == oz::SYS_ERR_INVALID &&
                     bad_cap.code == oz::SYS_ERR_INVALID &&
-                    h_res == 0 && h_info.state == oz::BatonState::IDLE);
+                    h_res == 0 && h_info.state == oz::SchedNodeState::IDLE);
     }
 
     // [3/5] RecvEndpoint: Recv(NONBLOCK) & ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED
@@ -15195,9 +15195,9 @@ static void run_pull_state_query_tests() {
         g_p108_cli_call_res = -999;
         g_p108_cli_reply_val = 0;
         std::uint32_t cli_t = ktest_make_worker(p108_peer_closed_client_worker, 0x700F24000000ULL);
-        std::uint32_t cli_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(cli_t, cli_b);
-        oz::SchedResult cli_sw = oz::sys_baton_switch(cli_b, 50000);
+        std::uint32_t cli_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(cli_t, cli_b);
+        oz::SchedResult cli_sw = oz::sys_sched_node_switch(cli_b, 50000);
         oz::sys_cap_delete(ep_send2); // send_cap_count_ == 0 while client is queued!
 
         g_p108_srv_recv_ep = ep_recv;
@@ -15206,11 +15206,11 @@ static void run_pull_state_query_tests() {
         g_p108_srv_recv_badge = 0;
         g_p108_srv_rr_res = -999;
         std::uint32_t srv_t = ktest_make_worker(p108_peer_closed_server_worker, 0x700F29000000ULL);
-        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_baton(srv_t, srv_b);
-        oz::SchedResult srv_sw = oz::sys_baton_switch(srv_b, 50000);   // Recv rendezvouses -> srv runs on cli_b, srv_b returns BLOCKED
-        oz::SchedResult cli_fin = oz::sys_baton_switch(cli_b, 50000);  // srv replies (ReplyRecv returns PEER_CLOSED), client exits on cli_b
-        oz::SchedResult srv_fin = oz::sys_baton_switch(srv_b, 50000);  // srv stores r_rr & exits
+        std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(srv_t, srv_b);
+        oz::SchedResult srv_sw = oz::sys_sched_node_switch(srv_b, 50000);   // Recv rendezvouses -> srv runs on cli_b, srv_b returns BLOCKED
+        oz::SchedResult cli_fin = oz::sys_sched_node_switch(cli_b, 50000);  // srv replies (ReplyRecv returns PEER_CLOSED), client exits on cli_b
+        oz::SchedResult srv_fin = oz::sys_sched_node_switch(srv_b, 50000);  // srv stores r_rr & exits
 
         oz::sys_cap_delete(srv_b);
         oz::sys_cap_delete(srv_t);
@@ -15253,13 +15253,13 @@ static void run_pull_state_query_tests() {
         // (a) #PF without Fault EP
         g_p108_pf_va = 0x555600020000ULL;
         std::uint32_t t_pf = ktest_make_worker(p108_pf_worker, 0x700F25000000ULL);
-        std::uint32_t b_pf = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_pf = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t fns = 0, fnr = 0;
         oz::sys_notification_create_pair(oz::CAP_RAM, &fns, &fnr);
         oz::sys_tcb_set_fault_notification(t_pf, fns, 0x1081ULL, 0);
-        oz::sys_tcb_bind_baton(t_pf, b_pf);
+        oz::sys_tcb_bind_sched_node(t_pf, b_pf);
 
-        oz::SchedResult r_pf = oz::sys_baton_switch(b_pf, 50000);
+        oz::SchedResult r_pf = oz::sys_sched_node_switch(b_pf, 50000);
         std::uint64_t flo = 0;
         int f_poll = oz::sys_notification_poll(fnr, &flo);
         oz::TcbFaultInfo fi1{}, fi2{}, fi_after_ctx{}, fi_after_res{};
@@ -15286,10 +15286,10 @@ static void run_pull_state_query_tests() {
 
         // (b) #UD
         std::uint32_t t_ud = ktest_make_worker(p108_ud_worker, 0x700F26000000ULL);
-        std::uint32_t b_ud = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_ud = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_notification(t_ud, fns, 0x1082ULL, 0);
-        oz::sys_tcb_bind_baton(t_ud, b_ud);
-        oz::SchedResult r_ud = oz::sys_baton_switch(b_ud, 50000);
+        oz::sys_tcb_bind_sched_node(t_ud, b_ud);
+        oz::SchedResult r_ud = oz::sys_sched_node_switch(b_ud, 50000);
         oz::TcbFaultInfo fi_ud{};
         int g_ud = oz::sys_tcb_get_fault_info(t_ud, &fi_ud);
         oz::sys_notification_poll(fnr, &flo);
@@ -15303,11 +15303,11 @@ static void run_pull_state_query_tests() {
         std::uint32_t fep_c = 0, fep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
         std::uint32_t t_fc = ktest_make_worker(p108_pf_worker, 0x700F27000000ULL);
-        std::uint32_t b_fc = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_fc = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(t_fc, fep_c, oz::DEFAULT_FAULT_EP_MASK);
         oz::sys_tcb_set_fault_notification(t_fc, fns, 0x1083ULL, 0);
-        oz::sys_tcb_bind_baton(t_fc, b_fc);
-        oz::SchedResult r_fc = oz::sys_baton_switch(b_fc, 50000);
+        oz::sys_tcb_bind_sched_node(t_fc, b_fc);
+        oz::SchedResult r_fc = oz::sys_sched_node_switch(b_fc, 50000);
         int g_before_cancel = oz::sys_tcb_get_fault_info(t_fc, &fi1);
         int c_res = oz::sys_tcb_cancel_ipc(t_fc);
         int fc_poll = oz::sys_notification_poll(fnr, &flo);
@@ -15336,11 +15336,11 @@ static void run_pull_state_query_tests() {
         int e_self = oz::sys_tcb_get_fault_info(oz::CAP_SELF_TCB, &fi);
 
         std::uint32_t t_w = ktest_make_worker(p108_ud_worker, 0x700F28000000ULL);
-        std::uint32_t b_w = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_w = oz::sys_sched_node_create(oz::CAP_RAM);
         int e_runnable = oz::sys_tcb_get_fault_info(t_w, &fi);
 
-        oz::sys_tcb_bind_baton(t_w, b_w);
-        oz::sys_baton_switch(b_w, 50000); // now BlockedOnFault
+        oz::sys_tcb_bind_sched_node(t_w, b_w);
+        oz::sys_sched_node_switch(b_w, 50000); // now BlockedOnFault
 
         std::uint32_t t_cfg = oz::sys_cap_mint(
             t_w, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CONFIGURE).raw());
@@ -15391,8 +15391,8 @@ extern "C" void _start() {
 
     oz::ktest::run_cap_handle_raii_tests();
     oz::ktest::run_capability_semantics_tests();
-    oz::ktest::run_baton_scheduling_tests();
-    oz::ktest::run_dual_baton_nonblocking_ipc_tests();
+    oz::ktest::run_sched_scheduling_tests();
+    oz::ktest::run_dual_sched_nonblocking_ipc_tests();
     oz::ktest::run_hierarchical_cartesian_scheduling_tests();
     oz::ktest::run_capability_lifecycle_new_spec_tests();
     oz::ktest::run_hierarchical_pagetable_tests();
@@ -15406,10 +15406,10 @@ extern "C" void _start() {
     oz::ktest::run_state_machine_and_replyrecv_tests();
     oz::ktest::run_single_kernel_stack_tests();
     oz::ktest::run_cnode_and_endpoint_rights_tests();
-    oz::ktest::run_tcb_configure_and_bind_baton_safety_tests();
+    oz::ktest::run_tcb_configure_and_bind_sched_safety_tests();
     oz::ktest::run_frozen_subchain_lifecycle_tests();
     oz::ktest::run_ipc_call_chain_tests();
-    oz::ktest::run_irq_virtual_baton_tests();
+    oz::ktest::run_irq_virtual_sched_tests();
     oz::ktest::run_ram_slab_shadow_pt_tests();
     oz::ktest::run_ipc_64bit_cptr_abi_tests();
     oz::ktest::run_ipc_recv_placeholder_tests();
@@ -15421,12 +15421,12 @@ extern "C" void _start() {
     oz::ktest::run_cdt_binding_cslot_tests();
     oz::ktest::run_fault_handling_redesign_tests();
     oz::ktest::run_empty_vspace_execution_tests();
-    oz::ktest::run_irq_baton_domain_unification_tests();
+    oz::ktest::run_irq_sched_domain_unification_tests();
     oz::ktest::run_o1_revoke_and_deep_cnode_tests();
     oz::ktest::run_iommu_and_device_capability_tests();
     oz::ktest::run_hardening_regression_tests();
     oz::ktest::run_hardening_suite2_regression_tests();
-    oz::ktest::run_baton_unified_dispatch_exit_tests();
+    oz::ktest::run_sched_unified_dispatch_exit_tests();
     oz::ktest::run_notification_redesign_tests();
     oz::ktest::run_pull_state_query_tests();
 

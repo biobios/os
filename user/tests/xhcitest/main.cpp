@@ -94,11 +94,11 @@ extern "C" void _start() {
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 247, xhci_dev, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cap_delete(xhci_dev);
 
-            // Bind baton and dispatch xhci driver
-            std::uint32_t xhci_baton = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_baton(xhci_proc.tcb_cap, xhci_baton);
+            // Bind sched and dispatch xhci driver
+            std::uint32_t xhci_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(xhci_proc.tcb_cap, xhci_sched);
 
-            oz::SchedResult res = oz::sys_baton_switch(xhci_baton, 100000);
+            oz::SchedResult res = oz::sys_sched_node_switch(xhci_sched, 100000);
             TEST_REPORT("XHCITEST", "xHCI driver initialization executed cleanly", res.reason != oz::SchedReason::TIMEOUT);
         }
     }

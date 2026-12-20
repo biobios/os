@@ -155,9 +155,9 @@ static void run_sched_daemon_tests(const std::uint8_t* initrd_ptr, std::uint64_t
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_RAM, child_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(child_ut);
 
-    std::uint32_t sched_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(sched_proc.tcb_cap, sched_baton);
-    oz::sys_baton_switch(sched_baton, 100000);
+    std::uint32_t sched_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(sched_proc.tcb_cap, sched_sched);
+    oz::sys_sched_node_switch(sched_sched, 100000);
 
     // Test thread registration IPC
     std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);

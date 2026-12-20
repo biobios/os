@@ -229,12 +229,12 @@ extern "C" void _start() {
     }
     const std::uint8_t* initrd_ptr = reinterpret_cast<const std::uint8_t*>(oz::guitest::INITRD_VADDR + boot_info->initrd_offset);
 
-    std::uint32_t init_baton = oz::sys_baton_create(oz::CAP_RAM);
+    std::uint32_t init_sched = oz::sys_sched_node_create(oz::CAP_RAM);
 
     auto init_coroutine = [&](std::uint32_t tcb_cap) {
         if (tcb_cap == oz::INVALID_CAP_ID) return;
-        oz::sys_tcb_bind_baton(tcb_cap, init_baton);
-        oz::sys_baton_switch(init_baton, 1000000);
+        oz::sys_tcb_bind_sched_node(tcb_cap, init_sched);
+        oz::sys_sched_node_switch(init_sched, 1000000);
     };
 
     std::uint32_t cons_send = 0, cons_recv = 0;
