@@ -89,11 +89,22 @@ enum class TCBOp : std::uint32_t {
     // ResumeFault:    CapMode=NONE
     //                 -> out: (rsi=0) | req: TCB SET_CONTEXT
     ResumeFault      = 21,
+    // GetFaultInfo:   CapMode=NONE -> out: (rsi=0, rdx=vector, r10=error_code, r8=fault_addr, r9=rip, r12=rsp)
+    //                 | req: TCB READ_STATE (BlockedOnFault のみ)
+    GetFaultInfo     = 22,
 };
 
 inline constexpr std::uint32_t USER_FAULT_EXCEPTION_MASK =
     ~((1u << 2) | (1u << 8) | (1u << 18)); // NMI(2), #DF(8), #MC(18) を除外
 inline constexpr std::uint32_t DEFAULT_FAULT_EP_MASK = (1u << 14);
+
+struct TcbFaultInfo {
+    std::uint64_t vector{0};
+    std::uint64_t error_code{0};
+    std::uint64_t fault_addr{0};
+    std::uint64_t rip{0};
+    std::uint64_t rsp{0};
+};
 
 enum class RecvNotificationOp : std::uint32_t {
     // Wait:                   CapMode=NONE -> out: (rsi=0, rdx=mask_lo, r10=mask_hi) | req: RecvNotification WAIT
@@ -206,6 +217,9 @@ enum class BatonOp : std::uint32_t {
     // Derive:    CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //            -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive    = 5,
+    // GetState:  CapMode=NONE, rdx=BatonGetStateFlags (0: consume unwind reason, PEEK: non-destructive)
+    //            -> out: (rsi=0, rdx=packed_meta, r10=remaining_us, r8=last_unwind_reason, r9=last_unwind_detail) | req: Baton READ_STATE
+    GetState  = 6,
 };
 
 enum class IRQOp : std::uint32_t {

@@ -358,8 +358,21 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             }
 
             BatonNotifyTx tx(resolve_notify_baton(target_thread->get_active_baton()));
+            target_thread->clear_fault_info();
             target_thread->state = ThreadState::Runnable;
             return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case TCBOp::GetFaultInfo: {
+            if (!tcb_cap.has_right(ObjectRights::Tcb::READ_STATE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (target_thread->state != ThreadState::BlockedOnFault) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
+            }
+            const TcbFaultInfo& f = target_thread->last_fault;
+            return InvocationOutcome::payloadOnly(
+                IpcPayload(0, f.vector, f.error_code, f.fault_addr, f.rip, f.rsp));
         }
 
         case TCBOp::CancelIPC: {

@@ -291,6 +291,7 @@ oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
     std::uint64_t now = oz::x86_64::rdtsc();
     consume_or_release_recv_placeholder(cur);
     cleanup_ipc_send_slot(cur);
+    cur->capture_fault_info();
     cur->state = ThreadState::BlockedOnFault;
     cur->notify_or_log_fault();
 

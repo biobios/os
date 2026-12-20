@@ -355,6 +355,9 @@ DispatchDecision handle_recv_phase(
     }
 
     if (nonblock) {
+        if (ep->owner_irq_handler() == nullptr && ep->send_cap_count() == 0) {
+            return return_phase2_error(SYS_ERR_PEER_CLOSED);
+        }
         return return_phase2_error(SYS_ERR_WOULDBLOCK);
     }
 

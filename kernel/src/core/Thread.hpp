@@ -204,6 +204,19 @@ public:
     Thread* reg_next_{nullptr};
     bool    is_registered_{false};
     std::uint32_t fault_ep_mask{0};
+    TcbFaultInfo last_fault{};
+
+    inline void capture_fault_info() {
+        last_fault.vector     = trap_frame.trap_num;
+        last_fault.error_code = trap_frame.error_code;
+        last_fault.fault_addr = fault_addr;
+        last_fault.rip        = trap_frame.rip;
+        last_fault.rsp        = trap_frame.rsp;
+    }
+
+    inline void clear_fault_info() {
+        last_fault = TcbFaultInfo{};
+    }
 
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
@@ -337,6 +350,7 @@ inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
 
 inline void enter_blocked_on_fault_from_ipc_cancel(Thread* t) {
     if (!t) return;
+    t->capture_fault_info();
     t->state = ThreadState::BlockedOnFault;
     t->notify_or_log_fault();
 }

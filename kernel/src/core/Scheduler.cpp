@@ -16,6 +16,7 @@ void BatonDomain::push_leaf(Baton* caller_b, Baton* child) {
     child->tail_baton    = nullptr;
     child->sub_min_baton = nullptr;
     if (caller_b) {
+        caller_b->clear_last_unwind();
         caller_b->callee_baton = child;
         caller_b->state        = BatonState::WAIT_RETURN;
         child->owner_domain    = nullptr;
@@ -160,6 +161,7 @@ void Scheduler::detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std:
     Baton* tail = dom->running_baton;
 
     // 3. Deliver switch result to V_IRQ's current handler thread if waiting in BatonOp::Switch
+    v_irq->record_unwind(reason, detail_rdx);
     Thread* h_t = v_irq->thread;
     if (h_t && !h_t->is_in_fault_ipc()) {
         set_baton_switch_result(h_t, reason, detail_rdx);
@@ -272,6 +274,7 @@ Thread* Scheduler::unwindDomain(
     }
     const bool is_current = (dom == current_domain);
     while (caller_b != nullptr) {
+        caller_b->record_unwind(reason, detail_rdx);
         caller_b->callee_baton = nullptr;
         caller_b->state = BatonState::RUNNING;
         cartesianPushDownPathTo(caller_b);
@@ -475,6 +478,7 @@ Baton* Scheduler::spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root) {
 
     frozen_root->caller_baton = caller_b;
     if (caller_b) {
+        caller_b->clear_last_unwind();
         caller_b->callee_baton = frozen_root;
         caller_b->state = BatonState::WAIT_RETURN;
         frozen_root->owner_domain = nullptr;

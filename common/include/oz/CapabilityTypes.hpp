@@ -90,7 +90,7 @@ namespace ObjectRights {
         SET_CONTEXT = 1 << 1, // SetContext, ResumeFault
         BIND_BATON  = 1 << 2, // BindBaton
         CANCEL_IPC  = 1 << 3, // CancelIPC
-        READ_STATE  = 1 << 4, // GetCPUTime, GetId
+        READ_STATE  = 1 << 4, // GetCPUTime, GetId, GetFaultInfo
         ALL         = 0xFFFF,
     };
     // CNode
@@ -123,6 +123,7 @@ namespace ObjectRights {
         NONE       = 0,
         USE        = 1 << 0, // BatonOp::Switch, TCBOp::BindBaton
         BIND_NOTIF = 1 << 2, // BatonOp::BindNotif
+        READ_STATE = 1 << 3, // BatonOp::GetState
         ALL        = 0xFFFF,
     };
     // RecvNotification

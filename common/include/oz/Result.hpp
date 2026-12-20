@@ -62,6 +62,7 @@ inline constexpr OzError to_oz_error(std::int64_t sys_ret) noexcept {
             return OzError::InvalidCptr;
         case -13: return OzError::OutOfSlots;        // SYS_ERR_NO_SLOTS
         case -14: return OzError::NotSupported;      // SYS_ERR_NOT_SUPPORTED
+        case -15: return OzError::ChannelClosed;     // SYS_ERR_PEER_CLOSED
         default:  return OzError::SystemError;
     }
 }

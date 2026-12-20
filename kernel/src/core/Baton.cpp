@@ -98,6 +98,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
         if (is_valid_parent_thread(prev)) {
             break;
         }
+        prev->record_unwind(reason, detail);
         Thread* pt = prev->thread;
         SchedReason next_reason = SchedReason::ORPHANED;
         std::uint64_t next_detail = 0;
@@ -122,6 +123,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
     }
 
     if (prev == nullptr || prev == root) {
+        root->record_unwind(reason, detail);
         root->callee_baton = nullptr;
         root->tail_baton = nullptr;
         root->sub_min_baton = nullptr;
@@ -133,6 +135,7 @@ void unwind_frozen_tail(Baton* root, Baton* tail, SchedReason reason, std::uint6
             }
         }
     } else {
+        prev->record_unwind(reason, detail);
         prev->callee_baton = nullptr;
         prev->state = BatonState::RUNNING;
         root->tail_baton = prev;
@@ -173,6 +176,7 @@ void Baton::detach_from_execution() {
         while (node != nullptr) {
             Baton* next_node = node->callee_baton;
             if (node->state == BatonState::WAIT_RETURN) {
+                node->record_unwind(SchedReason::ORPHANED, 0);
                 orphan_baton_waiter(node->thread);
             }
             node->detach_chain_links_to_idle();

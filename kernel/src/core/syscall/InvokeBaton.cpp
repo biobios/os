@@ -15,6 +15,17 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     };
 
     if (!cur) return {nullptr};
+    auto& sched = Kernel::instance().getScheduler();
+    Baton* current_baton = cur->get_active_baton();
+    if (!current_baton) current_baton = sched.current_domain->running_baton;
+
+    auto fail_unwind = [&](SchedReason reason) -> DispatchDecision {
+        if (current_baton) {
+            current_baton->record_unwind(reason, 0);
+        }
+        return fail_self(static_cast<std::uint64_t>(reason));
+    };
+
     auto baton_cap = TypedCap<BatonData>::from(slot);
     if (!baton_cap) {
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
@@ -23,7 +34,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         return fail_self(static_cast<std::uint64_t>(SYS_ERR_PERM));
     }
     if (!baton_cap->baton) {
-        return fail_self(static_cast<std::uint64_t>(SchedReason::ORPHANED));
+        return fail_unwind(SchedReason::ORPHANED);
     }
     Baton* baton = baton_cap->baton;
 
@@ -33,10 +44,6 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     }
 
     // 2. Validate call-chain depth BEFORE any subchain splicing / mutation
-    auto& sched = Kernel::instance().getScheduler();
-    Baton* current_baton = cur->get_active_baton();
-    if (!current_baton) current_baton = sched.current_domain->running_baton;
-
     std::size_t caller_depth = 0;
     for (Baton* p = current_baton; p != nullptr && caller_depth <= 32; p = p->get_caller()) {
         ++caller_depth;
@@ -56,7 +63,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
 
     if (baton->get_state() == BatonState::WAIT_START) {
         if (quantum_us == 0 && !baton->has_budget()) {
-            return fail_self(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
+            return fail_unwind(SchedReason::TIMEOUT);
         }
 
         // 3. WAIT_START: validate tail_baton / actual_target
@@ -68,7 +75,7 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
     } else {
         // 4. IDLE: thread == nullptr
         if (!target) {
-            return fail_self(static_cast<std::uint64_t>(SchedReason::ORPHANED));
+            return fail_unwind(SchedReason::ORPHANED);
         }
         // 5. IDLE: reject self switch
         if (target == cur) {
@@ -76,13 +83,13 @@ DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::ui
         }
         // 6. IDLE: Blocked* or active baton mismatch
         if (target->is_blocked() || target->get_active_baton() != baton) {
-            return fail_self(static_cast<std::uint64_t>(SchedReason::BLOCKED));
+            return fail_unwind(SchedReason::BLOCKED);
         }
     }
 
     // 8. Validate budget BEFORE mutating baton budget
     if (quantum_us == 0 && !baton->has_budget()) {
-        return fail_self(static_cast<std::uint64_t>(SchedReason::TIMEOUT));
+        return fail_unwind(SchedReason::TIMEOUT);
     }
 
     if (quantum_us > 0) {
@@ -165,6 +172,48 @@ InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& res
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             return InvocationOutcome::payloadOnly(
                 sys_baton_bind_notification_handler(resolved.slot, in.slot, NotifMask{args.payload[0], args.payload[1]}));
+        }
+
+        case BatonOp::GetState: {
+            if (!baton_cap.has_right(ObjectRights::Baton::READ_STATE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            const std::uint64_t flags = args.payload[0];
+            if ((flags & ~BatonGetStateFlags::PEEK) != 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            Baton* baton = baton_cap->baton;
+            std::uint64_t remaining_us = 0;
+            if (baton->is_infinite) {
+                remaining_us = ~0ULL;
+            } else {
+                BatonChainLocation loc = locate_baton_chain(baton);
+                if (baton->is_in_chain() || (loc.frozen_root != nullptr && loc.frozen_root != baton)) {
+                    cartesianPushDownPathTo(baton);
+                }
+                remaining_us = baton->get_effective_remaining();
+                Scheduler& sched = Kernel::instance().getScheduler();
+                if (loc.domain != nullptr && loc.domain == sched.current_domain &&
+                    ctx != nullptr && ctx->last_switched_in != 0) {
+                    const std::uint64_t now = oz::x86_64::rdtsc();
+                    if (now >= ctx->last_switched_in) {
+                        std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
+                        if (tsc_per_us == 0) tsc_per_us = 1;
+                        const std::uint64_t elapsed_us =
+                            (loc.domain->fractional_tsc + (now - ctx->last_switched_in)) / tsc_per_us;
+                        remaining_us = (remaining_us > elapsed_us) ? (remaining_us - elapsed_us) : 0;
+                    }
+                }
+            }
+            const std::uint64_t meta = pack_baton_state_meta(
+                baton->get_state(), baton->dispatch_state(), baton->is_infinite);
+            const SchedReason reason = baton->last_unwind_reason();
+            const std::uint64_t detail = baton->last_unwind_detail();
+            if ((flags & BatonGetStateFlags::PEEK) == 0) {
+                baton->clear_last_unwind();
+            }
+            return InvocationOutcome::payloadOnly(
+                IpcPayload(0, meta, remaining_us, static_cast<std::uint64_t>(reason), detail));
         }
 
         default:

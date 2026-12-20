@@ -13,12 +13,6 @@ struct BatonChainLocation;
 
 enum class ThreadState : std::uint8_t;
 
-enum class BatonDispatchState : std::uint8_t {
-    Active,
-    Ready,
-    Unready
-};
-
 class Baton : public ObjectHeader {
     friend class Scheduler;
     friend struct BatonDomain;
@@ -73,6 +67,10 @@ private:
     // --- Metadata ---
     BatonDomain* owner_domain{nullptr};          // Top-most baton (caller_baton == nullptr) owning domain
 
+    // --- 直近アンワインド理由 (Pull 型照会用) ---
+    SchedReason   last_unwind_reason_{SchedReason::NONE};
+    std::uint64_t last_unwind_detail_{0};
+
     inline void resetCartesian() {
         cartesian_parent = nullptr;
         cartesian_left = nullptr;
@@ -93,6 +91,17 @@ public:
     Baton* get_tail() const { return tail_baton; }
     BatonDomain* get_owner_domain() const { return owner_domain; }
     std::uint64_t get_lazy_delta() const { return lazy_delta; }
+
+    void record_unwind(SchedReason reason, std::uint64_t detail = 0) {
+        last_unwind_reason_ = reason;
+        last_unwind_detail_ = detail;
+    }
+    SchedReason last_unwind_reason() const { return last_unwind_reason_; }
+    std::uint64_t last_unwind_detail() const { return last_unwind_detail_; }
+    void clear_last_unwind() {
+        last_unwind_reason_ = SchedReason::NONE;
+        last_unwind_detail_ = 0;
+    }
 
     void detach_from_execution();
 
