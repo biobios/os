@@ -209,21 +209,22 @@ public:
 
     SysInvokeResult reply_recv(std::uint64_t d0 = 0, std::uint64_t d1 = 0, std::uint64_t d2 = 0, std::uint64_t d3 = 0, std::uint64_t d4 = 0,
                                std::uint64_t send_cptr = CPTR_NULL, std::uint64_t recv_cptr = CPTR_NULL,
-                               IpcSendCapMode cap_mode = IpcSendCapMode::NONE) const {
+                               IpcSendCapMode cap_mode = IpcSendCapMode::NONE,
+                               bool nonblock = false) const {
         if (!is_valid()) return SysInvokeResult{static_cast<std::int64_t>(SYS_ERR_INVALID_CPTR)};
         if (cap_mode == IpcSendCapMode::NONE && send_cptr != CPTR_NULL) {
             cap_mode = IpcSendCapMode::COPY;
         }
         std::uint64_t s_cptr = (cap_mode != IpcSendCapMode::NONE && send_cptr != CPTR_NULL) ? to_root_cptr(send_cptr) : send_cptr;
         std::uint64_t r_cptr = (recv_cptr != CPTR_NULL) ? to_root_cptr(recv_cptr) : CPTR_NULL;
-        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::ReplyRecv, false, cap_mode);
+        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::ReplyRecv, nonblock, cap_mode);
         return sys_invoke_ipc(ctrl_rax, cptr_, d0, d1, d2, d3, d4, s_cptr, r_cptr);
     }
 
-    SysInvokeResult recv(std::uint64_t recv_cptr = CPTR_NULL) const {
+    SysInvokeResult recv(std::uint64_t recv_cptr = CPTR_NULL, bool nonblock = false) const {
         if (!is_valid()) return SysInvokeResult{static_cast<std::int64_t>(SYS_ERR_INVALID_CPTR)};
         std::uint64_t r_cptr = (recv_cptr != CPTR_NULL) ? to_root_cptr(recv_cptr) : CPTR_NULL;
-        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Recv);
+        std::uint64_t ctrl_rax = pack_ipc_ctrl(Syscall::Recv, nonblock);
         return sys_invoke_ipc(ctrl_rax, cptr_, 0, 0, 0, 0, 0, 0, r_cptr);
     }
 
@@ -890,6 +891,22 @@ public:
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::ResumeFault));
     }
 
+    std::int64_t get_fault_info(TcbFaultInfo* out_info) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(TCBOp::GetFaultInfo));
+        if (res.code < 0) return res.code;
+        if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
+        if (out_info) {
+            out_info->vector     = res.rdx;
+            out_info->error_code = res.r10;
+            out_info->fault_addr = res.r8;
+            out_info->rip        = res.r9;
+            out_info->rsp        = res.r12;
+        }
+        return 0;
+    }
+
     std::int64_t bind_baton(std::uint64_t baton_cptr) const {
         bool bind = (baton_cptr != 0 && baton_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
@@ -983,6 +1000,25 @@ public:
                                   bind ? to_root_cptr(notif_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t get_state(BatonStateInfo* out_info, bool peek = false) const {
+        const std::uint64_t flags = peek ? BatonGetStateFlags::PEEK : BatonGetStateFlags::NONE;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(BatonOp::GetState),
+                                  flags);
+        if (res.code < 0) return res.code;
+        if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
+        if (out_info) {
+            out_info->state              = unpack_baton_state(res.rdx);
+            out_info->dispatch_state     = unpack_baton_dispatch_state(res.rdx);
+            out_info->is_infinite        = unpack_baton_is_infinite(res.rdx);
+            out_info->remaining_us       = res.r10;
+            out_info->last_unwind_reason = static_cast<SchedReason>(res.r8);
+            out_info->last_unwind_detail = res.r9;
+        }
+        return 0;
     }
 };
 static_assert(sizeof(BatonHandle) == sizeof(CapHandle), "Derived handle must not add members");

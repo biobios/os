@@ -663,6 +663,22 @@ int sys_tcb_resume_fault(std::uint32_t tcb_cap) {
     return static_cast<int>(sys_invoke(root_slot_cptr(tcb_cap), static_cast<std::uint64_t>(TCBOp::ResumeFault)));
 }
 
+int sys_tcb_get_fault_info(std::uint32_t tcb_cap, TcbFaultInfo* out_info) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(tcb_cap),
+                              static_cast<std::uint64_t>(TCBOp::GetFaultInfo));
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_info) {
+        out_info->vector     = res.rdx;
+        out_info->error_code = res.r10;
+        out_info->fault_addr = res.r8;
+        out_info->rip        = res.r9;
+        out_info->rsp        = res.r12;
+    }
+    return 0;
+}
+
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits) {
     std::uint64_t dest_cptr = make_target_cptr(cspace_cap, target_slot, child_size_bits);
@@ -797,6 +813,25 @@ int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap
                               bind ? root_slot_cptr(notif_cap) : 0,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_baton_get_state(std::uint32_t baton_cap, BatonStateInfo* out_info, bool peek) {
+    const std::uint64_t flags = peek ? BatonGetStateFlags::PEEK : BatonGetStateFlags::NONE;
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              root_slot_cptr(baton_cap),
+                              static_cast<std::uint64_t>(BatonOp::GetState),
+                              flags);
+    if (res.code < 0) return static_cast<int>(res.code);
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
+    if (out_info) {
+        out_info->state              = unpack_baton_state(res.rdx);
+        out_info->dispatch_state     = unpack_baton_dispatch_state(res.rdx);
+        out_info->is_infinite        = unpack_baton_is_infinite(res.rdx);
+        out_info->remaining_us       = res.r10;
+        out_info->last_unwind_reason = static_cast<SchedReason>(res.r8);
+        out_info->last_unwind_detail = res.r9;
+    }
+    return 0;
 }
 
 #pragma GCC diagnostic push

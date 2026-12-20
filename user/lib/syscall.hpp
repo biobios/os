@@ -174,6 +174,7 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
 int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t exception_mask = 0);
 int sys_tcb_set_fault_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 int sys_tcb_resume_fault(std::uint32_t tcb_cap);
+int sys_tcb_get_fault_info(std::uint32_t tcb_cap, TcbFaultInfo* out_info);
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap);
 int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles);
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id);
@@ -182,6 +183,7 @@ inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
     return sys_tcb_bind_baton(tcb_cap, 0);
 }
 int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_baton_get_state(std::uint32_t baton_cap, BatonStateInfo* out_info, bool peek = false);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us = 0);
