@@ -128,7 +128,7 @@ void initCpuLocal() {
     std::uint64_t current_cr3 = oz::x86_64::readCR3() & ~0xFFFULL;
     if (current_cr3 != target_cr3) {
         oz::x86_64::writeCR3(target_cr3);
-        g_tlb_flush_pending = false;
+        cpu.tlb_flush_pending = false;
     } else {
         flush_tlb_if_pending();
     }
@@ -160,7 +160,7 @@ void initCpuLocal() {
 
     if (cpu.kernel_cr3 != 0 && (oz::x86_64::readCR3() & ~0xFFFULL) != cpu.kernel_cr3) {
         oz::x86_64::writeCR3(cpu.kernel_cr3);
-        g_tlb_flush_pending = false;
+        cpu.tlb_flush_pending = false;
     } else {
         flush_tlb_if_pending();
     }

@@ -21,6 +21,7 @@ struct alignas(64) CpuLocal {
     std::uint64_t kernel_cr3{0};             // offset 40: cached physical address of getMasterPML4()
     std::uint32_t cpu_id{0};                 // offset 48
     bool          in_idle{false};            // offset 52
+    bool          tlb_flush_pending{false};  // offset 53
 };
 
 static_assert(__builtin_offsetof(CpuLocal, scratch_user_rsp) == 0);
@@ -28,6 +29,7 @@ static_assert(__builtin_offsetof(CpuLocal, kernel_stack_top) == 8);
 static_assert(__builtin_offsetof(CpuLocal, current_trap_frame_end) == 16);
 static_assert(__builtin_offsetof(CpuLocal, current_thread) == 24);
 static_assert(__builtin_offsetof(CpuLocal, self) == 32);
+static_assert(sizeof(CpuLocal) == 64);
 
 inline CpuLocal& get_cpu_local() {
     CpuLocal* ptr;

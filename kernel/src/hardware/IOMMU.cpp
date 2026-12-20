@@ -128,9 +128,33 @@ bool g_iec_flush_pending           = false;
 bool g_wbf_pending                 = false;
 
 // Domain ID bitmap (1..g_max_domains-1; 0 reserved)
-std::uint64_t g_did_bitmap[(MAX_DOMAINS + 63) / 64]{};
-std::uint16_t g_pending_free_dids[MAX_DOMAINS]{};
-std::size_t   g_pending_free_did_count = 0;
+constexpr std::size_t DID_BITMAP_WORDS = (MAX_DOMAINS + 63) / 64;
+std::uint64_t g_did_bitmap[DID_BITMAP_WORDS]{};
+std::uint64_t g_pending_free_did_bitmap[DID_BITMAP_WORDS]{};
+
+void did_bitmap_mark_pending(std::uint64_t (&pending_bitmap)[DID_BITMAP_WORDS],
+                             std::uint16_t did, std::uint16_t max_domains) {
+    if (did == 0 || did >= max_domains || did >= MAX_DOMAINS) return;
+    pending_bitmap[did / 64] |= (1ULL << (did % 64));
+}
+
+bool did_bitmap_has_pending(const std::uint64_t (&pending_bitmap)[DID_BITMAP_WORDS]) {
+    for (std::size_t w = 0; w < DID_BITMAP_WORDS; ++w) {
+        if (pending_bitmap[w] != 0) return true;
+    }
+    return false;
+}
+
+void did_bitmap_reclaim_pending(std::uint64_t (&used_bitmap)[DID_BITMAP_WORDS],
+                                std::uint64_t (&pending_bitmap)[DID_BITMAP_WORDS]) {
+    for (std::size_t w = 0; w < DID_BITMAP_WORDS; ++w) {
+        std::uint64_t mask = pending_bitmap[w];
+        if (mask != 0) {
+            used_bitmap[w] &= ~mask;
+            pending_bitmap[w] = 0;
+        }
+    }
+}
 
 FaultCallbackFn g_fault_callback = nullptr;
 
@@ -608,9 +632,7 @@ std::optional<std::uint16_t> allocate_domain_id_raw() {
 
 void defer_free_domain_id_raw(std::uint16_t did) {
     if (did == 0 || did >= g_max_domains) return;
-    if (g_pending_free_did_count < MAX_DOMAINS) {
-        g_pending_free_dids[g_pending_free_did_count++] = did;
-    }
+    did_bitmap_mark_pending(g_pending_free_did_bitmap, did, g_max_domains);
     mark_context_cache_flush_pending();
     mark_iotlb_flush_pending();
 }
@@ -674,7 +696,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     g_iotlb_flush_pending = false;
     g_iec_flush_pending = false;
     g_wbf_pending = false;
-    g_pending_free_did_count = 0;
+    for (auto& w : g_pending_free_did_bitmap) w = 0;
     for (auto& w : g_did_bitmap) w = 0;
     g_did_bitmap[0] |= 1ULL; // Domain ID 0 reserved (unassigned)
 
@@ -926,10 +948,11 @@ void flush_iotlb_if_pending() {
         }
     }
 
-    bool need_ctx   = g_context_cache_flush_pending;
-    bool need_iotlb = g_iotlb_flush_pending;
+    bool has_pending_dids = did_bitmap_has_pending(g_pending_free_did_bitmap);
+    bool need_ctx   = g_context_cache_flush_pending || has_pending_dids;
+    bool need_iotlb = g_iotlb_flush_pending || has_pending_dids;
     bool need_iec   = g_iec_flush_pending || has_pending_irtes;
-    bool need_qi    = need_ctx || need_iotlb || need_iec || (g_pending_free_did_count > 0);
+    bool need_qi    = need_ctx || need_iotlb || need_iec;
 
     if (!need_qi && !g_wbf_pending) {
         return;
@@ -956,13 +979,7 @@ void flush_iotlb_if_pending() {
     g_iec_flush_pending = false;
     g_wbf_pending = false;
 
-    for (std::size_t i = 0; i < g_pending_free_did_count; ++i) {
-        std::uint16_t did = g_pending_free_dids[i];
-        if (did > 0 && did < g_max_domains) {
-            g_did_bitmap[did / 64] &= ~(1ULL << (did % 64));
-        }
-    }
-    g_pending_free_did_count = 0;
+    did_bitmap_reclaim_pending(g_did_bitmap, g_pending_free_did_bitmap);
 
     for (std::size_t i = 0; i < g_drhd_count; ++i) {
         for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {

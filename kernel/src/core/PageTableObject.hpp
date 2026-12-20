@@ -71,9 +71,8 @@ static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == PageTabl
 
 using VSpace = PageTableObject;
 
-// TLB 一括フラッシュ機構
-extern bool g_tlb_flush_pending;
-inline void mark_tlb_flush_pending() { g_tlb_flush_pending = true; }
+// TLB 一括フラッシュ機構（Per-CPU CpuLocal::tlb_flush_pending に保持）
+void mark_tlb_flush_pending();
 void flush_tlb_if_pending();
 
 // CDT シャドウスロット解放コールバック

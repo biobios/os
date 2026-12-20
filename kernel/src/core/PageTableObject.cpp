@@ -1,5 +1,6 @@
 #include "core/PageTableObject.hpp"
 #include <oz/SyscallNumbers.hpp>
+#include "core/CpuLocal.hpp"
 #include "core/DeviceManager.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
@@ -10,12 +11,15 @@
 
 namespace oz {
 
-bool g_tlb_flush_pending = false;
+void mark_tlb_flush_pending() {
+    get_cpu_local().tlb_flush_pending = true;
+}
 
 void flush_tlb_if_pending() {
-    if (g_tlb_flush_pending) {
+    CpuLocal& cpu = get_cpu_local();
+    if (cpu.tlb_flush_pending) {
         x86_64::writeCR3(x86_64::readCR3());
-        g_tlb_flush_pending = false;
+        cpu.tlb_flush_pending = false;
     }
 }
 
