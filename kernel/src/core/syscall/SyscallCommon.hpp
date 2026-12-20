@@ -26,6 +26,7 @@
 #include "core/IRQDispatch.hpp"
 #include "core/CNode.hpp"
 #include "hardware/x86_64.hpp"
+#include "memory/Address.hpp"
 #include "utils/utils.hpp"
 
 namespace oz {
@@ -59,9 +60,6 @@ struct IpcPayload {
     constexpr IpcPayload(int status)
         : data{static_cast<std::uint64_t>(static_cast<std::int64_t>(status)), 0, 0, 0, 0, 0} {}
 };
-
-// User virtual address upper bound
-inline constexpr std::uintptr_t USER_SPACE_LIMIT = 0x0000800000000000ULL;
 
 // ===========================================================================
 // TrapFrame Result Helpers (Tier 1 / Tier 2 ABI Separation)
