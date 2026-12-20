@@ -157,12 +157,12 @@ void sys_debug_print(const char* str);
 int sys_debug_write(const char* buf, std::size_t len);
 
 // Capability management
-int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0, std::uint8_t child_size_bits = 12);
+int sys_cap_mint(std::uint32_t target_cspace, std::uint32_t target_slot, std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0, std::uint8_t child_size_bits = 12, std::uint64_t badge_hi = 0);
 int sys_cap_revoke(std::uint32_t cap_id);
 int sys_cap_delete(std::uint32_t cap_id);
 int sys_cap_copy(std::uint32_t dest_slot, std::uint32_t src_slot, std::uint32_t rights);
 int sys_cnode_derive(std::uint32_t cnode, std::uint32_t src_cap, std::uint32_t dest_slot, std::uint32_t rights);
-int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0);
+int sys_cap_derive(std::uint32_t receiver, std::uint32_t parent_cap, std::uint32_t dest_slot, std::uint32_t rights, std::uint64_t badge = 0, std::uint64_t badge_hi = 0);
 
 // Process/thread management
 int sys_tcb_set_cspace(std::uint32_t tcb_cap, std::uint32_t cspace_cap, std::uint32_t rights_mask = 0);
@@ -172,17 +172,16 @@ int sys_tcb_configure(std::uint32_t tcb_cap, std::uint32_t cspace_cap,
                       std::uint32_t vspace_cap, std::uint64_t rip,
                       std::uint64_t user_rsp);
 int sys_tcb_set_fault_endpoint(std::uint32_t tcb_cap, std::uint32_t ep_cap, std::uint32_t exception_mask = 0);
-int sys_tcb_set_fault_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_tcb_set_fault_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 int sys_tcb_resume_fault(std::uint32_t tcb_cap);
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap);
 int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles);
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id);
-int sys_tcb_bind_sched_notification(std::uint32_t tcb_cap, std::uint32_t notif_cap, std::uint64_t badge);
 int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap);
 inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
     return sys_tcb_bind_baton(tcb_cap, 0);
 }
-int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
 SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us = 0);
@@ -194,7 +193,7 @@ SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quant
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot = 0);
 int sys_irq_trigger(std::uint32_t irq_handler_cap);
 int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot);
-int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits = 12);
@@ -218,7 +217,7 @@ int sys_iommu_group_bind_ioas(std::uint32_t group_cap, std::uint32_t root_iopt_c
 int sys_iommu_group_unbind_ioas(std::uint32_t group_cap);
 int sys_iommu_group_create_device(std::uint32_t group_cap, std::uint32_t segment_bdf,
                                   std::uint32_t target_cspace, std::uint32_t target_slot);
-int sys_iommu_group_set_fault_notification(std::uint32_t group_cap, std::uint32_t notif_cap, std::uint64_t badge);
+int sys_iommu_group_set_fault_notification(std::uint32_t group_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 int sys_iommu_group_get_last_fault(std::uint32_t group_cap, std::uint64_t* out_addr, std::uint64_t* out_info);
 int sys_device_set_bus_master(std::uint32_t device_cap, bool enable);
 int sys_device_derive_bar_frame(std::uint32_t device_cap, std::uint32_t bar_idx,
@@ -228,13 +227,16 @@ int sys_device_write_config(std::uint32_t device_cap, std::uint16_t offset, std:
 int sys_device_reset(std::uint32_t device_cap, std::uint64_t phase = 0);
 int sys_device_configure_msi(std::uint32_t device_cap, std::uint32_t msi_index, std::uint32_t irq_handler_cap);
 
-// Notification management
-int sys_notification_signal(std::uint32_t notif_cap, std::uint64_t badge);
-int sys_notification_wait(std::uint32_t notif_cap, std::uint64_t* out_badge);
-int sys_endpoint_bind_notification(std::uint32_t ep_cap, std::uint32_t notif_cap, std::uint64_t badge);
-int sys_notification_poll(std::uint32_t notif_cap, std::uint64_t* out_badge);
-int sys_notification_bind_parent(std::uint32_t child_notif_cap, std::uint32_t parent_notif_cap, std::uint64_t badge);
-int sys_notification_unbind_parent(std::uint32_t child_notif_cap);
+// Notification management (RecvNotification / SendNotification, 128-bit mask)
+int sys_notification_signal(std::uint32_t send_notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_notification_wait(std::uint32_t recv_notif_cap, std::uint64_t* out_lo, std::uint64_t* out_hi = nullptr);
+int sys_endpoint_bind_notification(std::uint32_t ep_cap, std::uint32_t send_notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_notification_poll(std::uint32_t recv_notif_cap, std::uint64_t* out_lo, std::uint64_t* out_hi = nullptr);
+int sys_notification_bind_parent(std::uint32_t child_recv_notif_cap, std::uint32_t parent_send_notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_notification_unbind_parent(std::uint32_t child_recv_notif_cap);
+int sys_notification_create_sender_in(std::uint32_t recv_notif_cap, std::uint32_t target_cspace, std::uint32_t target_slot,
+                                    std::uint32_t requested_rights, std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0,
+                                    std::uint8_t child_size_bits = 12);
 
 } // extern "C"
 
@@ -319,11 +321,11 @@ inline std::uint32_t sys_frame_alloc(std::uint32_t ram_cap, std::uint64_t num_pa
     return sys_ram_retype(ram_cap, ObjectType::Frame, num_pages);
 }
 
-inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0) {
+inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0, std::uint64_t badge_hi = 0) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
-    int res = sys_cap_mint(CAP_SELF_CSPACE, slot, src_cap, new_rights, badge);
+    int res = sys_cap_mint(CAP_SELF_CSPACE, slot, src_cap, new_rights, badge, 12, badge_hi);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;
@@ -381,20 +383,55 @@ inline int sys_recv_endpoint_unbind_notification(std::uint64_t recv_ep_cptr) {
     return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-// BindNotification to RecvEndpoint (r12 = notif_cptr, rdx = badge)
-inline int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::uint64_t notif_cptr, std::uint64_t badge = 0) {
-    if (notif_cptr == CPTR_NULL || notif_cptr == INVALID_CAP_ID) {
+// BindNotification to RecvEndpoint (r12 = send_notif_cptr, rdx = mask_lo, r10 = mask_hi)
+inline int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::uint64_t send_notif_cptr,
+                                               std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
+    if (send_notif_cptr == CPTR_NULL || send_notif_cptr == INVALID_CAP_ID) {
         return sys_recv_endpoint_unbind_notification(recv_ep_cptr);
     }
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                               to_root_cptr(recv_ep_cptr),
                               static_cast<std::uint64_t>(RecvEndpointOp::BindNotification),
-                              badge,
+                              mask_lo,
+                              mask_hi,
                               0,
                               0,
-                              0,
-                              to_root_cptr(notif_cptr),
+                              to_root_cptr(send_notif_cptr),
                               0);
+    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+// CreateSendNotification: create root SendNotification from RecvNotification (r13 = dest_cptr)
+inline int sys_recv_notification_create_sender(std::uint64_t recv_notif_cptr, std::uint64_t dest_cptr,
+                                               CapRights requested_rights = CapRights::ALL,
+                                               std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
+    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              to_root_cptr(recv_notif_cptr),
+                              static_cast<std::uint64_t>(RecvNotificationOp::CreateSendNotification),
+                              requested_rights.raw(),
+                              mask_lo,
+                              mask_hi,
+                              0,
+                              0,
+                              to_root_cptr(dest_cptr));
+    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+// DeriveSendNotification: derive child SendNotification from existing SendNotification using RecvNotification authority
+inline int sys_recv_notification_derive_sender(std::uint64_t recv_notif_cptr, std::uint64_t parent_send_cptr,
+                                               std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL,
+                                               std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
+    if (parent_send_cptr == CPTR_NULL || dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY_REVOKE),
+                              to_root_cptr(recv_notif_cptr),
+                              static_cast<std::uint64_t>(RecvNotificationOp::DeriveSendNotification),
+                              requested_rights.raw(),
+                              mask_lo,
+                              mask_hi,
+                              0,
+                              to_root_cptr(parent_send_cptr),
+                              to_root_cptr(dest_cptr));
     return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
@@ -460,7 +497,7 @@ inline std::uint32_t sys_cspace_create(std::uint32_t ram_cap) {
 }
 
 inline int sys_notification_create(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_ram_retype(ram_cap, ObjectType::Notification, 0, target_cspace, target_slot);
+    return sys_ram_retype(ram_cap, ObjectType::RecvNotification, 0, target_cspace, target_slot);
 }
 
 inline std::uint32_t sys_notification_create(std::uint32_t ram_cap) {
@@ -473,6 +510,37 @@ inline std::uint32_t sys_notification_create(std::uint32_t ram_cap) {
         return INVALID_CAP_ID;
     }
     return slot;
+}
+
+inline std::uint32_t sys_notification_create_sender(std::uint32_t recv_notif_cap,
+                                                    CapRights requested_rights = CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
+                                                    std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
+    std::uint32_t slot = g_slot_allocator.allocate_one();
+    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
+
+    int res = sys_notification_create_sender_in(recv_notif_cap, CAP_SELF_CSPACE, slot,
+                                                requested_rights.raw(), mask_lo, mask_hi);
+    if (res != 0) {
+        g_slot_allocator.free(slot);
+        return INVALID_CAP_ID;
+    }
+    return slot;
+}
+
+inline int sys_notification_create_pair(std::uint32_t ram_cap, std::uint32_t* out_send, std::uint32_t* out_recv,
+                                        std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
+    if (!out_send || !out_recv) return SYS_ERR_INVALID;
+    std::uint32_t recv_cap = sys_notification_create(ram_cap);
+    if (recv_cap == INVALID_CAP_ID) return SYS_ERR_NO_MEMORY;
+    std::uint32_t send_cap = sys_notification_create_sender(
+        recv_cap, CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL), mask_lo, mask_hi);
+    if (send_cap == INVALID_CAP_ID) {
+        sys_cap_delete(recv_cap);
+        return SYS_ERR_NO_MEMORY;
+    }
+    *out_send = send_cap;
+    *out_recv = recv_cap;
+    return 0;
 }
 
 inline std::uint32_t sys_tcb_create(std::uint32_t ram_cap) {

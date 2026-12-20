@@ -61,7 +61,9 @@ struct BatonControlBlock {
 };
 
 static BatonControlBlock g_batons[MAX_BATONS]{};
+static std::uint32_t g_sched_notif_send = oz::INVALID_CAP_ID;
 static std::uint32_t g_group_notifs[MAX_GROUPS]{};
+static std::uint32_t g_group_notif_sends[MAX_GROUPS]{};
 static std::uint64_t g_ready_bitmaps[MAX_GROUPS]{};
 static std::size_t g_current_index = MAX_BATONS - 1;
 static std::size_t g_active_count = 0;
@@ -109,8 +111,8 @@ static std::size_t add_baton(std::uint32_t baton_cap, std::uint32_t priority, st
             }
             g_batons[i].bound_thread_id = tid;
 
-            // Register Radix-64 group Notification with slot badge on the baton
-            oz::sys_baton_bind_notification(baton_cap, g_group_notifs[g], 1ULL << slot);
+            // Register Radix-128 group SendNotification with slot mask on the baton
+            oz::sys_baton_bind_notification(baton_cap, g_group_notif_sends[g], 1ULL << slot);
 
             g_ready_bitmaps[g] |= (1ULL << slot);
             g_active_count++;
@@ -287,9 +289,6 @@ static void sched_ipc_worker() {
                     g_irq_handlers[h_idx].budget_us = budget_us;
                     g_irq_handlers[h_idx].badge = badge;
                     g_irq_handlers[h_idx].consecutive_timeouts = 0;
-
-                    // Bind Root Notification and badge to thread for exhaustion notification
-                    oz::sys_tcb_bind_sched_notification(req.transferred_cap, CAP_SCHED_NOTIF, badge);
                 }
 
                 resp.data[0] = 0;
@@ -363,10 +362,12 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::LocalNamespace::init(info);
     oz::sys_debug_print("[Sched] User-space Scheduler Daemon started (Pure Baton Scheduling Context Model)!\n\r");
 
-    // Initialize Radix-64 Child Notifications for groups
+    // Initialize Radix-128 Child Notifications for groups
+    g_sched_notif_send = oz::sys_notification_create_sender(CAP_SCHED_NOTIF);
     for (std::size_t g = 0; g < MAX_GROUPS; ++g) {
         g_group_notifs[g] = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_notification_bind_parent(g_group_notifs[g], CAP_SCHED_NOTIF, 1ULL << g);
+        g_group_notif_sends[g] = oz::sys_notification_create_sender(g_group_notifs[g]);
+        oz::sys_notification_bind_parent(g_group_notifs[g], g_sched_notif_send, 1ULL << g);
     }
 
     // Pre-wire Core 5 TCBs from StartupInfo (MemMan, VFS, DrivMan, ProcMan)

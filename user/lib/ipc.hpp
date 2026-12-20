@@ -637,7 +637,7 @@ public:
                 }
             }
             if (should_notify) {
-                sys_invoke(notif_cptr_, static_cast<std::uint64_t>(NotifOp::Signal), 1);
+                sys_invoke(notif_cptr_, static_cast<std::uint64_t>(SendNotificationOp::Signal), 1);
             }
         }
         return OzError::Success;
@@ -665,7 +665,7 @@ public:
             if (notif_cptr_ == 0) {
                 return OzError::InvalidCptr;
             }
-            NotificationHandle notif = NotificationHandle::borrow(notif_cptr_);
+            RecvNotificationHandle notif = RecvNotificationHandle::borrow(notif_cptr_);
             auto wait_res = notif.wait();
             if (!wait_res.is_ok()) {
                 return wait_res.error();

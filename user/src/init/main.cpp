@@ -155,8 +155,10 @@ extern "C" void _start() {
     std::uint32_t sched_send = 0, sched_recv = 0;
     oz::sys_endpoint_create(oz::CAP_RAM, &sched_send, &sched_recv);
     std::uint32_t sched_notif = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t sched_notif_send = oz::sys_notification_create_sender(sched_notif);
     static constexpr std::uint64_t BADGE_SCHED_IPC = 1ULL << 63;
-    oz::sys_endpoint_bind_notification(sched_recv, sched_notif, BADGE_SCHED_IPC);
+    oz::sys_endpoint_bind_notification(sched_recv, sched_notif_send, BADGE_SCHED_IPC);
+    oz::sys_cap_delete(sched_notif_send);
 
     // =========================================================================
     // Core 5 Component 5: ProcMan (Process Manager & DAG Orchestrator)

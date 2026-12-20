@@ -213,7 +213,11 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     // Bind legacy Channel 3 to Notification so we can wake up for both
     if (ring) {
-        oz::sys_endpoint_bind_notification(3, NOTIF_AHCI_CAP, BADGE_CHANNEL);
+        std::uint32_t ahci_notif_send = oz::sys_notification_create_sender(NOTIF_AHCI_CAP);
+        if (ahci_notif_send != oz::INVALID_CAP_ID) {
+            oz::sys_endpoint_bind_notification(3, ahci_notif_send, BADGE_CHANNEL);
+            oz::sys_cap_delete(ahci_notif_send);
+        }
     }
     
     // Main request loop

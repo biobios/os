@@ -98,7 +98,9 @@ static constexpr std::size_t MAX_DEVICES = 64;
 static constexpr std::size_t MAX_TREE_NODES = (MAX_DEVICES + 63) / 64;
 
 static std::uint32_t g_root_notif = oz::INVALID_CAP_ID;
+static std::uint32_t g_root_notif_send = oz::INVALID_CAP_ID;
 static std::uint32_t g_tree_nodes[MAX_TREE_NODES]{};
+static std::uint32_t g_tree_node_sends[MAX_TREE_NODES]{};
 static DeviceEntry   g_devices[MAX_DEVICES]{};
 static std::size_t   g_num_devices = 0;
 static std::uint64_t g_token_seed = 0x9e3779b97f4a7c15ULL;
@@ -319,7 +321,7 @@ static bool spawn_driver(DeviceEntry& dev) {
             std::size_t node_idx = dev.dev_id / 64;
             std::size_t slot_idx = dev.dev_id % 64;
             if (node_idx < MAX_TREE_NODES) {
-                oz::sys_notification_bind_parent(dev.exit_notif_cap, g_tree_nodes[node_idx], 1ULL << slot_idx);
+                oz::sys_notification_bind_parent(dev.exit_notif_cap, g_tree_node_sends[node_idx], 1ULL << slot_idx);
             }
         }
 
@@ -710,11 +712,13 @@ extern "C" void _start() {
         g_boot_info = reinterpret_cast<const volatile oz::BootInfo*>(BOOTINFO_VADDR);
     }
 
-    // Initialize Radix-64 Notification Tree
+    // Initialize Radix-128 Notification Tree
     g_root_notif = oz::sys_notification_create(oz::CAP_RAM);
+    g_root_notif_send = oz::sys_notification_create_sender(g_root_notif);
     for (std::size_t n = 0; n < MAX_TREE_NODES; ++n) {
         g_tree_nodes[n] = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_notification_bind_parent(g_tree_nodes[n], g_root_notif, 1ULL << n);
+        g_tree_node_sends[n] = oz::sys_notification_create_sender(g_tree_nodes[n]);
+        oz::sys_notification_bind_parent(g_tree_nodes[n], g_root_notif_send, 1ULL << n);
     }
 
     // Spawn passive IPC worker thread for CAP_DRIVMAN_RECV (Driver IPC requests)

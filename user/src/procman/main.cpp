@@ -529,7 +529,9 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
             g_notif_wm_kbd = oz::sys_notification_create(g_procman_work_untyped);
         }
         oz::sys_cspace_cap_insert(proc.cspace_cap, 4, g_kbd_ring_frame, static_cast<std::uint32_t>(oz::CapRights::ALL));
-        oz::sys_cspace_cap_insert(proc.cspace_cap, 5, g_notif_wm_kbd, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::GRANT, oz::ObjectRights::Notification::WRITE).raw());
+        oz::sys_notification_create_sender_in(
+            g_notif_wm_kbd, proc.cspace_cap, 5,
+            oz::CapRights::for_send_notification(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
         oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     }
 
@@ -544,11 +546,12 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
         }
     }
 
-    // Exit notification
+    // Exit notification (child gets SendNotification; ProcMan retains RecvNotification)
     std::uint32_t exit_notif = oz::sys_notification_create(g_procman_work_untyped);
     if (exit_notif != oz::INVALID_CAP_ID) {
-        oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_EXIT_NOTIF, exit_notif,
-                                  oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw());
+        oz::sys_notification_create_sender_in(
+            exit_notif, proc.cspace_cap, oz::CAP_EXIT_NOTIF,
+            oz::CapRights::for_send_notification(oz::SlotRights::NONE, oz::CommRights::NONE).raw());
     }
 
     // Register with Sched
@@ -933,11 +936,12 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                     oz::CapRights::ALL.raw());
             }
 
-            // 7. Create exit notification
+            // 7. Create exit notification (child gets SendNotification; ProcMan retains RecvNotification)
             std::uint32_t exit_notif = oz::sys_notification_create(g_procman_work_untyped);
             if (exit_notif != oz::INVALID_CAP_ID) {
-                oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_EXIT_NOTIF, exit_notif,
-                                          oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw());
+                oz::sys_notification_create_sender_in(
+                    exit_notif, proc.cspace_cap, oz::CAP_EXIT_NOTIF,
+                    oz::CapRights::for_send_notification(oz::SlotRights::NONE, oz::CommRights::NONE).raw());
             }
 
             // 8. Register in ProcessTable

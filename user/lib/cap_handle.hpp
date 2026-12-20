@@ -120,7 +120,8 @@ public:
     }
 
     std::int64_t derive(std::uint64_t dest_cptr, std::uint32_t rights,
-                        std::uint64_t badge = 0, std::uint64_t parent_cptr = 0) const {
+                        std::uint64_t badge = 0, std::uint64_t parent_cptr = 0,
+                        std::uint64_t badge_hi = 0) const {
         if (!is_valid()) return SYS_ERR_INVALID_CPTR;
         if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
         bool is_self = (parent_cptr == 0 || parent_cptr == cptr_);
@@ -130,7 +131,7 @@ public:
                                   static_cast<std::uint64_t>(GENERIC_OP_DERIVE),
                                   rights,
                                   badge,
-                                  0, 0,
+                                  badge_hi, 0,
                                   is_self ? 0 : to_root_cptr(parent_cptr),
                                   to_root_cptr(dest_cptr));
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
@@ -403,91 +404,155 @@ public:
 static_assert(sizeof(RamHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 // ============================================================================
-// NotificationHandle / Notification
+// RecvNotificationHandle / SendNotificationHandle
 // ============================================================================
 
-class NotificationHandle : public CapHandle {
+class SendNotificationHandle : public CapHandle {
 public:
     using CapHandle::CapHandle;
-    explicit NotificationHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static NotificationHandle borrow(std::uint64_t cptr) noexcept { return NotificationHandle(cptr, false); }
-    static NotificationHandle own(std::uint64_t cptr) noexcept { return NotificationHandle(cptr, true); }
+    explicit SendNotificationHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static SendNotificationHandle borrow(std::uint64_t cptr) noexcept { return SendNotificationHandle(cptr, false); }
+    static SendNotificationHandle own(std::uint64_t cptr) noexcept { return SendNotificationHandle(cptr, true); }
 
-    static NotificationHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return NotificationHandle(encode_cptr(slot, 12), false);
+    static SendNotificationHandle borrow_root_slot(std::uint32_t slot) noexcept {
+        return SendNotificationHandle(encode_cptr(slot, 12), false);
     }
-    static NotificationHandle own_root_slot(std::uint32_t slot) noexcept {
-        return NotificationHandle(encode_cptr(slot, 12), true);
+    static SendNotificationHandle own_root_slot(std::uint32_t slot) noexcept {
+        return SendNotificationHandle(encode_cptr(slot, 12), true);
     }
 
-    static NotificationHandle from(std::uint64_t cptr) { return NotificationHandle(cptr, false); }
-    static NotificationHandle create(std::uint32_t ram_cap = CAP_RAM) {
+    static SendNotificationHandle from(std::uint64_t cptr) { return SendNotificationHandle(cptr, false); }
+
+    std::int64_t signal(std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(SendNotificationOp::Signal), mask_lo, mask_hi);
+    }
+};
+static_assert(sizeof(SendNotificationHandle) == sizeof(CapHandle), "Derived handle must not add members");
+
+class RecvNotificationHandle : public CapHandle {
+public:
+    using CapHandle::CapHandle;
+    explicit RecvNotificationHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static RecvNotificationHandle borrow(std::uint64_t cptr) noexcept { return RecvNotificationHandle(cptr, false); }
+    static RecvNotificationHandle own(std::uint64_t cptr) noexcept { return RecvNotificationHandle(cptr, true); }
+
+    static RecvNotificationHandle borrow_root_slot(std::uint32_t slot) noexcept {
+        return RecvNotificationHandle(encode_cptr(slot, 12), false);
+    }
+    static RecvNotificationHandle own_root_slot(std::uint32_t slot) noexcept {
+        return RecvNotificationHandle(encode_cptr(slot, 12), true);
+    }
+
+    static RecvNotificationHandle from(std::uint64_t cptr) { return RecvNotificationHandle(cptr, false); }
+    static RecvNotificationHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_notification_create(ram_cap);
-        if (slot == INVALID_CAP_ID) return NotificationHandle{};
-        return NotificationHandle(encode_cptr(slot, 12), true);
+        if (slot == INVALID_CAP_ID) return RecvNotificationHandle{};
+        return RecvNotificationHandle(encode_cptr(slot, 12), true);
     }
 
-    std::int64_t signal(std::uint64_t badge = 0) const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::Signal), badge);
+    Result<NotifMask> wait_128() const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(RecvNotificationOp::Wait));
+        if (res.code == 0 && res.rsi == 0) {
+            return NotifMask{res.rdx, res.r10};
+        }
+        return to_oz_error(res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi));
+    }
+
+    Result<NotifMask> poll_128() const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(RecvNotificationOp::Poll));
+        if (res.code == 0 && res.rsi == 0) {
+            return NotifMask{res.rdx, res.r10};
+        }
+        return to_oz_error(res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi));
     }
 
     Result<std::uint64_t> wait() const {
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Wait));
-        if (res.code == 0 && res.rsi == 0) {
-            return res.rdx;
-        }
-        return to_oz_error(res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi));
+        auto r = wait_128();
+        if (!r.is_ok()) return r.error();
+        return r.value().lo;
     }
 
     Result<std::uint64_t> poll() const {
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Poll));
-        if (res.code == 0 && res.rsi == 0) {
-            return res.rdx;
-        }
-        return to_oz_error(res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi));
+        auto r = poll_128();
+        if (!r.is_ok()) return r.error();
+        return r.value().lo;
     }
 
-    std::int64_t wait(std::uint64_t* out_badge) const {
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Wait));
+    std::int64_t wait(std::uint64_t* out_lo, std::uint64_t* out_hi = nullptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(RecvNotificationOp::Wait));
         if (res.code == 0 && res.rsi == 0) {
-            if (out_badge) *out_badge = res.rdx;
+            if (out_lo) *out_lo = res.rdx;
+            if (out_hi) *out_hi = res.r10;
             return 0;
         }
-        if (out_badge) *out_badge = 0;
+        if (out_lo) *out_lo = 0;
+        if (out_hi) *out_hi = 0;
         return (res.code < 0) ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t poll(std::uint64_t* out_badge) const {
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(NotifOp::Poll));
+    std::int64_t poll(std::uint64_t* out_lo, std::uint64_t* out_hi = nullptr) const {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call), cptr_, static_cast<std::uint64_t>(RecvNotificationOp::Poll));
         if (res.code == 0 && res.rsi == 0) {
-            if (out_badge) *out_badge = res.rdx;
+            if (out_lo) *out_lo = res.rdx;
+            if (out_hi) *out_hi = res.r10;
             return 0;
         }
-        if (out_badge) *out_badge = 0;
+        if (out_lo) *out_lo = 0;
+        if (out_hi) *out_hi = 0;
         return (res.code < 0) ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t bind_parent(std::uint64_t parent_notif_cptr, std::uint64_t badge) const {
-        if (parent_notif_cptr == CPTR_NULL || parent_notif_cptr == INVALID_CAP_ID) {
+    std::int64_t create_send_notification(std::uint64_t dest_cptr,
+                                          CapRights requested_rights = CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
+                                          std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) const {
+        std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RecvNotificationOp::CreateSendNotification),
+                                  requested_rights.raw(),
+                                  mask_lo,
+                                  mask_hi,
+                                  0, 0,
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t derive_send_notification(std::uint64_t parent_send_cptr, std::uint64_t dest_cptr,
+                                          CapRights requested_rights = CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
+                                          std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) const {
+        if (parent_send_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
+        std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY_REVOKE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(RecvNotificationOp::DeriveSendNotification),
+                                  requested_rights.raw(),
+                                  mask_lo,
+                                  mask_hi,
+                                  0,
+                                  to_root_cptr(parent_send_cptr),
+                                  dest);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t bind_parent(std::uint64_t parent_send_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
+        if (parent_send_cptr == CPTR_NULL || parent_send_cptr == INVALID_CAP_ID) {
             return SYS_ERR_INVALID_CPTR;
         }
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
-                                  static_cast<std::uint64_t>(NotifOp::BindParent),
-                                  badge,
-                                  0, 0, 0,
-                                  to_root_cptr(parent_notif_cptr),
+                                  static_cast<std::uint64_t>(RecvNotificationOp::BindParent),
+                                  mask_lo,
+                                  mask_hi, 0, 0,
+                                  to_root_cptr(parent_send_cptr),
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t unbind_parent() const {
-        return sys_invoke(cptr_, static_cast<std::uint64_t>(NotifOp::UnbindParent));
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(RecvNotificationOp::UnbindParent));
     }
 };
-static_assert(sizeof(NotificationHandle) == sizeof(CapHandle), "Derived handle must not add members");
-
-using Notification = NotificationHandle;
+static_assert(sizeof(RecvNotificationHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
 // ============================================================================
 // RecvEndpointHandle
@@ -529,15 +594,15 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge = 0) const {
+    std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) const {
         if (notif_cptr == CPTR_NULL || notif_cptr == INVALID_CAP_ID) {
             return unbind_notification();
         }
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
                                   cptr_,
                                   static_cast<std::uint64_t>(RecvEndpointOp::BindNotification),
-                                  badge,
-                                  0, 0, 0,
+                                  mask_lo,
+                                  mask_hi, 0, 0,
                                   to_root_cptr(notif_cptr),
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
@@ -809,13 +874,13 @@ public:
         return res == 0 ? Result<void>() : to_oz_error(res);
     }
 
-    std::int64_t set_fault_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
+    std::int64_t set_fault_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
                                   static_cast<std::uint64_t>(TCBOp::SetFaultNotif),
-                                  badge,
-                                  0, 0, 0,
+                                  mask_lo,
+                                  mask_hi, 0, 0,
                                   bind ? to_root_cptr(notif_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
@@ -823,18 +888,6 @@ public:
 
     std::int64_t resume_fault() const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(TCBOp::ResumeFault));
-    }
-
-    std::int64_t bind_sched_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
-        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
-                                  cptr_,
-                                  static_cast<std::uint64_t>(TCBOp::BindSchedNotif),
-                                  badge,
-                                  0, 0, 0,
-                                  bind ? to_root_cptr(notif_cptr) : 0,
-                                  0);
-        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
     std::int64_t bind_baton(std::uint64_t baton_cptr) const {
@@ -920,13 +973,13 @@ public:
         return res;
     }
 
-    std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
+    std::int64_t bind_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
                                   static_cast<std::uint64_t>(BatonOp::BindNotif),
-                                  badge,
-                                  0, 0, 0,
+                                  mask_lo,
+                                  mask_hi, 0, 0,
                                   bind ? to_root_cptr(notif_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
@@ -1063,13 +1116,13 @@ public:
     using CapHandle::CapHandle;
     static IRQHandler from(std::uint64_t cptr) { return IRQHandler(cptr, false); }
 
-    std::int64_t set_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
+    std::int64_t set_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
                                   static_cast<std::uint64_t>(IRQOp::SetNotification),
-                                  badge,
-                                  0, 0, 0,
+                                  mask_lo,
+                                  mask_hi, 0, 0,
                                   bind ? to_root_cptr(notif_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
@@ -1168,13 +1221,13 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t set_fault_notification(std::uint64_t notif_cptr, std::uint64_t badge) const {
+    std::int64_t set_fault_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
                                   static_cast<std::uint64_t>(IommuGroupOp::SetFaultNotification),
-                                  badge,
-                                  0, 0, 0,
+                                  mask_lo,
+                                  mask_hi, 0, 0,
                                   bind ? to_root_cptr(notif_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);

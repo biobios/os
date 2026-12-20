@@ -870,11 +870,13 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
         oz::sys_debug_print("[Shell] ERROR: Failed to create GUI input Notification; falling back to Non-GUI mode\n\r");
         return false;
     }
-    std::uint32_t notif_send = oz::sys_cap_mint(g_notif_gui_input, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::GRANT, oz::ObjectRights::Notification::WRITE).raw());
+    std::uint32_t notif_send = oz::sys_notification_create_sender(
+        g_notif_gui_input,
+        oz::CapRights::for_send_notification(oz::SlotRights::DUPLICATE, oz::CommRights::GRANT));
     if (notif_send == 0 || notif_send == oz::INVALID_CAP_ID) {
         oz::sys_cap_delete(g_notif_gui_input);
         g_notif_gui_input = 0;
-        oz::sys_debug_print("[Shell] ERROR: Failed to mint GUI input Notification; falling back to Non-GUI mode\n\r");
+        oz::sys_debug_print("[Shell] ERROR: Failed to create GUI input SendNotification; falling back to Non-GUI mode\n\r");
         return false;
     }
     oz::IPCMessage bind_msg{};
@@ -890,6 +892,7 @@ static bool init_gui_terminal(std::uint32_t cap_wm, std::uint32_t cap_display) {
         oz::sys_debug_print("[Shell] ERROR: Failed to bind Notification to WM Window; falling back to Non-GUI mode\n\r");
         return false;
     }
+    oz::sys_cap_delete(notif_send);
     oz::sys_debug_print("[Shell] Bound Notification to WM Window successfully!\n\r");
 
     g_cap_wm = cap_wm;
