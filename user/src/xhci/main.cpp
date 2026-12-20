@@ -247,8 +247,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
         oz::sys_exit(1);
     }
 
-    std::uint32_t own_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(ithread, own_baton);
+    std::uint32_t own_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(ithread, own_sched);
 
     std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
     std::uint32_t inotif_send = oz::sys_notification_create_sender(inotif);
@@ -262,8 +262,8 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     }
     g_irq_recv_ep.store(init_ep);
 
-    // Initial hand-off on own_baton to enter Recv(g_irq_recv_ep)
-    oz::sys_baton_switch(own_baton, 100000);
+    // Initial hand-off on own_sched to enter Recv(g_irq_recv_ep)
+    oz::sys_sched_node_switch(own_sched, 100000);
 
     // Notify DrivMan that device is online
     if (drivman_cap != 0) {
@@ -288,7 +288,7 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
             }
             std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
             g_irq_recv_ep.store(new_ep);
-            oz::sys_baton_switch(own_baton, 100000);
+            oz::sys_sched_node_switch(own_sched, 100000);
         }
     }
 }

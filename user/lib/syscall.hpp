@@ -178,17 +178,17 @@ int sys_tcb_get_fault_info(std::uint32_t tcb_cap, TcbFaultInfo* out_info);
 int sys_tcb_cancel_ipc(std::uint32_t tcb_cap);
 int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles);
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id);
-int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap);
-inline int sys_tcb_unbind_baton(std::uint32_t tcb_cap) {
-    return sys_tcb_bind_baton(tcb_cap, 0);
+int sys_tcb_bind_sched_node(std::uint32_t tcb_cap, std::uint32_t sched_cap);
+inline int sys_tcb_unbind_sched_node(std::uint32_t tcb_cap) {
+    return sys_tcb_bind_sched_node(tcb_cap, 0);
 }
-int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
-int sys_baton_get_state(std::uint32_t baton_cap, BatonStateInfo* out_info, bool peek = false);
+int sys_sched_node_bind_notification(std::uint32_t sched_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_sched_node_get_state(std::uint32_t sched_cap, SchedNodeStateInfo* out_info, bool peek = false);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
-SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us = 0);
+SchedResult sys_sched_node_switch(std::uint32_t target_sched_cap, std::uint64_t time_limit_us = 0);
 #pragma GCC diagnostic pop
-[[noreturn]] inline void sys_baton_exit(int exit_code) {
+[[noreturn]] inline void sys_sched_node_exit(int exit_code) {
     sys_exit(exit_code);
     while (true) {}
 }
@@ -549,8 +549,8 @@ inline std::uint32_t sys_tcb_create(std::uint32_t ram_cap) {
     return sys_ram_retype(ram_cap, ObjectType::TCB, 0);
 }
 
-inline std::uint32_t sys_baton_create(std::uint32_t ram_cap) {
-    return sys_ram_retype(ram_cap, ObjectType::Baton, 0);
+inline std::uint32_t sys_sched_node_create(std::uint32_t ram_cap) {
+    return sys_ram_retype(ram_cap, ObjectType::SchedNode, 0);
 }
 
 inline int sys_cnode_create(std::uint32_t ram_cap, std::uint8_t size_bits, std::uint32_t target_cspace, std::uint32_t target_slot) {

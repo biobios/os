@@ -343,7 +343,7 @@ public:
             if (static_cast<std::int64_t>(state.rax) < 0) {
                 std::int64_t raw_err = static_cast<std::int64_t>(state.rax);
                 if (!in_reply_recv || is_reply_completed_error(raw_err)) {
-                    // Phase 2 failure (or standalone Recv): Baton already returned; recover occupied recv slot only
+                    // Phase 2 failure (or standalone Recv): SchedNode already returned; recover occupied recv slot only
                     int unwrapped = unwrap_recv_phase_error(raw_err);
                     auto err = to_oz_error(unwrapped);
                     if (accept_cap_ && (unwrapped == SYS_ERR_BUSY || unwrapped == SYS_ERR_INVALID_CPTR)) {
@@ -359,7 +359,7 @@ public:
                     }
                     return err;
                 }
-                // Phase 1 failure: borrowed Baton still held; retry ReplyRecv without cap to release client
+                // Phase 1 failure: borrowed SchedNode still held; retry ReplyRecv without cap to release client
                 state = IpcRegisterState{};
                 state.rax = pack_ipc_ctrl(Syscall::ReplyRecv, false, IpcSendCapMode::NONE);
                 state.rdi = to_root_cptr(ep_.cptr());

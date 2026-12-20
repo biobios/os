@@ -907,13 +907,13 @@ public:
         return 0;
     }
 
-    std::int64_t bind_baton(std::uint64_t baton_cptr) const {
-        bool bind = (baton_cptr != 0 && baton_cptr != INVALID_CAP_ID);
+    std::int64_t bind_sched_node(std::uint64_t sched_cptr) const {
+        bool bind = (sched_cptr != 0 && sched_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
-                                  static_cast<std::uint64_t>(TCBOp::BindBaton),
+                                  static_cast<std::uint64_t>(TCBOp::BindSchedNode),
                                   0, 0, 0, 0,
-                                  bind ? to_root_cptr(baton_cptr) : 0,
+                                  bind ? to_root_cptr(sched_cptr) : 0,
                                   0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
@@ -947,36 +947,36 @@ static_assert(sizeof(TCBHandle) == sizeof(CapHandle), "Derived handle must not a
 using TCB = TCBHandle;
 
 // ============================================================================
-// BatonHandle / Baton
+// SchedNodeHandle / SchedNode
 // ============================================================================
 
-class BatonHandle : public CapHandle {
+class SchedNodeHandle : public CapHandle {
 public:
     using CapHandle::CapHandle;
-    explicit BatonHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static BatonHandle borrow(std::uint64_t cptr) noexcept { return BatonHandle(cptr, false); }
-    static BatonHandle own(std::uint64_t cptr) noexcept { return BatonHandle(cptr, true); }
+    explicit SchedNodeHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
+    static SchedNodeHandle borrow(std::uint64_t cptr) noexcept { return SchedNodeHandle(cptr, false); }
+    static SchedNodeHandle own(std::uint64_t cptr) noexcept { return SchedNodeHandle(cptr, true); }
 
-    static BatonHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return BatonHandle(encode_cptr(slot, 12), false);
+    static SchedNodeHandle borrow_root_slot(std::uint32_t slot) noexcept {
+        return SchedNodeHandle(encode_cptr(slot, 12), false);
     }
-    static BatonHandle own_root_slot(std::uint32_t slot) noexcept {
-        return BatonHandle(encode_cptr(slot, 12), true);
-    }
-
-    static BatonHandle from(std::uint64_t cptr) { return BatonHandle(cptr, false); }
-    static BatonHandle create(std::uint32_t ram_cap = CAP_RAM) {
-        std::uint32_t slot = sys_baton_create(ram_cap);
-        if (slot == INVALID_CAP_ID) return BatonHandle{};
-        return BatonHandle(encode_cptr(slot, 12), true);
+    static SchedNodeHandle own_root_slot(std::uint32_t slot) noexcept {
+        return SchedNodeHandle(encode_cptr(slot, 12), true);
     }
 
-    SchedResult switch_to(std::uint64_t quantum_us = 0) const {
+    static SchedNodeHandle from(std::uint64_t cptr) { return SchedNodeHandle(cptr, false); }
+    static SchedNodeHandle create(std::uint32_t ram_cap = CAP_RAM) {
+        std::uint32_t slot = sys_sched_node_create(ram_cap);
+        if (slot == INVALID_CAP_ID) return SchedNodeHandle{};
+        return SchedNodeHandle(encode_cptr(slot, 12), true);
+    }
+
+    SchedResult switch_to(std::uint64_t time_limit_us = 0) const {
         IpcRegs regs{};
         regs.rax = pack_ipc_ctrl(Syscall::Call);
         regs.rdi = to_root_cptr(cptr_);
-        regs.rsi = static_cast<std::uint64_t>(BatonOp::Switch);
-        regs.rdx = quantum_us;
+        regs.rsi = static_cast<std::uint64_t>(SchedNodeOp::Switch);
+        regs.rdx = time_limit_us;
         sys_raw_ipc(&regs);
 
         SchedResult res{};
@@ -994,7 +994,7 @@ public:
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                                   cptr_,
-                                  static_cast<std::uint64_t>(BatonOp::BindNotif),
+                                  static_cast<std::uint64_t>(SchedNodeOp::BindNotif),
                                   mask_lo,
                                   mask_hi, 0, 0,
                                   bind ? to_root_cptr(notif_cptr) : 0,
@@ -1002,18 +1002,18 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t get_state(BatonStateInfo* out_info, bool peek = false) const {
-        const std::uint64_t flags = peek ? BatonGetStateFlags::PEEK : BatonGetStateFlags::NONE;
+    std::int64_t get_state(SchedNodeStateInfo* out_info, bool peek = false) const {
+        const std::uint64_t flags = peek ? SchedNodeGetStateFlags::PEEK : SchedNodeGetStateFlags::NONE;
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                                   cptr_,
-                                  static_cast<std::uint64_t>(BatonOp::GetState),
+                                  static_cast<std::uint64_t>(SchedNodeOp::GetState),
                                   flags);
         if (res.code < 0) return res.code;
         if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
         if (out_info) {
-            out_info->state              = unpack_baton_state(res.rdx);
-            out_info->dispatch_state     = unpack_baton_dispatch_state(res.rdx);
-            out_info->is_infinite        = unpack_baton_is_infinite(res.rdx);
+            out_info->state              = unpack_sched_node_state(res.rdx);
+            out_info->dispatch_state     = unpack_sched_node_dispatch_state(res.rdx);
+            out_info->is_infinite        = unpack_sched_node_is_infinite(res.rdx);
             out_info->remaining_us       = res.r10;
             out_info->last_unwind_reason = static_cast<SchedReason>(res.r8);
             out_info->last_unwind_detail = res.r9;
@@ -1021,9 +1021,9 @@ public:
         return 0;
     }
 };
-static_assert(sizeof(BatonHandle) == sizeof(CapHandle), "Derived handle must not add members");
+static_assert(sizeof(SchedNodeHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
-using Baton = BatonHandle;
+using SchedNode = SchedNodeHandle;
 
 // ============================================================================
 // CNodeHandle / CNode

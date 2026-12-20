@@ -15,7 +15,7 @@
 //   245: CAP_SELF_CSPACE
 //   246: CAP_FRAMEBUFFER
 //   247: CAP_ROOT_IOPORT
-//   248: CAP_ROOT_BATON
+//   248: CAP_ROOT_SCHED_NODE
 //   249: CAP_IRQ_CNODE
 
 static constexpr std::uint64_t BOOTINFO_VADDR = 0x600000000000ULL;
@@ -43,7 +43,7 @@ extern "C" void _start() {
     oz::sys_debug_print("[Init] BootInfo and InitRD mapped successfully.\n\r");
 
     // 3. RAM Initial Slicing:
-    // Slice 4MB (1024 pages) for Sched (Core 5 baton pool and notifications)
+    // Slice 4MB (1024 pages) for Sched (Core 5 sched_node pool and notifications)
     std::uint32_t sched_ram = oz::sys_ram_slice(oz::CAP_RAM, (4 * 1024 * 1024) / 4096);
     if (sched_ram == oz::INVALID_CAP_ID) {
         oz::sys_debug_print("[Init] ERROR: Failed to slice Sched RAM!\n\r");
@@ -251,9 +251,9 @@ extern "C" void _start() {
     // =========================================================================
     // Handover & Early Retirement: Rebind-and-Switch to Sched
     // =========================================================================
-    oz::sys_debug_print("[Init] Core 5 bootstrap complete. Delegating Root Baton to Sched via Rebind-and-Switch...\n\r");
-    oz::sys_tcb_bind_baton(sched_proc.tcb_cap, oz::CAP_ROOT_BATON);
+    oz::sys_debug_print("[Init] Core 5 bootstrap complete. Delegating Root SchedNode to Sched via Rebind-and-Switch...\n\r");
+    oz::sys_tcb_bind_sched_node(sched_proc.tcb_cap, oz::CAP_ROOT_SCHED_NODE);
 
-    // Init sleeps indefinitely as its baton was transferred
+    // Init sleeps indefinitely as its sched_node was transferred
     oz::sys_park();
 }

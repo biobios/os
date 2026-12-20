@@ -766,16 +766,16 @@ extern "C" void _start() {
     print_val("[WM] cfg_res: ", (std::uint64_t)cfg_res);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
-    std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
-    print_val("[WM] worker_baton: ", worker_baton);
-    oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
-    oz::sys_debug_print("[WM] DEBUG: switching to worker baton...\n\r");
-    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton, 10000);
-    oz::sys_debug_print("[WM] DEBUG: returned from worker baton!\n\r");
+    std::uint32_t worker_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    print_val("[WM] worker_sched: ", worker_sched);
+    oz::sys_tcb_bind_sched_node(worker_tcb, worker_sched);
+    oz::sys_debug_print("[WM] DEBUG: switching to worker sched_node...\n\r");
+    oz::SchedResult w_res = oz::sys_sched_node_switch(worker_sched, 10000);
+    oz::sys_debug_print("[WM] DEBUG: returned from worker sched_node!\n\r");
     if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
         oz::sys_debug_print("[WM] Command worker initialized and passive.\n\r");
     }
-    oz::sys_cap_delete(worker_baton);
+    oz::sys_cap_delete(worker_sched);
 
     oz::sys_debug_print("[WM] Main notification loop ready (Autonomous Manager).\n\r");
 

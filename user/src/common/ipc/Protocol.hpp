@@ -262,18 +262,18 @@ enum class ProcCmd : std::uint64_t {
 enum class SchedCmd : std::uint64_t {
     REGISTER_THREAD      = 1, // Legacy alias: data[1] = priority, transferred_cap = TCB Cap
                               // Resp: data[0] = status
-    REGISTER_BATON       = 1, // data[1] = priority, data[2] = budget_us, transferred_cap = Baton Cap
+    REGISTER_SCHED_NODE       = 1, // data[1] = priority, data[2] = time_limit_us, transferred_cap = SchedNode Cap
                               // Resp: data[0] = status
-    UNREGISTER_THREAD    = 2, // Legacy alias: transferred_cap = TCB Cap or Baton Cap
+    UNREGISTER_THREAD    = 2, // Legacy alias: transferred_cap = TCB Cap or SchedNode Cap
                               // Resp: data[0] = status
-    UNREGISTER_BATON     = 2, // transferred_cap = Baton Cap
+    UNREGISTER_SCHED_NODE     = 2, // transferred_cap = SchedNode Cap
                               // Resp: data[0] = status
     YIELD                = 3, // Voluntarily yield execution
-    GET_SCHED_INFO       = 4, // Returns active batons count
-    REGISTER_IRQ_HANDLER = 5, // data[1] = irq_vector, data[2] = budget_us, transferred_cap = TCB Cap
+    GET_SCHED_INFO       = 4, // Returns active sched_nodes count
+    REGISTER_IRQ_HANDLER = 5, // data[1] = irq_vector, data[2] = time_limit_us, transferred_cap = TCB Cap
                               // Resp: data[0] = status
-    CREATE_BATON         = 6, // data[1] = priority, data[2] = budget_us
-                              // Resp: data[0] = status, transferred_cap = Baton Cap
+    CREATE_SCHED_NODE         = 6, // data[1] = priority, data[2] = time_limit_us
+                              // Resp: data[0] = status, transferred_cap = SchedNode Cap
 };
 
 // ===== Type-safe IPC Marshalling Helpers (Refactoring Proposal 11) =====

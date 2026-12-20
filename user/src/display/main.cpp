@@ -748,13 +748,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
                           reinterpret_cast<std::uint64_t>(display_console_worker), WORKER_STACK_TOP - 8);
 
     // Initial hand-off to let worker reach sys_reply_recv and unbind
-    std::uint32_t worker_baton = oz::sys_baton_create(oz::CAP_RAM);
-    oz::sys_tcb_bind_baton(worker_tcb, worker_baton);
-    oz::SchedResult w_res = oz::sys_baton_switch(worker_baton, 10000);
+    std::uint32_t worker_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+    oz::sys_tcb_bind_sched_node(worker_tcb, worker_sched);
+    oz::SchedResult w_res = oz::sys_sched_node_switch(worker_sched, 10000);
     if (w_res.reason == oz::SchedReason::ORPHANED || w_res.reason == oz::SchedReason::BLOCKED) {
         oz::sys_debug_print("[Display] Console worker initialized and passive.\n\r");
     }
-    oz::sys_cap_delete(worker_baton);
+    oz::sys_cap_delete(worker_sched);
 
     oz::sys_debug_print("[Display] Main command loop ready (Surface & Blit engine).\n\r");
 

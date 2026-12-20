@@ -82,7 +82,7 @@ void sys_exit(int status) {
 
 void sys_park(std::uint32_t tcb_cap) {
     while (true) {
-        sys_tcb_bind_baton(tcb_cap, 0);
+        sys_tcb_bind_sched_node(tcb_cap, 0);
         __asm__ volatile("pause");
     }
 }
@@ -792,22 +792,22 @@ int sys_tcb_get_cpu_time(std::uint32_t tcb_cap, std::uint64_t* out_cycles) {
     return 0;
 }
 
-int sys_tcb_bind_baton(std::uint32_t tcb_cap, std::uint32_t baton_cap) {
-    bool bind = (baton_cap != 0 && baton_cap != INVALID_CAP_ID);
+int sys_tcb_bind_sched_node(std::uint32_t tcb_cap, std::uint32_t sched_cap) {
+    bool bind = (sched_cap != 0 && sched_cap != INVALID_CAP_ID);
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
                               root_slot_cptr(tcb_cap),
-                              static_cast<std::uint64_t>(TCBOp::BindBaton),
+                              static_cast<std::uint64_t>(TCBOp::BindSchedNode),
                               0, 0, 0, 0,
-                              bind ? root_slot_cptr(baton_cap) : 0,
+                              bind ? root_slot_cptr(sched_cap) : 0,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi) {
+int sys_sched_node_bind_notification(std::uint32_t sched_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi) {
     bool bind = (notif_cap != 0 && notif_cap != INVALID_CAP_ID);
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
-                              root_slot_cptr(baton_cap),
-                              static_cast<std::uint64_t>(BatonOp::BindNotif),
+                              root_slot_cptr(sched_cap),
+                              static_cast<std::uint64_t>(SchedNodeOp::BindNotif),
                               mask_lo,
                               mask_hi, 0, 0,
                               bind ? root_slot_cptr(notif_cap) : 0,
@@ -815,18 +815,18 @@ int sys_baton_bind_notification(std::uint32_t baton_cap, std::uint32_t notif_cap
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
-int sys_baton_get_state(std::uint32_t baton_cap, BatonStateInfo* out_info, bool peek) {
-    const std::uint64_t flags = peek ? BatonGetStateFlags::PEEK : BatonGetStateFlags::NONE;
+int sys_sched_node_get_state(std::uint32_t sched_cap, SchedNodeStateInfo* out_info, bool peek) {
+    const std::uint64_t flags = peek ? SchedNodeGetStateFlags::PEEK : SchedNodeGetStateFlags::NONE;
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                              root_slot_cptr(baton_cap),
-                              static_cast<std::uint64_t>(BatonOp::GetState),
+                              root_slot_cptr(sched_cap),
+                              static_cast<std::uint64_t>(SchedNodeOp::GetState),
                               flags);
     if (res.code < 0) return static_cast<int>(res.code);
     if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
     if (out_info) {
-        out_info->state              = unpack_baton_state(res.rdx);
-        out_info->dispatch_state     = unpack_baton_dispatch_state(res.rdx);
-        out_info->is_infinite        = unpack_baton_is_infinite(res.rdx);
+        out_info->state              = unpack_sched_node_state(res.rdx);
+        out_info->dispatch_state     = unpack_sched_node_dispatch_state(res.rdx);
+        out_info->is_infinite        = unpack_sched_node_is_infinite(res.rdx);
         out_info->remaining_us       = res.r10;
         out_info->last_unwind_reason = static_cast<SchedReason>(res.r8);
         out_info->last_unwind_detail = res.r9;
@@ -836,12 +836,12 @@ int sys_baton_get_state(std::uint32_t baton_cap, BatonStateInfo* out_info, bool 
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type-c-linkage"
-SchedResult sys_baton_switch(std::uint32_t target_baton_cap, std::uint64_t quantum_us) {
+SchedResult sys_sched_node_switch(std::uint32_t target_sched_cap, std::uint64_t time_limit_us) {
     IpcRegs regs{};
     regs.rax = pack_ipc_ctrl(Syscall::Call);
-    regs.rdi = root_slot_cptr(target_baton_cap);
-    regs.rsi = static_cast<std::uint64_t>(BatonOp::Switch);
-    regs.rdx = quantum_us;
+    regs.rdi = root_slot_cptr(target_sched_cap);
+    regs.rsi = static_cast<std::uint64_t>(SchedNodeOp::Switch);
+    regs.rdx = time_limit_us;
     sys_raw_ipc(&regs);
 
     SchedResult res;
