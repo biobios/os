@@ -14936,6 +14936,450 @@ static void run_notification_redesign_tests() {
     }
 }
 
+// ===========================================================================
+// Pull State Query Tests (Issue 0108)
+// ===========================================================================
+
+static void p108_busy_loop_worker() {
+    while (true) {
+        __asm__ volatile("pause");
+    }
+}
+
+static std::uint32_t g_p108_wait_notif = 0;
+static void p108_wait_notif_worker() {
+    std::uint64_t lo = 0, hi = 0;
+    oz::sys_notification_wait(g_p108_wait_notif, &lo, &hi);
+    worker_exit();
+}
+
+static std::uint32_t g_p108_child_baton = 0;
+static std::uint64_t g_p108_child_quantum = 0;
+static volatile oz::SchedReason g_p108_parent_switch_reason = oz::SchedReason::NONE;
+static void p108_delegator_worker() {
+    oz::SchedResult r = oz::sys_baton_switch(g_p108_child_baton, g_p108_child_quantum);
+    g_p108_parent_switch_reason = r.reason;
+    worker_exit();
+}
+
+static std::uint32_t g_p108_cli_send_ep = 0;
+static volatile int g_p108_cli_call_res = -999;
+static volatile std::uint64_t g_p108_cli_reply_val = 0;
+static void p108_peer_closed_client_worker() {
+    oz::IPCMessage req{};
+    oz::IPCMessage rep{};
+    req.data[0] = 0xCAFE108ULL;
+    g_p108_cli_call_res = oz::sys_call_ext(g_p108_cli_send_ep, &req, &rep, 0, 0);
+    g_p108_cli_reply_val = rep.data[0];
+    worker_exit();
+}
+
+static std::uint32_t g_p108_srv_recv_ep = 0;
+static volatile int g_p108_srv_recv_res = -999;
+static volatile std::uint64_t g_p108_srv_recv_data0 = 0;
+static volatile std::uint64_t g_p108_srv_recv_badge = 0;
+static volatile int g_p108_srv_rr_res = -999;
+static void p108_peer_closed_server_worker() {
+    oz::IPCMessage req{};
+    oz::IPCMessage dummy{};
+    g_p108_srv_recv_res = oz::sys_recv(g_p108_srv_recv_ep, &req, oz::IPC_FLAG_NONBLOCK);
+    g_p108_srv_recv_data0 = req.data[0];
+    g_p108_srv_recv_badge = req.badge;
+    if (g_p108_srv_recv_res == 0) {
+        oz::IPCMessage rep{};
+        rep.data[0] = 0xBEEF108ULL;
+        g_p108_srv_rr_res = oz::sys_reply_and_recv(g_p108_srv_recv_ep, &rep, &dummy, oz::IPC_FLAG_NONBLOCK);
+    }
+    worker_exit();
+}
+
+static volatile std::uint64_t g_p108_pf_va = 0;
+static void p108_pf_worker() {
+    volatile std::uint64_t* ptr = reinterpret_cast<volatile std::uint64_t*>(g_p108_pf_va);
+    *ptr = 0x108ULL;
+    worker_exit();
+}
+
+static void p108_ud_worker() {
+    __asm__ volatile("ud2");
+    worker_exit();
+}
+
+static void p108_recovery_worker() {
+    worker_exit();
+}
+
+static void run_pull_state_query_tests() {
+    oz::sys_debug_print("\n\r--- [Pull State Query Tests (Issue 0108)] ---\n\r");
+
+    // [1/5] BatonOp::GetState: state/dispatch_state/remaining, TIMEOUT/BLOCKED/ORPHANED, PEEK vs consume, WAIT_START
+    {
+        // Root baton reports RUNNING / Active / infinite
+        oz::BatonStateInfo root_info{};
+        int r_root = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_info, true);
+        bool root_ok = (r_root == 0 &&
+                        root_info.state == oz::BatonState::RUNNING &&
+                        root_info.dispatch_state == oz::BatonDispatchState::Active &&
+                        root_info.is_infinite &&
+                        root_info.remaining_us == ~0ULL);
+
+        // Unbound -> Ready -> TIMEOUT (peek preserves, consume clears)
+        std::uint32_t b_to = oz::sys_baton_create(oz::CAP_RAM);
+        oz::BatonStateInfo b_unbound{};
+        int r_unb = oz::sys_baton_get_state(b_to, &b_unbound, true);
+
+        std::uint32_t t_to = ktest_make_worker(p108_busy_loop_worker, 0x700F20000000ULL);
+        oz::sys_tcb_bind_baton(t_to, b_to);
+        oz::BatonStateInfo b_ready{};
+        int r_rdy = oz::sys_baton_get_state(b_to, &b_ready, true);
+
+        oz::SchedResult sw_to = oz::sys_baton_switch(b_to, 5000);
+        oz::BatonStateInfo root_peek{}, root_consume{}, root_after{}, b_after_to{};
+        int r_peek = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_peek, true);
+        int r_cons = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_consume, false);
+        int r_clr  = oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_after, false);
+        int r_bto  = oz::sys_baton_get_state(b_to, &b_after_to, true);
+
+        bool timeout_ok = (r_unb == 0 && b_unbound.state == oz::BatonState::IDLE &&
+                           b_unbound.dispatch_state == oz::BatonDispatchState::Unready &&
+                           r_rdy == 0 && b_ready.state == oz::BatonState::IDLE &&
+                           b_ready.dispatch_state == oz::BatonDispatchState::Ready &&
+                           sw_to.reason == oz::SchedReason::TIMEOUT &&
+                           r_peek == 0 && root_peek.last_unwind_reason == oz::SchedReason::TIMEOUT &&
+                           root_peek.last_unwind_detail > 0 &&
+                           r_cons == 0 && root_consume.last_unwind_reason == oz::SchedReason::TIMEOUT &&
+                           root_consume.last_unwind_detail == root_peek.last_unwind_detail &&
+                           r_clr == 0 && root_after.last_unwind_reason == oz::SchedReason::NONE &&
+                           root_after.last_unwind_detail == 0 &&
+                           r_bto == 0 && b_after_to.state == oz::BatonState::IDLE &&
+                           b_after_to.dispatch_state == oz::BatonDispatchState::Ready &&
+                           b_after_to.remaining_us == 0);
+
+        oz::sys_cap_delete(b_to);
+        oz::sys_cap_delete(t_to);
+
+        // BLOCKED unwind & latest Ready recovery reflected
+        std::uint32_t ns = 0, nr = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &ns, &nr);
+        g_p108_wait_notif = nr;
+        std::uint32_t t_blk = ktest_make_worker(p108_wait_notif_worker, 0x700F21000000ULL);
+        std::uint32_t b_blk = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(t_blk, b_blk);
+
+        oz::SchedResult sw_blk = oz::sys_baton_switch(b_blk, 50000);
+        oz::BatonStateInfo root_blk{}, b_blocked{}, b_recovered{};
+        oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_blk, false);
+        oz::sys_baton_get_state(b_blk, &b_blocked, true);
+
+        oz::sys_notification_signal(ns, 0x1ULL, 0);
+        oz::sys_baton_get_state(b_blk, &b_recovered, true);
+
+        bool blocked_ok = (sw_blk.reason == oz::SchedReason::BLOCKED &&
+                           root_blk.last_unwind_reason == oz::SchedReason::BLOCKED &&
+                           b_blocked.state == oz::BatonState::IDLE &&
+                           b_blocked.dispatch_state == oz::BatonDispatchState::Unready &&
+                           b_recovered.state == oz::BatonState::IDLE &&
+                           b_recovered.dispatch_state == oz::BatonDispatchState::Ready);
+
+        // ORPHANED unwind when worker exits
+        oz::SchedResult sw_orph = oz::sys_baton_switch(b_blk, 50000);
+        oz::BatonStateInfo root_orph{};
+        oz::sys_baton_get_state(oz::CAP_ROOT_BATON, &root_orph, false);
+        bool orphaned_ok = (sw_orph.reason == oz::SchedReason::ORPHANED &&
+                            root_orph.last_unwind_reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(b_blk);
+        oz::sys_cap_delete(t_blk);
+        oz::sys_cap_delete(ns);
+        oz::sys_cap_delete(nr);
+
+        // Frozen subchain (WAIT_START): parent_b -> child_b; parent_b times out -> WAIT_START; destroy child_b -> ORPHANED recorded on parent_b
+        std::uint32_t p_t = ktest_make_worker(p108_delegator_worker, 0x700F22000000ULL);
+        std::uint32_t c_t = ktest_make_worker(p108_busy_loop_worker, 0x700F23000000ULL);
+        std::uint32_t p_b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t c_b = oz::sys_baton_create(oz::CAP_RAM);
+        g_p108_child_baton = c_b;
+        g_p108_child_quantum = 50000;
+        g_p108_parent_switch_reason = oz::SchedReason::NONE;
+        oz::sys_tcb_bind_baton(p_t, p_b);
+        oz::sys_tcb_bind_baton(c_t, c_b);
+
+        oz::SchedResult sw_frz = oz::sys_baton_switch(p_b, 5000);
+        oz::BatonStateInfo p_frozen{}, p_after_child_rev{};
+        int r_frz = oz::sys_baton_get_state(p_b, &p_frozen, true);
+        oz::sys_cap_revoke(c_b);
+        int r_after_rev = oz::sys_baton_get_state(p_b, &p_after_child_rev, true);
+
+        bool frozen_ok = (sw_frz.reason == oz::SchedReason::TIMEOUT &&
+                          r_frz == 0 && p_frozen.state == oz::BatonState::WAIT_START &&
+                          r_after_rev == 0 &&
+                          p_after_child_rev.state == oz::BatonState::IDLE &&
+                          p_after_child_rev.last_unwind_reason == oz::SchedReason::ORPHANED);
+
+        oz::sys_cap_delete(c_b);
+        oz::sys_cap_delete(p_b);
+        oz::sys_cap_delete(p_t);
+        oz::sys_cap_delete(c_t);
+
+        TEST_REPORT("KTEST", "Pull108 [1/5] BatonOp::GetState states, TIMEOUT/BLOCKED/ORPHANED, PEEK & WAIT_START",
+                    root_ok && timeout_ok && blocked_ok && orphaned_ok && frozen_ok);
+    }
+
+    // [2/5] BatonOp::GetState: rights, flags & input-cap validation
+    {
+        std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t b_use = oz::sys_cap_mint(
+            b, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::USE).raw());
+        std::uint32_t b_bn = oz::sys_cap_mint(
+            b, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Baton::BIND_NOTIF).raw());
+        std::uint32_t b_rs = oz::sys_cap_mint(
+            b, oz::CapRights::for_baton(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Baton::READ_STATE).raw());
+
+        oz::BatonStateInfo info{};
+        int e_use = oz::sys_baton_get_state(b_use, &info, true);
+        int e_bn  = oz::sys_baton_get_state(b_bn, &info, true);
+        int ok_rs = oz::sys_baton_get_state(b_rs, &info, true);
+
+        auto bad_flag = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(b),
+            static_cast<std::uint64_t>(oz::BatonOp::GetState),
+            0x2ULL);
+        auto bad_cap = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(b),
+            static_cast<std::uint64_t>(oz::BatonOp::GetState),
+            0, 0, 0, 0,
+            oz::to_root_cptr(b_use));
+
+        oz::BatonStateInfo h_info{};
+        auto h = oz::BatonHandle::borrow_root_slot(b_rs);
+        std::int64_t h_res = h.get_state(&h_info, true);
+
+        oz::sys_cap_delete(b_use);
+        oz::sys_cap_delete(b_bn);
+        oz::sys_cap_delete(b_rs);
+        oz::sys_cap_delete(b);
+
+        TEST_REPORT("KTEST", "Pull108 [2/5] BatonOp::GetState rights, flags & input-cap validation",
+                    e_use == oz::SYS_ERR_PERM && e_bn == oz::SYS_ERR_PERM && ok_rs == 0 &&
+                    bad_flag.code == 0 && static_cast<std::int64_t>(bad_flag.rsi) == oz::SYS_ERR_INVALID &&
+                    bad_cap.code == oz::SYS_ERR_INVALID &&
+                    h_res == 0 && h_info.state == oz::BatonState::IDLE);
+    }
+
+    // [3/5] RecvEndpoint: Recv(NONBLOCK) & ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED
+    {
+        std::uint32_t ep_recv = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
+        oz::IPCMessage dummy{};
+        int r_fresh = oz::sys_recv(ep_recv, &dummy, oz::IPC_FLAG_NONBLOCK);
+
+        std::uint32_t ep_send = oz::g_slot_allocator.allocate_one();
+        oz::sys_recv_endpoint_create_sender(ep_recv, ep_send, oz::CapRights::ALL, 0x42ULL);
+        int r_open = oz::sys_recv(ep_recv, &dummy, oz::IPC_FLAG_NONBLOCK);
+
+        std::uint32_t ns = 0, nr = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &ns, &nr);
+        oz::sys_endpoint_bind_notification(ep_recv, ns, 0x80ULL, 0);
+        oz::sys_cap_delete(ep_send);
+        std::uint64_t nlo = 0;
+        int n_poll = oz::sys_notification_poll(nr, &nlo);
+        int r_closed = oz::sys_recv(ep_recv, &dummy, oz::IPC_FLAG_NONBLOCK);
+        auto eh = oz::EndpointHandle::borrow_root_slot(ep_recv);
+        auto eh_res = eh.recv(oz::CPTR_NULL, /*nonblock=*/true);
+
+        // Queued send_waiter precedence: delete last SendEndpoint while client is blocked in Call
+        std::uint32_t ep_send2 = oz::g_slot_allocator.allocate_one();
+        oz::sys_recv_endpoint_create_sender(ep_recv, ep_send2, oz::CapRights::ALL, 0x99ULL);
+        g_p108_cli_send_ep = ep_send2;
+        g_p108_cli_call_res = -999;
+        g_p108_cli_reply_val = 0;
+        std::uint32_t cli_t = ktest_make_worker(p108_peer_closed_client_worker, 0x700F24000000ULL);
+        std::uint32_t cli_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(cli_t, cli_b);
+        oz::SchedResult cli_sw = oz::sys_baton_switch(cli_b, 50000);
+        oz::sys_cap_delete(ep_send2); // send_cap_count_ == 0 while client is queued!
+
+        g_p108_srv_recv_ep = ep_recv;
+        g_p108_srv_recv_res = -999;
+        g_p108_srv_recv_data0 = 0;
+        g_p108_srv_recv_badge = 0;
+        g_p108_srv_rr_res = -999;
+        std::uint32_t srv_t = ktest_make_worker(p108_peer_closed_server_worker, 0x700F29000000ULL);
+        std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(srv_t, srv_b);
+        oz::SchedResult srv_sw = oz::sys_baton_switch(srv_b, 50000);   // Recv rendezvouses -> srv runs on cli_b, srv_b returns BLOCKED
+        oz::SchedResult cli_fin = oz::sys_baton_switch(cli_b, 50000);  // srv replies (ReplyRecv returns PEER_CLOSED), client exits on cli_b
+        oz::SchedResult srv_fin = oz::sys_baton_switch(srv_b, 50000);  // srv stores r_rr & exits
+
+        oz::sys_cap_delete(srv_b);
+        oz::sys_cap_delete(srv_t);
+        oz::sys_cap_delete(cli_b);
+        oz::sys_cap_delete(cli_t);
+        oz::sys_cap_delete(ns);
+        oz::sys_cap_delete(nr);
+        oz::sys_cap_delete(ep_recv);
+
+        // IRQHandler embedded irq_endpoint must still return SYS_ERR_WOULDBLOCK
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 63);
+        std::uint32_t irq_ep = oz::sys_irq_configure_budget_ep(irq, 10000);
+        int r_irq = oz::sys_recv(irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
+        oz::sys_irq_configure_budget(irq, 0);
+        oz::sys_cap_delete(irq_ep);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "Pull108 [3/5] RecvEndpoint Recv/ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED",
+                    r_fresh == oz::SYS_ERR_PEER_CLOSED &&
+                    r_open == oz::SYS_ERR_WOULDBLOCK &&
+                    n_poll == 0 && nlo == 0x80ULL &&
+                    r_closed == oz::SYS_ERR_PEER_CLOSED &&
+                    eh_res.code == oz::SYS_ERR_PEER_CLOSED &&
+                    cli_sw.reason == oz::SchedReason::BLOCKED &&
+                    srv_sw.reason == oz::SchedReason::BLOCKED &&
+                    cli_fin.reason == oz::SchedReason::ORPHANED &&
+                    srv_fin.reason == oz::SchedReason::ORPHANED &&
+                    g_p108_srv_recv_res == 0 &&
+                    g_p108_srv_recv_data0 == 0xCAFE108ULL &&
+                    g_p108_srv_recv_badge == 0x99ULL &&
+                    g_p108_srv_rr_res == oz::make_recv_phase_error(oz::SYS_ERR_PEER_CLOSED) &&
+                    oz::is_reply_completed_error(g_p108_srv_rr_res) &&
+                    oz::unwrap_recv_phase_error(g_p108_srv_rr_res) == oz::SYS_ERR_PEER_CLOSED &&
+                    g_p108_cli_call_res == 0 && g_p108_cli_reply_val == 0xBEEF108ULL &&
+                    r_irq == oz::SYS_ERR_WOULDBLOCK);
+    }
+
+    // [4/5] TCBOp::GetFaultInfo: #PF, #UD, Fault IPC cancel fallback & SetContext/ResumeFault lifecycle
+    {
+        // (a) #PF without Fault EP
+        g_p108_pf_va = 0x555600020000ULL;
+        std::uint32_t t_pf = ktest_make_worker(p108_pf_worker, 0x700F25000000ULL);
+        std::uint32_t b_pf = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t fns = 0, fnr = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &fns, &fnr);
+        oz::sys_tcb_set_fault_notification(t_pf, fns, 0x1081ULL, 0);
+        oz::sys_tcb_bind_baton(t_pf, b_pf);
+
+        oz::SchedResult r_pf = oz::sys_baton_switch(b_pf, 50000);
+        std::uint64_t flo = 0;
+        int f_poll = oz::sys_notification_poll(fnr, &flo);
+        oz::TcbFaultInfo fi1{}, fi2{}, fi_after_ctx{}, fi_after_res{};
+        int g1 = oz::sys_tcb_get_fault_info(t_pf, &fi1);
+        int g2 = oz::sys_tcb_get_fault_info(t_pf, &fi2);
+        int sctx = oz::sys_tcb_set_context(
+            t_pf, reinterpret_cast<std::uint64_t>(p108_recovery_worker), 0x700F25000000ULL + 16384);
+        int g3 = oz::sys_tcb_get_fault_info(t_pf, &fi_after_ctx);
+        int rf = oz::sys_tcb_resume_fault(t_pf);
+        int g4 = oz::sys_tcb_get_fault_info(t_pf, &fi_after_res);
+
+        bool pf_ok = (r_pf.reason == oz::SchedReason::BLOCKED &&
+                      f_poll == 0 && flo == 0x1081ULL &&
+                      g1 == 0 && fi1.vector == 14 && fi1.fault_addr == g_p108_pf_va &&
+                      fi1.rip != 0 && fi1.rsp != 0 && (fi1.error_code & 0x2ULL) != 0 &&
+                      g2 == 0 && fi2.vector == fi1.vector && fi2.fault_addr == fi1.fault_addr &&
+                      fi2.rip == fi1.rip && fi2.rsp == fi1.rsp &&
+                      sctx == 0 && g3 == 0 && fi_after_ctx.vector == 14 &&
+                      fi_after_ctx.fault_addr == g_p108_pf_va &&
+                      rf == 0 && g4 == oz::SYS_ERR_INVALID_STATE);
+
+        oz::sys_cap_delete(b_pf);
+        oz::sys_cap_delete(t_pf);
+
+        // (b) #UD
+        std::uint32_t t_ud = ktest_make_worker(p108_ud_worker, 0x700F26000000ULL);
+        std::uint32_t b_ud = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_notification(t_ud, fns, 0x1082ULL, 0);
+        oz::sys_tcb_bind_baton(t_ud, b_ud);
+        oz::SchedResult r_ud = oz::sys_baton_switch(b_ud, 50000);
+        oz::TcbFaultInfo fi_ud{};
+        int g_ud = oz::sys_tcb_get_fault_info(t_ud, &fi_ud);
+        oz::sys_notification_poll(fnr, &flo);
+        bool ud_ok = (r_ud.reason == oz::SchedReason::BLOCKED &&
+                      g_ud == 0 && fi_ud.vector == 6 && fi_ud.error_code == 0 &&
+                      fi_ud.fault_addr == 0 && fi_ud.rip != 0 && fi_ud.rsp != 0);
+        oz::sys_cap_delete(b_ud);
+        oz::sys_cap_delete(t_ud);
+
+        // (c) Fault IPC cancel fallback captures fault info
+        std::uint32_t fep_c = 0, fep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &fep_c, &fep_s);
+        std::uint32_t t_fc = ktest_make_worker(p108_pf_worker, 0x700F27000000ULL);
+        std::uint32_t b_fc = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_set_fault_endpoint(t_fc, fep_c, oz::DEFAULT_FAULT_EP_MASK);
+        oz::sys_tcb_set_fault_notification(t_fc, fns, 0x1083ULL, 0);
+        oz::sys_tcb_bind_baton(t_fc, b_fc);
+        oz::SchedResult r_fc = oz::sys_baton_switch(b_fc, 50000);
+        int g_before_cancel = oz::sys_tcb_get_fault_info(t_fc, &fi1);
+        int c_res = oz::sys_tcb_cancel_ipc(t_fc);
+        int fc_poll = oz::sys_notification_poll(fnr, &flo);
+        oz::TcbFaultInfo fi_fc{};
+        int g_fc = oz::sys_tcb_get_fault_info(t_fc, &fi_fc);
+        bool fc_ok = (r_fc.reason == oz::SchedReason::BLOCKED &&
+                      g_before_cancel == oz::SYS_ERR_INVALID_STATE &&
+                      c_res == 0 && fc_poll == 0 && flo == 0x1083ULL &&
+                      g_fc == 0 && fi_fc.vector == 14 && fi_fc.fault_addr == g_p108_pf_va &&
+                      fi_fc.rip != 0 && fi_fc.rsp != 0);
+
+        oz::sys_cap_delete(b_fc);
+        oz::sys_cap_delete(t_fc);
+        oz::sys_cap_delete(fep_c);
+        oz::sys_cap_delete(fep_s);
+        oz::sys_cap_delete(fns);
+        oz::sys_cap_delete(fnr);
+
+        TEST_REPORT("KTEST", "Pull108 [4/5] TCBOp::GetFaultInfo #PF, #UD, Fault IPC cancel & ResumeFault lifecycle",
+                    pf_ok && ud_ok && fc_ok);
+    }
+
+    // [5/5] TCBOp::GetFaultInfo: rights, state & input-cap validation
+    {
+        oz::TcbFaultInfo fi{};
+        int e_self = oz::sys_tcb_get_fault_info(oz::CAP_SELF_TCB, &fi);
+
+        std::uint32_t t_w = ktest_make_worker(p108_ud_worker, 0x700F28000000ULL);
+        std::uint32_t b_w = oz::sys_baton_create(oz::CAP_RAM);
+        int e_runnable = oz::sys_tcb_get_fault_info(t_w, &fi);
+
+        oz::sys_tcb_bind_baton(t_w, b_w);
+        oz::sys_baton_switch(b_w, 50000); // now BlockedOnFault
+
+        std::uint32_t t_cfg = oz::sys_cap_mint(
+            t_w, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::CONFIGURE).raw());
+        std::uint32_t t_ctx = oz::sys_cap_mint(
+            t_w, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
+        std::uint32_t t_rs = oz::sys_cap_mint(
+            t_w, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::Tcb::READ_STATE).raw());
+
+        int e_cfg = oz::sys_tcb_get_fault_info(t_cfg, &fi);
+        int e_ctx = oz::sys_tcb_get_fault_info(t_ctx, &fi);
+        int ok_rs = oz::sys_tcb_get_fault_info(t_rs, &fi);
+
+        auto bad_cap = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(t_w),
+            static_cast<std::uint64_t>(oz::TCBOp::GetFaultInfo),
+            0, 0, 0, 0,
+            oz::to_root_cptr(b_w));
+
+        oz::TcbFaultInfo h_fi{};
+        auto th = oz::TCBHandle::borrow_root_slot(t_rs);
+        std::int64_t h_res = th.get_fault_info(&h_fi);
+
+        oz::sys_cap_delete(t_cfg);
+        oz::sys_cap_delete(t_ctx);
+        oz::sys_cap_delete(t_rs);
+        oz::sys_cap_delete(b_w);
+        oz::sys_cap_delete(t_w);
+
+        TEST_REPORT("KTEST", "Pull108 [5/5] TCBOp::GetFaultInfo rights, state & input-cap validation",
+                    e_self == oz::SYS_ERR_INVALID_STATE &&
+                    e_runnable == oz::SYS_ERR_INVALID_STATE &&
+                    e_cfg == oz::SYS_ERR_PERM && e_ctx == oz::SYS_ERR_PERM &&
+                    ok_rs == 0 && fi.vector == 6 &&
+                    bad_cap.code == oz::SYS_ERR_INVALID &&
+                    h_res == 0 && h_fi.vector == 6);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -14984,6 +15428,7 @@ extern "C" void _start() {
     oz::ktest::run_hardening_suite2_regression_tests();
     oz::ktest::run_baton_unified_dispatch_exit_tests();
     oz::ktest::run_notification_redesign_tests();
+    oz::ktest::run_pull_state_query_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();
