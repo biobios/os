@@ -41,6 +41,118 @@ static void clear_slot(std::uint32_t slot) {
     oz::sys_cap_delete(slot);
 }
 
+// Helper wrappers for tests that exercise non-Notification features using a RecvNotification slot as a doorbell.
+// Temporary SendNotification caps are deleted immediately; CDT reparents any internal binding CSlot under recv_notif.
+static int ktest_notif_signal(std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_notification_signal(recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_notification_signal(send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
+
+static int ktest_bind_ep_notif(std::uint32_t ep, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
+        return oz::sys_endpoint_bind_notification(ep, 0, 0, 0);
+    }
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_endpoint_bind_notification(ep, recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_endpoint_bind_notification(ep, send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
+
+static int ktest_bind_baton_notif(std::uint32_t baton, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
+        return oz::sys_baton_bind_notification(baton, 0, 0, 0);
+    }
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_baton_bind_notification(baton, recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_baton_bind_notification(baton, send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
+
+static int ktest_bind_tcb_fault_notif(std::uint32_t tcb, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
+        return oz::sys_tcb_set_fault_notification(tcb, 0, 0, 0);
+    }
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_tcb_set_fault_notification(tcb, recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_tcb_set_fault_notification(tcb, send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
+
+static int ktest_bind_irq_notif(std::uint32_t irq, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
+        return oz::sys_irq_set_notification(irq, 0, 0, 0);
+    }
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_irq_set_notification(irq, recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_irq_set_notification(irq, send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
+
+static int ktest_bind_iommu_fault_notif(std::uint32_t grp, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
+        return oz::sys_iommu_group_set_fault_notification(grp, 0, 0, 0);
+    }
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_iommu_group_set_fault_notification(grp, recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_iommu_group_set_fault_notification(grp, send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
 
 namespace oz::ktest {
 
@@ -57,7 +169,7 @@ static void run_cap_handle_raii_tests() {
 
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
         {
-            oz::Notification non_owning(notif_raw, false);
+            oz::RecvNotificationHandle non_owning(notif_raw, false);
             // Destructor runs without deleting notif_raw
         }
         CapInfo info{};
@@ -71,7 +183,7 @@ static void run_cap_handle_raii_tests() {
     {
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
         {
-            oz::Notification owning(notif_raw, true);
+            oz::RecvNotificationHandle owning(notif_raw, true);
             // Destructor deletes notif_raw
         }
         CapInfo info{};
@@ -82,8 +194,8 @@ static void run_cap_handle_raii_tests() {
     // 3. Move construction & source invalidation
     {
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
-        oz::Notification h1(notif_raw, true);
-        oz::Notification h2(static_cast<oz::Notification&&>(h1));
+        oz::RecvNotificationHandle h1(notif_raw, true);
+        oz::RecvNotificationHandle h2(static_cast<oz::RecvNotificationHandle&&>(h1));
 
         bool move_ok = (!h1.is_valid() && h1.cptr() == 0 && h2.is_valid() && h2.cptr() == notif_raw);
         h2.reset();
@@ -98,10 +210,10 @@ static void run_cap_handle_raii_tests() {
         std::uint32_t notif_old = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t notif_new = oz::sys_notification_create(oz::CAP_RAM);
 
-        oz::Notification h_dest(notif_old, true);
+        oz::RecvNotificationHandle h_dest(notif_old, true);
         {
-            oz::Notification h_src(notif_new, true);
-            h_dest = static_cast<oz::Notification&&>(h_src);
+            oz::RecvNotificationHandle h_src(notif_new, true);
+            h_dest = static_cast<oz::RecvNotificationHandle&&>(h_src);
         }
         CapInfo info_old{}, info_new{};
         bool old_deleted = (oz::sys_cap_identify(notif_old, &info_old) != 0);
@@ -116,10 +228,10 @@ static void run_cap_handle_raii_tests() {
     // 5. Self move-assignment protection
     {
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
-        oz::Notification h(notif_raw, true);
+        oz::RecvNotificationHandle h(notif_raw, true);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wself-move"
-        h = static_cast<oz::Notification&&>(h);
+        h = static_cast<oz::RecvNotificationHandle&&>(h);
 #pragma GCC diagnostic pop
 
         CapInfo info{};
@@ -134,7 +246,7 @@ static void run_cap_handle_raii_tests() {
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
         std::uint64_t released_cptr = 0;
         {
-            oz::Notification h(notif_raw, true);
+            oz::RecvNotificationHandle h(notif_raw, true);
             released_cptr = h.release();
         }
         CapInfo info{};
@@ -147,7 +259,7 @@ static void run_cap_handle_raii_tests() {
     // 7. Reset self-assignment protection
     {
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
-        oz::Notification h(notif_raw, true);
+        oz::RecvNotificationHandle h(notif_raw, true);
         h.reset(notif_raw, true); // Self-reset with same cptr
 
         CapInfo info{};
@@ -161,7 +273,7 @@ static void run_cap_handle_raii_tests() {
     // 8. Base class pointer polymorphic deletion
     {
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
-        oz::CapHandle* base_ptr = new oz::Notification(notif_raw, true);
+        oz::CapHandle* base_ptr = new oz::RecvNotificationHandle(notif_raw, true);
         delete base_ptr; // Must invoke virtual ~CapHandle()
 
         CapInfo info{};
@@ -176,14 +288,16 @@ static void run_cap_handle_raii_tests() {
         TEST_REPORT("KTEST", "CapHandle 64-bit cptr allocator guard", true);
     }
 
-    // 10. Typed handle operations (Notification::create, signal, poll)
+    // 10. Typed handle operations (RecvNotificationHandle::create, SendNotificationHandle::signal, poll)
     {
-        auto notif = oz::Notification::create();
+        auto notif = oz::RecvNotificationHandle::create();
         bool created_ok = notif.is_valid();
-        std::int64_t sig_ret = notif.signal(0x999);
-        std::uint64_t val = 0;
-        std::int64_t poll_ret = notif.poll(&val);
-        bool ops_ok = (sig_ret == 0 && poll_ret == 0 && val == 0x999);
+        std::uint32_t snd_slot = oz::sys_notification_create_sender(notif.cap());
+        oz::SendNotificationHandle sender = oz::SendNotificationHandle::own_root_slot(snd_slot);
+        std::int64_t sig_ret = sender.signal(0x999, 0x888);
+        std::uint64_t lo = 0, hi = 0;
+        std::int64_t poll_ret = notif.poll(&lo, &hi);
+        bool ops_ok = (sig_ret == 0 && poll_ret == 0 && lo == 0x999 && hi == 0x888);
 
         TEST_REPORT("KTEST", "CapHandle typed wrapper functionality", created_ok && ops_ok);
     }
@@ -272,7 +386,7 @@ static void run_capability_semantics_tests() {
         TEST_REPORT("KTEST", "Notification creation", true);
 
         // Test manual signal and poll
-        oz::sys_notification_signal(notif_cap, 0x42);
+        ktest_notif_signal(notif_cap, 0x42);
         std::uint64_t polled_bits = 0;
         bool sig_poll_ok = (oz::sys_notification_poll(notif_cap, &polled_bits) == 0 && polled_bits == 0x42);
         TEST_REPORT("KTEST", "Notification signal & poll", sig_poll_ok);
@@ -280,7 +394,7 @@ static void run_capability_semantics_tests() {
         // Test Bound Notification with Channel
         std::uint32_t b_ep0 = 0, b_ep1 = 0;
         if (oz::sys_endpoint_create(oz::CAP_RAM, &b_ep0, &b_ep1)) {
-            if (oz::sys_endpoint_bind_notification(b_ep1, notif_cap, 0x100) == 0) {
+            if (ktest_bind_ep_notif(b_ep1, notif_cap, 0x100) == 0) {
                 oz::sys_cap_delete(b_ep0);
 
                 std::uint64_t close_bits = 0;
@@ -333,13 +447,13 @@ static void run_capability_semantics_tests() {
                 int revoke_res = oz::sys_cap_revoke(orig_notif);
 
                 // orig_notif should still be valid
-                int sig_res = oz::sys_notification_signal(orig_notif, 0xAA);
+                int sig_res = ktest_notif_signal(orig_notif, 0xAA);
                 std::uint64_t val = 0;
                 int poll_res = oz::sys_notification_poll(orig_notif, &val);
                 bool orig_valid = (revoke_res == 0 && sig_res == 0 && poll_res == 0 && val == 0xAA);
 
                 // copied_notif should be invalidated
-                bool copied_invalid = (oz::sys_notification_signal(copied_notif, 0xBB) != 0) &&
+                bool copied_invalid = (ktest_notif_signal(copied_notif, 0xBB) != 0) &&
                                       (oz::sys_cap_delete(copied_notif) != 0);
 
                 // orig_notif deletion should succeed
@@ -903,7 +1017,7 @@ static void run_baton_scheduling_tests() {
     std::uint32_t zero_notif = oz::sys_notification_create(oz::CAP_RAM);
     std::uint32_t zero_baton = oz::sys_baton_create(oz::CAP_RAM);
     static constexpr std::uint64_t ZERO_BADGE = (1ULL << 8);
-    oz::sys_baton_bind_notification(zero_baton, zero_notif, ZERO_BADGE);
+    ktest_bind_baton_notif(zero_baton, zero_notif, ZERO_BADGE);
 
     std::uint32_t zero_tcb = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t zero_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
@@ -1071,9 +1185,6 @@ static void run_baton_scheduling_tests() {
                           reinterpret_cast<std::uint64_t>(test_irq_replenish_handler_entry), istack_top);
 
     std::uint32_t own_baton = oz::sys_baton_create(oz::CAP_RAM);
-    std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
-    static constexpr std::uint64_t IRQ_BADGE = (1ULL << 12);
-    oz::sys_tcb_bind_sched_notification(ithread, inotif, IRQ_BADGE);
     oz::sys_tcb_bind_baton(ithread, own_baton);
 
     g_irq_replenish_step = 0;
@@ -1096,7 +1207,6 @@ static void run_baton_scheduling_tests() {
     oz::sys_cap_delete(normal_baton);
     oz::sys_cap_delete(ithread);
     oz::sys_cap_delete(own_baton);
-    oz::sys_cap_delete(inotif);
 }
 
 // =============================================================================
@@ -1228,7 +1338,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t nb6_own_baton = oz::sys_baton_create(oz::CAP_RAM);
     std::uint32_t nb6_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_NB6 = 0xBEEF;
-    oz::sys_baton_bind_notification(nb6_own_baton, nb6_notif, BADGE_NB6);
+    ktest_bind_baton_notif(nb6_own_baton, nb6_notif, BADGE_NB6);
     oz::sys_tcb_bind_baton(nb6_srv_tcb, nb6_own_baton);
 
     oz::SchedResult nb6_init_res = oz::sys_baton_switch(nb6_own_baton, 50000);
@@ -1279,7 +1389,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t dead_own_baton = oz::sys_baton_create(oz::CAP_RAM);
     std::uint32_t dead_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_DEAD = 0xDEAD;
-    oz::sys_baton_bind_notification(dead_own_baton, dead_notif, BADGE_DEAD);
+    ktest_bind_baton_notif(dead_own_baton, dead_notif, BADGE_DEAD);
     oz::sys_tcb_bind_baton(dead_srv_tcb, dead_own_baton);
 
     oz::sys_baton_switch(dead_own_baton, 50000);
@@ -1300,7 +1410,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     bool srv_paused = (d_res1.reason == oz::SchedReason::BLOCKED);
 
     oz::sys_cap_delete(dead_cli_tcb);
-    oz::sys_notification_signal(g_dead_cli_pause_notif, 1);
+    ktest_notif_signal(g_dead_cli_pause_notif, 1);
 
     oz::SchedResult d_res2 = oz::sys_baton_switch(dead_cli_baton);
     bool orphaned_detected = (d_res2.reason == oz::SchedReason::ORPHANED);
@@ -1400,7 +1510,7 @@ static void run_dual_baton_nonblocking_ipc_tests() {
     std::uint32_t cf_cli_baton = oz::sys_baton_create(oz::CAP_RAM);
     std::uint32_t cf_cli_notif = oz::sys_notification_create(oz::CAP_RAM);
     static constexpr std::uint64_t BADGE_CF_CLI = 0xCA11;
-    oz::sys_baton_bind_notification(cf_cli_baton, cf_cli_notif, BADGE_CF_CLI);
+    ktest_bind_baton_notif(cf_cli_baton, cf_cli_notif, BADGE_CF_CLI);
     oz::sys_tcb_bind_baton(cf_cli_tcb, cf_cli_baton);
 
     // Client runs FIRST: blocks on Call 先行 (C-3)
@@ -1467,7 +1577,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
     bool step1_ok = (g_h_explicit_counter == 1 && res.reason == oz::SchedReason::BLOCKED);
 
     // Signal notification and resume to complete
-    oz::sys_notification_signal(g_h_explicit_pause_notif, 1);
+    ktest_notif_signal(g_h_explicit_pause_notif, 1);
     res = oz::sys_baton_switch(ex_baton);
     bool step2_ok = (g_h_explicit_counter == 2 && (res.reason == oz::SchedReason::ORPHANED));
     TEST_REPORT("KTEST", "Explicit quantum switch & notification resume", step1_ok && step2_ok);
@@ -1546,7 +1656,7 @@ static void run_hierarchical_cartesian_scheduling_tests() {
                           reinterpret_cast<std::uint64_t>(test_h_crash_worker), cr_stack_top);
     std::uint32_t cr_baton = oz::sys_baton_create(oz::CAP_RAM);
     std::uint32_t cr_fn = oz::sys_notification_create(oz::CAP_RAM);
-    oz::sys_tcb_set_fault_notification(cr_tcb, cr_fn, 0xF001ULL);
+    ktest_bind_tcb_fault_notif(cr_tcb, cr_fn, 0xF001ULL);
     oz::sys_tcb_bind_baton(cr_tcb, cr_baton);
 
     res = oz::sys_baton_switch(cr_baton, 50000);
@@ -1645,14 +1755,14 @@ static void run_capability_lifecycle_new_spec_tests() {
                     // Delete intermediate node (notif_child)
                     // notif_copy should be reparented to ut_child's slab/ram tree and remain functional
                     int del_res = oz::sys_cap_delete(notif_child);
-                    oz::sys_notification_signal(notif_copy, 0x123);
+                    ktest_notif_signal(notif_copy, 0x123);
                     std::uint64_t polled = 0;
                     int poll_res = oz::sys_notification_poll(notif_copy, &polled);
                     bool reparent_ok = (del_res == 0 && poll_res == 0 && polled == 0x123);
 
                     // Reset root RAM of subtree (ut_child) -> notif_copy must be pruned
                     oz::sys_ram_reset(ut_child);
-                    bool pruned_ok = (oz::sys_notification_signal(notif_copy, 0x456) != 0);
+                    bool pruned_ok = (ktest_notif_signal(notif_copy, 0x456) != 0);
 
                     TEST_REPORT("KTEST", "Hierarchical CDT reparenting & subtree reset", reparent_ok && pruned_ok);
                 } else {
@@ -1821,7 +1931,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         // While CAP_IRQ_CNODE[0x49] and irq_h2 remain, irq_ep stays alive
         std::uint32_t test_n = oz::sys_notification_create(oz::CAP_RAM);
         int set_notif_alive = (test_n != oz::INVALID_CAP_ID)
-                                  ? oz::sys_irq_set_notification(irq_h2, test_n, 0x11)
+                                  ? ktest_bind_irq_notif(irq_h2, test_n, 0x11)
                                   : -1;
         // Relocate boot cap out of CAP_IRQ_CNODE[0x49] via Copy+Delete so deleting irq_h2 + tmp_slot hits refcount == 0
         int copied_boot = static_cast<int>(oz::sys_invoke(
@@ -1873,7 +1983,7 @@ static void run_capability_lifecycle_new_spec_tests() {
             oz::sys_baton_switch(sender_baton);
 
             // Verify: transferred cap is still in CSpace and functional!
-            oz::sys_notification_signal(g_lazy_transferred_cap, 0x777);
+            ktest_notif_signal(g_lazy_transferred_cap, 0x777);
             std::uint64_t polled_lazy = 0;
             bool cap_intact = (oz::sys_notification_poll(g_lazy_transferred_cap, &polled_lazy) == 0 && polled_lazy == 0x777);
 
@@ -2035,7 +2145,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         if (oz::sys_endpoint_create(oz::CAP_RAM, &ep0, &ep1)) {
             std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_RAM);
             // Mint with READ | REVOKE (no DUPLICATE)
-            std::uint32_t no_dup = oz::sys_cap_mint(notif_cap, oz::CapRights::for_notification(oz::SlotRights::REVOKE, oz::CommRights::NONE, oz::ObjectRights::Notification::READ).raw());
+            std::uint32_t no_dup = oz::sys_cap_mint(notif_cap, oz::CapRights::for_recv_notification(oz::SlotRights::REVOKE, oz::CommRights::NONE, oz::ObjectRights::RecvNotification::WAIT).raw());
             if (no_dup != oz::INVALID_CAP_ID) {
                 oz::IPCMessage send_msg{};
                 send_msg.has_cap = true;
@@ -2140,7 +2250,7 @@ static void run_hierarchical_pagetable_tests() {
                           tcb != oz::INVALID_CAP_ID && cn != oz::INVALID_CAP_ID && fr != oz::INVALID_CAP_ID);
 
         int reset_res = arena_ok ? oz::sys_ram_reset(arena) : -1;
-        bool rev_ok = (reset_res == 0 && oz::sys_notification_signal(notifs[0], 1) != 0);
+        bool rev_ok = (reset_res == 0 && ktest_notif_signal(notifs[0], 1) != 0);
         std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
         bool info_ok = (arena_ok && oz::sys_ram_get_info(arena, &tot_b, &rem_b, &rem_p) == 0 &&
                         tot_b == 2uz * 4096 && rem_b == 2uz * 4096 && rem_p == 2);
@@ -2534,14 +2644,14 @@ void run_invocation_pipeline_tests() {
         );
         bool copy_ok = (ret_copy == 0);
 
-        // CNodeOp::Mint: sub_slot1 -> sub_slot2 inside sub-CNode with badge 0xBEEF (receiver is cnode_cap)
+        // CNodeOp::Mint: sub_slot1 -> sub_slot2 inside sub-CNode (receiver is cnode_cap)
         std::int64_t ret_mint = oz::sys_invoke(
             cnode_cap,
             static_cast<std::uint64_t>(oz::CNodeOp::Mint),
             sub_slot2,
             sub_slot1,
-            static_cast<std::uint64_t>(oz::CapRights::for_notification(oz::SlotRights::REVOKE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw()),
-            0xBEEF
+            static_cast<std::uint64_t>(oz::CapRights::for_recv_notification(oz::SlotRights::REVOKE, oz::CommRights::NONE, oz::ObjectRights::RecvNotification::WAIT).raw()),
+            0
         );
         bool mint_ok = (ret_mint == 0);
 
@@ -2572,7 +2682,7 @@ void run_invocation_pipeline_tests() {
         // CNodeOp::Identify: identify sub_slot2 inside sub-CNode (pointer-free register return)
         CapInfo id_info{};
         std::int64_t ret_id = oz::CNodeHandle::borrow(cnode_cap).identify(sub_slot2, &id_info);
-        bool id_ok = (ret_id == 0 && id_info.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool id_ok = (ret_id == 0 && id_info.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         // CNodeOp::Delete: delete sub_slot2 inside sub-CNode
         std::int64_t ret_delete = oz::sys_invoke(
@@ -2628,7 +2738,7 @@ void run_invocation_pipeline_tests() {
 
         CapInfo leaf_info{};
         std::int64_t ret_multi_id = oz::CNodeHandle::borrow(root_cnode).identify(multi_cptr, &leaf_info);
-        bool multi_id_ok = (ret_multi_id == 0 && leaf_info.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool multi_id_ok = (ret_multi_id == 0 && leaf_info.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         // Delete leaf via multi-level cptr traversal
         std::int64_t ret_multi_del = oz::sys_invoke(
@@ -2651,24 +2761,27 @@ void run_invocation_pipeline_tests() {
                     ret_mount == 0 && ret_place == 0 && multi_id_ok && multi_del_ok && multi_gone_ok);
     }
 
-    // 2. Notification Invocation (Signal & Poll) via sys_invoke
+    // 2. Notification Invocation (CreateSendNotification, Signal & Poll) via sys_invoke
     {
         std::uint32_t notif_cap = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t send_cap = oz::sys_notification_create_sender(notif_cap);
 
         std::int64_t ret_sig = oz::sys_invoke(
-            notif_cap,
-            static_cast<std::uint64_t>(oz::NotifOp::Signal),
-            0xCAFE
+            send_cap,
+            static_cast<std::uint64_t>(oz::SendNotificationOp::Signal),
+            0xCAFE,
+            0xBABE
         );
         bool sig_ok = (ret_sig == 0);
 
         auto poll_res = oz::sys_invoke_ipc(
             static_cast<std::uint64_t>(oz::Syscall::Call),
             notif_cap,
-            static_cast<std::uint64_t>(oz::NotifOp::Poll)
+            static_cast<std::uint64_t>(oz::RecvNotificationOp::Poll)
         );
-        bool poll_ok = (poll_res.code == 0 && poll_res.rdx == 0xCAFE);
+        bool poll_ok = (poll_res.code == 0 && poll_res.rdx == 0xCAFE && poll_res.r10 == 0xBABE);
 
+        oz::sys_cap_delete(send_cap);
         oz::sys_cap_delete(notif_cap);
         TEST_REPORT("KTEST", "sys_invoke Notification Signal and Poll", sig_ok && poll_ok);
     }
@@ -2696,26 +2809,22 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke TCB operations", setup_ok && resume_rejected && susp_rejected && id_ok && time_ok);
     }
 
-    // 4. RAM Invocation (Retype -> Notification) via sys_invoke_ipc (r13 output)
+    // 4. RAM Invocation (Retype -> RecvNotification) via sys_invoke_ipc (r13 output)
     {
         std::uint32_t target_slot = oz::g_slot_allocator.allocate_one();
         auto ret_retype = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM,
             static_cast<std::uint64_t>(oz::RamOp::Retype),
-            static_cast<std::uint64_t>(oz::ObjectType::Notification),
+            static_cast<std::uint64_t>(oz::ObjectType::RecvNotification),
             0, 0, 0, 0,
             oz::to_root_cptr(target_slot)
         );
         bool retype_ok = (ret_retype.code == 0 && ret_retype.has_cap && ret_retype.rsi == 0);
 
-        // Verify the created object can be signalled
-        std::int64_t ret_sig = oz::sys_invoke(
-            target_slot,
-            static_cast<std::uint64_t>(oz::NotifOp::Signal),
-            0x1234
-        );
-        bool sig_ok = (ret_sig == 0);
+        // Verify the created object can create a sender and be signalled
+        int sig_ok_res = ktest_notif_signal(target_slot, 0x1234);
+        bool sig_ok = (sig_ok_res == 0);
 
         oz::sys_cap_delete(target_slot);
         TEST_REPORT("KTEST", "sys_invoke RAM Retype (Notification)", retype_ok && sig_ok);
@@ -2747,7 +2856,7 @@ void run_invocation_pipeline_tests() {
         bool create_ok = (baton != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        int ret_bind = oz::sys_baton_bind_notification(baton, notif, 0x777);
+        int ret_bind = ktest_bind_baton_notif(baton, notif, 0x777);
         bool bind_ok = (ret_bind == 0);
 
         oz::sys_cap_delete(notif);
@@ -2761,7 +2870,7 @@ void run_invocation_pipeline_tests() {
         bool irq_create_ok = (irq_slot != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        int ret_set_notif = oz::sys_irq_set_notification(irq_slot, notif, 0x555);
+        int ret_set_notif = ktest_bind_irq_notif(irq_slot, notif, 0x555);
         bool set_notif_ok = (ret_set_notif == 0);
 
         std::uint32_t ep_slot = oz::sys_irq_configure_budget_ep(irq_slot, 5000);
@@ -2878,18 +2987,18 @@ void run_step3_ipc_tests() {
         bool cap_attached = call_res.has_cap;
 
         // Test signaling the received reply cap in client_recv_slot
-        int sig_res = oz::sys_notification_signal(client_recv_slot, 0x777);
+        int sig_res = ktest_notif_signal(client_recv_slot, 0x777);
         bool reply_cap_valid = (sig_res == 0);
 
         // Test signaling the received cap in s_dest on server
-        int srv_sig_res = oz::sys_notification_signal(s_dest, 0x888);
+        int srv_sig_res = ktest_notif_signal(s_dest, 0x888);
         bool srv_cap_valid = (srv_sig_res == 0);
 
         oz::sys_cap_delete(client_recv_slot);
         oz::sys_cap_delete(s_dest);
         oz::sys_cap_delete(ep_cli);
         oz::sys_cap_delete(ep_srv);
-        oz::g_slot_allocator.free(client_send_cap);
+        oz::sys_cap_delete(client_send_cap);
 
         TEST_REPORT("KTEST", "Hybrid Cap Transfer & 5-word Zero-Copy Register IPC",
                     call_ok && regs_ok && cap_attached && reply_cap_valid && srv_cap_valid &&
@@ -2919,7 +3028,7 @@ void run_step3_ipc_tests() {
         bool perm_rejected = (res.code == oz::SYS_ERR_PERM);
 
         // Verify source cap not destroyed
-        int sig_ok = oz::sys_notification_signal(notif, 1);
+        int sig_ok = ktest_notif_signal(notif, 1);
         bool src_preserved = (sig_ok == 0);
 
         oz::sys_cap_delete(notif);
@@ -2940,7 +3049,7 @@ void run_step3_ipc_tests() {
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t notif_no_dup = oz::g_slot_allocator.allocate_one();
         clear_slot(notif_no_dup);
-        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, notif_no_dup, notif, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::READ | oz::ObjectRights::Notification::WRITE).raw(), 0);
+        oz::sys_cap_mint(oz::CAP_SELF_CSPACE, notif_no_dup, notif, oz::CapRights::for_recv_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::RecvNotification::WAIT).raw(), 0);
 
         std::uint64_t send_cptr = oz::to_root_cptr(notif_no_dup);
         std::uint64_t rax = oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY);
@@ -3037,7 +3146,7 @@ void run_step3_ipc_tests() {
         oz::sys_baton_switch(srv_baton, 50000);
 
         bool call_ok = (call_res.code == 0);
-        int sig_res = oz::sys_notification_signal(s_dest, 0x999);
+        int sig_res = ktest_notif_signal(s_dest, 0x999);
         bool srv_cap_valid = (sig_res == 0);
 
         oz::sys_cap_delete(s_dest);
@@ -3461,7 +3570,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         // Caller capability must remain untouched and fully valid
         CapInfo sinfo{};
         std::int64_t ret_sinfo = oz::sys_cap_identify(secret_notif, &sinfo);
-        bool caller_cap_intact = (ret_sinfo == 0 && sinfo.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool caller_cap_intact = (ret_sinfo == 0 && sinfo.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         oz::sys_cap_delete(secret_notif);
         oz::sys_cap_delete(cnode_cap);
@@ -3488,7 +3597,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
 
         CapInfo cinfo5{};
         std::int64_t res_id5 = oz::CNodeHandle::root().identify(dest_2lvl_5, &cinfo5);
-        bool id5_ok = (res_id5 == 0 && cinfo5.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool id5_ok = (res_id5 == 0 && cinfo5.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         // Relocate test_notif -> child_cnode[6] via Insert + Delete
         int res_ins6 = oz::sys_cspace_cap_insert(child_cnode, 6, test_notif, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
@@ -3504,7 +3613,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         std::uint64_t dest_2lvl_6 = oz::compose_cptr(child_cnode, 6);
         CapInfo cinfo6{};
         std::int64_t res_id6 = oz::CNodeHandle::root().identify(dest_2lvl_6, &cinfo6);
-        bool id6_ok = (res_id6 == 0 && cinfo6.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool id6_ok = (res_id6 == 0 && cinfo6.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         oz::sys_cap_delete(child_cnode);
 
@@ -3559,8 +3668,8 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
         CapInfo b_info7{}, b_info8{};
         std::int64_t res_b7 = oz::CNodeHandle::root().identify(c2c_dest_copy, &b_info7);
         std::int64_t res_b8 = oz::CNodeHandle::root().identify(c2c_dest_move, &b_info8);
-        bool b_ok = (res_b7 == 0 && b_info7.type == static_cast<std::uint8_t>(CapType::Notification) &&
-                     res_b8 == 0 && b_info8.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool b_ok = (res_b7 == 0 && b_info7.type == static_cast<std::uint8_t>(CapType::RecvNotification) &&
+                     res_b8 == 0 && b_info8.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         // 5. Child-to-Parent capability retrieval via parent CPTR_ROOT (Copy + Delete)
         std::uint32_t ret_slot = oz::g_slot_allocator.allocate_one();
@@ -3581,7 +3690,7 @@ inline void run_cnode_receiver_scope_and_hierarchy_tests() {
 
         CapInfo ret_info{};
         int id_ret = oz::sys_cap_identify(ret_slot, &ret_info);
-        bool ret_valid = (id_ret == 0 && ret_info.type == static_cast<std::uint8_t>(CapType::Notification));
+        bool ret_valid = (id_ret == 0 && ret_info.type == static_cast<std::uint8_t>(CapType::RecvNotification));
 
         // child_b[8] should now be null
         CapInfo b8_after{};
@@ -3829,7 +3938,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t RR_BADGE = 0x1234;
         if (with_own) {
-            oz::sys_baton_bind_notification(srv_b, srv_notif, RR_BADGE);
+            ktest_bind_baton_notif(srv_b, srv_notif, RR_BADGE);
         }
         oz::sys_tcb_bind_baton(srv_tcb, srv_b);
         oz::sys_baton_switch(srv_b, 50000);
@@ -3855,7 +3964,7 @@ static void run_state_machine_and_replyrecv_tests() {
             oz::sys_cap_delete(srv_b);
         } else {
             std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_baton_bind_notification(b2, srv_notif, RR_BADGE);
+            ktest_bind_baton_notif(b2, srv_notif, RR_BADGE);
             oz::sys_tcb_bind_baton(srv_tcb, b2);
             std::uint64_t badge = 0;
             notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == RR_BADGE);
@@ -3894,7 +4003,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t SR_BADGE = 0x5678;
         if (with_own) {
-            oz::sys_baton_bind_notification(srv_b, srv_notif, SR_BADGE);
+            ktest_bind_baton_notif(srv_b, srv_notif, SR_BADGE);
         }
         oz::sys_tcb_bind_baton(srv_tcb, srv_b);
         oz::sys_baton_switch(srv_b, 50000);
@@ -3920,7 +4029,7 @@ static void run_state_machine_and_replyrecv_tests() {
             oz::sys_cap_delete(srv_b);
         } else {
             std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
-            oz::sys_baton_bind_notification(b2, srv_notif, SR_BADGE);
+            ktest_bind_baton_notif(b2, srv_notif, SR_BADGE);
             oz::sys_tcb_bind_baton(srv_tcb, b2);
             std::uint64_t badge = 0;
             notif_ok = (oz::sys_notification_poll(srv_notif, &badge) == 0 && badge == SR_BADGE);
@@ -3950,8 +4059,8 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t u_fnotif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t U_BADGE = 0xAAA1;
         static constexpr std::uint64_t U_FBADGE = 0xFA01;
-        oz::sys_baton_bind_notification(u_baton, u_notif, U_BADGE);
-        oz::sys_tcb_set_fault_notification(u_tcb, u_fnotif, U_FBADGE);
+        ktest_bind_baton_notif(u_baton, u_notif, U_BADGE);
+        ktest_bind_tcb_fault_notif(u_tcb, u_fnotif, U_FBADGE);
         oz::sys_tcb_bind_baton(u_tcb, u_baton);
 
         // Fresh TCB starts Runnable -> BindBaton immediately fires 1st Ready notification
@@ -3999,7 +4108,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t b_baton2 = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t B_BADGE = 0xBBB2;
-        oz::sys_baton_bind_notification(b_baton2, w_notif, B_BADGE);
+        ktest_bind_baton_notif(b_baton2, w_notif, B_BADGE);
 
         oz::sys_tcb_bind_baton(b_tcb, b_baton1);
         oz::SchedResult r1 = oz::sys_baton_switch(b_baton1, 50000);
@@ -4011,7 +4120,7 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::SchedResult r2 = oz::sys_baton_switch(b_baton2, 50000);
         bool still_blocked = (r2.reason == oz::SchedReason::BLOCKED && !g_sm_woke);
 
-        oz::sys_notification_signal(g_sm_notif, 1);
+        ktest_notif_signal(g_sm_notif, 1);
         std::uint64_t poll2 = 0;
         bool woke_notif = (oz::sys_notification_poll(w_notif, &poll2) == 0 && poll2 == B_BADGE);
         oz::SchedResult r3 = oz::sys_baton_switch(b_baton2, 50000);
@@ -4035,7 +4144,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t sp_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t sp_notif = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(sp_tcb, sp_baton);
-        oz::sys_baton_bind_notification(sp_baton, sp_notif, 0xCCC3);
+        ktest_bind_baton_notif(sp_baton, sp_notif, 0xCCC3);
 
         std::uint64_t dummy = 0;
         oz::sys_notification_poll(sp_notif, &dummy); // clear initial sync
@@ -4060,7 +4169,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t srv_b = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(srv_tcb, srv_b);
-        oz::sys_baton_bind_notification(srv_b, srv_notif, 0xDDD4);
+        ktest_bind_baton_notif(srv_b, srv_notif, 0xDDD4);
         oz::sys_notification_poll(srv_notif, &dummy);
 
         oz::SchedResult sres = oz::sys_baton_switch(srv_b, 50000); // enters BlockedOnRecv
@@ -4116,7 +4225,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t pf_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t pf_fn = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(pf_tcb, pf_c);
-        oz::sys_tcb_set_fault_notification(pf_tcb, pf_fn, 0xF002ULL);
+        ktest_bind_tcb_fault_notif(pf_tcb, pf_fn, 0xF002ULL);
         oz::sys_tcb_bind_baton(pf_tcb, pf_baton);
 
         oz::SchedResult r1 = oz::sys_baton_switch(pf_baton, 50000);
@@ -4155,7 +4264,7 @@ static void run_state_machine_and_replyrecv_tests() {
         std::uint32_t iw_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t iw_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t IW_BADGE = 0xEEE5;
-        oz::sys_baton_bind_notification(iw_baton, iw_notif, IW_BADGE);
+        ktest_bind_baton_notif(iw_baton, iw_notif, IW_BADGE);
         oz::sys_tcb_bind_baton(iw_tcb, iw_baton);
 
         std::uint64_t dummy = 0;
@@ -4199,7 +4308,7 @@ static void run_state_machine_and_replyrecv_tests() {
         oz::sys_vspace_map_with_pagetables(child_vs, oz::CAP_RAM, v_stk, 0x700319000000ULL, 0x03, 4096);
 
         ktest_tcb_configure(v_tcb, oz::CAP_SELF_CSPACE, child_vs, 0x00400000ULL, 0x700319001000ULL);
-        oz::sys_tcb_set_fault_notification(v_tcb, v_fnotif, 0xFA02ULL);
+        ktest_bind_tcb_fault_notif(v_tcb, v_fnotif, 0xFA02ULL);
         oz::sys_tcb_bind_baton(v_tcb, v_baton);
 
         // Before destroying child_vs -> runs cleanly until TIMEOUT (no fault)
@@ -4250,8 +4359,9 @@ static void run_state_machine_and_replyrecv_tests() {
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, ex_stk, stack_va, 0x03, 16384);
 
             oz::sys_cspace_cap_insert(ex_cs, oz::CAP_SELF_TCB, ex_tcb, static_cast<std::uint32_t>(oz::CapRights::ALL));
-            oz::sys_cspace_cap_insert(ex_cs, oz::CAP_EXIT_NOTIF, exit_notif,
-                                      oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::NONE, oz::ObjectRights::Notification::WRITE).raw());
+            oz::sys_notification_create_sender_in(
+                exit_notif, ex_cs, oz::CAP_EXIT_NOTIF,
+                oz::CapRights::for_send_notification(oz::SlotRights::NONE, oz::CommRights::NONE).raw());
 
             ktest_tcb_configure(ex_tcb, ex_cs, oz::CAP_SELF_VSPACE,
                                   reinterpret_cast<std::uint64_t>(sm_sys_exit_worker), stack_va + 16384);
@@ -4462,7 +4572,7 @@ static void run_single_kernel_stack_tests() {
         std::uint32_t b1 = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t b2 = oz::sys_baton_create(oz::CAP_RAM);
         // Bind baton b1 to the SAME notification to exercise reverse-unbind-before-wake
-        oz::sys_baton_bind_notification(b1, g_s2_notif, 0x1111);
+        ktest_bind_baton_notif(b1, g_s2_notif, 0x1111);
         oz::sys_tcb_bind_baton(t1, b1);
         oz::sys_tcb_bind_baton(t2, b2);
         std::uint64_t dummy = 0;
@@ -4502,13 +4612,13 @@ static void run_single_kernel_stack_tests() {
         oz::sys_tcb_bind_baton(t, b);
 
         oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
-        oz::sys_notification_signal(g_s2_notif, 0);
+        ktest_notif_signal(g_s2_notif, 0);
         oz::SchedResult r2 = oz::sys_baton_switch(b, 50000);
         bool stayed_blocked = (r1.reason == oz::SchedReason::BLOCKED &&
                                r2.reason == oz::SchedReason::BLOCKED &&
                                g_s2_wait1_res == -1);
 
-        oz::sys_notification_signal(g_s2_notif, 0x42ULL);
+        ktest_notif_signal(g_s2_notif, 0x42ULL);
         oz::SchedResult r3 = oz::sys_baton_switch(b, 50000);
         bool woke_on_nonzero = (g_s2_wait1_res == 0 &&
                                 g_s2_wait1_badge == 0x42ULL &&
@@ -4582,7 +4692,7 @@ static void run_single_kernel_stack_tests() {
         std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(t, ep_c);
-        oz::sys_tcb_set_fault_notification(t, fn, 0xF003ULL);
+        ktest_bind_tcb_fault_notif(t, fn, 0xF003ULL);
         oz::sys_tcb_bind_baton(t, b);
 
         oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
@@ -4859,7 +4969,7 @@ void run_cnode_and_endpoint_rights_tests() {
         oz::sys_cap_delete(wtcb2);
         oz::sys_cap_delete(wbat2);
 
-        bool got_reply_cap = (gr_res.code == 0 && gr_res.has_cap && oz::sys_notification_signal(cli_recv_slot, 1) == 0);
+        bool got_reply_cap = (gr_res.code == 0 && gr_res.has_cap && ktest_notif_signal(cli_recv_slot, 1) == 0);
 
         oz::sys_cap_delete(cli_recv_slot);
         oz::sys_cap_delete(tmp_notif);
@@ -4879,23 +4989,22 @@ void run_cnode_and_endpoint_rights_tests() {
         std::uint32_t ep_ro = oz::sys_cap_mint(
             ep_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::RecvEndpoint::RECV).raw());
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t notif_ro = oz::sys_cap_mint(
-            notif, oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Notification::READ).raw());
+        std::uint32_t notif_send = oz::sys_notification_create_sender(notif);
 
-        int bind_ep_ro = oz::sys_recv_endpoint_bind_notification(ep_ro, notif, 1);
+        int bind_ep_ro = oz::sys_recv_endpoint_bind_notification(ep_ro, notif_send, 1);
         int unbind_ep_ro = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(ep_ro));
-        int bind_notif_ro = oz::sys_recv_endpoint_bind_notification(ep_recv, notif_ro, 1);
-        int bind_ok = oz::sys_recv_endpoint_bind_notification(ep_recv, notif, 1);
+        int bind_notif_ro = oz::sys_recv_endpoint_bind_notification(ep_recv, notif, 1); // RecvNotification rejected
+        int bind_ok = oz::sys_recv_endpoint_bind_notification(ep_recv, notif_send, 1);
         int unbind_ok = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(ep_recv));
 
-        oz::sys_cap_delete(notif_ro);
+        oz::sys_cap_delete(notif_send);
         oz::sys_cap_delete(notif);
         oz::sys_cap_delete(ep_ro);
         oz::sys_cap_delete(ep_recv);
 
         TEST_REPORT("KTEST", "RecvEndpoint BindNotification/UnbindNotification enforce WRITE rights",
                     bind_ep_ro == SYS_ERR_PERM && unbind_ep_ro == SYS_ERR_PERM &&
-                    bind_notif_ro == SYS_ERR_PERM && bind_ok == 0 && unbind_ok == 0);
+                    bind_notif_ro == SYS_ERR_INVALID_TYPE && bind_ok == 0 && unbind_ok == 0);
     }
 }
 
@@ -4938,7 +5047,7 @@ static void ts_cli_call_worker() {
 static void ts_atom_wait_and_sig_worker() {
     std::uint64_t badge = 0;
     oz::sys_notification_wait(g_ts_block_notif, &badge);
-    oz::sys_notification_signal(240, 0x777);
+    ktest_notif_signal(240, 0x777);
     oz::sys_park(241);
 }
 
@@ -5025,7 +5134,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
     {
         std::uint32_t uncfg_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t uncfg_fn = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(uncfg_tcb, uncfg_fn, 0xFA03ULL);
+        ktest_bind_tcb_fault_notif(uncfg_tcb, uncfg_fn, 0xFA03ULL);
 
         std::uint32_t sub_tcb = ktest_make_worker(ts_rebind_empty_worker, 0x700416000000ULL);
         std::uint32_t sub_bat = oz::sys_baton_create(oz::CAP_RAM);
@@ -5056,7 +5165,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         oz::SchedResult r_sw_done = oz::sys_baton_switch(blk_bat, 50000);
 
         // Unblock and clean up blk_tcb (now owning blk_sw_bat)
-        oz::sys_notification_signal(g_ts_block_notif, 1);
+        ktest_notif_signal(g_ts_block_notif, 1);
         oz::SchedResult r_blk_done = oz::sys_baton_switch(blk_sw_bat, 50000);
 
         oz::sys_cap_delete(blk_sw_tcb);
@@ -5111,7 +5220,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
             w_tcb, reinterpret_cast<std::uint64_t>(ts_reconfig_v2_worker), 0x700414004000ULL);
 
         // Wake w_tcb and switch to it: if cn_good was preserved, it signals sig_notif with 0x777!
-        oz::sys_notification_signal(g_ts_block_notif, 1);
+        ktest_notif_signal(g_ts_block_notif, 1);
         oz::sys_baton_switch(w_bat, 50000);
         std::uint64_t sig_val = 0;
         bool cslot_preserved = (oz::sys_notification_poll(sig_notif, &sig_val) == 0 && sig_val == 0x777);
@@ -5138,7 +5247,7 @@ void run_tcb_configure_and_bind_baton_safety_tests() {
         std::uint32_t dummy_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t d_bat = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t d_fn = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(dummy_tcb, d_fn, 0xFA04ULL);
+        ktest_bind_tcb_fault_notif(dummy_tcb, d_fn, 0xFA04ULL);
         oz::sys_tcb_bind_baton(dummy_tcb, d_bat);
         ktest_tcb_configure(dummy_tcb, oz::CAP_SELF_CSPACE, vs1,
                             reinterpret_cast<std::uint64_t>(ts_reconfig_v1_worker), 0x700415004000ULL);
@@ -5553,7 +5662,7 @@ void run_ipc_call_chain_tests() {
         int cret = oz::sys_tcb_cancel_ipc(s1_tcb);
         oz::SchedResult r2 = oz::sys_baton_switch(b_c, 100000); // resumes S1 -> replies 0x5555 to C
 
-        oz::sys_notification_signal(g_cc_notif, 1);
+        ktest_notif_signal(g_cc_notif, 1);
         oz::SchedResult r3 = oz::sys_baton_switch(b_s2, 50000); // S2 continues on own b_s2
 
         bool ok = (r1.reason == oz::SchedReason::BLOCKED &&
@@ -5668,7 +5777,7 @@ void run_ipc_call_chain_tests() {
             if (mode == 0) {
                 std::uint32_t b_new = oz::sys_baton_create(oz::CAP_RAM);
                 int bres = oz::sys_tcb_bind_baton(s2_tcb, b_new);
-                oz::sys_notification_signal(g_cc_notif, 1);
+                ktest_notif_signal(g_cc_notif, 1);
                 oz::SchedResult r = oz::sys_baton_switch(b_new, 100000);
                 ok = (bres == 0 && g_cc_s2_ok && g_cc_s1_ok && g_cc_s1_call_ret == 0 &&
                       r.reason == oz::SchedReason::ORPHANED);
@@ -5679,7 +5788,7 @@ void run_ipc_call_chain_tests() {
                 std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
                 g_cc_shared_baton = b_h;
                 oz::sys_tcb_bind_baton(h_tcb, b_h);
-                oz::sys_notification_signal(g_cc_notif, 1);
+                ktest_notif_signal(g_cc_notif, 1);
                 oz::SchedResult r = oz::sys_baton_switch(b_h, 100000);
                 ok = (g_cc_s2_ok && g_cc_s1_ok && g_cc_s1_call_ret == 0 &&
                       r.reason == oz::SchedReason::ORPHANED);
@@ -5692,7 +5801,7 @@ void run_ipc_call_chain_tests() {
                 oz::sys_tcb_bind_baton(s2_tcb, b_s2);
                 oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
                 oz::sys_tcb_bind_baton(s3_tcb, b_s3);
-                oz::sys_notification_signal(g_cc_notif, 1);
+                ktest_notif_signal(g_cc_notif, 1);
                 oz::SchedResult r_s3 = oz::sys_baton_switch(b_s3, 50000);
                 ok = (cret == 0 && g_cc_s1_ok && g_cc_s1_call_ret == oz::SYS_ERR_CANCELLED &&
                       r_s2.reason == oz::SchedReason::ORPHANED && g_cc_s2_ok &&
@@ -5750,7 +5859,7 @@ void run_ipc_call_chain_tests() {
         oz::sys_cap_delete(s1_tcb); // destroy middle S1!
         oz::SchedResult r_c = oz::sys_baton_switch(b_c, 50000);
 
-        oz::sys_notification_signal(g_cc_notif, 1);
+        ktest_notif_signal(g_cc_notif, 1);
         oz::SchedResult r_s2 = oz::sys_baton_switch(b_s2, 50000);
 
         bool ok = (g_cc_c_call_ret == oz::SYS_ERR_CANCELLED &&
@@ -5841,7 +5950,7 @@ static void vi_fast_handler() {
     if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
         while (true) {
             g_vi_fast_count = g_vi_fast_count + 1;
-            oz::sys_notification_signal(g_vi_notif, static_cast<std::uint64_t>(g_vi_fast_count));
+            ktest_notif_signal(g_vi_notif, static_cast<std::uint64_t>(g_vi_fast_count));
             if (oz::sys_reply_and_recv(g_vi_irq_ep, &rep, &msg) != 0) {
                 break;
             }
@@ -5916,7 +6025,7 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t s_ok  = oz::g_slot_allocator.allocate_one();
         int irq_create_send = oz::sys_recv_endpoint_create_sender(
             irq_ep, s_bad, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
-        std::int64_t irq_bind_notif = oz::sys_endpoint_bind_notification(irq_ep, notif, 0x123);
+        std::int64_t irq_bind_notif = ktest_bind_ep_notif(irq_ep, notif, 0x123);
         int irq_unbind_notif = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(irq_ep));
         int norm_create_send = oz::sys_recv_endpoint_create_sender(
             norm_ep, s_ok, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
@@ -5992,7 +6101,7 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t h_ready_notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t H_READY_BADGE = 0xCAFE;
-        oz::sys_baton_bind_notification(b_h, h_ready_notif, H_READY_BADGE);
+        ktest_bind_baton_notif(b_h, h_ready_notif, H_READY_BADGE);
         oz::sys_tcb_bind_baton(h_tcb, b_h);
         oz::sys_baton_switch(b_h, 50000); // H waiting in irq recv_waiter
 
@@ -6012,7 +6121,7 @@ void run_irq_virtual_baton_tests() {
         bool demoted_immediately = (g_vi_s1_count == 2 && g_vi_demote_s1_entered == 1 && !g_vi_h_after_call);
 
         // Unblock S1, verify H->own_baton Ready notification & resume promoted H -> S1 chain
-        oz::sys_notification_signal(g_vi_block_notif, 1);
+        ktest_notif_signal(g_vi_block_notif, 1);
         std::uint64_t h_badge = 0;
         bool h_notified = (oz::sys_notification_poll(h_ready_notif, &h_badge) == 0 && h_badge == H_READY_BADGE);
         oz::SchedResult r_demoted = oz::sys_baton_switch(b_h, 50000);
@@ -6047,7 +6156,7 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4D);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t USER_BADGE = 0x55;
-        oz::sys_irq_set_notification(irq, notif, USER_BADGE);
+        ktest_bind_irq_notif(irq, notif, USER_BADGE);
 
         g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
         std::uint32_t ep_copy = oz::g_slot_allocator.allocate_one();
@@ -6107,7 +6216,8 @@ void run_irq_virtual_baton_tests() {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4E);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t MINT_BADGE = (1ULL << 5);
-        std::uint32_t minted_notif = oz::sys_cap_mint(notif, oz::CapRights::ALL.raw(), MINT_BADGE);
+        std::uint32_t minted_notif = oz::sys_notification_create_sender(
+            notif, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), MINT_BADGE, 0);
         oz::sys_irq_set_notification(irq, minted_notif, 0xDEADBEEFULL);
 
         g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
@@ -6274,7 +6384,7 @@ static void run_ram_slab_shadow_pt_tests() {
 
         bool non_zero_arg_rejected =
             (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvEndpoint), 1) == oz::SYS_ERR_INVALID) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Notification), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvNotification), 1) == oz::SYS_ERR_INVALID) &&
             (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Baton), 1) == oz::SYS_ERR_INVALID) &&
             (call_retype(static_cast<std::uint64_t>(oz::ObjectType::TCB), 1) == oz::SYS_ERR_INVALID);
 
@@ -6529,7 +6639,7 @@ static void run_ipc_64bit_cptr_abi_tests() {
         oz::sys_baton_switch(srv_bat, 50000);
 
         // Verify capability arrived at 42-bit guarded slot cn3[10] and works!
-        int sig_ok = static_cast<int>(oz::sys_invoke(cptr_recv42, static_cast<std::uint64_t>(oz::NotifOp::Signal), 0x88ULL));
+        int sig_ok = (ktest_notif_signal(cptr_recv42, 0x88ULL) == 0);
 
         oz::sys_cap_delete(srv_bat);
         oz::sys_cap_delete(srv_tcb);
@@ -7159,7 +7269,7 @@ static void run_ipc_recv_placeholder_tests() {
             std::uint32_t c_tcb = oz::sys_tcb_create(oz::CAP_RAM);
             std::uint32_t c_bat = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t c_fn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(c_tcb, c_fn, 0xFA05ULL);
+            ktest_bind_tcb_fault_notif(c_tcb, c_fn, 0xFA05ULL);
             oz::sys_tcb_bind_baton(c_tcb, c_bat);
 
             // Tiny x86_64 code in c_vs:
@@ -7335,7 +7445,7 @@ static void ct_call_copy_verify_worker() {
                                  0, 0, 0, 0, 0, 0, g_ct_recv_cptr);
     bool sig_mid = false;
     if (r2.code == 0 && r2.has_cap) {
-        sig_mid = (oz::sys_invoke(g_ct_recv_cptr, static_cast<std::uint64_t>(oz::NotifOp::Signal), 0x55ULL) == 0);
+        sig_mid = (ktest_notif_signal(g_ct_recv_cptr, 0x55ULL) == 0);
     }
     g_ct_ok = (step1 && r2.code == 0 && r2.has_cap && sig_mid);
     oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0x202ULL);
@@ -7377,7 +7487,7 @@ static void ct_replyrecv_reuse_server_worker() {
         g_ct_ep_srv, 0xB1ULL, 0, 0, 0, 0, g_ct_send_cptr, g_ct_send_cptr);
     g_ct_res = r2.code;
     if (r2.code == 0 && r2.has_cap) {
-        g_ct_ok = (oz::sys_invoke(g_ct_send_cptr, static_cast<std::uint64_t>(oz::NotifOp::Signal), 0x77ULL) == 0);
+        g_ct_ok = (ktest_notif_signal(g_ct_send_cptr, 0x77ULL) == 0);
     }
     oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xB2ULL);
     oz::sys_park();
@@ -7538,7 +7648,7 @@ static void ct_highlevel_server_worker() {
         std::uint32_t tmp = oz::sys_notification_create(oz::CAP_RAM);
         g_ct_stash_slot = tmp;
         g_ct_ok = (ctx.cmd == 0x77ULL && ctx.received_cap.is_valid() &&
-                   oz::sys_notification_signal(ctx.received_cap.cptr(), 0x42ULL) == 0);
+                   ktest_notif_signal(ctx.received_cap.cptr(), 0x42ULL) == 0);
         // Reply with CopyDelete on tmp (ServerReply::with_cap)
         std::uint64_t tmp_cptr = oz::to_root_cptr(tmp);
         return oz::ipc::ServerReply::from_response(0x88ULL).with_cap(tmp_cptr, true);
@@ -7868,7 +7978,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
             // lent_cn cap in srv_recv was revoked, while copied-out child in stash survives!
             bool stash_survived = (oz::sys_cap_identify(srv_recv, &chk) != 0 &&
                                    oz::sys_cap_identify(stash, &chk) == 0 &&
-                                   oz::sys_notification_signal(stash, 0x33ULL) == 0);
+                                   ktest_notif_signal(stash, 0x33ULL) == 0);
             cnode_ref_ok = (got_n3 && r2.code == 0 && r2.rsi == 0xE2ULL && stash_survived);
 
             raw_del(cli_recv);
@@ -8031,7 +8141,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
             // Now delete root cap to cli_cnode; only ipc_send_slot + srv_recv remain! Set g_ct_send_cptr for server Reply
             oz::sys_cap_delete(cli_cnode);
             g_ct_send_cptr = oz::to_root_cptr(rep_n);
-            oz::sys_notification_signal(hold_n, 1);
+            ktest_notif_signal(hold_n, 1);
             oz::sys_baton_switch(cli_bat, 50000); // srv runs on borrowed cli_bat: Reply returns cli_bat -> cli_tcb exits
             oz::sys_baton_switch(srv_bat, 50000); // srv completes & sets g_ct_ok
 
@@ -8333,19 +8443,21 @@ static void run_kernel_invocation_unification_tests() {
 
             std::int64_t r_ret = oz::RamHandle::borrow(h_ram).retype(oz::ObjectType::Frame, 1, s_fr);
             std::int64_t r_cse = oz::RecvEndpointHandle::borrow(h_rep).create_send_endpoint(s_se, oz::CapRights::ALL, 0x321, 0);
-            std::uint32_t d1_rights = oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Notification::READ).raw();
-            std::uint32_t d2_rights = oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Notification::WRITE).raw();
+            std::uint32_t d1_rights = oz::CapRights::for_recv_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::RecvNotification::WAIT).raw();
+            std::uint32_t d2_rights = oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw();
             std::int64_t r_d1  = oz::CapHandle::borrow(h_deriv).derive(s_d1, d1_rights, 0, 0);
+            std::uint32_t parent_send_slot = oz::sys_notification_create_sender(parent_notif_slot);
             auto res_d2 = oz::sys_invoke_ipc(
-                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
-                h_deriv,
+                oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::NONE),
+                oz::to_root_cptr(parent_send_slot),
                 static_cast<std::uint64_t>(oz::GENERIC_OP_DERIVE),
                 d2_rights,
                 0x11ULL,
                 0, 0,
-                oz::to_root_cptr(parent_notif_slot),
+                0,
                 oz::to_root_cptr(s_d2));
             std::int64_t r_d2 = (res_d2.code < 0) ? res_d2.code : static_cast<std::int64_t>(res_d2.rsi);
+            oz::sys_cap_delete(parent_send_slot);
 
             oz::CapInfo id_info{};
             std::int64_t r_id = oz::CNodeHandle::borrow(h_cnode).identify(oz::to_root_cptr(id_target_slot), &id_info);
@@ -8361,7 +8473,7 @@ static void run_kernel_invocation_unification_tests() {
             bool frame_works = (oz::sys_frame_size(s_fr) == 4096);
             bool ep_works    = (oz::sys_call_ext(s_se, nullptr, nullptr, oz::IPC_FLAG_NONBLOCK, 0) == oz::SYS_ERR_WOULDBLOCK);
             bool d1_works    = (oz::sys_notification_poll(s_d1, nullptr) == oz::SYS_ERR_WOULDBLOCK &&
-                                oz::sys_notification_signal(s_d1, 1) == oz::SYS_ERR_PERM);
+                                oz::sys_notification_signal(s_d1, 1) == oz::SYS_ERR_INVALID);
             bool d2_works    = (oz::sys_notification_signal(s_d2, 0x22) == 0);
             std::uint64_t badge = 0;
             bool poll_ok     = (oz::sys_notification_poll(base_notif, &badge) == 0 && badge == 0x11);
@@ -8614,7 +8726,7 @@ static void run_kernel_invocation_unification_tests() {
         // Ensure occ remained untouched across T1 error
         oz::CapInfo occ_chk{};
         bool occ_intact = (oz::sys_cap_identify(occ, &occ_chk) == 0 &&
-                           occ_chk.type == static_cast<std::uint8_t>(oz::CapType::Notification));
+                           occ_chk.type == static_cast<std::uint8_t>(oz::CapType::RecvNotification));
 
         oz::sys_cap_delete(drv_slot);
         oz::sys_cap_delete(sub_slot);
@@ -8958,7 +9070,9 @@ static void run_code_review_regression_tests() {
             std::int64_t r_vs = oz::TCBHandle::borrow(tcb520).set_vspace(oz::to_root_cptr(vs520));
             std::int64_t r_cs = oz::TCBHandle::borrow(tcb520).set_cspace(oz::CAP_SELF_CSPACE);
             std::int64_t r_ctx = oz::TCBHandle::borrow(tcb520).set_context(0x00400000ULL, 0x700900001000ULL);
-            std::int64_t r_fn = oz::TCBHandle::borrow(tcb520).set_fault_notification(fn520, 0x5201ULL);
+            std::uint32_t fn520_s = oz::sys_notification_create_sender(fn520);
+            std::int64_t r_fn = oz::TCBHandle::borrow(tcb520).set_fault_notification(fn520_s, 0x5201ULL);
+            oz::sys_cap_delete(fn520_s);
             std::int64_t r_bat = oz::TCBHandle::borrow(tcb520).bind_baton(bat520);
 
             oz::SchedResult pre_sw = oz::sys_baton_switch(bat520, 2000);
@@ -9148,7 +9262,7 @@ static void run_code_review_regression_tests() {
         g_cr_reg_b_tcb = pt_b;
         g_cr_reg_2c_a_res = 0;
         oz::sys_tcb_set_fault_endpoint(pt_b, pf_fc);
-        oz::sys_tcb_set_fault_notification(pt_b, pf_bn, 0x2C02ULL);
+        ktest_bind_tcb_fault_notif(pt_b, pf_bn, 0x2C02ULL);
 
         oz::sys_tcb_bind_baton(pt_p, pb_p);
         oz::sys_baton_switch(pb_p, 50000);
@@ -9270,7 +9384,7 @@ static void run_code_review_regression_tests() {
         std::uint32_t h_ud = ktest_make_worker(cr_3c_ud_handler, 0x70090F000000ULL);
         std::uint32_t b_ud = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t ud_fn = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(h_ud, ud_fn, 0x3C01ULL);
+        ktest_bind_tcb_fault_notif(h_ud, ud_fn, 0x3C01ULL);
         oz::sys_tcb_bind_baton(h_ud, b_ud);
         oz::sys_baton_switch(b_ud, 50000);
         oz::sys_irq_trigger(irq_ud);
@@ -9385,30 +9499,31 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(cn_base);
         bool h3_ok = (h3_drv == oz::SYS_ERR_PERM && h3_rev == oz::SYS_ERR_PERM && h3_id == oz::SYS_ERR_PERM);
 
-        // High-4 & High-6: Notification READ-only BindParent/BindSchedNotif & Minted badge forced
+        // High-4 & High-6: RecvNotification rejected on BindParent/SetFaultNotif & SendNotification mask forced
         std::uint32_t n_parent = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t n_ro = oz::sys_cap_mint(
-            n_parent, oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::Notification::READ).raw());
-        std::uint32_t n_minted = oz::sys_cap_mint(n_parent, oz::CapRights::ALL.raw(), 0x40ULL);
+        std::uint32_t n_parent_send = oz::sys_notification_create_sender(n_parent);
+        std::uint32_t n_masked = oz::sys_notification_create_sender(
+            n_parent, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::GRANT), 0x40ULL, 0x80ULL);
         std::uint32_t n_child = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t t_sched = oz::sys_tcb_create(oz::CAP_RAM);
 
-        int h4_bp = oz::sys_notification_bind_parent(n_child, n_ro, 1);
-        int h4_bs = oz::sys_tcb_bind_sched_notification(t_sched, n_ro, 1);
-        int h6_sig = oz::sys_notification_signal(n_minted, 0xAAULL);
-        std::uint64_t h6_polled1 = 0;
-        oz::sys_notification_poll(n_parent, &h6_polled1);
-        int h6_bp = oz::sys_notification_bind_parent(n_child, n_minted, 0xAAULL);
-        oz::sys_notification_signal(n_child, 1);
-        std::uint64_t h6_polled2 = 0;
-        oz::sys_notification_poll(n_parent, &h6_polled2);
+        int h4_bp = oz::sys_notification_bind_parent(n_child, n_parent, 1);
+        int h4_bs = oz::sys_tcb_set_fault_notification(t_sched, n_parent, 1);
+        int h6_sig = oz::sys_notification_signal(n_masked, 0xAAULL, 0xBBULL);
+        std::uint64_t h6_p1_lo = 0, h6_p1_hi = 0;
+        oz::sys_notification_poll(n_parent, &h6_p1_lo, &h6_p1_hi);
+        int h6_bp = oz::sys_notification_bind_parent(n_child, n_masked, 0xAAULL, 0xBBULL);
+        ktest_notif_signal(n_child, 1);
+        std::uint64_t h6_p2_lo = 0, h6_p2_hi = 0;
+        oz::sys_notification_poll(n_parent, &h6_p2_lo, &h6_p2_hi);
         oz::sys_cap_delete(t_sched);
         oz::sys_cap_delete(n_child);
-        oz::sys_cap_delete(n_minted);
-        oz::sys_cap_delete(n_ro);
+        oz::sys_cap_delete(n_masked);
+        oz::sys_cap_delete(n_parent_send);
         oz::sys_cap_delete(n_parent);
-        bool h4_h6_ok = (h4_bp == oz::SYS_ERR_PERM && h4_bs == oz::SYS_ERR_PERM &&
-                         h6_sig == 0 && h6_polled1 == 0x40ULL && h6_bp == 0 && h6_polled2 == 0x40ULL);
+        bool h4_h6_ok = (h4_bp == oz::SYS_ERR_INVALID_TYPE && h4_bs == oz::SYS_ERR_INVALID_TYPE &&
+                         h6_sig == 0 && h6_p1_lo == 0x40ULL && h6_p1_hi == 0x80ULL &&
+                         h6_bp == 0 && h6_p2_lo == 0x40ULL && h6_p2_hi == 0x80ULL);
 
         // High-13, Medium-1, Low-4: GENERIC_OP_DERIVE on CNode vs RecvEP w/ Frame, PTOp::MapFrame NO_CACHE & type/perm
         std::uint32_t cn_self_drv = oz::sys_cnode_create(oz::CAP_RAM, 4);
@@ -9493,7 +9608,7 @@ static void run_code_review_regression_tests() {
         int h5_clear_ok = oz::sys_tcb_set_fault_endpoint(t_h5, 0);
         int h5_rebind_ok = oz::sys_tcb_set_fault_endpoint(t_h5, h5_c);
         std::uint32_t h5_fn = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(t_h5, h5_fn, 0x4505ULL);
+        ktest_bind_tcb_fault_notif(t_h5, h5_fn, 0x4505ULL);
         oz::sys_cap_delete(h5_s);
         std::uint32_t b_h5 = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(t_h5, b_h5);
@@ -9544,7 +9659,7 @@ static void run_code_review_regression_tests() {
 
             std::uint32_t cn_s1 = oz::sys_cspace_create(oz::CAP_RAM);
             std::uint32_t n_s1 = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_notification_signal(n_s1, 0x777ULL);
+            ktest_notif_signal(n_s1, 0x777ULL);
             oz::sys_cspace_cap_insert(cn_s1, 2, n_s1, oz::CapRights::ALL.raw(), 12);
             std::uint32_t t_s1 = ktest_make_worker(cr_5_slot1_cs_worker, 0x700912000000ULL);
             oz::sys_cspace_cap_insert(cn_s1, oz::CAP_SELF_TCB, t_s1, oz::CapRights::ALL.raw(), 12);
@@ -9577,14 +9692,14 @@ static void run_code_review_regression_tests() {
             std::uint32_t tiny_ram = oz::sys_ram_slice(oz::CAP_RAM, 1);
             std::uint32_t exhaust_fr = oz::sys_frame_alloc(tiny_ram, 1);
             {
-                auto n_fail = oz::NotificationHandle::create(tiny_ram);
+                auto n_fail = oz::RecvNotificationHandle::create(tiny_ram);
                 auto t_fail = oz::TCBHandle::create(tiny_ram);
                 auto b_fail = oz::BatonHandle::create(tiny_ram);
                 auto c_fail = oz::CNodeHandle::create(4, tiny_ram);
                 h16_ok = (!n_fail.is_valid() && !t_fail.is_valid() && !b_fail.is_valid() && !c_fail.is_valid());
             }
             oz::CapInfo sent_after{};
-            int sig_sent = oz::sys_notification_signal(4095, 0x99ULL);
+            int sig_sent = ktest_notif_signal(4095, 0x99ULL);
             h16_ok = h16_ok && (oz::sys_cap_identify(4095, &sent_after) == 0 && sig_sent == 0);
 
             oz::sys_cap_delete(4095);
@@ -9594,8 +9709,8 @@ static void run_code_review_regression_tests() {
             oz::sys_cap_delete(tiny_ram);
         }
 
-        // Medium-9: NotificationHandle::poll negative SYS_ERR_WOULDBLOCK
-        auto n_empty = oz::NotificationHandle::create(oz::CAP_RAM);
+        // Medium-9: RecvNotificationHandle::poll negative SYS_ERR_WOULDBLOCK
+        auto n_empty = oz::RecvNotificationHandle::create(oz::CAP_RAM);
         std::uint64_t dummy_b = 0;
         std::int64_t poll_empty = n_empty.poll(&dummy_b);
         bool m9_ok = (poll_empty == oz::SYS_ERR_WOULDBLOCK);
@@ -9796,9 +9911,9 @@ static void run_strict_permission_model_tests() {
         oz::SchedResult sw_bn  = oz::sys_baton_switch(b_bn, 100);
         bool baton_ok = (static_cast<std::int64_t>(sw_use.reason) == static_cast<std::int64_t>(oz::SchedReason::ORPHANED) &&
                          static_cast<std::int64_t>(sw_bn.reason) == oz::SYS_ERR_PERM &&
-                         oz::sys_baton_bind_notification(b_use, ntf, 1) == oz::SYS_ERR_PERM &&
-                         oz::sys_baton_bind_notification(b_bn, ntf, 1) == 0 &&
-                         oz::sys_baton_bind_notification(b_bn, 0, 0) == 0);
+                         ktest_bind_baton_notif(b_use, ntf, 1) == oz::SYS_ERR_PERM &&
+                         ktest_bind_baton_notif(b_bn, ntf, 1) == 0 &&
+                         ktest_bind_baton_notif(b_bn, 0, 0) == 0);
 
         oz::sys_cap_delete(b_bn);
         oz::sys_cap_delete(b_use);
@@ -10225,16 +10340,16 @@ static void cdt_loan_server_worker() {
             case 2: // SetFaultEp
                 bres = oz::sys_tcb_set_fault_endpoint(g_cdt_target_obj, rslot);
                 break;
-            case 3: // BindSchedNotif
-                bres = oz::sys_tcb_bind_sched_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
+            case 3: // SetFaultNotif (replaced eliminated BindSchedNotif)
+                bres = oz::sys_tcb_set_fault_notification(g_cdt_target_obj, rslot, g_cdt_extra_arg);
                 break;
             case 4: // BindBaton
                 bres = oz::sys_tcb_bind_baton(g_cdt_target_obj, rslot);
                 break;
-            case 5: // NotifOp::BindParent
+            case 5: // RecvNotificationOp::BindParent
                 bres = oz::sys_notification_bind_parent(g_cdt_target_obj, rslot, g_cdt_extra_arg);
                 if (bres == 0) {
-                    mchk = oz::sys_notification_signal(g_cdt_target_obj, 0x01);
+                    mchk = ktest_notif_signal(g_cdt_target_obj, 0x01);
                 }
                 break;
             case 6: // RecvEndpointOp::BindNotification
@@ -10353,7 +10468,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_tcb_set_context(tcb, 0x00400000ULL, 0x700941001000ULL);
         std::uint32_t tfn = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t tbat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(tcb, tfn, 0xCD11ULL);
+        ktest_bind_tcb_fault_notif(tcb, tfn, 0xCD11ULL);
         oz::sys_tcb_bind_baton(tcb, tbat);
 
         std::uint32_t vs = oz::sys_vspace_create(oz::CAP_RAM);
@@ -10419,7 +10534,7 @@ static void run_cdt_binding_cslot_tests() {
         // (a) CopyRevoke auto-unbinds before #PF runs
         std::uint32_t ft1 = ktest_make_worker(cdt_fault_worker, 0x700942000000ULL);
         std::uint32_t fb1 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(ft1, ft_fn, 0xCD01ULL);
+        ktest_bind_tcb_fault_notif(ft1, ft_fn, 0xCD01ULL);
         oz::sys_tcb_bind_baton(ft1, fb1);
         g_cdt_target_obj = ft1;
         int cr = loan_call(2, fep_c);
@@ -10436,7 +10551,7 @@ static void run_cdt_binding_cslot_tests() {
         // (b) CNodeOp::Revoke on minted fault ep unbinds immediately
         std::uint32_t ft2 = ktest_make_worker(cdt_fault_worker, 0x700943000000ULL);
         std::uint32_t fb2 = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(ft2, ft_fn, 0xCD02ULL);
+        ktest_bind_tcb_fault_notif(ft2, ft_fn, 0xCD02ULL);
         oz::sys_tcb_bind_baton(ft2, fb2);
         std::uint32_t fep_mint = oz::sys_cap_mint(fep_c, oz::CapRights::ALL.raw(), 0xFACE);
         oz::sys_tcb_set_fault_endpoint(ft2, fep_mint);
@@ -10484,10 +10599,11 @@ static void run_cdt_binding_cslot_tests() {
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
     }
 
-    // (3) TCBOp::BindSchedNotif: Call(COPY_REVOKE), Revoke, Delete reparent
+    // (3) TCBOp::SetFaultNotif: Call(COPY_REVOKE), Revoke, Delete reparent
     {
-        // (a) CopyRevoke: once Reply finishes and root cap deleted, Notification destroys immediately
+        // (a) CopyRevoke: once Reply finishes and root RecvNotification is deleted, waiter wakes with CANCELLED
         std::uint32_t n1 = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n1_send = oz::sys_notification_create_sender(n1);
         std::uint32_t n1_wait = oz::sys_cap_mint(n1, oz::CapRights::ALL.raw());
         std::uint32_t w_tcb = ktest_make_worker(cdt_notif_waiter_worker, 0x700945000000ULL);
         std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
@@ -10500,8 +10616,9 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t target_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         g_cdt_target_obj = target_tcb;
         g_cdt_extra_arg = 0x55;
-        int cr = loan_call(3, n1);
-        oz::sys_cap_delete(n1); // if COPY_REVOKE unbound sched_notif_cslot on Reply, n1 destroys right now!
+        int cr = loan_call(3, n1_send);
+        oz::sys_cap_delete(n1_send);
+        oz::sys_cap_delete(n1); // recv_cap_count_ == 0 -> wakes w1 with CANCELLED immediately!
         oz::SchedResult sw1_end = oz::sys_baton_switch(w_bat, 50000);
         bool copy_revoke_ok = (sw1.reason == oz::SchedReason::BLOCKED &&
                                cr == 0 && g_cdt_srv_bind_res == 0 &&
@@ -10511,9 +10628,10 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(w_bat);
         oz::sys_cap_delete(w_tcb);
 
-        // (b) CNodeOp::Revoke + (c) Delete reparent -> pinned until TCB destroyed
+        // (b) CNodeOp::Revoke + (c) Delete reparent on SendNotification child
         std::uint32_t n2 = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t n2_child = oz::sys_cap_mint(n2, oz::CapRights::ALL.raw(), 0x77);
+        std::uint32_t n2_send = oz::sys_notification_create_sender(n2);
+        std::uint32_t n2_child = oz::sys_cap_mint(n2_send, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw(), 0x77);
         std::uint32_t w2_tcb = ktest_make_worker(cdt_notif_waiter_worker, 0x700946000000ULL);
         std::uint32_t w2_bat = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(w2_tcb, w2_bat);
@@ -10522,22 +10640,23 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_baton_switch(w2_bat, 50000);
 
         std::uint32_t t2 = oz::sys_tcb_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_sched_notification(t2, n2_child, 0);
-        oz::sys_cap_revoke(n2); // revokes n2_child and t2->sched_notif_cslot
-        oz::sys_tcb_bind_sched_notification(t2, n2, 0x88);
-        oz::sys_cap_delete(n2); // reparents sched_notif_cslot -> n2 MUST remain alive!
+        ktest_bind_tcb_fault_notif(t2, n2_child, 0);
+        oz::sys_cap_revoke(n2_send); // revokes n2_child and t2->fault_notif_cslot
+        ktest_bind_tcb_fault_notif(t2, n2_send, 0x88);
+        oz::sys_cap_delete(n2_send); // reparents fault_notif_cslot under n2
         oz::SchedResult sw2_mid = oz::sys_baton_switch(w2_bat, 50000);
         bool alive_after_delete = (sw2_mid.reason == oz::SchedReason::BLOCKED && g_cdt_waiter_res == 0);
-        oz::sys_cap_delete(t2); // drops sched_notif_cslot -> ~Notification wakes w2 with CANCELLED!
+        oz::sys_cap_delete(n2); // recv_cap_count_ == 0 -> wakes w2 with CANCELLED!
         oz::SchedResult sw2_end = oz::sys_baton_switch(w2_bat, 50000);
-        bool woke_after_tcb_delete = (sw2_end.reason == oz::SchedReason::ORPHANED &&
-                                      g_cdt_waiter_res == oz::SYS_ERR_CANCELLED);
+        bool woke_after_recv_delete = (sw2_end.reason == oz::SchedReason::ORPHANED &&
+                                       g_cdt_waiter_res == oz::SYS_ERR_CANCELLED);
+        oz::sys_cap_delete(t2);
         oz::sys_cap_delete(n2_child);
         oz::sys_cap_delete(w2_bat);
         oz::sys_cap_delete(w2_tcb);
 
-        TEST_REPORT("KTEST", "CDT Binding [3/8] TCBOp::BindSchedNotif (CopyRevoke/Revoke/Delete reparent)",
-                    copy_revoke_ok && alive_after_delete && woke_after_tcb_delete);
+        TEST_REPORT("KTEST", "CDT Binding [3/8] TCBOp::SetFaultNotif (CopyRevoke/Revoke/Delete reparent)",
+                    copy_revoke_ok && alive_after_delete && woke_after_recv_delete);
     }
 
     // (4) TCBOp::BindBaton: Call(COPY_REVOKE), Revoke, Delete reparent
@@ -10573,16 +10692,17 @@ static void run_cdt_binding_cslot_tests() {
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
     }
 
-    // (5) NotifOp::BindParent: Call(COPY_REVOKE), Revoke, Delete reparent
+    // (5) RecvNotificationOp::BindParent: Call(COPY_REVOKE), Revoke, Delete reparent
     {
         std::uint32_t parent_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t parent_s = oz::sys_notification_create_sender(parent_n);
         std::uint32_t child_n = oz::sys_notification_create(oz::CAP_RAM);
         g_cdt_target_obj = child_n;
         g_cdt_extra_arg = 0x10;
-        int cr = loan_call(5, parent_n);
+        int cr = loan_call(5, parent_s);
         std::uint64_t b_loan = 0;
         int p1 = oz::sys_notification_poll(parent_n, &b_loan);
-        oz::sys_notification_signal(child_n, 0x01); // parent must already be unbound after Reply!
+        ktest_notif_signal(child_n, 0x01); // parent must already be unbound after Reply!
         std::uint64_t b_after = 0;
         int p2 = oz::sys_notification_poll(parent_n, &b_after);
         std::uint64_t dummy = 0;
@@ -10590,27 +10710,28 @@ static void run_cdt_binding_cslot_tests() {
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 && g_cdt_srv_mid_check == 0 &&
                                p1 == 0 && b_loan == 0x10 && p2 == oz::SYS_ERR_WOULDBLOCK);
 
-        std::uint32_t p_child = oz::sys_cap_mint(parent_n, oz::CapRights::ALL.raw());
+        std::uint32_t p_child = oz::sys_notification_create_sender(parent_n);
         oz::sys_notification_bind_parent(child_n, p_child, 0x20);
         oz::sys_cap_revoke(parent_n);
-        oz::sys_notification_signal(child_n, 0x01);
+        ktest_notif_signal(child_n, 0x01);
         int p3 = oz::sys_notification_poll(parent_n, &b_after);
         oz::sys_notification_poll(child_n, &dummy);
         bool revoke_ok = (p3 == oz::SYS_ERR_WOULDBLOCK);
 
-        std::uint32_t p_child2 = oz::sys_cap_mint(parent_n, oz::CapRights::ALL.raw());
+        std::uint32_t p_child2 = oz::sys_notification_create_sender(parent_n);
         oz::sys_notification_bind_parent(child_n, p_child2, 0x40);
         oz::sys_cap_delete(p_child2);
-        oz::sys_notification_signal(child_n, 0x01);
+        ktest_notif_signal(child_n, 0x01);
         std::uint64_t b_del = 0;
         int p4 = oz::sys_notification_poll(parent_n, &b_del);
         bool delete_reparent_ok = (p4 == 0 && b_del == 0x40);
 
         oz::sys_cap_delete(p_child);
         oz::sys_cap_delete(child_n);
+        oz::sys_cap_delete(parent_s);
         oz::sys_cap_delete(parent_n);
 
-        TEST_REPORT("KTEST", "CDT Binding [5/8] NotifOp::BindParent (CopyRevoke/Revoke/Delete reparent)",
+        TEST_REPORT("KTEST", "CDT Binding [5/8] RecvNotificationOp::BindParent (CopyRevoke/Revoke/Delete reparent)",
                     copy_revoke_ok && revoke_ok && delete_reparent_ok);
     }
 
@@ -10619,10 +10740,11 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ns = oz::sys_notification_create_sender(n);
 
         g_cdt_target_obj = ep_s;
         g_cdt_extra_arg = 0x111;
-        int cr = loan_call(6, n);
+        int cr = loan_call(6, ns);
         // Trigger a blocking Call on ep_c -> since bound_notif_cslot was auto-revoked, n must NOT signal!
         g_cdt_target_obj = ep_c;
         std::uint32_t sc_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700948000000ULL);
@@ -10636,7 +10758,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(sc_bat);
         oz::sys_cap_delete(sc_tcb);
 
-        std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        std::uint32_t n_child = oz::sys_notification_create_sender(n);
         oz::sys_endpoint_bind_notification(ep_s, n_child, 0x222);
         oz::sys_cap_revoke(n);
         std::uint32_t sc2_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x700949000000ULL);
@@ -10648,7 +10770,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(sc2_bat);
         oz::sys_cap_delete(sc2_tcb);
 
-        std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        std::uint32_t n_child2 = oz::sys_notification_create_sender(n);
         oz::sys_endpoint_bind_notification(ep_s, n_child2, 0x444);
         oz::sys_cap_delete(n_child2);
         std::uint32_t sc3_tcb = ktest_make_worker(cdt_blocking_sender_worker, 0x70094A000000ULL);
@@ -10660,6 +10782,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(n_child);
         oz::sys_cap_delete(sc3_bat);
         oz::sys_cap_delete(sc3_tcb);
+        oz::sys_cap_delete(ns);
         oz::sys_cap_delete(n);
         oz::sys_cap_delete(ep_c);
         oz::sys_cap_delete(ep_s);
@@ -10673,10 +10796,11 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t bat = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t tcb = ktest_make_worker(cdt_spin_worker, 0x70094B000000ULL);
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ns = oz::sys_notification_create_sender(n);
 
         g_cdt_target_obj = bat;
         g_cdt_extra_arg = 0x11;
-        int cr = loan_call(7, n);
+        int cr = loan_call(7, ns);
         // Reply auto-revoked bat->bound_notif_cslot; BindBaton transitions Unready->Ready but does NOT signal unbound n
         oz::sys_tcb_bind_baton(tcb, bat);
         std::uint64_t badge = 0;
@@ -10685,7 +10809,7 @@ static void run_cdt_binding_cslot_tests() {
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
                                poll_after_reply == oz::SYS_ERR_WOULDBLOCK);
 
-        std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        std::uint32_t n_child = oz::sys_notification_create_sender(n);
         oz::sys_baton_bind_notification(bat, n_child, 0x22);
         oz::sys_cap_revoke(n);
         oz::sys_tcb_bind_baton(tcb, bat);
@@ -10693,7 +10817,7 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_tcb_bind_baton(tcb, 0);
         bool revoke_ok = (poll_after_rev == oz::SYS_ERR_WOULDBLOCK);
 
-        std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        std::uint32_t n_child2 = oz::sys_notification_create_sender(n);
         oz::sys_baton_bind_notification(bat, n_child2, 0x44);
         oz::sys_cap_delete(n_child2);
         oz::sys_tcb_bind_baton(tcb, bat);
@@ -10704,6 +10828,7 @@ static void run_cdt_binding_cslot_tests() {
 
         oz::sys_cap_delete(bat);
         oz::sys_cap_delete(tcb);
+        oz::sys_cap_delete(ns);
         oz::sys_cap_delete(n);
 
         TEST_REPORT("KTEST", "CDT Binding [7/8] BatonOp::BindNotif (CopyRevoke/Revoke/Delete reparent)",
@@ -10714,6 +10839,7 @@ static void run_cdt_binding_cslot_tests() {
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 240);
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ns = oz::sys_notification_create_sender(n);
 
         auto fire_irq_and_exhaust = [&](bool trigger_in_caller) -> bool {
             g_cdt_irq_ep = oz::sys_irq_configure_budget_ep(irq, 1500);
@@ -10727,7 +10853,7 @@ static void run_cdt_binding_cslot_tests() {
             if (trigger_in_caller) {
                 trig_res = oz::sys_irq_trigger(irq);
             } else {
-                trig_res = loan_call(8, n);
+                trig_res = loan_call(8, ns);
             }
             for (int i = 0; i < 500000 && !g_cdt_irq_entered; ++i) {
                 __asm__ volatile("pause");
@@ -10740,7 +10866,7 @@ static void run_cdt_binding_cslot_tests() {
             return trig_res == 0 && g_cdt_irq_entered;
         };
 
-        // (a) CopyRevoke: configure IRQ budget + waiter BEFORE loan_call(8, n)
+        // (a) CopyRevoke: configure IRQ budget + waiter BEFORE loan_call(8, ns)
         // Server binds rslot to irq and fires sys_irq_trigger(irq) BEFORE Reply, then Replies (auto-revoking irq->notif_cslot).
         g_cdt_target_obj = irq;
         g_cdt_extra_arg = 0x101;
@@ -10751,7 +10877,7 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t h1_bat = oz::sys_baton_create(oz::CAP_RAM);
         oz::sys_tcb_bind_baton(h1_tcb, h1_bat);
         oz::sys_baton_switch(h1_bat, 50000);
-        int cr = loan_call(8, n);
+        int cr = loan_call(8, ns);
         std::uint64_t b1 = 0;
         for (int i = 0; i < 500000; ++i) {
             if (oz::sys_notification_poll(n, &b1) == 0) break;
@@ -10772,7 +10898,7 @@ static void run_cdt_binding_cslot_tests() {
                                fired_after_reply && p2 == oz::SYS_ERR_WOULDBLOCK);
 
         // (b) CNodeOp::Revoke on n revokes n_child and irq->notif_cslot
-        std::uint32_t n_child = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        std::uint32_t n_child = oz::sys_notification_create_sender(n);
         oz::sys_irq_set_notification(irq, n_child, 0x202);
         oz::sys_cap_revoke(n);
         bool fired_after_rev = fire_irq_and_exhaust(true);
@@ -10780,7 +10906,7 @@ static void run_cdt_binding_cslot_tests() {
         bool revoke_ok = (fired_after_rev && p3 == oz::SYS_ERR_WOULDBLOCK);
 
         // (c) Delete(n_child2) reparents irq->notif_cslot and preserves signal 0x404
-        std::uint32_t n_child2 = oz::sys_cap_mint(n, oz::CapRights::ALL.raw());
+        std::uint32_t n_child2 = oz::sys_notification_create_sender(n);
         oz::sys_irq_set_notification(irq, n_child2, 0x404);
         oz::sys_cap_delete(n_child2);
         bool fired_after_del = fire_irq_and_exhaust(true);
@@ -10790,6 +10916,7 @@ static void run_cdt_binding_cslot_tests() {
 
         oz::sys_cap_delete(n_child);
         oz::sys_cap_delete(irq);
+        oz::sys_cap_delete(ns);
         oz::sys_cap_delete(n);
 
         TEST_REPORT("KTEST", "CDT Binding [8/8] IRQOp::SetNotification (CopyRevoke/Revoke/Delete reparent)",
@@ -10973,7 +11100,7 @@ static void fhr_loan_srv_worker() {
     oz::IPCMessage req{}, rep{};
     int rr = oz::sys_reply_and_recv(g_fhr_loan_ep_s, nullptr, &req, 0, rslot);
     if (rr == 0) {
-        g_fhr_loan_bind_res = oz::sys_tcb_set_fault_notification(g_fhr_loan_target_tcb, rslot, req.data[0]);
+        g_fhr_loan_bind_res = ktest_bind_tcb_fault_notif(g_fhr_loan_target_tcb, rslot, req.data[0]);
         rep.data[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(g_fhr_loan_bind_res));
         oz::sys_reply(&rep);
     }
@@ -10994,8 +11121,8 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA101ULL);
-            oz::sys_baton_bind_notification(b, bn, 0xB101ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA101ULL);
+            ktest_bind_baton_notif(b, bn, 0xB101ULL);
             oz::sys_tcb_bind_baton(t, b);
 
             oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
@@ -11028,8 +11155,8 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA102ULL);
-            oz::sys_baton_bind_notification(b, bn, 0xB102ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA102ULL);
+            ktest_bind_baton_notif(b, bn, 0xB102ULL);
             oz::sys_tcb_bind_baton(t, b);
 
             oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
@@ -11083,7 +11210,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t w_b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t w_fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(w_t, f_c, (1u << 6) | (1u << 14));
-            oz::sys_tcb_set_fault_notification(w_t, w_fn, 0xA201ULL);
+            ktest_bind_tcb_fault_notif(w_t, w_fn, 0xA201ULL);
             oz::sys_tcb_bind_baton(w_t, w_b);
             oz::SchedResult wr = oz::sys_baton_switch(w_b, 50000);
             std::uint64_t bdg = 0;
@@ -11158,7 +11285,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, 0); // default #PF only
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA203ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA203ULL);
             oz::sys_tcb_bind_baton(t, b);
 
             oz::SchedResult r = oz::sys_baton_switch(b, 50000);
@@ -11205,16 +11332,16 @@ static void run_fault_handling_redesign_tests() {
             t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Tcb::SET_CONTEXT).raw());
         std::uint32_t t_noset = oz::sys_cap_mint(
             t, oz::CapRights::for_tcb(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Tcb::CONFIGURE).raw());
-        std::uint32_t n_nowrite = oz::sys_cap_mint(
-            n, oz::CapRights::for_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Notification::READ).raw());
-        std::uint32_t n_mint_badge = oz::sys_cap_mint(n, oz::CapRights::ALL.raw(), 0xBEEFULL);
+        std::uint32_t n_mint_badge = oz::sys_notification_create_sender(
+            n, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), 0xBEEFULL, 0);
 
         int fep_perm = oz::sys_tcb_set_fault_endpoint(t_nocfg, ep_c, (1u << 14));
-        int fn_zero  = oz::sys_tcb_set_fault_notification(t, n, 0);
+        std::uint32_t n_send = oz::sys_notification_create_sender(n);
+        int fn_zero  = oz::sys_tcb_set_fault_notification(t, n_send, 0);
         int fn_type  = oz::sys_tcb_set_fault_notification(t, ep_c, 0x11);
-        int fn_nperm = oz::sys_tcb_set_fault_notification(t, n_nowrite, 0x11);
-        int fn_tperm = oz::sys_tcb_set_fault_notification(t_nocfg, n, 0x11);
-        int fn_mint0 = oz::sys_tcb_set_fault_notification(t, n_mint_badge, 0); // uses minted badge 0xBEEF
+        int fn_nperm = oz::sys_tcb_set_fault_notification(t, n, 0x11); // RecvNotification rejected
+        int fn_tperm = oz::sys_tcb_set_fault_notification(t_nocfg, n_send, 0x11);
+        int fn_mint0 = oz::sys_tcb_set_fault_notification(t, n_mint_badge, 0); // uses pre-masked 0xBEEF
 
         // ResumeFault checks
         int rf_perm   = oz::sys_tcb_resume_fault(t_noset);
@@ -11237,7 +11364,7 @@ static void run_fault_handling_redesign_tests() {
         oz::sys_cap_delete(wb);
         oz::sys_cap_delete(tw);
         oz::sys_cap_delete(n_mint_badge);
-        oz::sys_cap_delete(n_nowrite);
+        oz::sys_cap_delete(n_send);
         oz::sys_cap_delete(t_noset);
         oz::sys_cap_delete(t_nocfg);
         oz::sys_cap_delete(n);
@@ -11253,7 +11380,7 @@ static void run_fault_handling_redesign_tests() {
                        fep_perm == oz::SYS_ERR_PERM &&
                        fn_zero == oz::SYS_ERR_INVALID &&
                        fn_type == oz::SYS_ERR_INVALID_TYPE &&
-                       fn_nperm == oz::SYS_ERR_PERM &&
+                       fn_nperm == oz::SYS_ERR_INVALID_TYPE &&
                        fn_tperm == oz::SYS_ERR_PERM &&
                        fn_mint0 == 0 &&
                        rf_perm == oz::SYS_ERR_PERM &&
@@ -11274,7 +11401,7 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_tcb_bind_baton(t, b);
             oz::SchedResult r = oz::sys_baton_switch(b, 50000);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
-            int bind_res = oz::sys_tcb_set_fault_notification(t, fn, 0x4444ULL);
+            int bind_res = ktest_bind_tcb_fault_notif(t, fn, 0x4444ULL);
             std::uint64_t bdg = 0;
             late_ok = (r.reason == oz::SchedReason::BLOCKED && bind_res == 0 &&
                        oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0x4444ULL);
@@ -11313,7 +11440,8 @@ static void run_fault_handling_redesign_tests() {
                           oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             // Revoke on minted fn child unbinds immediately
-            std::uint32_t fn_child = oz::sys_cap_mint(fn, oz::CapRights::ALL.raw(), 0x4502ULL);
+            std::uint32_t fn_child = oz::sys_notification_create_sender(
+                fn, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), 0x4502ULL, 0);
             oz::sys_tcb_set_fault_notification(t1, fn_child, 0x4502ULL);
             oz::sys_notification_poll(fn, &bdg); // drain level signal from t1 already BlockedOnFault
             oz::sys_cap_revoke(fn);
@@ -11322,7 +11450,8 @@ static void run_fault_handling_redesign_tests() {
             bool rev_ok = (oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             // Delete reparent preserves delivery to fn
-            std::uint32_t fn_tmp = oz::sys_cap_mint(fn, oz::CapRights::ALL.raw(), 0x4503ULL);
+            std::uint32_t fn_tmp = oz::sys_notification_create_sender(
+                fn, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), 0x4503ULL, 0);
             oz::sys_tcb_set_fault_notification(t1, fn_tmp, 0x4503ULL);
             oz::sys_notification_poll(fn, &bdg); // drain level signal
             oz::sys_cap_delete(fn_tmp);
@@ -11357,7 +11486,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA501ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA501ULL);
             oz::sys_tcb_bind_baton(t, b);
 
             oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
@@ -11366,7 +11495,7 @@ static void run_fault_handling_redesign_tests() {
                             oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA501ULL);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600004000ULL, 0x03, 4096);
-            oz::sys_baton_bind_notification(b, bn, 0xB501ULL);
+            ktest_bind_baton_notif(b, bn, 0xB501ULL);
             int rf = oz::sys_tcb_resume_fault(t);
             std::uint64_t bnb = 0;
             bool bn_ok = (oz::sys_notification_poll(bn, &bnb) == 0 && bnb == 0xB501ULL);
@@ -11388,11 +11517,11 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA502ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA502ULL);
             oz::sys_tcb_bind_baton(t, b);
             oz::sys_baton_switch(b, 50000);
 
-            oz::sys_baton_bind_notification(b, bn, 0xB502ULL);
+            ktest_bind_baton_notif(b, bn, 0xB502ULL);
             int svs = oz::sys_tcb_set_vspace(t, oz::CAP_SELF_VSPACE);
             std::uint64_t bnb = 0;
             bool vs_unready = (oz::sys_notification_poll(bn, &bnb) == oz::SYS_ERR_WOULDBLOCK);
@@ -11438,7 +11567,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t s_t = ktest_make_worker(fhr_chain_srv_worker, 0x700A0D000000ULL);
             std::uint32_t s_b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t s_fn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(s_t, s_fn, 0xA601ULL);
+            ktest_bind_tcb_fault_notif(s_t, s_fn, 0xA601ULL);
             oz::sys_tcb_bind_baton(s_t, s_b);
             oz::sys_baton_switch(s_b, 50000);
 
@@ -11453,7 +11582,7 @@ static void run_fault_handling_redesign_tests() {
                             oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA601ULL);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600005000ULL, 0x03, 4096);
-            oz::sys_baton_bind_notification(a_b, a_bn, 0xB601ULL);
+            ktest_bind_baton_notif(a_b, a_bn, 0xB601ULL);
             int rf = oz::sys_tcb_resume_fault(s_t);
             std::uint64_t abnb = 0;
             bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB601ULL);
@@ -11485,7 +11614,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t s_t = ktest_make_worker(fhr_chain_srv_worker, 0x700A0F000000ULL);
             std::uint32_t s_b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t s_fn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(s_t, s_fn, 0xA602ULL);
+            ktest_bind_tcb_fault_notif(s_t, s_fn, 0xA602ULL);
             oz::sys_tcb_bind_baton(s_t, s_b);
             oz::sys_baton_switch(s_b, 50000);
 
@@ -11499,7 +11628,7 @@ static void run_fault_handling_redesign_tests() {
             bool faulted = (r1.reason == oz::SchedReason::BLOCKED &&
                             oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA602ULL);
 
-            oz::sys_baton_bind_notification(a_b, a_bn, 0xB602ULL);
+            ktest_bind_baton_notif(a_b, a_bn, 0xB602ULL);
             oz::sys_cap_delete(s_t); // destroy S while BlockedOnFault in A -> S
             std::uint64_t abnb = 0;
             bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB602ULL);
@@ -11537,7 +11666,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t h_b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t h_bn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(h_t, h_fn, 0xA701ULL);
+            ktest_bind_tcb_fault_notif(h_t, h_fn, 0xA701ULL);
             oz::sys_tcb_bind_baton(h_t, h_b);
             oz::sys_baton_switch(h_b, 50000);
 
@@ -11550,7 +11679,7 @@ static void run_fault_handling_redesign_tests() {
             bool stayed_masked = (oz::sys_notification_poll(h_fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600006000ULL, 0x03, 4096);
-            oz::sys_baton_bind_notification(h_b, h_bn, 0xB701ULL);
+            ktest_bind_baton_notif(h_b, h_bn, 0xB701ULL);
             int rf = oz::sys_tcb_resume_fault(h_t);
             std::uint64_t hbnb = 0;
             bool bn_ok = (oz::sys_notification_poll(h_bn, &hbnb) == 0 && hbnb == 0xB701ULL);
@@ -11580,7 +11709,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t h_t = ktest_make_worker(fhr_irq_handler_worker, 0x700A12000000ULL);
             std::uint32_t h_b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
-            oz::sys_tcb_set_fault_notification(h_t, h_fn, 0xA702ULL);
+            ktest_bind_tcb_fault_notif(h_t, h_fn, 0xA702ULL);
             oz::sys_tcb_bind_baton(h_t, h_b);
             oz::sys_baton_switch(h_b, 50000);
 
@@ -11626,7 +11755,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA801ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA801ULL);
             oz::sys_tcb_bind_baton(t, b);
             oz::sys_baton_switch(b, 50000);
             std::uint64_t bdg = 0;
@@ -11646,7 +11775,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_mint, (1u << 14));
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA802ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA802ULL);
             oz::sys_tcb_bind_baton(t, b);
             oz::sys_baton_switch(b, 50000);
             std::uint64_t bdg = 0;
@@ -11667,7 +11796,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_mint, (1u << 14));
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA803ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA803ULL);
             oz::sys_cap_revoke(f_c); // while Runnable
             oz::sys_tcb_bind_baton(t, b);
             oz::SchedResult r = oz::sys_baton_switch(b, 50000);
@@ -11687,7 +11816,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA804ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA804ULL);
             oz::sys_tcb_bind_baton(t, b);
             oz::sys_baton_switch(b, 50000);
             oz::sys_cap_delete(f_s);
@@ -11712,7 +11841,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
             std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
             oz::sys_tcb_set_fault_endpoint(t, f_c, (1u << 14));
-            oz::sys_tcb_set_fault_notification(t, fn, 0xA805ULL);
+            ktest_bind_tcb_fault_notif(t, fn, 0xA805ULL);
             oz::sys_tcb_bind_baton(t, b);
 
             oz::SchedResult r1 = oz::sys_baton_switch(b, 2000); // Pager spins holding t's Fault IPC -> TIMEOUT
@@ -11813,7 +11942,7 @@ static void run_empty_vspace_execution_tests() {
                            (g_ev_fault_err & 0x14ULL) == 0x14ULL);
 
             oz::sys_cap_delete(t);
-            oz::sys_notification_signal(park_n, 1);
+            ktest_notif_signal(park_n, 1);
             oz::sys_baton_switch(pg_b, 50000);
             oz::sys_cap_delete(b);
             oz::sys_cap_delete(fep_badged);
@@ -11861,7 +11990,7 @@ static void run_empty_vspace_execution_tests() {
                              (g_ev_fault_err & 0x14ULL) == 0x14ULL);
 
             oz::sys_cap_delete(t);
-            oz::sys_notification_signal(park_n, 1);
+            ktest_notif_signal(park_n, 1);
             oz::sys_baton_switch(pg_b, 50000);
             oz::sys_cap_delete(b);
             oz::sys_cap_delete(fep_badged);
@@ -11890,7 +12019,7 @@ static void run_empty_vspace_execution_tests() {
                             reinterpret_cast<std::uint64_t>(ev_self_revoke_worker), 0x700B03000000ULL + 16384);
         std::uint32_t w_fn = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t w_bat = oz::sys_baton_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(w_tcb, w_fn, 0xE003ULL);
+        ktest_bind_tcb_fault_notif(w_tcb, w_fn, 0xE003ULL);
         oz::sys_tcb_bind_baton(w_tcb, w_bat);
 
         oz::SchedResult r1 = oz::sys_baton_switch(w_bat, 50000);
@@ -11920,7 +12049,7 @@ static void run_empty_vspace_execution_tests() {
         std::uint32_t t = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t b = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t fn = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_tcb_set_fault_notification(t, fn, 0xE004ULL);
+        ktest_bind_tcb_fault_notif(t, fn, 0xE004ULL);
         oz::sys_tcb_bind_baton(t, b);
 
         oz::SchedResult r1 = oz::sys_baton_switch(b, 50000);
@@ -12207,7 +12336,7 @@ static void run_irq_baton_domain_unification_tests() {
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x70);
         std::uint32_t exhaust_n = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_irq_set_notification(irq, exhaust_n, 0xBD01ULL);
+        ktest_bind_irq_notif(irq, exhaust_n, 0xBD01ULL);
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
         oz::sys_endpoint_create(oz::CAP_RAM, &g_idu_s1_send, &g_idu_s1_recv);
 
@@ -12273,13 +12402,13 @@ static void run_irq_baton_domain_unification_tests() {
         bool first_ok = (g_idu_h_switch_done && g_idu_child_runs == 1);
 
         // Unblock child, re-trigger IRQ -> verifies ReplyRecv unmasked cleanly
-        oz::sys_notification_signal(g_idu_block_notif, 1);
+        ktest_notif_signal(g_idu_block_notif, 1);
         g_idu_h_switch_done = false;
         oz::sys_irq_trigger(irq);
         bool second_ok = (g_idu_h_switch_done && g_idu_child_runs == 2);
 
         g_idu_stop = true;
-        oz::sys_notification_signal(g_idu_block_notif, 1);
+        ktest_notif_signal(g_idu_block_notif, 1);
         oz::sys_baton_switch(g_idu_child_baton, 50000);
         oz::sys_irq_configure_budget(irq, 0, 0);
         oz::sys_baton_switch(b_h, 50000);
@@ -12299,7 +12428,7 @@ static void run_irq_baton_domain_unification_tests() {
         // 3a. 1-level: V_IRQ (3000us) -> B_child (50000us)
         std::uint32_t irq1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x72);
         std::uint32_t ex1 = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_irq_set_notification(irq1, ex1, 0xBD02ULL);
+        ktest_bind_irq_notif(irq1, ex1, 0xBD02ULL);
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq1, 3000);
 
         g_idu_stop = false;
@@ -12309,13 +12438,13 @@ static void run_irq_baton_domain_unification_tests() {
         std::uint32_t c_tcb = ktest_make_worker(idu_child_spin_worker, 0x700C04000000ULL);
         g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t c_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(g_idu_child_baton, c_notif, 0xC001ULL);
+        ktest_bind_baton_notif(g_idu_child_baton, c_notif, 0xC001ULL);
         oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_switch_and_record_handler, 0x700C05000000ULL);
         std::uint32_t b_h = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t h_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(b_h, h_notif, 0xA001ULL);
+        ktest_bind_baton_notif(b_h, h_notif, 0xA001ULL);
         oz::sys_tcb_bind_baton(h_tcb, b_h);
         oz::sys_baton_switch(b_h, 50000);
 
@@ -12347,7 +12476,7 @@ static void run_irq_baton_domain_unification_tests() {
         // 3b. 2-level: V_IRQ (3000us) -> B_child (50000us) -> B_grandchild (50000us)
         std::uint32_t irq2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x73);
         std::uint32_t ex2 = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_irq_set_notification(irq2, ex2, 0xBD03ULL);
+        ktest_bind_irq_notif(irq2, ex2, 0xBD03ULL);
         g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq2, 3000);
 
         g_idu_stop = false;
@@ -12362,7 +12491,7 @@ static void run_irq_baton_domain_unification_tests() {
         std::uint32_t c2_tcb = ktest_make_worker(idu_child_to_grandchild_worker, 0x700C07000000ULL);
         g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t c2_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(g_idu_child_baton, c2_notif, 0xC002ULL);
+        ktest_bind_baton_notif(g_idu_child_baton, c2_notif, 0xC002ULL);
         oz::sys_tcb_bind_baton(c2_tcb, g_idu_child_baton);
 
         std::uint32_t h2_tcb = ktest_make_worker(idu_switch_and_record_handler, 0x700C08000000ULL);
@@ -12421,7 +12550,7 @@ static void run_irq_baton_domain_unification_tests() {
         std::uint32_t c_tcb = ktest_make_worker(idu_child_delete_irq_worker, 0x700C09000000ULL);
         g_idu_child_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t c_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(g_idu_child_baton, c_notif, 0xC004ULL);
+        ktest_bind_baton_notif(g_idu_child_baton, c_notif, 0xC004ULL);
         oz::sys_tcb_bind_baton(c_tcb, g_idu_child_baton);
 
         std::uint32_t h_tcb = ktest_make_worker(idu_switch_short_child_handler, 0x700C0A000000ULL);
@@ -12478,7 +12607,7 @@ static void run_irq_baton_domain_unification_tests() {
         bool ok_4b = (g_idu_del_ret == 0 && g_idu_child_finished &&
                       cfg_stop == 0 && g_idu_h1_count == 1);
 
-        oz::sys_notification_signal(g_idu_block_notif, 1);
+        ktest_notif_signal(g_idu_block_notif, 1);
         oz::sys_baton_switch(g_idu_child_baton, 50000);
         oz::sys_irq_configure_budget(irq_b, 0, 0);
         oz::sys_baton_switch(b_h3, 50000);
@@ -12720,7 +12849,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
         std::uint32_t sentinel_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
-        int bind_res = oz::sys_recv_endpoint_bind_notification(leaf_ep, sentinel_notif, 0x1111);
+        int bind_res = ktest_bind_ep_notif(leaf_ep, sentinel_notif, 0x1111);
 
         std::uint32_t head_cn = oz::sys_cnode_create(ram, 1);
         std::uint32_t cur_cn = oz::g_slot_allocator.allocate_one();
@@ -12786,7 +12915,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
         std::uint32_t sentinel_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
-        int bind_res = oz::sys_recv_endpoint_bind_notification(leaf_ep, sentinel_notif, 0x2222);
+        int bind_res = ktest_bind_ep_notif(leaf_ep, sentinel_notif, 0x2222);
 
         std::uint32_t head_cn = oz::sys_cnode_create(ram, 1);
         std::uint32_t cur_cn = oz::g_slot_allocator.allocate_one();
@@ -12842,7 +12971,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         std::uint32_t notif_cdt = oz::sys_notification_create(oz::CAP_RAM);
         bool cdt_ok = (flat_cn != oz::INVALID_CAP_ID && ep_cdt != oz::INVALID_CAP_ID &&
                        notif_cdt != oz::INVALID_CAP_ID &&
-                       oz::sys_recv_endpoint_bind_notification(ep_cdt, notif_cdt, 0x3333) == 0);
+                       ktest_bind_ep_notif(ep_cdt, notif_cdt, 0x3333) == 0);
         if (cdt_ok) {
             cdt_ok = (static_cast<std::int64_t>(oz::sys_invoke(
                 oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
@@ -12897,7 +13026,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
 
         bool setup_ok = (self_ram != oz::INVALID_CAP_ID && notif != oz::INVALID_CAP_ID &&
                          ep != oz::INVALID_CAP_ID && inner_cn != oz::INVALID_CAP_ID &&
-                         oz::sys_recv_endpoint_bind_notification(ep, notif, 0x4444) == 0);
+                         ktest_bind_ep_notif(ep, notif, 0x4444) == 0);
         if (setup_ok) {
             std::int64_t c0 = static_cast<std::int64_t>(oz::sys_invoke(
                 oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
@@ -13217,10 +13346,10 @@ void run_iommu_and_device_capability_tests() {
         oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, ahci_gid, oz::CAP_SELF_CSPACE, grp);
         oz::sys_iommu_group_create_device(grp, ahci_sbdf, oz::CAP_SELF_CSPACE, dev);
 
-        int fn_ok = oz::sys_iommu_group_set_fault_notification(grp, notif, 0xABCD);
+        int fn_ok = ktest_bind_iommu_fault_notif(grp, notif, 0xABCD);
         std::uint64_t faddr = 0, finfo = 0;
         int gf_ok = oz::sys_iommu_group_get_last_fault(grp, &faddr, &finfo);
-        int fn_clr = oz::sys_iommu_group_set_fault_notification(grp, 0, 0);
+        int fn_clr = ktest_bind_iommu_fault_notif(grp, 0, 0);
 
         int msi_ok = oz::sys_device_configure_msi(dev, 0, irq);
         // Revoking irq automatically cleans up Device's bound IRQ & IRTE
@@ -13468,7 +13597,7 @@ void run_hardening_regression_tests() {
         std::uint32_t srv_tcb = ktest_make_worker(hard_promo_srv_worker, 0x700D00000000ULL);
         std::uint32_t srv_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t srv_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(srv_baton, srv_notif, 0x5A01ULL);
+        ktest_bind_baton_notif(srv_baton, srv_notif, 0x5A01ULL);
         oz::sys_tcb_bind_baton(srv_tcb, srv_baton);
         oz::sys_baton_switch(srv_baton, 50000); // srv enters Recv(g_hard_promo_srv_ep)
         std::uint64_t drain_bdg = 0;
@@ -13551,7 +13680,7 @@ void run_hardening_regression_tests() {
         std::uint32_t w_tcb = ktest_make_worker(hard_pending_irq_reply_worker, 0x700D05000000ULL);
         std::uint32_t w_baton = oz::sys_baton_create(oz::CAP_RAM);
         std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_baton_bind_notification(w_baton, w_notif, 0x8201ULL);
+        ktest_bind_baton_notif(w_baton, w_notif, 0x8201ULL);
         oz::sys_tcb_bind_baton(w_tcb, w_baton);
 
         oz::SchedResult r1 = oz::sys_baton_switch(w_baton, 50000);
@@ -13574,18 +13703,22 @@ void run_hardening_regression_tests() {
 
     // 6. Notification::bind_parent immediate unread signal propagation
     {
-        std::uint32_t n_parent = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t n_child = oz::sys_notification_create(oz::CAP_RAM);
-        oz::sys_notification_signal(n_child, 0x10ULL);
+        std::uint32_t n_parent_s = 0, n_parent = 0;
+        std::uint32_t n_child_s = 0, n_child = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &n_parent_s, &n_parent);
+        oz::sys_notification_create_pair(oz::CAP_RAM, &n_child_s, &n_child);
+        oz::sys_notification_signal(n_child_s, 0x10ULL);
 
-        int bp_res = oz::sys_notification_bind_parent(n_child, n_parent, (1ULL << 5));
+        int bp_res = oz::sys_notification_bind_parent(n_child, n_parent_s, (1ULL << 5));
         std::uint64_t p_val = 0;
         int poll_res = oz::sys_notification_poll(n_parent, &p_val);
 
         TEST_REPORT("KTEST", "Hardening [6/8] Notification::bind_parent propagates pre-existing signals",
                     bp_res == 0 && poll_res == 0 && p_val == (1ULL << 5));
 
+        oz::sys_cap_delete(n_child_s);
         oz::sys_cap_delete(n_child);
+        oz::sys_cap_delete(n_parent_s);
         oz::sys_cap_delete(n_parent);
     }
 
@@ -14165,27 +14298,28 @@ void run_hardening_suite2_regression_tests() {
     {
         std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
         std::uint32_t nt  = oz::sys_notification_create(ram);
+        std::uint32_t nts = oz::sys_notification_create_sender(nt);
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(ram, &ep_c, &ep_s);
         std::uint32_t btn = oz::sys_baton_create(ram);
         std::uint32_t tcb = oz::sys_tcb_create(ram);
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x87);
 
-        int e_zero  = oz::sys_endpoint_bind_notification(ep_s, nt, 0);
-        int e_ok    = oz::sys_endpoint_bind_notification(ep_s, nt, 0x11);
-        int e_unb   = oz::sys_endpoint_bind_notification(ep_s, 0, 0);
+        int e_zero  = oz::sys_endpoint_bind_notification(ep_s, nts, 0);
+        int e_ok    = oz::sys_endpoint_bind_notification(ep_s, nts, 0x11);
+        int e_unb   = ktest_bind_ep_notif(ep_s, 0, 0);
 
-        int b_zero  = oz::sys_baton_bind_notification(btn, nt, 0);
-        int b_ok    = oz::sys_baton_bind_notification(btn, nt, 0x22);
-        int b_unb   = oz::sys_baton_bind_notification(btn, 0, 0);
+        int b_zero  = oz::sys_baton_bind_notification(btn, nts, 0);
+        int b_ok    = oz::sys_baton_bind_notification(btn, nts, 0x22);
+        int b_unb   = ktest_bind_baton_notif(btn, 0, 0);
 
-        int t_zero  = oz::sys_tcb_bind_sched_notification(tcb, nt, 0);
-        int t_ok    = oz::sys_tcb_bind_sched_notification(tcb, nt, 0x33);
-        int t_unb   = oz::sys_tcb_bind_sched_notification(tcb, 0, 0);
+        int t_zero  = oz::sys_tcb_set_fault_notification(tcb, nts, 0);
+        int t_ok    = oz::sys_tcb_set_fault_notification(tcb, nts, 0x33);
+        int t_unb   = ktest_bind_tcb_fault_notif(tcb, 0, 0);
 
-        int i_zero  = oz::sys_irq_set_notification(irq, nt, 0);
-        int i_ok    = oz::sys_irq_set_notification(irq, nt, 0x44);
-        int i_unb   = oz::sys_irq_set_notification(irq, 0, 0);
+        int i_zero  = oz::sys_irq_set_notification(irq, nts, 0);
+        int i_ok    = oz::sys_irq_set_notification(irq, nts, 0x44);
+        int i_unb   = ktest_bind_irq_notif(irq, 0, 0);
 
         int g_zero = oz::SYS_ERR_INVALID, g_ok = 0, g_unb = 0;
         std::uint32_t gcnt = 0;
@@ -14194,13 +14328,15 @@ void run_hardening_suite2_regression_tests() {
         if (oz::sys_device_control_get_group_count(oz::CAP_DEVICE_CONTROL, &gcnt, &ptl, &iommu_on) == 0 && gcnt > 0) {
             std::uint32_t grp = oz::g_slot_allocator.allocate_one();
             if (oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, 0, oz::CAP_SELF_CSPACE, grp) == 0) {
-                g_zero = oz::sys_iommu_group_set_fault_notification(grp, nt, 0);
-                g_ok   = oz::sys_iommu_group_set_fault_notification(grp, nt, 0x55);
-                g_unb  = oz::sys_iommu_group_set_fault_notification(grp, 0, 0);
+                g_zero = oz::sys_iommu_group_set_fault_notification(grp, nts, 0);
+                g_ok   = oz::sys_iommu_group_set_fault_notification(grp, nts, 0x55);
+                g_unb  = ktest_bind_iommu_fault_notif(grp, 0, 0);
                 oz::sys_cap_delete(grp);
             }
             oz::g_slot_allocator.free(grp);
         }
+
+        oz::sys_cap_delete(nts);
 
         std::uint32_t tmp = oz::g_slot_allocator.allocate_one();
         auto bad_mode1 = oz::sys_invoke_ipc(
@@ -14398,7 +14534,7 @@ void run_baton_unified_dispatch_exit_tests() {
         g_ude_wait_res = -999;
         g_ude_wait_badge = 0;
         oz::SchedResult r1 = oz::sys_baton_switch(b1, 50000);
-        oz::sys_notification_signal(g_ude_notif, 0xCAFE01ULL);
+        ktest_notif_signal(g_ude_notif, 0xCAFE01ULL);
         oz::SchedResult r1_res = oz::sys_baton_switch(b1, 50000);
         bool sig_ok = (r1.reason == oz::SchedReason::BLOCKED &&
                        r1_res.reason == oz::SchedReason::ORPHANED &&
@@ -14435,7 +14571,7 @@ void run_baton_unified_dispatch_exit_tests() {
         std::uint32_t cli_bat = oz::sys_baton_create(oz::CAP_RAM);
         g_ude_fault_client_tcb = cli_tcb;
         oz::sys_tcb_set_fault_endpoint(cli_tcb, g_ude_fault_ep_c, (1u << 14));
-        oz::sys_tcb_set_fault_notification(cli_tcb, fn, 0xFB01ULL);
+        ktest_bind_tcb_fault_notif(cli_tcb, fn, 0xFB01ULL);
         oz::sys_tcb_bind_baton(cli_tcb, cli_bat);
 
         std::uint32_t pager_tcb = ktest_make_worker(ude_fault_pager_worker, 0x700F03000000ULL);
@@ -14531,6 +14667,275 @@ void run_baton_unified_dispatch_exit_tests() {
     }
 }
 
+// =============================================================================
+// 39. Issue 0107: Recv/SendNotification Separation, 128-bit Mask, Hop Limit, Cycle & CancelIPC
+// =============================================================================
+static std::uint32_t g_n107_wait_notif = 0;
+static volatile int g_n107_wait_res = -999;
+static volatile std::uint64_t g_n107_wait_lo = 0;
+static volatile std::uint64_t g_n107_wait_hi = 0;
+
+static void n107_wait_worker() {
+    std::uint64_t lo = 0, hi = 0;
+    g_n107_wait_res = oz::sys_notification_wait(g_n107_wait_notif, &lo, &hi);
+    g_n107_wait_lo = lo;
+    g_n107_wait_hi = hi;
+    worker_exit();
+}
+
+static void run_notification_redesign_tests() {
+    oz::sys_debug_print("\n\r--- 39. Notification Redesign (Recv/Send, 128-bit, CancelIPC) Tests ---\n\r");
+
+    // [1/5] Type separation, rights checks, DeriveSendNotification & BindSchedNotif eliminated
+    {
+        std::uint32_t r = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t s_unmasked = oz::sys_notification_create_sender(r);
+        std::uint32_t s_masked = oz::sys_notification_create_sender(
+            r, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), 0x11ULL, 0x22ULL);
+
+        // RecvNotification rejects Signal & binding as target
+        int r_sig = oz::sys_notification_signal(r, 1, 0);
+        std::uint32_t r2 = oz::sys_notification_create(oz::CAP_RAM);
+        int r_bp = oz::sys_notification_bind_parent(r2, r, 1, 0);
+
+        // SendNotification rejects Wait / Poll / BindParent / UnbindParent / CreateSendNotification
+        std::uint64_t dummy_lo = 0, dummy_hi = 0;
+        int s_wait = oz::sys_notification_wait(s_unmasked, &dummy_lo, &dummy_hi);
+        int s_poll = oz::sys_notification_poll(s_unmasked, &dummy_lo, &dummy_hi);
+        int s_bp = oz::sys_notification_bind_parent(s_unmasked, s_masked, 1, 0);
+        int s_ubp = oz::sys_notification_unbind_parent(s_unmasked);
+        std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
+        int s_cs = oz::sys_recv_notification_create_sender(s_unmasked, tmp_slot);
+
+        // RecvNotification rights checks (WAIT, CREATE_SEND, BIND_PARENT)
+        std::uint32_t r_wait_only = oz::sys_cap_mint(
+            r, oz::CapRights::for_recv_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::RecvNotification::WAIT).raw());
+        std::uint32_t r_cs_only = oz::sys_cap_mint(
+            r, oz::CapRights::for_recv_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::RecvNotification::CREATE_SEND).raw());
+        std::uint32_t r_bp_only = oz::sys_cap_mint(
+            r, oz::CapRights::for_recv_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::RecvNotification::BIND_PARENT).raw());
+        int no_cs_perm = oz::sys_notification_create_sender_in(
+            r_wait_only, oz::CAP_SELF_CSPACE, tmp_slot, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw());
+        oz::g_slot_allocator.free(tmp_slot);
+        int no_bp_perm = oz::sys_notification_bind_parent(r_wait_only, s_unmasked, 1, 0);
+        int no_wait_perm = oz::sys_notification_poll(r_cs_only, &dummy_lo, &dummy_hi);
+        int bp_ok = oz::sys_notification_bind_parent(r_bp_only, s_masked, 0, 0);
+        int ubp_ok = oz::sys_notification_unbind_parent(r_bp_only);
+
+        // DeriveSendNotification: RecvNotification authority can assign a new mask even on masked parent;
+        // revoking parent_send revokes the derived child. Without RecvNotification authority,
+        // SendNotificationOp::Derive (GENERIC_OP_DERIVE) and CNodeOp::Mint reject overwriting a masked cap.
+        std::uint32_t ds1 = oz::g_slot_allocator.allocate_one();
+        int ds1_res = oz::sys_recv_notification_derive_sender(
+            r, s_unmasked, ds1, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), 0x40ULL, 0x80ULL);
+        std::uint32_t ds2 = oz::g_slot_allocator.allocate_one();
+        int ds2_res = oz::sys_recv_notification_derive_sender(
+            r, s_masked, ds2, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), 0x1ULL, 0x0ULL);
+        oz::sys_notification_signal(ds2, 0, 0);
+        std::uint64_t ds2_lo = 0, ds2_hi = 0;
+        int ds2_poll = oz::sys_notification_poll(r, &ds2_lo, &ds2_hi);
+        int ds2_revoke = oz::sys_cap_revoke(s_masked);
+        int ds2_sig_after = oz::sys_notification_signal(ds2, 0, 0);
+        std::uint32_t ds3 = oz::g_slot_allocator.allocate_one();
+        int derive_overwrite = oz::sys_cap_derive(
+            s_masked, s_masked, ds3, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw(), 0x1ULL, 0x0ULL);
+        int mint_overwrite = oz::sys_cap_mint(
+            oz::CAP_SELF_CSPACE, ds3, s_masked, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw(), 0x1ULL, 12, 0x0ULL);
+        int mint_128 = oz::sys_cap_mint(
+            oz::CAP_SELF_CSPACE, ds3, s_unmasked, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw(), 0x01ULL, 12, (1ULL << 63));
+        oz::sys_notification_signal(ds3, 0, 0);
+        std::uint64_t m_lo = 0, m_hi = 0;
+        oz::sys_notification_poll(r, &m_lo, &m_hi);
+
+        // Eliminated TCBOp::BindSchedNotif (op 6) returns SYS_ERR_INVALID
+        std::uint32_t tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        auto old_bsn = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(tcb), 6ULL, 1ULL, 0, 0, 0, oz::to_root_cptr(s_unmasked), 0);
+        bool bsn_gone = (old_bsn.code == oz::SYS_ERR_INVALID);
+
+        oz::sys_cap_delete(tcb);
+        oz::sys_cap_delete(ds3);
+        oz::sys_cap_delete(ds2);
+        oz::sys_cap_delete(ds1);
+        oz::sys_cap_delete(r_bp_only);
+        oz::sys_cap_delete(r_cs_only);
+        oz::sys_cap_delete(r_wait_only);
+        oz::sys_cap_delete(r2);
+        oz::sys_cap_delete(s_masked);
+        oz::sys_cap_delete(s_unmasked);
+        oz::sys_cap_delete(r);
+
+        TEST_REPORT("KTEST", "Notif107 [1/5] Type separation, rights, DeriveSendNotification & BindSchedNotif removed",
+                    r_sig == oz::SYS_ERR_INVALID && r_bp == oz::SYS_ERR_INVALID_TYPE &&
+                    s_wait == oz::SYS_ERR_INVALID && s_poll == oz::SYS_ERR_INVALID &&
+                    s_bp == oz::SYS_ERR_INVALID && s_ubp == oz::SYS_ERR_INVALID &&
+                    s_cs == oz::SYS_ERR_INVALID &&
+                    no_cs_perm == oz::SYS_ERR_PERM && no_bp_perm == oz::SYS_ERR_PERM &&
+                    no_wait_perm == oz::SYS_ERR_PERM && bp_ok == 0 && ubp_ok == 0 &&
+                    ds1_res == 0 && ds2_res == 0 && ds2_poll == 0 && ds2_lo == 0x1ULL && ds2_hi == 0 &&
+                    ds2_revoke == 0 && ds2_sig_after != 0 &&
+                    derive_overwrite == oz::SYS_ERR_INVALID &&
+                    mint_overwrite == oz::SYS_ERR_PERM && mint_128 == 0 &&
+                    m_lo == 0x01ULL && m_hi == (1ULL << 63) && bsn_gone);
+    }
+
+    // [2/5] 128-bit mask accumulation, {0,0} no-op, and 128-bit propagation across Endpoint/Baton/BindParent
+    {
+        std::uint32_t s = 0, r = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
+        oz::sys_notification_signal(s, 0, 0);
+        std::uint64_t lo = 0, hi = 0;
+        int empty_poll = oz::sys_notification_poll(r, &lo, &hi);
+
+        oz::sys_notification_signal(s, (1ULL << 0) | (1ULL << 63), 0);
+        oz::sys_notification_signal(s, 0, (1ULL << 0) | (1ULL << 63));
+        int ok_poll = oz::sys_notification_poll(r, &lo, &hi);
+        bool accum_ok = (empty_poll == oz::SYS_ERR_WOULDBLOCK && ok_poll == 0 &&
+                         lo == ((1ULL << 0) | (1ULL << 63)) && hi == ((1ULL << 0) | (1ULL << 63)));
+
+        std::uint32_t btn = oz::sys_baton_create(oz::CAP_RAM);
+        std::uint32_t w = ktest_make_worker(cdt_spin_worker, 0x700F10000000ULL);
+        oz::sys_baton_bind_notification(btn, s, 0xAAAA0001ULL, 0xBBBB0002ULL);
+        oz::sys_tcb_bind_baton(w, btn);
+        lo = hi = 0;
+        int bp_poll = oz::sys_notification_poll(r, &lo, &hi);
+        bool baton_128_ok = (bp_poll == 0 && lo == 0xAAAA0001ULL && hi == 0xBBBB0002ULL);
+
+        oz::sys_cap_delete(btn);
+        oz::sys_cap_delete(w);
+        oz::sys_cap_delete(s);
+        oz::sys_cap_delete(r);
+
+        TEST_REPORT("KTEST", "Notif107 [2/5] 128-bit mask accumulation, zero no-op & Baton 128-bit signal",
+                    accum_ok && baton_128_ok);
+    }
+
+    // [3/5] RecvNotification extinction (recv_cap_count_ == 0) while SendNotification survives
+    {
+        std::uint32_t s = 0, r = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
+        g_n107_wait_notif = r;
+        g_n107_wait_res = -999;
+        std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x700F11000000ULL);
+        std::uint32_t wb = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(wt, wb);
+        oz::SchedResult r_blk = oz::sys_baton_switch(wb, 50000);
+
+        oz::sys_cap_delete(r); // Last RecvNotification gone while `s` still holds ref_count_
+        oz::SchedResult r_woke = oz::sys_baton_switch(wb, 50000);
+        int sig_after = oz::sys_notification_signal(s, 0xDEADULL, 0xBEEFULL);
+
+        oz::sys_cap_delete(s);
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(wt);
+
+        TEST_REPORT("KTEST", "Notif107 [3/5] Last RecvNotification delete cancels waiters while SendNotification lives",
+                    r_blk.reason == oz::SchedReason::BLOCKED &&
+                    r_woke.reason == oz::SchedReason::ORPHANED &&
+                    g_n107_wait_res == oz::SYS_ERR_CANCELLED && sig_after == 0);
+    }
+
+    // [4/5] Propagation hop limit (16) and cyclic binding termination
+    {
+        constexpr std::size_t N = 18;
+        std::uint32_t cs[N]{}, cr[N]{};
+        for (std::size_t i = 0; i < N; ++i) {
+            oz::sys_notification_create_pair(oz::CAP_RAM, &cs[i], &cr[i]);
+        }
+        for (std::size_t i = 0; i + 1 < N; ++i) {
+            oz::sys_notification_bind_parent(cr[i], cs[i + 1], 1ULL << (i % 64), 1ULL << ((i + 1) % 64));
+        }
+        oz::sys_notification_signal(cs[0], 1ULL, 0ULL);
+        std::uint64_t lo16 = 0, hi16 = 0, lo17 = 0, hi17 = 0;
+        int p16 = oz::sys_notification_poll(cr[16], &lo16, &hi16);
+        int p17 = oz::sys_notification_poll(cr[17], &lo17, &hi17);
+        for (std::size_t i = 0; i < N; ++i) {
+            oz::sys_notification_unbind_parent(cr[i]);
+            oz::sys_cap_delete(cs[i]);
+            oz::sys_cap_delete(cr[i]);
+        }
+
+        std::uint32_t sa = 0, ra = 0, sb = 0, rb = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &sa, &ra);
+        oz::sys_notification_create_pair(oz::CAP_RAM, &sb, &rb);
+        int cyc1 = oz::sys_notification_bind_parent(ra, sb, 0, 1ULL << 1);
+        int cyc2 = oz::sys_notification_bind_parent(rb, sa, 1ULL << 2, 0);
+        oz::sys_notification_signal(sa, 1ULL << 5, 0);
+        std::uint64_t alo = 0, ahi = 0, blo = 0, bhi = 0;
+        int pa = oz::sys_notification_poll(ra, &alo, &ahi);
+        int pb = oz::sys_notification_poll(rb, &blo, &bhi);
+        oz::sys_notification_unbind_parent(ra);
+        oz::sys_notification_unbind_parent(rb);
+        oz::sys_cap_delete(sa);
+        oz::sys_cap_delete(ra);
+        oz::sys_cap_delete(sb);
+        oz::sys_cap_delete(rb);
+
+        TEST_REPORT("KTEST", "Notif107 [4/5] Propagation hop limit (16) and cyclic binding natural stop",
+                    p16 == 0 && (lo16 | hi16) != 0 && p17 == oz::SYS_ERR_WOULDBLOCK &&
+                    cyc1 == 0 && cyc2 == 0 && pa == 0 && alo == ((1ULL << 5) | (1ULL << 2)) && ahi == 0 &&
+                    pb == 0 && blo == 0 && bhi == (1ULL << 1));
+    }
+
+    // [5/5] TCBOp::CancelIPC on BlockedOnNotif + Thread destruction O(1) detach
+    {
+        std::uint32_t s = 0, r = 0, bn_s = 0, bn_r = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
+        oz::sys_notification_create_pair(oz::CAP_RAM, &bn_s, &bn_r);
+
+        g_n107_wait_notif = r;
+        g_n107_wait_res = -999;
+        g_n107_wait_lo = 0xDEAD;
+        g_n107_wait_hi = 0xBEEF;
+        std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x700F12000000ULL);
+        std::uint32_t wb = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_baton_bind_notification(wb, bn_s, 0x77ULL, 0);
+        oz::sys_tcb_bind_baton(wt, wb);
+        std::uint64_t drain = 0;
+        oz::sys_notification_poll(bn_r, &drain);
+
+        oz::SchedResult r_blk = oz::sys_baton_switch(wb, 50000);
+        int cancel_res = oz::sys_tcb_cancel_ipc(wt);
+        std::uint64_t bn_lo = 0;
+        int bn_poll = oz::sys_notification_poll(bn_r, &bn_lo);
+        oz::SchedResult r_woke = oz::sys_baton_switch(wb, 50000);
+
+        // Cancelled waiter must be detached from waiter queue: subsequent signal stays buffered
+        oz::sys_notification_signal(s, 0x1234ULL, 0x5678ULL);
+        std::uint64_t rem_lo = 0, rem_hi = 0;
+        int rem_poll = oz::sys_notification_poll(r, &rem_lo, &rem_hi);
+
+        // Thread destroyed while BlockedOnNotif detaches cleanly in O(1)
+        g_n107_wait_notif = r;
+        std::uint32_t wt2 = ktest_make_worker(n107_wait_worker, 0x700F13000000ULL);
+        std::uint32_t wb2 = oz::sys_baton_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_baton(wt2, wb2);
+        oz::sys_baton_switch(wb2, 50000);
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+        oz::sys_notification_signal(s, 0x99ULL, 0xAAULL);
+        std::uint64_t d_lo = 0, d_hi = 0;
+        int d_poll = oz::sys_notification_poll(r, &d_lo, &d_hi);
+
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(wt);
+        oz::sys_cap_delete(bn_s);
+        oz::sys_cap_delete(bn_r);
+        oz::sys_cap_delete(s);
+        oz::sys_cap_delete(r);
+
+        TEST_REPORT("KTEST", "Notif107 [5/5] TCBOp::CancelIPC on BlockedOnNotif & O(1) thread death detach",
+                    r_blk.reason == oz::SchedReason::BLOCKED && cancel_res == 0 &&
+                    bn_poll == 0 && bn_lo == 0x77ULL &&
+                    r_woke.reason == oz::SchedReason::ORPHANED &&
+                    g_n107_wait_res == oz::SYS_ERR_CANCELLED &&
+                    g_n107_wait_lo == 0 && g_n107_wait_hi == 0 &&
+                    rem_poll == 0 && rem_lo == 0x1234ULL && rem_hi == 0x5678ULL &&
+                    d_poll == 0 && d_lo == 0x99ULL && d_hi == 0xAAULL);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -14578,6 +14983,7 @@ extern "C" void _start() {
     oz::ktest::run_hardening_regression_tests();
     oz::ktest::run_hardening_suite2_regression_tests();
     oz::ktest::run_baton_unified_dispatch_exit_tests();
+    oz::ktest::run_notification_redesign_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

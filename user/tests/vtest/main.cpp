@@ -212,7 +212,9 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 3, ahci_vfs_recv, oz::CapRights::for_recv_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT_REPLY, oz::ObjectRights::RecvEndpoint::RECV).raw());
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 4, ahci_vfs_send, oz::CapRights::for_endpoint(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 5, notif_ahci, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, 6, notif_vfs, oz::CapRights::for_notification(oz::SlotRights::NONE, oz::CommRights::GRANT, oz::ObjectRights::Notification::WRITE).raw());
+    oz::sys_notification_create_sender_in(
+        notif_vfs, ahci_proc.cspace_cap, 6,
+        oz::CapRights::for_send_notification(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
     std::uint32_t ahci_ut = oz::sys_ram_slice(oz::CAP_RAM, (4 * 1024 * 1024) / 4096);
     oz::sys_cspace_cap_insert(ahci_proc.cspace_cap, oz::CAP_RAM, ahci_ut, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(ahci_ut);
