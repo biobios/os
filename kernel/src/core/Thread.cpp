@@ -3,7 +3,7 @@
 #include "core/Capability.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/PageTableObject.hpp"
 #include "core/Kernel.hpp"
@@ -73,7 +73,7 @@ void unblock_thread_raw(Thread* t) {
 
 void unblock_thread(Thread* t) {
     if (!t) return;
-    BatonNotifyTx tx(resolve_notify_baton(t->get_active_baton()));
+    SchedNodeNotifyTx tx(resolve_notify_sched_node(t->get_active_sched()));
     unblock_thread_raw(t);
 }
 
@@ -132,12 +132,12 @@ Thread::Thread(std::uint64_t id)
 
 void promote_call_subchain(CallNode* new_root) {
     if (!new_root) return;
-    BatonNotifyTx tx(new_root->own_baton);
+    SchedNodeNotifyTx tx(new_root->own_sched);
     new_root->call_prev = nullptr;
     if (new_root->call_next == nullptr) {
         new_root->call_root = nullptr;
-        if (new_root->own_baton) {
-            new_root->own_baton->thread = as_thread(new_root);
+        if (new_root->own_sched) {
+            new_root->own_sched->thread = as_thread(new_root);
         }
         return;
     }
@@ -147,8 +147,8 @@ void promote_call_subchain(CallNode* new_root) {
         p->call_root = new_root;
         leaf = p;
     }
-    if (new_root->own_baton) {
-        new_root->own_baton->thread = as_thread(leaf);
+    if (new_root->own_sched) {
+        new_root->own_sched->thread = as_thread(leaf);
     }
 }
 
@@ -158,7 +158,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
     }
 
     Scheduler* sched = g_scheduler_ptr;
-    Baton* b = get_call_chain_baton(s);
+    SchedNode* b = get_call_chain_sched(s);
     Thread* leaf = as_thread(find_call_leaf(s));
 
     if (s->is_virtual_irq()) {
@@ -166,7 +166,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
         s->call_next = nullptr;
         s->call_root = nullptr;
         if (b) {
-            b->reset_to_idle(/*clear_budget=*/false);
+            b->reset_to_idle(/*clear_remaining=*/false);
         }
         promote_call_subchain(child);
         return 0;
@@ -174,12 +174,12 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
 
     bool self_leaf_handback = (cur != nullptr && cur == leaf &&
                                b != nullptr && sched != nullptr &&
-                               sched->current_domain->running_baton == b);
+                               sched->current_domain->running_sched == b);
     if (b != nullptr) {
-        if (b->get_state() == BatonState::WAIT_RETURN || b->get_state() == BatonState::WAIT_START) {
+        if (b->get_state() == SchedNodeState::WAIT_RETURN || b->get_state() == SchedNodeState::WAIT_START) {
             return SYS_ERR_BUSY;
         }
-        if (b->get_state() == BatonState::RUNNING && !self_leaf_handback) {
+        if (b->get_state() == SchedNodeState::RUNNING && !self_leaf_handback) {
             return SYS_ERR_BUSY;
         }
     }
@@ -212,12 +212,12 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     consume_or_release_recv_placeholder(t);
     Scheduler* sched = g_scheduler_ptr;
     std::uint64_t now = oz::x86_64::rdtsc();
-    bool handled_running_baton = false;
+    bool handled_running_sched = false;
 
     // Step 1: Downstream children exist
     if (t->call_next != nullptr) {
         CallNode* child = t->call_next;
-        Baton* call_b = get_call_chain_baton(t);
+        SchedNode* call_b = get_call_chain_sched(t);
         Thread* leaf = as_thread(find_call_leaf(t));
         t->call_next = nullptr;
 
@@ -226,22 +226,22 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
             t->call_root = nullptr;
             if (call_b) {
                 LeafDetachResult res = sched
-                    ? sched->detachAndUnwindLeafBaton(
+                    ? sched->detachAndUnwindLeafSchedNode(
                           call_b, leaf ? leaf : t, SchedReason::ORPHANED, now,
                           /*orphan_thread=*/true, set_pending_decision)
                     : LeafDetachResult{};
                 if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
-                    handled_running_baton = true;
+                    handled_running_sched = true;
                 } else if (res.status == LeafDetachStatus::NotLeaf) {
-                    if ((call_b->get_state() == BatonState::WAIT_RETURN || call_b->get_state() == BatonState::WAIT_START) &&
+                    if ((call_b->get_state() == SchedNodeState::WAIT_RETURN || call_b->get_state() == SchedNodeState::WAIT_START) &&
                         call_b->thread != t) {
-                        orphan_baton_waiter(call_b->thread);
+                        orphan_sched_node_waiter(call_b->thread);
                     }
                     call_b->thread = nullptr;
                 }
             }
-            if (t->own_baton == call_b) {
-                t->own_baton = nullptr;
+            if (t->own_sched == call_b) {
+                t->own_sched = nullptr;
             }
         }
         promote_call_subchain(child);
@@ -250,16 +250,16 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     // Step 2: Upstream caller exists
     if (t->call_prev != nullptr) {
         CallNode* caller_node = t->call_prev;
-        Baton* call_b = get_call_chain_baton(t);
+        SchedNode* call_b = get_call_chain_sched(t);
         if (caller_node->is_virtual_irq()) {
             IRQHandler* irq = IRQHandler::from_virtual_root(caller_node);
             if (irq && irq->inflight_handler == t) {
                 irq->inflight_handler = nullptr;
             }
-            if (call_b && call_b->get_state() == BatonState::WAIT_RETURN) {
+            if (call_b && call_b->get_state() == SchedNodeState::WAIT_RETURN) {
                 if (call_b->thread != nullptr && call_b->thread != t &&
                     !call_b->thread->is_in_fault_ipc()) {
-                    set_baton_switch_result(call_b->thread, SchedReason::ORPHANED, 0);
+                    set_sched_node_switch_result(call_b->thread, SchedReason::ORPHANED, 0);
                 }
                 caller_node->call_next = nullptr;
                 caller_node->call_root = nullptr;
@@ -273,20 +273,20 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 t->call_root = nullptr;
                 if (call_b) {
                     LeafDetachResult res = sched
-                        ? sched->detachAndUnwindLeafBaton(
+                        ? sched->detachAndUnwindLeafSchedNode(
                               call_b, call_b->thread ? call_b->thread : t,
                               SchedReason::ORPHANED, now,
                               /*orphan_thread=*/true, set_pending_decision)
                         : LeafDetachResult{};
                     if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
-                        handled_running_baton = true;
+                        handled_running_sched = true;
                     } else if (res.status == LeafDetachStatus::NotLeaf) {
-                        call_b->reset_to_idle(/*clear_budget=*/false);
+                        call_b->reset_to_idle(/*clear_remaining=*/false);
                     }
                 }
             }
             cleanup_t_if_alive();
-            return handled_running_baton;
+            return handled_running_sched;
         }
 
         caller_node->call_next = nullptr;
@@ -298,7 +298,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 
         Thread* caller = as_thread(caller_node);
         std::uint64_t caller_id = caller ? caller->id : 0;
-        BatonNotifyTx call_tx(resolve_notify_baton(call_b));
+        SchedNodeNotifyTx call_tx(resolve_notify_sched_node(call_b));
         if (call_b) {
             call_b->thread = caller;
         }
@@ -313,23 +313,23 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         }
         call_tx.commit();
 
-        LeafBatonKind before_kind = sched ? sched->classifyLeafBaton(call_b) : LeafBatonKind::NotLeaf;
+        LeafSchedNodeKind before_kind = sched ? sched->classifyLeafSchedNode(call_b) : LeafSchedNodeKind::NotLeaf;
 
         if (caller) {
             cleanup_ipc_send_slot(caller);
         }
         bool caller_alive = (caller_id != 0 && get_thread_by_id(caller_id) == caller);
-        LeafBatonKind after_kind = sched ? sched->classifyLeafBaton(call_b) : LeafBatonKind::NotLeaf;
+        LeafSchedNodeKind after_kind = sched ? sched->classifyLeafSchedNode(call_b) : LeafSchedNodeKind::NotLeaf;
 
-        if (before_kind != LeafBatonKind::NotLeaf && after_kind == LeafBatonKind::NotLeaf) {
-            if (before_kind == LeafBatonKind::CurrentDomainRunning) {
-                handled_running_baton = true;
+        if (before_kind != LeafSchedNodeKind::NotLeaf && after_kind == LeafSchedNodeKind::NotLeaf) {
+            if (before_kind == LeafSchedNodeKind::CurrentDomainRunning) {
+                handled_running_sched = true;
             }
-        } else if (after_kind != LeafBatonKind::NotLeaf) {
+        } else if (after_kind != LeafSchedNodeKind::NotLeaf) {
             Thread* safe_caller = caller_alive ? caller : nullptr;
-            if (after_kind == LeafBatonKind::CurrentDomainRunning &&
+            if (after_kind == LeafSchedNodeKind::CurrentDomainRunning &&
                 safe_caller && safe_caller->is_dispatchable()) {
-                handled_running_baton = true;
+                handled_running_sched = true;
                 if (set_pending_decision && sched) {
                     CpuLocal& cpu = get_cpu_local();
                     if (t == cpu.current_thread && t->last_switched_in != 0) {
@@ -339,13 +339,13 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 }
             } else if (!safe_caller || !safe_caller->is_dispatchable()) {
                 if (sched) {
-                    LeafDetachResult res = sched->detachAndUnwindLeafBaton(
+                    LeafDetachResult res = sched->detachAndUnwindLeafSchedNode(
                         call_b, t,
                         safe_caller ? SchedReason::BLOCKED : SchedReason::ORPHANED,
                         now, /*orphan_thread=*/safe_caller == nullptr,
                         set_pending_decision);
                     if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
-                        handled_running_baton = true;
+                        handled_running_sched = true;
                     }
                 }
             }
@@ -353,7 +353,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     }
 
     cleanup_t_if_alive();
-    return handled_running_baton;
+    return handled_running_sched;
 }
 
 Thread::~Thread() {
@@ -380,9 +380,9 @@ Thread::~Thread() {
     if (sched) {
         bool chain_handled = teardown_call_chain_on_death(this, true);
         if (!chain_handled) {
-            Baton* b = this->get_active_baton();
+            SchedNode* b = this->get_active_sched();
             LeafDetachResult res = b
-                ? sched->detachAndUnwindLeafBaton(
+                ? sched->detachAndUnwindLeafSchedNode(
                       b, nullptr, SchedReason::ORPHANED, oz::x86_64::rdtsc(),
                       /*orphan_thread=*/true, /*set_pending_decision=*/is_self)
                 : LeafDetachResult{};
@@ -393,11 +393,11 @@ Thread::~Thread() {
         }
     }
 
-    if (this->own_baton) {
-        if (this->own_baton->thread == this) {
-            this->own_baton->thread = nullptr;
+    if (this->own_sched) {
+        if (this->own_sched->thread == this) {
+            this->own_sched->thread = nullptr;
         }
-        this->own_baton = nullptr;
+        this->own_sched = nullptr;
     }
 
     if (is_self) {
@@ -406,12 +406,12 @@ Thread::~Thread() {
         oz::x86_64::setKernelStack(0);
     }
 
-    unbind_thread_from_all_batons(this);
+    unbind_thread_from_all_sched_nodes(this);
 
     // 内部 CSlot 解放前にフォールトマスクをクリア
     this->fault_ep_mask = 0;
-    if (!own_baton_cslot.is_null()) {
-        cdt_remove_and_reparent(&own_baton_cslot);
+    if (!own_sched_cslot.is_null()) {
+        cdt_remove_and_reparent(&own_sched_cslot);
     }
     if (!fault_notif_cslot.is_null()) {
         cdt_remove_and_reparent(&fault_notif_cslot);
@@ -484,18 +484,18 @@ void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
     }
 }
 
-void Thread::on_own_baton_cslot_released(Thread* t, Baton* old_baton) {
-    if (!t || !old_baton) return;
-    if (t->own_baton != old_baton) return;
-    if (old_baton->get_state() != BatonState::IDLE) {
-        old_baton->detach_from_execution();
-        t->own_baton = nullptr;
+void Thread::on_own_sched_cslot_released(Thread* t, SchedNode* old_sched) {
+    if (!t || !old_sched) return;
+    if (t->own_sched != old_sched) return;
+    if (old_sched->get_state() != SchedNodeState::IDLE) {
+        old_sched->detach_from_execution();
+        t->own_sched = nullptr;
     } else {
-        t->own_baton = nullptr;
+        t->own_sched = nullptr;
         Thread* leaf = as_thread(find_call_leaf(t));
-        if (old_baton->thread == t || (leaf != nullptr && old_baton->thread == leaf)) {
-            BatonNotifyTx tx(old_baton);
-            old_baton->thread = nullptr;
+        if (old_sched->thread == t || (leaf != nullptr && old_sched->thread == leaf)) {
+            SchedNodeNotifyTx tx(old_sched);
+            old_sched->thread = nullptr;
         }
     }
 }

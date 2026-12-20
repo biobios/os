@@ -21,7 +21,7 @@ struct IommuGroupEntry;
 struct PciDeviceEntry;
 #ifndef OZ_TESTING_KERNEL_CNODE
 using TCB = Thread;
-class Baton;
+class SchedNode;
 #endif
 struct CdtNode;
 struct Capability;
@@ -37,10 +37,10 @@ enum class BindingSlotKind : std::uint8_t {
     ThreadVSpace,
     ThreadFaultEp,
     ThreadFaultNotif,
-    ThreadOwnBaton,
+    ThreadOwnSchedNode,
     NotifParent,
     EndpointBoundNotif,
-    BatonBoundNotif,
+    SchedNodeBoundNotif,
     IrqNotif,
     IommuGroupIoas,
     IommuGroupFaultNotif,
@@ -59,7 +59,7 @@ enum class KernelObjectKind : std::uint8_t {
     CNode           = 2,
     Endpoint        = 3,
     Notification    = 4,
-    Baton             = 5,
+    SchedNode             = 5,
     TCB               = 6,
     IOPageTableObject = 7,
 };
@@ -384,13 +384,13 @@ struct SendNotificationData {
 };
 static_assert(sizeof(SendNotificationData) == 32);
 
-struct BatonData {
-    Baton*        baton;
+struct SchedNodeData {
+    SchedNode*        sched_node;
     std::uint64_t badge;
     std::uint64_t reserved;
     void*         binding_owner; // [24..31] cap_bind_slot() 予約領域
 };
-static_assert(__builtin_offsetof(BatonData, binding_owner) == 24);
+static_assert(__builtin_offsetof(SchedNodeData, binding_owner) == 24);
 
 struct PlaceholderData {
     Thread*       owner_thread;
@@ -427,7 +427,7 @@ static_assert(sizeof(RecvEndpointData) == 32);
 static_assert(sizeof(SendEndpointData) == 32);
 static_assert(sizeof(RecvNotificationData) == 32);
 static_assert(sizeof(SendNotificationData) == 32);
-static_assert(sizeof(BatonData) == 32);
+static_assert(sizeof(SchedNodeData) == 32);
 static_assert(sizeof(PlaceholderData) == 32);
 
 template <typename T>
@@ -457,7 +457,7 @@ template <> struct CapTraits<RecvEndpointData>    : CapTraitsBase<CapType::RecvE
 template <> struct CapTraits<SendEndpointData>    : CapTraitsBase<CapType::SendEndpoint, void> {};
 template <> struct CapTraits<RecvNotificationData> : CapTraitsBase<CapType::RecvNotification, ObjectRights::RecvNotification> {};
 template <> struct CapTraits<SendNotificationData> : CapTraitsBase<CapType::SendNotification, void> {};
-template <> struct CapTraits<BatonData>           : CapTraitsBase<CapType::Baton, ObjectRights::Baton> {};
+template <> struct CapTraits<SchedNodeData>           : CapTraitsBase<CapType::SchedNode, ObjectRights::SchedNode> {};
 template <> struct CapTraits<PlaceholderData>     : CapTraitsBase<CapType::Placeholder, void> {};
 template <> struct CapTraits<IOPageTableData>     : CapTraitsBase<CapType::IOPageTable, ObjectRights::IOPageTable> {};
 template <> struct CapTraits<DeviceControlData>   : CapTraitsBase<CapType::DeviceControl, void> {};
@@ -568,7 +568,7 @@ static_assert(BindingCapData<IRQHandlerData> && sizeof(IRQHandlerData) == 32);
 static_assert(BindingCapData<SendEndpointData> && sizeof(SendEndpointData) == 32);
 static_assert(SimpleBindingCapData<SendNotificationData> && sizeof(SendNotificationData) == 32);
 static_assert(!BindingCapData<SendNotificationData>);
-static_assert(BindingCapData<BatonData> && sizeof(BatonData) == 32);
+static_assert(BindingCapData<SchedNodeData> && sizeof(SchedNodeData) == 32);
 
 template <typename T>
 consteval bool check_binding_owner_offset() {
@@ -608,16 +608,16 @@ template <> struct BindingTraits<BindingSlotKind::ThreadFaultEp>
 };
 template <> struct BindingTraits<BindingSlotKind::ThreadFaultNotif>
     : BindingTraitsBase<Thread, SendNotificationData, Notification, true, false> {};
-template <> struct BindingTraits<BindingSlotKind::ThreadOwnBaton>
-    : BindingTraitsBase<Thread, BatonData, Baton, false, true> {
-    static void on_release(Thread* owner, Baton* target);
+template <> struct BindingTraits<BindingSlotKind::ThreadOwnSchedNode>
+    : BindingTraitsBase<Thread, SchedNodeData, SchedNode, false, true> {
+    static void on_release(Thread* owner, SchedNode* target);
 };
 template <> struct BindingTraits<BindingSlotKind::NotifParent>
     : BindingTraitsBase<Notification, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::EndpointBoundNotif>
     : BindingTraitsBase<Endpoint, SendNotificationData, Notification, true, false> {};
-template <> struct BindingTraits<BindingSlotKind::BatonBoundNotif>
-    : BindingTraitsBase<Baton, SendNotificationData, Notification, true, false> {};
+template <> struct BindingTraits<BindingSlotKind::SchedNodeBoundNotif>
+    : BindingTraitsBase<SchedNode, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::IrqNotif>
     : BindingTraitsBase<IRQHandler, SendNotificationData, Notification, true, false> {};
 template <> struct BindingTraits<BindingSlotKind::IommuGroupIoas>
@@ -690,7 +690,7 @@ void adopt_new_recv_endpoint_slot(Capability* slot, CdtNode* cdt_parent, Endpoin
                                   CapRights rights = CapRights::ALL);
 void adopt_new_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
                                       CapRights rights = CapRights::ALL);
-void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, SchedNode* sched_node,
                            CapRights rights, std::uint64_t badge = 0);
 void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
                            CapRights rights = CapRights::ALL,
@@ -715,7 +715,7 @@ void mint_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Notifica
 void mint_send_notification_slot(Capability* slot, CdtNode* cdt_parent, Notification* notif,
                                  CapRights rights = CapRights::ALL,
                                  std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0);
-void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, SchedNode* sched_node,
                           CapRights rights, std::uint64_t badge = 0);
 void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
                           CapRights rights = CapRights::ALL,

@@ -88,7 +88,7 @@ namespace ObjectRights {
         NONE        = 0,
         CONFIGURE   = 1 << 0, // SetCSpace, SetVSpace, SetFaultEp, SetFaultNotif
         SET_CONTEXT = 1 << 1, // SetContext, ResumeFault
-        BIND_BATON  = 1 << 2, // BindBaton
+        BIND_SCHED_NODE = 1 << 2, // BindSchedNode
         CANCEL_IPC  = 1 << 3, // CancelIPC
         READ_STATE  = 1 << 4, // GetCPUTime, GetId, GetFaultInfo
         ALL         = 0xFFFF,
@@ -118,12 +118,12 @@ namespace ObjectRights {
         PORT_OUT = 1 << 1,
         ALL      = 0xFFFF,
     };
-    // Baton
-    enum class Baton : std::uint16_t {
+    // SchedNode
+    enum class SchedNode : std::uint16_t {
         NONE       = 0,
-        USE        = 1 << 0, // BatonOp::Switch, TCBOp::BindBaton
-        BIND_NOTIF = 1 << 2, // BatonOp::BindNotif
-        READ_STATE = 1 << 3, // BatonOp::GetState
+        USE        = 1 << 0, // SchedNodeOp::Switch, TCBOp::BindSchedNode
+        BIND_NOTIF = 1 << 2, // SchedNodeOp::BindNotif
+        READ_STATE = 1 << 3, // SchedNodeOp::GetState
         ALL        = 0xFFFF,
     };
     // RecvNotification
@@ -179,7 +179,7 @@ template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Tcb>     
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::CNode>        = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Ram>          = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IOPort>       = true;
-template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Baton>        = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::SchedNode>    = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::RecvNotification> = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IRQHandler>   = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::RecvEndpoint> = true;
@@ -308,8 +308,8 @@ struct CapRights {
     static constexpr CapRights for_tcb(SlotRights s, CommRights c, ObjectRights::Tcb t) {
         return make(s, c, t);
     }
-    static constexpr CapRights for_baton(SlotRights s, CommRights c, ObjectRights::Baton b) {
-        return make(s, c, b);
+    static constexpr CapRights for_sched_node(SlotRights s, CommRights c, ObjectRights::SchedNode sn) {
+        return make(s, c, sn);
     }
     static constexpr CapRights for_recv_notification(SlotRights s, CommRights c, ObjectRights::RecvNotification n) {
         return make(s, c, n);
@@ -393,7 +393,7 @@ enum class CapType : std::uint8_t {
     RecvEndpoint    = 7, // 受信エンドポイント (Invocation対応)
     SendEndpoint    = 8, // 送信エンドポイント (IPC専用・バッジ保持)
     RecvNotification = 9, // 受信・管理通知 (Wait/Poll/CreateSend/BindParent)
-    Baton            = 10,
+    SchedNode        = 10,
     TCB              = 11,
     VSpace           = 12,
     CNode            = 13,
@@ -423,7 +423,7 @@ inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
         case CapType::PageTable:
         case CapType::RecvEndpoint:
         case CapType::RecvNotification:
-        case CapType::Baton:
+        case CapType::SchedNode:
         case CapType::TCB:
         case CapType::VSpace:
         case CapType::CNode:
@@ -467,7 +467,7 @@ enum class WellKnownSlot : CapID {
     SelfCSpace     = SelfCNode,
     FrameBuffer    = 246,
     RootIOPort     = 247, // I/O ポート [0x0000..0x0CF7] (0x0CF8..0x0CFF を除外)
-    RootBaton      = 248,
+    RootSchedNode  = 248,
     IrqCNode       = 249,
 };
 
@@ -483,7 +483,7 @@ inline constexpr CapID CAP_SELF_CNODE   = static_cast<CapID>(WellKnownSlot::Self
 inline constexpr CapID CAP_SELF_CSPACE  = CAP_SELF_CNODE;
 inline constexpr CapID CAP_FRAMEBUFFER  = static_cast<CapID>(WellKnownSlot::FrameBuffer);
 inline constexpr CapID CAP_ROOT_IOPORT  = static_cast<CapID>(WellKnownSlot::RootIOPort);
-inline constexpr CapID CAP_ROOT_BATON   = static_cast<CapID>(WellKnownSlot::RootBaton);
+inline constexpr CapID CAP_ROOT_SCHED_NODE = static_cast<CapID>(WellKnownSlot::RootSchedNode);
 inline constexpr CapID CAP_IRQ_CNODE    = static_cast<CapID>(WellKnownSlot::IrqCNode);
 inline constexpr CapID CAP_NULL         = 0;
 inline constexpr std::uint64_t EXIT_NOTIF_EXITED_BIT = (1ULL << 32);

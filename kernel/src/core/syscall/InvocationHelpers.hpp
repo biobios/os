@@ -75,8 +75,8 @@ constexpr bool op_accepts_input_cap(RecvEndpointOp op) {
            op == RecvEndpointOp::BindNotification;
 }
 
-constexpr bool op_accepts_input_cap(BatonOp op) {
-    return op == BatonOp::BindNotif;
+constexpr bool op_accepts_input_cap(SchedNodeOp op) {
+    return op == SchedNodeOp::BindNotif;
 }
 
 constexpr bool op_accepts_input_cap(IRQOp op) {
@@ -105,7 +105,7 @@ constexpr bool op_accepts_input_cap(TCBOp op) {
            op == TCBOp::SetVSpace ||
            op == TCBOp::SetFaultEp ||
            op == TCBOp::SetFaultNotif ||
-           op == TCBOp::BindBaton;
+           op == TCBOp::BindSchedNode;
 }
 
 template <typename OpEnum>

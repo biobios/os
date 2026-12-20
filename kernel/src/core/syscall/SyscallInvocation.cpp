@@ -27,8 +27,8 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
             return dispatch_iopt_invocation(cur, resolved, args);
         case CapType::Ram:
             return dispatch_ram_invocation(cur, resolved, args);
-        case CapType::Baton:
-            return dispatch_baton_invocation(cur, resolved, args);
+        case CapType::SchedNode:
+            return dispatch_sched_node_invocation(cur, resolved, args);
         case CapType::IRQHandler:
             return dispatch_irq_invocation(cur, resolved, args);
         case CapType::IOPort:

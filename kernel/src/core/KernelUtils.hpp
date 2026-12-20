@@ -2,7 +2,7 @@
 
 #include "core/Kernel.hpp"
 #include "core/Thread.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/Notification.hpp"
 
 namespace oz {

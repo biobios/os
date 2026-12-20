@@ -9,7 +9,7 @@ enum class Syscall : std::uint64_t {
     Call      = 1, // [新 1] 双方向同期 RPC 呼び出し (カーネルオブジェクト操作 & ユーザ空間 IPC)
     ReplyRecv = 2, // [新 2] クライアント返答 ＆ 次要求受信待機 (サーバメインループ)
     Recv      = 3, // [新 3] 単方向メッセージ受信待機 (オープン待機)
-    Reply     = 4, // [新 4] クライアント返答のみ (非待機・Baton 返還)
+    Reply     = 4, // [新 4] クライアント返答のみ (非待機・SchedNode 返還)
 };
 
 // ===========================================================================
@@ -64,9 +64,9 @@ enum class TCBOp : std::uint32_t {
     CancelIPC        = 10,
     // GetCPUTime:     CapMode=NONE -> out: (rsi=0, rdx=total_cpu_tsc) | req: TCB READ_STATE
     GetCPUTime       = 11,
-    // BindBaton:      CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=baton_cptr
-    //                 -> out: (rsi=0) | req: TCB BIND_BATON, baton USE
-    BindBaton        = 12,
+    // BindSchedNode:  CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=sched_node_cptr
+    //                 -> out: (rsi=0) | req: TCB BIND_SCHED_NODE, SchedNode USE
+    BindSchedNode    = 12,
     // GetId:          CapMode=NONE -> out: (rsi=0, rdx=thread_id) | req: TCB READ_STATE
     GetId            = 13,
     // 14: reserved (eliminated: TCBOp::Yield)
@@ -207,18 +207,18 @@ enum class RamOp : std::uint32_t {
     Derive  = 5,
 };
 
-enum class BatonOp : std::uint32_t {
-    // Switch:    CapMode=NONE, rdx=quantum_us (0で注入なし)
-    //            -> out: (rsi=SchedReason/SYS_ERR_*, rdx=detail) | req: Baton USE
+enum class SchedNodeOp : std::uint32_t {
+    // Switch:    CapMode=NONE, rdx=time_limit_us (0で注入なし)
+    //            -> out: (rsi=SchedReason/SYS_ERR_*, rdx=detail) | req: SchedNode USE
     Switch    = 1,
     // BindNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
-    //            -> out: (rsi=0) | req: Baton BIND_NOTIF
+    //            -> out: (rsi=0) | req: SchedNode BIND_NOTIF
     BindNotif = 4,
     // Derive:    CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //            -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive    = 5,
-    // GetState:  CapMode=NONE, rdx=BatonGetStateFlags (0: consume unwind reason, PEEK: non-destructive)
-    //            -> out: (rsi=0, rdx=packed_meta, r10=remaining_us, r8=last_unwind_reason, r9=last_unwind_detail) | req: Baton READ_STATE
+    // GetState:  CapMode=NONE, rdx=SchedNodeGetStateFlags (0: consume unwind reason, PEEK: non-destructive)
+    //            -> out: (rsi=0, rdx=packed_meta, r10=remaining_us, r8=last_unwind_reason, r9=last_unwind_detail) | req: SchedNode READ_STATE
     GetState  = 6,
 };
 

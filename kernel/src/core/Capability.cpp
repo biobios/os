@@ -7,7 +7,7 @@
 #include "core/IRQHandler.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/Thread.hpp"
 #include "core/DeviceManager.hpp"
 #include <memory>
@@ -94,16 +94,16 @@ void write_send_notification_slot(Capability* slot, CdtNode* cdt_parent, Notific
     if (cdt_parent) cdt_insert_child(cdt_parent, slot);
 }
 
-void write_baton_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+void write_sched_node_slot(Capability* slot, CdtNode* cdt_parent, SchedNode* sched_node,
                       CapRights rights, std::uint64_t badge) {
     slot->clear_without_release();
-    std::construct_at(reinterpret_cast<BatonData*>(slot->data), BatonData{
-        .baton = baton,
+    std::construct_at(reinterpret_cast<SchedNodeData*>(slot->data), SchedNodeData{
+        .sched_node = sched_node,
         .badge = badge,
         .reserved = 0,
         .binding_owner = nullptr
     });
-    slot->init_header(CapType::Baton, rights);
+    slot->init_header(CapType::SchedNode, rights);
     if (cdt_parent) cdt_insert_child(cdt_parent, slot);
 }
 
@@ -179,10 +179,10 @@ void adopt_new_recv_notification_slot(Capability* slot, CdtNode* cdt_parent, Not
     write_recv_notification_slot(slot, cdt_parent, notif, rights);
 }
 
-void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, SchedNode* sched_node,
                            CapRights rights, std::uint64_t badge) {
-    assert_adopt_preconditions(slot, baton);
-    write_baton_slot(slot, cdt_parent, baton, rights, badge);
+    assert_adopt_preconditions(slot, sched_node);
+    write_sched_node_slot(slot, cdt_parent, sched_node, rights, badge);
 }
 
 void adopt_new_object_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
@@ -244,11 +244,11 @@ void mint_send_notification_slot(Capability* slot, CdtNode* cdt_parent, Notifica
     write_send_notification_slot(slot, cdt_parent, notif, rights, mask_lo, mask_hi);
 }
 
-void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, Baton* baton,
+void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, SchedNode* sched_node,
                           CapRights rights, std::uint64_t badge) {
-    assert_mint_preconditions(slot, baton);
-    baton->add_ref();
-    write_baton_slot(slot, cdt_parent, baton, rights, badge);
+    assert_mint_preconditions(slot, sched_node);
+    sched_node->add_ref();
+    write_sched_node_slot(slot, cdt_parent, sched_node, rights, badge);
 }
 
 void mint_object_cap_slot(Capability* slot, CdtNode* cdt_parent, CNode* cnode,
@@ -376,8 +376,8 @@ static void destroy_dead_object(ObjectHeader* obj) {
         case KernelObjectKind::Notification:
             std::destroy_at(static_cast<Notification*>(obj));
             break;
-        case KernelObjectKind::Baton:
-            std::destroy_at(static_cast<Baton*>(obj));
+        case KernelObjectKind::SchedNode:
+            std::destroy_at(static_cast<SchedNode*>(obj));
             break;
         case KernelObjectKind::TCB:
             std::destroy_at(static_cast<Thread*>(obj));
@@ -507,9 +507,9 @@ void acquire_slot_references(Capability* slot) {
                 c->notification->add_ref();
             }
             break;
-        case CapType::Baton:
-            if (auto c = TypedCap<BatonData>::from(slot); c && c->baton) {
-                c->baton->add_ref();
+        case CapType::SchedNode:
+            if (auto c = TypedCap<SchedNodeData>::from(slot); c && c->sched_node) {
+                c->sched_node->add_ref();
             }
             break;
         case CapType::TCB:
@@ -535,8 +535,8 @@ void BindingTraits<BindingSlotKind::ThreadVSpace>::on_release(Thread* owner, Pag
 void BindingTraits<BindingSlotKind::ThreadFaultEp>::on_release(Thread* owner, Endpoint* target) {
     Thread::on_fault_ep_cslot_released(owner, target);
 }
-void BindingTraits<BindingSlotKind::ThreadOwnBaton>::on_release(Thread* owner, Baton* target) {
-    Thread::on_own_baton_cslot_released(owner, target);
+void BindingTraits<BindingSlotKind::ThreadOwnSchedNode>::on_release(Thread* owner, SchedNode* target) {
+    Thread::on_own_sched_cslot_released(owner, target);
 }
 void BindingTraits<BindingSlotKind::IommuGroupIoas>::on_release(IommuGroupEntry* owner, IOPageTableObject* target) {
     IommuGroupEntry::on_ioas_cslot_released(owner, target);
@@ -568,14 +568,14 @@ void* extract_binding_owner_verified(const Capability* slot, BindingSlotKind kin
             return extract_verified_binding_owner<BindingSlotKind::ThreadFaultEp>(slot);
         case BindingSlotKind::ThreadFaultNotif:
             return extract_verified_binding_owner<BindingSlotKind::ThreadFaultNotif>(slot);
-        case BindingSlotKind::ThreadOwnBaton:
-            return extract_verified_binding_owner<BindingSlotKind::ThreadOwnBaton>(slot);
+        case BindingSlotKind::ThreadOwnSchedNode:
+            return extract_verified_binding_owner<BindingSlotKind::ThreadOwnSchedNode>(slot);
         case BindingSlotKind::NotifParent:
             return extract_verified_binding_owner<BindingSlotKind::NotifParent>(slot);
         case BindingSlotKind::EndpointBoundNotif:
             return extract_verified_binding_owner<BindingSlotKind::EndpointBoundNotif>(slot);
-        case BindingSlotKind::BatonBoundNotif:
-            return extract_verified_binding_owner<BindingSlotKind::BatonBoundNotif>(slot);
+        case BindingSlotKind::SchedNodeBoundNotif:
+            return extract_verified_binding_owner<BindingSlotKind::SchedNodeBoundNotif>(slot);
         case BindingSlotKind::IrqNotif:
             return extract_verified_binding_owner<BindingSlotKind::IrqNotif>(slot);
         case BindingSlotKind::IommuGroupIoas:
@@ -611,8 +611,8 @@ void dispatch_binding_cslot_release_internal(BindingSlotKind kind, void* owner, 
         case BindingSlotKind::ThreadFaultNotif:
             dispatch_typed_binding_release<BindingSlotKind::ThreadFaultNotif>(owner, target);
             break;
-        case BindingSlotKind::ThreadOwnBaton:
-            dispatch_typed_binding_release<BindingSlotKind::ThreadOwnBaton>(owner, target);
+        case BindingSlotKind::ThreadOwnSchedNode:
+            dispatch_typed_binding_release<BindingSlotKind::ThreadOwnSchedNode>(owner, target);
             break;
         case BindingSlotKind::NotifParent:
             dispatch_typed_binding_release<BindingSlotKind::NotifParent>(owner, target);
@@ -620,8 +620,8 @@ void dispatch_binding_cslot_release_internal(BindingSlotKind kind, void* owner, 
         case BindingSlotKind::EndpointBoundNotif:
             dispatch_typed_binding_release<BindingSlotKind::EndpointBoundNotif>(owner, target);
             break;
-        case BindingSlotKind::BatonBoundNotif:
-            dispatch_typed_binding_release<BindingSlotKind::BatonBoundNotif>(owner, target);
+        case BindingSlotKind::SchedNodeBoundNotif:
+            dispatch_typed_binding_release<BindingSlotKind::SchedNodeBoundNotif>(owner, target);
             break;
         case BindingSlotKind::IrqNotif:
             dispatch_typed_binding_release<BindingSlotKind::IrqNotif>(owner, target);
@@ -748,10 +748,10 @@ void Capability::release_and_clear() {
                 if (is_binding) btarget = n->notification;
             }
             break;
-        case CapType::Baton:
-            if (auto b = TypedCap<BatonData>::from(this)) {
-                obj_to_release = b->baton;
-                if (is_binding) btarget = b->baton;
+        case CapType::SchedNode:
+            if (auto b = TypedCap<SchedNodeData>::from(this)) {
+                obj_to_release = b->sched_node;
+                if (is_binding) btarget = b->sched_node;
             }
             break;
         case CapType::TCB:

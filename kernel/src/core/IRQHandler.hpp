@@ -3,8 +3,8 @@
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/Thread.hpp"
-#include "core/Baton.hpp"
-#include "core/BatonDomain.hpp"
+#include "core/SchedNode.hpp"
+#include "core/SchedDomain.hpp"
 #include "core/IRQDispatch.hpp"
 #include <cstdint>
 #include <new>
@@ -20,10 +20,10 @@ public:
     Capability   ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
     Capability   notif_cslot{};                // CDT-participating Notification binding (budget exhaustion)
     Endpoint     irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
-    Baton        virtual_baton{};              // Embedded virtual IRQ baton
+    SchedNode        virtual_sched{};              // Embedded virtual IRQ SchedNode
     Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
-    CallNode     virtual_root{};               // Virtual root R_IRQ (virtual_irq_owner = this, own_baton = &virtual_baton)
-    BatonDomain  domain{};                     // Embedded execution domain for this IRQ
+    CallNode     virtual_root{};               // Virtual root R_IRQ (virtual_irq_owner = this, own_sched = &virtual_sched)
+    SchedDomain  domain{};                     // Embedded execution domain for this IRQ
 
 private:
     using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
@@ -43,9 +43,9 @@ public:
     IRQHandler() {
         initialized_ = true;
         virtual_root.virtual_irq_owner = this;
-        virtual_root.own_baton = &virtual_baton;
-        domain = BatonDomain{};
-        domain.root_baton = &virtual_baton;
+        virtual_root.own_sched = &virtual_sched;
+        domain = SchedDomain{};
+        domain.root_sched = &virtual_sched;
         domain.owner_irq = this;
         irq_endpoint.set_owner_irq_handler(this);
     }
@@ -55,7 +55,7 @@ public:
     void init(std::uint8_t vec) {
         if (!initialized_) {
             new (&virtual_root) CallNode{};
-            new (&virtual_baton) Baton();
+            new (&virtual_sched) SchedNode();
             new (&irq_endpoint) Endpoint();
             new (&ep_cap_root) Capability{};
             new (&notif_cslot) Capability{};
@@ -67,7 +67,7 @@ public:
             ep_cap_root.clear_without_release();
             notif_cslot.clear_without_release();
             virtual_root = CallNode{};
-            virtual_baton.reset_to_idle(/*clear_budget=*/true);
+            virtual_sched.reset_to_idle(/*clear_remaining=*/true);
         }
         vector = vec;
         inflight_handler = nullptr;
@@ -79,15 +79,15 @@ public:
         hw_owner_ctx_ = nullptr;
         hw_owner_idx_ = 0;
         virtual_root.virtual_irq_owner = this;
-        virtual_root.own_baton = &virtual_baton;
-        domain = BatonDomain{};
-        domain.root_baton = &virtual_baton;
+        virtual_root.own_sched = &virtual_sched;
+        domain = SchedDomain{};
+        domain.root_sched = &virtual_sched;
         domain.owner_irq = this;
         irq_endpoint.set_owner_irq_handler(this);
     }
 
     bool is_domain_active() const {
-        return domain.prev_domain != nullptr || virtual_baton.is_in_chain();
+        return domain.prev_domain != nullptr || virtual_sched.is_in_chain();
     }
 
     static IRQHandler* from_virtual_root(CallNode* n) {

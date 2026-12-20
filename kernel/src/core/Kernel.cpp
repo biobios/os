@@ -24,7 +24,7 @@
 #include <oz/ELF.hpp>
 #include "utils/new_delete.hpp"
 #include "utils/utils.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #ifdef OZ_DEBUG
 #include "core/CartesianTreeTest.hpp"
 #include "core/CapabilityLifecycleTest.hpp"
@@ -273,26 +273,26 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH), 0x0D00, 0xF300);
     dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
 
-    // 10. Setup Root Baton capability (Slot 248)
-    auto* root_baton = boot_ram.retype_baton();
-    if (!root_baton) {
-        kernel_panic("Kernel: failed to allocate root baton");
+    // 10. Setup Root SchedNode capability (Slot 248)
+    auto* root_sched = boot_ram.retype_sched_node();
+    if (!root_sched) {
+        kernel_panic("Kernel: failed to allocate root sched_node");
     }
-    root_baton->is_infinite = true;
-    root_baton->set_budget(~0ULL);
-    root_baton->thread = init_thread;
-    init_thread->own_baton = root_baton;
+    root_sched->is_infinite = true;
+    root_sched->set_remaining_time(~0ULL);
+    root_sched->thread = init_thread;
+    init_thread->own_sched = root_sched;
     Scheduler& sched = Kernel::instance().getScheduler();
-    sched.base_domain = BatonDomain{};
-    sched.base_domain.root_baton = root_baton;
+    sched.base_domain = SchedDomain{};
+    sched.base_domain.root_sched = root_sched;
     sched.current_domain = &sched.base_domain;
-    sched.base_domain.push_leaf(nullptr, root_baton);
-    adopt_new_object_slot(init_root_cnode->getSlot(CAP_ROOT_BATON), nullptr, root_baton, CapRights::ALL);
-    if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(
-            &init_thread->own_baton_cslot, init_root_cnode->getSlot(CAP_ROOT_BATON), init_thread)) {
-        kernel_panic("Kernel: failed to bind root baton");
+    sched.base_domain.push_leaf(nullptr, root_sched);
+    adopt_new_object_slot(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE), nullptr, root_sched, CapRights::ALL);
+    if (!cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(
+            &init_thread->own_sched_cslot, init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE), init_thread)) {
+        kernel_panic("Kernel: failed to bind root sched_node");
     }
-    dprint("[Kernel] Root Baton capability created (Slot 248).\n\r");
+    dprint("[Kernel] Root SchedNode capability created (Slot 248).\n\r");
 
     // 11. Setup Root IRQ sub-CNode capability (Slot 249)
     CNode* irq_cnode = boot_ram.retype_cnode(8);

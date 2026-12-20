@@ -50,13 +50,13 @@ void IRQHandler::unregisterAndReset() {
             CpuLocal& cpu = get_cpu_local();
             Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                    ? cpu.current_thread
-                                   : virtual_baton.thread;
+                                   : virtual_sched.thread;
             sched->chargeAndPause(charge_t, now);
         }
-        if (virtual_baton.get_callee() != nullptr) {
+        if (virtual_sched.get_callee() != nullptr) {
             sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
         } else {
-            domain.pop_leaf(&virtual_baton, /*orphan_thread=*/true);
+            domain.pop_leaf(&virtual_sched, /*orphan_thread=*/true);
         }
         if (is_current) {
             Thread* next = sched->finishAndPopIrqDomain(&domain, false);
@@ -72,9 +72,9 @@ void IRQHandler::unregisterAndReset() {
     }
 
     inflight_handler = nullptr;
-    virtual_baton.reset_to_idle(/*clear_budget=*/true);
+    virtual_sched.reset_to_idle(/*clear_remaining=*/true);
     domain.reset_runtime_state();
-    domain.root_baton = &virtual_baton;
+    domain.root_sched = &virtual_sched;
     domain.owner_irq = this;
     virtual_root.call_next = nullptr;
     virtual_root.call_root = nullptr;

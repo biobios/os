@@ -1,7 +1,7 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Scheduler.hpp"
 #include "core/Kernel.hpp"
@@ -12,22 +12,22 @@ namespace oz {
 
 namespace {
 
-struct OwnBatonNotifyGuard {
+struct OwnSchedNotifyGuard {
     Thread* cur{nullptr};
-    Baton* saved_own{nullptr};
-    BatonDispatchState own_before{BatonDispatchState::Unready};
+    SchedNode* saved_own{nullptr};
+    SchedNodeDispatchState own_before{SchedNodeDispatchState::Unready};
 
-    explicit OwnBatonNotifyGuard(Thread* t)
+    explicit OwnSchedNotifyGuard(Thread* t)
         : cur(t),
-          saved_own(t ? t->own_baton : nullptr),
-          own_before(saved_own ? saved_own->dispatch_state() : BatonDispatchState::Unready) {}
+          saved_own(t ? t->own_sched : nullptr),
+          own_before(saved_own ? saved_own->dispatch_state() : SchedNodeDispatchState::Unready) {}
 
     void commit_if_alive() const {
         Thread* now_cur = get_cpu_local().current_thread;
         if (now_cur == cur &&
-            cur->own_baton == saved_own && saved_own != nullptr &&
-            own_before == BatonDispatchState::Unready &&
-            saved_own->dispatch_state() == BatonDispatchState::Ready) {
+            cur->own_sched == saved_own && saved_own != nullptr &&
+            own_before == SchedNodeDispatchState::Unready &&
+            saved_own->dispatch_state() == SchedNodeDispatchState::Ready) {
             saved_own->signal_bound_notif();
         }
     }
@@ -44,7 +44,7 @@ struct ReplyPhaseResult {
 ReplyPhaseResult handle_irq_reply_phase(
     Thread* cur,
     CallNode* prev_node,
-    Baton* b_baton,
+    SchedNode* b_sched,
     IpcSendCapMode cap_mode,
     std::uint64_t now)
 {
@@ -60,8 +60,8 @@ ReplyPhaseResult handle_irq_reply_phase(
     IRQHandler* irq = IRQHandler::from_virtual_root(prev_node);
 
     sched.chargeAndPause(cur, now);
-    if (b_baton) {
-        cartesianPushDownPathTo(b_baton);
+    if (b_sched) {
+        cartesianPushDownPathTo(b_sched);
     }
 
     prev_node->call_next = nullptr;
@@ -73,8 +73,8 @@ ReplyPhaseResult handle_irq_reply_phase(
         irq->inflight_handler = nullptr;
     }
 
-    bool exhausted = (b_baton && b_baton->remaining == 0);
-    sched.popIrqDomainOnReply(b_baton);
+    bool exhausted = (b_sched && b_sched->remaining_us == 0);
+    sched.popIrqDomainOnReply(b_sched);
 
     if (irq && exhausted) {
         irq->mask();
@@ -98,7 +98,7 @@ ReplyPhaseResult handle_normal_reply_phase(
     Thread* cur,
     CallNode* prev_node,
     Thread* client,
-    Baton* b_baton,
+    SchedNode* b_sched,
     IpcSendCapMode cap_mode,
     std::uint64_t send_cptr,
     const IpcPayload& in_payload)
@@ -165,7 +165,7 @@ ReplyPhaseResult handle_normal_reply_phase(
             cap_derive_temp(src_slot, &reply_cap_temp);
         }
 
-        // Step 3: Commit client TrapFrame (IPC_FLAG_ATTACH_CAP is deferred until Step 5) & return Baton
+        // Step 3: Commit client TrapFrame (IPC_FLAG_ATTACH_CAP is deferred until Step 5) & return SchedNode
         IpcPayload out_payload = in_payload;
         if (cap_mode != IpcSendCapMode::NONE) {
             out_payload.data[5] = 0; // Anti-leak
@@ -179,8 +179,8 @@ ReplyPhaseResult handle_normal_reply_phase(
         cur->call_prev = nullptr;
         cur->call_root = nullptr;
 
-        if (b_baton) {
-            b_baton->thread = client;
+        if (b_sched) {
+            b_sched->thread = client;
         }
         unblock_thread_raw(client);
         res.relinquished = true;
@@ -229,7 +229,7 @@ bool try_rendezvous_send_waiter(
     const OutputSlotResult& recv_val,
     const ReplyPhaseResult& p1,
     std::uint64_t now,
-    const OwnBatonNotifyGuard& own_guard,
+    const OwnSchedNotifyGuard& own_guard,
     DispatchDecision& out_decision)
 {
     Scheduler& sched = Kernel::instance().getScheduler();
@@ -263,15 +263,15 @@ bool try_rendezvous_send_waiter(
         set_ipc_message_result(cur, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, s_out_payload);
 
         CallNode* root = (sender->call_root != nullptr) ? sender->call_root : static_cast<CallNode*>(sender);
-        Baton* sender_baton = root->own_baton;
-        BatonNotifyTx sender_tx(resolve_notify_baton(sender_baton));
+        SchedNode* sender_sched = root->own_sched;
+        SchedNodeNotifyTx sender_tx(resolve_notify_sched_node(sender_sched));
         sender->call_root = root;
         sender->call_next = cur;
         cur->call_prev = sender;
         cur->call_next = nullptr;
         cur->call_root = root;
-        if (sender_baton) {
-            sender_baton->thread = cur;
+        if (sender_sched) {
+            sender_sched->thread = cur;
         }
         sender->state = ThreadState::BlockedOnCall;
         cur->state = ThreadState::Runnable;
@@ -286,7 +286,7 @@ bool try_rendezvous_send_waiter(
             out_decision = p1.next_dec;
             return true;
         }
-        Thread* next = sched.popBatonAndReturnToCaller(cur, cur->own_baton, SchedReason::BLOCKED, now);
+        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, SchedReason::BLOCKED, now);
         out_decision = {next};
         return true;
     }
@@ -301,7 +301,7 @@ DispatchDecision handle_recv_phase(
     bool nonblock,
     std::uint64_t now,
     ReplyPhaseResult& p1,
-    const OwnBatonNotifyGuard& own_guard)
+    const OwnSchedNotifyGuard& own_guard)
 {
     Scheduler& sched = Kernel::instance().getScheduler();
     bool reply_done = (sys_type == Syscall::ReplyRecv && p1.relinquished);
@@ -343,7 +343,7 @@ DispatchDecision handle_recv_phase(
     if (IRQHandler* irq = ep->owner_irq_handler()) {
         if (irq->inflight_handler == cur) {
             irq->inflight_handler = nullptr;
-            if (irq->virtual_baton.remaining > 0) {
+            if (irq->virtual_sched.remaining_us > 0) {
                 irq->unmask();
             }
         }
@@ -371,7 +371,7 @@ DispatchDecision handle_recv_phase(
     ep->add_recv_waiter(cur);
     if (IRQHandler* irq = ep->owner_irq_handler()) {
         if (irq->isRegistered() && irq->hasPending() && irq->inflight_handler == nullptr &&
-            !irq->is_domain_active() && irq->virtual_baton.remaining > 0) {
+            !irq->is_domain_active() && irq->virtual_sched.remaining_us > 0) {
             irq->clearPending();
             irq->unmask();
             oz::x86_64::sendLAPICIPI(irq->vector);
@@ -381,7 +381,7 @@ DispatchDecision handle_recv_phase(
         own_guard.commit_if_alive();
         return p1.next_dec;
     }
-    Thread* next = sched.popBatonAndReturnToCaller(cur, cur->own_baton, SchedReason::BLOCKED, now);
+    Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, SchedReason::BLOCKED, now);
     return {next};
 }
 
@@ -392,9 +392,9 @@ DispatchDecision handle_reply_recv_internal(
 {
     if (!cur || !tf) return {nullptr};
 
-    Baton* cur_baton = cur->get_active_baton();
-    if (!cur_baton) {
-        kernel_panic("sys_ipc invoked without active baton");
+    SchedNode* cur_sched = cur->get_active_sched();
+    if (!cur_sched) {
+        kernel_panic("sys_ipc invoked without active sched_node");
     }
 
     if (sys_type == Syscall::Recv && cur->call_prev != nullptr) {
@@ -402,7 +402,7 @@ DispatchDecision handle_reply_recv_internal(
         return {cur};
     }
 
-    OwnBatonNotifyGuard own_guard(cur);
+    OwnSchedNotifyGuard own_guard(cur);
 
     std::uint64_t rdi = tf->rdi;
     std::uint64_t raw_rax = tf->rax;
@@ -420,7 +420,7 @@ DispatchDecision handle_reply_recv_internal(
     if (sys_type == Syscall::ReplyRecv || sys_type == Syscall::Reply) {
         CallNode* prev_node = cur->call_prev;
         Thread* client = as_thread(prev_node);
-        Baton* b_baton = (prev_node != nullptr) ? get_call_chain_baton(cur) : nullptr;
+        SchedNode* b_sched = (prev_node != nullptr) ? get_call_chain_sched(cur) : nullptr;
 
         if (prev_node == nullptr) {
             if (sys_type == Syscall::Reply || cap_mode != IpcSendCapMode::NONE) {
@@ -430,13 +430,13 @@ DispatchDecision handle_reply_recv_internal(
         }
 
         if (prev_node != nullptr && prev_node->is_virtual_irq()) {
-            p1 = handle_irq_reply_phase(cur, prev_node, b_baton, cap_mode, now);
+            p1 = handle_irq_reply_phase(cur, prev_node, b_sched, cap_mode, now);
             if (p1.early_return) {
                 return p1.decision;
             }
         } else if (prev_node != nullptr && client != nullptr) {
             p1 = handle_normal_reply_phase(
-                cur, prev_node, client, b_baton, cap_mode, send_cptr, in_payload);
+                cur, prev_node, client, b_sched, cap_mode, send_cptr, in_payload);
             if (p1.early_return) {
                 return p1.decision;
             }

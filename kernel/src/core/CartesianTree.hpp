@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 
 namespace oz {
 
@@ -9,22 +9,22 @@ namespace oz {
  * 親ノードを訪問・操作する際、そのノードに溜まった lazy_delta を実記録時間に反映し、
  * 左右の子ノードに伝播する。
  */
-inline void cartesianPushDown(Baton* node) {
+inline void cartesianPushDown(SchedNode* node) {
     if (!node || node->lazy_delta == 0) return;
     std::uint64_t delta = node->lazy_delta;
     if (!node->is_infinite) {
-        node->remaining = (node->remaining > delta) ? (node->remaining - delta) : 0;
+        node->remaining_us = (node->remaining_us > delta) ? (node->remaining_us - delta) : 0;
     }
     if (node->cartesian_left)  node->cartesian_left->lazy_delta += delta;
     if (node->cartesian_right) node->cartesian_right->lazy_delta += delta;
     node->lazy_delta = 0;
 }
 
-inline void cartesianPushDownPathTo(Baton* node) {
+inline void cartesianPushDownPathTo(SchedNode* node) {
     if (!node) return;
-    Baton* ancestors[64];
+    SchedNode* ancestors[64];
     int count = 0;
-    Baton* curr = node;
+    SchedNode* curr = node;
     while (curr && count < 64) {
         ancestors[count++] = curr;
         curr = curr->cartesian_parent;
@@ -39,10 +39,10 @@ inline void cartesianPushDownPathTo(Baton* node) {
 
 /**
  * @brief 単調スタックによる末尾へのインクリメンタル Push (償却 O(1))
- * 新規バトン target をチェーン末尾に追加する処理。
+ * 新規 SchedNode target をチェーン末尾に追加する処理。
  * 直前の末尾ノード running から親ポインタを遡って局所的にポインタを付け替える。
  */
-inline void cartesianPush(Baton*& root, Baton* running, Baton* target) {
+inline void cartesianPush(SchedNode*& root, SchedNode* running, SchedNode* target) {
     target->resetCartesian();
     if (!running) {
         root = target;
@@ -51,8 +51,8 @@ inline void cartesianPush(Baton*& root, Baton* running, Baton* target) {
 
     cartesianPushDownPathTo(running);
 
-    Baton* curr = running;
-    Baton* last_popped = nullptr;
+    SchedNode* curr = running;
+    SchedNode* last_popped = nullptr;
 
     while (curr && curr->get_effective_remaining() > target->get_effective_remaining()) {
         cartesianPushDown(curr);
@@ -76,17 +76,17 @@ inline void cartesianPush(Baton*& root, Baton* running, Baton* target) {
 
 /**
  * @brief 末尾ノードのインクリメンタル Pop (完全最悪 O(1))
- * 正常終了 (EXIT)、自発的ブロック (BLOCKED)、下位タイムアウト時に末尾バトンを木から外す処理。
+ * 正常終了 (EXIT)、自発的ブロック (BLOCKED)、下位タイムアウト時に末尾 SchedNode を木から外す処理。
  * 末尾ノードは右の子を絶対に持たないため、左の子を親の右の子に付け替えるだけで完了する。
  */
-inline void cartesianPopLeaf(Baton*& root, Baton* leaf) {
+inline void cartesianPopLeaf(SchedNode*& root, SchedNode* leaf) {
     if (!leaf) return;
     if (leaf->cartesian_right != nullptr) {
         kernel_panic("cartesianPopLeaf: leaf has right child");
     }
     cartesianPushDownPathTo(leaf);
-    Baton* child = leaf->cartesian_left;
-    Baton* p = leaf->cartesian_parent;
+    SchedNode* child = leaf->cartesian_left;
+    SchedNode* p = leaf->cartesian_parent;
 
     if (p) {
         p->cartesian_right = child;
@@ -104,14 +104,14 @@ inline void cartesianPopLeaf(Baton*& root, Baton* leaf) {
  * サブツリーの根ノードに経過時間を遅延タグ (lazy_delta) として O(1) 付与する。
  * @return 分断されたサブツリーの根 (expired->cartesian_right)
  */
-inline Baton* cartesianSplitAt(Baton*& root, Baton* expired, std::uint64_t elapsed) {
+inline SchedNode* cartesianSplitAt(SchedNode*& root, SchedNode* expired, std::uint64_t elapsed) {
     if (!expired) return nullptr;
     if (expired->cartesian_parent != nullptr) {
         kernel_panic("cartesianSplitAt: expired node is not root");
     }
     cartesianPushDown(expired);
-    Baton* caller_root = expired->cartesian_left;
-    Baton* sub_root = expired->cartesian_right;
+    SchedNode* caller_root = expired->cartesian_left;
+    SchedNode* sub_root = expired->cartesian_right;
 
     if (caller_root) caller_root->cartesian_parent = nullptr;
     if (sub_root) {
@@ -129,13 +129,13 @@ inline Baton* cartesianSplitAt(Baton*& root, Baton* expired, std::uint64_t elaps
  * left_tree の右スパインと right_tree の左スパインを縫い合わせて Min-Heap 性と BST 性を完全保証する。
  * 反復ループ（ノンリカーシブ）版。
  */
-inline Baton* cartesianZipMerge(Baton* left_tree, Baton* right_tree) {
+inline SchedNode* cartesianZipMerge(SchedNode* left_tree, SchedNode* right_tree) {
     if (!left_tree) return right_tree;
     if (!right_tree) return left_tree;
 
-    Baton* root = nullptr;
-    Baton** link = &root;
-    Baton* parent = nullptr;
+    SchedNode* root = nullptr;
+    SchedNode** link = &root;
+    SchedNode* parent = nullptr;
 
     while (left_tree && right_tree) {
         cartesianPushDown(left_tree);
@@ -156,7 +156,7 @@ inline Baton* cartesianZipMerge(Baton* left_tree, Baton* right_tree) {
         }
     }
 
-    Baton* remainder = left_tree ? left_tree : right_tree;
+    SchedNode* remainder = left_tree ? left_tree : right_tree;
     *link = remainder;
     if (remainder) remainder->cartesian_parent = parent;
 

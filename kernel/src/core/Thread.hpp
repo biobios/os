@@ -7,7 +7,7 @@
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/CNode.hpp"
 #include "core/Endpoint.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/PageTableObject.hpp"
 
 namespace oz {
@@ -50,7 +50,7 @@ static_assert(sizeof(FpuState) == 512 && alignof(FpuState) == 16);
 
 struct CallNode {
     IRQHandler* virtual_irq_owner{nullptr}; // nullptr: real Thread / non-null: virtual R_IRQ owner
-    Baton*      own_baton{nullptr};           // Own baton (set via TCBOp::BindBaton)
+    SchedNode*      own_sched{nullptr};           // Own SchedNode (set via TCBOp::BindSchedNode)
     CallNode*   call_root{nullptr};           // Call chain root (nullptr when not in chain)
     CallNode*   call_prev{nullptr};           // Upstream caller node (replaces reply_target)
     CallNode*   call_next{nullptr};           // Downstream callee node (replaces pending_server)
@@ -70,7 +70,7 @@ public:
 
     Capability root_cslot{};
 
-    // Baton Scheduling Context (v2 Independent Capability Model)
+    // SchedNode Scheduling Context (v2 Independent Capability Model)
     std::uint64_t last_switched_in{0};
     std::uint64_t last_consumed_tsc{0};
     std::uint64_t total_cpu_tsc{0};
@@ -91,7 +91,7 @@ public:
                state == ThreadState::BlockedOnNotif;
     }
 
-    bool has_baton() const { return get_active_baton() != nullptr; }
+    bool has_sched_node() const { return get_active_sched() != nullptr; }
 
     bool is_in_fault_ipc() const {
         return trap_frame.trap_num != TRAP_NUM_SYSCALL;
@@ -141,18 +141,18 @@ public:
 
     static void on_vspace_cslot_released(Thread* t, PageTableObject* old_pt);
     static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
-    static void on_own_baton_cslot_released(Thread* t, Baton* old_baton);
+    static void on_own_sched_cslot_released(Thread* t, SchedNode* old_sched);
 
-    inline Baton* get_active_baton() const {
+    inline SchedNode* get_active_sched() const {
         if (call_next != nullptr) {
             // Lent execution authority to callee (BlockedOnCall)
             return nullptr;
         }
         if (call_prev != nullptr) {
-            // Call chain leaf: driven by call_root->own_baton (normal root or virtual IRQ root)
-            return call_root ? call_root->own_baton : nullptr;
+            // Call chain leaf: driven by call_root->own_sched (normal root or virtual IRQ root)
+            return call_root ? call_root->own_sched : nullptr;
         }
-        return own_baton;
+        return own_sched;
     }
 
     inline bool is_call_root() const {
@@ -191,12 +191,12 @@ public:
     Capability vspace_cslot{};
     Capability fault_ep_cslot{};
     Capability fault_notif_cslot{};
-    Capability own_baton_cslot{};
+    Capability own_sched_cslot{};
 
-    inline void detach_own_baton_cslot() {
-        own_baton = nullptr;
-        if (!own_baton_cslot.is_null()) {
-            cdt_remove_and_reparent(&own_baton_cslot);
+    inline void detach_own_sched_cslot() {
+        own_sched = nullptr;
+        if (!own_sched_cslot.is_null()) {
+            cdt_remove_and_reparent(&own_sched_cslot);
         }
     }
 
@@ -308,9 +308,9 @@ inline CallNode* find_call_leaf(CallNode* t) {
     return t;
 }
 
-inline Baton* get_call_chain_baton(const CallNode* t) {
+inline SchedNode* get_call_chain_sched(const CallNode* t) {
     if (!t || !t->call_root) return nullptr;
-    return t->call_root->own_baton;
+    return t->call_root->own_sched;
 }
 
 void promote_call_subchain(CallNode* new_root);
@@ -331,13 +331,13 @@ inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::ui
     t->trap_frame.r12 = d5;
 }
 
-inline void set_baton_switch_result(Thread* caller, SchedReason reason, std::uint64_t detail_rdx = 0) {
+inline void set_sched_node_switch_result(Thread* caller, SchedReason reason, std::uint64_t detail_rdx = 0) {
     set_invocation_result_words(caller, static_cast<std::uint64_t>(reason), detail_rdx);
 }
 
-inline void orphan_baton_waiter(Thread* t) {
+inline void orphan_sched_node_waiter(Thread* t) {
     if (t != nullptr && !t->is_in_fault_ipc()) {
-        set_baton_switch_result(t, SchedReason::ORPHANED, 0);
+        set_sched_node_switch_result(t, SchedReason::ORPHANED, 0);
     }
 }
 

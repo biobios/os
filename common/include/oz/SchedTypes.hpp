@@ -5,7 +5,7 @@
 
 namespace oz {
 
-enum class BatonState : std::uint8_t {
+enum class SchedNodeState : std::uint8_t {
     IDLE        = 0,
     RUNNING     = 1,
     WAIT_RETURN = 2,
@@ -24,47 +24,44 @@ enum class SchedReason : std::uint64_t {
     REVOKED   = 8
 };
 
-enum class BatonDispatchState : std::uint8_t {
+enum class SchedNodeDispatchState : std::uint8_t {
     Active  = 0,
     Ready   = 1,
     Unready = 2
 };
 
-namespace BatonGetStateFlags {
+namespace SchedNodeGetStateFlags {
 inline constexpr std::uint64_t NONE = 0ULL;
 inline constexpr std::uint64_t PEEK = (1ULL << 0);
-} // namespace BatonGetStateFlags
+} // namespace SchedNodeGetStateFlags
 
-inline constexpr std::uint64_t pack_baton_state_meta(
-    BatonState state, BatonDispatchState dispatch_state, bool is_infinite) {
+inline constexpr std::uint64_t pack_sched_node_state_meta(
+    SchedNodeState state, SchedNodeDispatchState dispatch_state, bool is_infinite) {
     return static_cast<std::uint64_t>(static_cast<std::uint8_t>(state)) |
            (static_cast<std::uint64_t>(static_cast<std::uint8_t>(dispatch_state)) << 8) |
            (is_infinite ? (1ULL << 16) : 0ULL);
 }
 
-inline constexpr BatonState unpack_baton_state(std::uint64_t meta) {
-    return static_cast<BatonState>(meta & 0xFFULL);
+inline constexpr SchedNodeState unpack_sched_node_state(std::uint64_t meta) {
+    return static_cast<SchedNodeState>(meta & 0xFFULL);
 }
 
-inline constexpr BatonDispatchState unpack_baton_dispatch_state(std::uint64_t meta) {
-    return static_cast<BatonDispatchState>((meta >> 8) & 0xFFULL);
+inline constexpr SchedNodeDispatchState unpack_sched_node_dispatch_state(std::uint64_t meta) {
+    return static_cast<SchedNodeDispatchState>((meta >> 8) & 0xFFULL);
 }
 
-inline constexpr bool unpack_baton_is_infinite(std::uint64_t meta) {
+inline constexpr bool unpack_sched_node_is_infinite(std::uint64_t meta) {
     return ((meta >> 16) & 0x1ULL) != 0;
 }
 
-struct BatonStateInfo {
-    BatonState         state{BatonState::IDLE};
-    BatonDispatchState dispatch_state{BatonDispatchState::Unready};
-    bool               is_infinite{false};
-    SchedReason        last_unwind_reason{SchedReason::NONE};
-    std::uint64_t      remaining_us{0};
-    std::uint64_t      last_unwind_detail{0};
+struct SchedNodeStateInfo {
+    SchedNodeState         state{SchedNodeState::IDLE};
+    SchedNodeDispatchState dispatch_state{SchedNodeDispatchState::Unready};
+    bool                   is_infinite{false};
+    SchedReason            last_unwind_reason{SchedReason::NONE};
+    std::uint64_t          remaining_us{0};
+    std::uint64_t          last_unwind_detail{0};
 };
-
-constexpr SchedReason SYS_BATON_SWITCH_TIMEOUT = SchedReason::TIMEOUT;
-constexpr SchedReason SYS_BATON_SWITCH_INVALID = static_cast<SchedReason>(SYS_ERR_INVALID);
 
 struct SchedResult {
     SchedReason reason{SchedReason::NONE};

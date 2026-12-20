@@ -1,8 +1,8 @@
 #pragma once
 #include "core/CpuLocal.hpp"
 #include "core/Thread.hpp"
-#include "core/Baton.hpp"
-#include "core/BatonDomain.hpp"
+#include "core/SchedNode.hpp"
+#include "core/SchedDomain.hpp"
 #include "core/IScheduler.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Notification.hpp"
@@ -18,7 +18,7 @@ namespace oz {
 
 PageTable* getMasterPML4();
 
-enum class LeafBatonKind : std::uint8_t {
+enum class LeafSchedNodeKind : std::uint8_t {
     NotLeaf,
     CurrentDomainRunning,
     PausedDomainRunning,
@@ -41,15 +41,15 @@ class Scheduler {
 private:
     std::uint64_t next_thread_id = 1;
 
-    void teardownIrqDomainState(BatonDomain* dom, bool is_timeout);
+    void teardownIrqDomainState(SchedDomain* dom, bool is_timeout);
 
 public:
     Scheduler() = default;
 
     std::uint64_t allocateThreadId() { return next_thread_id++; }
 
-    BatonDomain  base_domain{};
-    BatonDomain* current_domain{&base_domain};
+    SchedDomain  base_domain{};
+    SchedDomain* current_domain{&base_domain};
     DispatchDecision pending_destruction_decision{};
 
     DispatchDecision takePendingDestructionDecision() {
@@ -62,36 +62,36 @@ public:
     std::uint64_t chargeAndPause(Thread* cur, std::uint64_t now);
 
     Thread* unwindDomain(
-        BatonDomain* dom,
-        Baton* caller_b,
+        SchedDomain* dom,
+        SchedNode* caller_s,
         SchedReason reason,
         std::uint64_t detail_rdx = 0);
-    LeafBatonKind classifyLeafBaton(Baton* b) const;
-    LeafDetachResult detachAndUnwindLeafBaton(
-        Baton* b,
+    LeafSchedNodeKind classifyLeafSchedNode(SchedNode* node) const;
+    LeafDetachResult detachAndUnwindLeafSchedNode(
+        SchedNode* node,
         Thread* fallback_charge_thread,
         SchedReason reason,
         std::uint64_t now,
         bool orphan_thread,
         bool set_pending_decision);
-    Thread* popBatonAndReturnToCaller(
+    Thread* popSchedNodeAndReturnToCaller(
         Thread* current,
-        Baton* b,
+        SchedNode* node,
         SchedReason reason,
         std::uint64_t now,
         std::uint64_t override_detail_rdx = 0,
         bool use_override_detail = false,
-        bool orphan_baton = false);
+        bool orphan_node = false);
 
     DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, Thread* handler_thread, std::uint64_t now);
-    void popIrqDomainOnReply(Baton* v_irq);
-    void detachIrqRootSubchain(BatonDomain* dom, SchedReason reason, std::uint64_t detail_rdx);
-    Thread* finishAndPopIrqDomain(BatonDomain* dom, bool is_timeout);
-    void unlinkPausedDomain(BatonDomain* d);
+    void popIrqDomainOnReply(SchedNode* v_irq);
+    void detachIrqRootSubchain(SchedDomain* dom, SchedReason reason, std::uint64_t detail_rdx);
+    Thread* finishAndPopIrqDomain(SchedDomain* dom, bool is_timeout);
+    void unlinkPausedDomain(SchedDomain* d);
 
-    Thread* prepareRootBatonResume(Baton* rb);
-    DispatchDecision resolveCurrentDispatch(Thread* prev_cur, Baton* prev_baton, DispatchDecision pending);
-    Baton* spliceFrozenSubchain(Baton* caller_b, Baton* frozen_root);
+    Thread* prepareRootSchedNodeResume(SchedNode* rb);
+    DispatchDecision resolveCurrentDispatch(Thread* prev_cur, SchedNode* prev_sched, DispatchDecision pending);
+    SchedNode* spliceFrozenSubchain(SchedNode* caller_s, SchedNode* frozen_root);
     DispatchDecision tick();
 
     Thread* getCurrentContext() {

@@ -7,7 +7,7 @@
 #include "hardware/IOMMU.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/Thread.hpp"
 #include "core/Kernel.hpp"
 #include "memory/Address.hpp"
@@ -174,10 +174,10 @@ public:
         return new (mem) Notification();
     }
 
-    [[nodiscard]] Baton* retype_baton() {
-        void* mem = alloc_front(sizeof(Baton), alignof(Baton), true);
+    [[nodiscard]] SchedNode* retype_sched_node() {
+        void* mem = alloc_front(sizeof(SchedNode), alignof(SchedNode), true);
         if (!mem) return nullptr;
-        return new (mem) Baton();
+        return new (mem) SchedNode();
     }
 
     [[nodiscard]] Thread* retype_tcb() {

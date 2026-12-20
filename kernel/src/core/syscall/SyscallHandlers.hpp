@@ -54,9 +54,9 @@ struct InvocationOutcome {
     }
 };
 
-// Baton Invocation Handlers
-DispatchDecision sys_baton_switch_handler(Thread* cur, Capability* slot, std::uint64_t quantum_us);
-IpcPayload sys_baton_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask);
+// SchedNode Invocation Handlers
+DispatchDecision sys_sched_node_switch_handler(Thread* cur, Capability* slot, std::uint64_t time_limit_us);
+IpcPayload sys_sched_node_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask);
 
 // System Call Handlers (4 Pure IPC Primitives)
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf);
@@ -76,7 +76,7 @@ InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, const Resol
 InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_baton_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
 InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);

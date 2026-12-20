@@ -206,7 +206,7 @@ namespace {
                 CallNode* root = (current->call_root != nullptr)
                                      ? current->call_root
                                      : static_cast<CallNode*>(current);
-                Baton* b = current->get_active_baton();
+                SchedNode* b = current->get_active_sched();
                 current->call_root = root;
                 current->call_next = pager;
                 pager->call_prev = current;
@@ -229,8 +229,8 @@ namespace {
             ep->signal_bound_notif();
 
             std::uint64_t now = oz::x86_64::rdtsc();
-            Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
-                current, current->get_active_baton(), SchedReason::BLOCKED, now);
+            Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
+                current, current->get_active_sched(), SchedReason::BLOCKED, now);
             return {next};
         }
 
@@ -255,7 +255,7 @@ namespace {
         handler->mask();
         oz::x86_64::notifyEndOfInterrupt();
 
-        if (handler->virtual_baton.remaining == 0) {
+        if (handler->virtual_sched.remaining_us == 0) {
             handler->setPending(true);
             oz::cdt_revoke_children(&handler->ep_cap_root);
             handler->notifyBudgetExhausted();
@@ -295,8 +295,8 @@ oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
     cur->state = ThreadState::BlockedOnFault;
     cur->notify_or_log_fault();
 
-    if (Baton* b = cur->get_active_baton()) {
-        Thread* next = sched.popBatonAndReturnToCaller(cur, b, SchedReason::BLOCKED, now);
+    if (SchedNode* b = cur->get_active_sched()) {
+        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, b, SchedReason::BLOCKED, now);
         return {next};
     }
 

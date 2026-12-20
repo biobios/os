@@ -11,7 +11,7 @@ namespace oz {
 namespace {
 
 DispatchDecision handle_send_endpoint_call(
-    Thread* cur, TrapFrame* tf, Capability* sender_ep_slot, Baton* cur_baton) {
+    Thread* cur, TrapFrame* tf, Capability* sender_ep_slot, SchedNode* cur_sched) {
     auto ep_cap = TypedCap<SendEndpointData>::from(sender_ep_slot);
     if (!ep_cap || !ep_cap->endpoint) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
@@ -34,7 +34,7 @@ DispatchDecision handle_send_endpoint_call(
     IpcSendCapMode cap_mode = get_ipc_cap_mode(raw_rax);
     std::uint64_t send_cptr = (cap_mode != IpcSendCapMode::NONE) ? r12 : CPTR_NULL;
 
-    Baton* baton_to_lend = cur_baton;
+    SchedNode* sched_to_lend = cur_sched;
     Capability* send_src_slot = nullptr;
 
     if (cap_mode != IpcSendCapMode::NONE) {
@@ -112,8 +112,8 @@ DispatchDecision handle_send_endpoint_call(
         receiver->call_prev = cur;
         receiver->call_next = nullptr;
         receiver->call_root = root;
-        if (baton_to_lend) {
-            baton_to_lend->thread = receiver;
+        if (sched_to_lend) {
+            sched_to_lend->thread = receiver;
         }
 
         cur->state = ThreadState::BlockedOnCall;
@@ -131,13 +131,13 @@ DispatchDecision handle_send_endpoint_call(
     ep->signal_bound_notif();
 
     std::uint64_t now = oz::x86_64::rdtsc();
-    Thread* next = Kernel::instance().getScheduler().popBatonAndReturnToCaller(
-        cur, baton_to_lend, SchedReason::BLOCKED, now);
+    Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
+        cur, sched_to_lend, SchedReason::BLOCKED, now);
     return {next};
 }
 
 DispatchDecision finalize_kernel_invocation(
-    Thread* cur, Baton* entry_baton, const InvocationOutcome& outcome, IpcSendCapMode cap_mode) {
+    Thread* cur, SchedNode* entry_sched, const InvocationOutcome& outcome, IpcSendCapMode cap_mode) {
     Scheduler& sched = Kernel::instance().getScheduler();
     CpuLocal& cpu = get_cpu_local();
     DispatchDecision pending = sched.takePendingDestructionDecision();
@@ -155,8 +155,8 @@ DispatchDecision finalize_kernel_invocation(
         }
     }
 
-    // Phase B: バトン主体 (current_domain->running_baton) で次スレッドまたは巻き戻しを決定
-    return sched.resolveCurrentDispatch(cur, entry_baton, pending);
+    // Phase B: SchedNode 主体 (current_domain->running_sched) で次スレッドまたは巻き戻しを決定
+    return sched.resolveCurrentDispatch(cur, entry_sched, pending);
 }
 
 } // namespace
@@ -164,9 +164,9 @@ DispatchDecision finalize_kernel_invocation(
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     if (!cur || !tf) return {nullptr};
 
-    Baton* cur_baton = cur->get_active_baton();
-    if (!cur_baton) {
-        kernel_panic("sys_ipc invoked without active baton");
+    SchedNode* cur_sched = cur->get_active_sched();
+    if (!cur_sched) {
+        kernel_panic("sys_ipc invoked without active sched_node");
     }
 
     std::uint64_t rdi = tf->rdi;
@@ -195,13 +195,13 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     }
 
     if (resolved.slot->type() == CapType::SendEndpoint) {
-        return handle_send_endpoint_call(cur, tf, resolved.slot, cur_baton);
+        return handle_send_endpoint_call(cur, tf, resolved.slot, cur_sched);
     }
 
     // Kernel Object Invocation
     InvocationArgs args = make_invocation_args(rdi, rsi, rdx, r10, r8, r9, r12, recv_cptr, raw_rax);
     InvocationOutcome outcome = dispatch_kernel_invocation(cur, resolved, args);
-    return finalize_kernel_invocation(cur, cur_baton, outcome, cap_mode);
+    return finalize_kernel_invocation(cur, cur_sched, outcome, cap_mode);
 }
 
 } // namespace oz

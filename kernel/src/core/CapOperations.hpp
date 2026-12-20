@@ -92,10 +92,10 @@ inline bool is_same_kernel_object(const Capability* a, const Capability* b) {
             auto nb = TypedCap<SendNotificationData>::from(b);
             return na && nb && na->notification != nullptr && na->notification == nb->notification;
         }
-        case CapType::Baton: {
-            auto ba = TypedCap<BatonData>::from(a);
-            auto bb = TypedCap<BatonData>::from(b);
-            return ba && bb && ba->baton != nullptr && ba->baton == bb->baton;
+        case CapType::SchedNode: {
+            auto ba = TypedCap<SchedNodeData>::from(a);
+            auto bb = TypedCap<SchedNodeData>::from(b);
+            return ba && bb && ba->sched_node != nullptr && ba->sched_node == bb->sched_node;
         }
         case CapType::TCB: {
             auto ta = TypedCap<TcbData>::from(a);
@@ -317,9 +317,9 @@ inline void copy_cap_data(Capability* dest_slot, const Capability* src_slot) {
                 std::construct_at(reinterpret_cast<SendNotificationData*>(dest_slot->data), *s);
             }
             break;
-        case CapType::Baton:
-            if (auto s = TypedCap<BatonData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<BatonData*>(dest_slot->data), *s);
+        case CapType::SchedNode:
+            if (auto s = TypedCap<SchedNodeData>::from(src_slot)) {
+                std::construct_at(reinterpret_cast<SchedNodeData*>(dest_slot->data), *s);
             }
             break;
         case CapType::Placeholder:

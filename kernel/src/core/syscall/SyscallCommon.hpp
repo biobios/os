@@ -19,7 +19,7 @@
 #include "core/PageTableObject.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
-#include "core/Baton.hpp"
+#include "core/SchedNode.hpp"
 #include "core/CartesianTree.hpp"
 #include "core/RamObject.hpp"
 #include "core/IRQHandler.hpp"

@@ -60,7 +60,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!check_base(static_cast<CNode*>(nullptr))) return 172;
         if (!check_base(static_cast<Endpoint*>(nullptr))) return 173;
         if (!check_base(static_cast<Notification*>(nullptr))) return 174;
-        if (!check_base(static_cast<Baton*>(nullptr))) return 175;
+        if (!check_base(static_cast<SchedNode*>(nullptr))) return 175;
         if (!check_base(static_cast<TCB*>(nullptr))) return 176;
         if (!check_base(static_cast<IOPageTableObject*>(nullptr))) return 177;
     }
@@ -97,11 +97,11 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         // cap_bind_slot guard checks: reject non-matching types; verify [15:8] placement and owner
         Thread dummy_thread(0);
-        Baton dummy_baton;
+        SchedNode dummy_sched;
         CNode dummy_cnode(1, nullptr);
         Endpoint dummy_ep;
-        Capability src_baton, dst_bind, src_frame, src_cnode, src_ram, src_recv;
-        mint_object_cap_slot(&src_baton, nullptr, &dummy_baton, CapRights::ALL);
+        Capability src_sched, dst_bind, src_frame, src_cnode, src_ram, src_recv;
+        mint_object_cap_slot(&src_sched, nullptr, &dummy_sched, CapRights::ALL);
         init_frame_slot(&src_frame, 0x1000, 1, CapRights::ALL);
         mint_object_cap_slot(&src_cnode, nullptr, &dummy_cnode, CapRights::ALL);
         mint_object_cap_slot(&src_ram, nullptr, &boot_ram);
@@ -132,32 +132,32 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}));
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}));
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::EndpointBoundNotif>{}));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::BatonBoundNotif>{}));
+        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeBoundNotif>{}));
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IrqNotif>{}));
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupFaultNotif>{}));
-        static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}, static_cast<Baton*>(nullptr)));
+        static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}));
+        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<SchedNode*>(nullptr)));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupIoas>{}, static_cast<IOPageTableObject*>(nullptr)));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
         static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadVSpace>{}, static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnBaton>{}, static_cast<Thread*>(nullptr)));
+        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<Thread*>(nullptr)));
         static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
         static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}, static_cast<Notification*>(nullptr)));
 
-        if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_baton, &dummy_thread)) return 188;
+        if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_sched, &dummy_thread)) return 188;
         if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_frame, &dummy_thread)) return 189;
-        if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_cnode, &dummy_thread)) return 190;
-        if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_ram, &dummy_thread)) return 191;
+        if (cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_bind, &src_cnode, &dummy_thread)) return 190;
+        if (cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_bind, &src_ram, &dummy_thread)) return 191;
         if (cap_bind_slot<BindingSlotKind::ThreadFaultEp>(&dst_bind, &src_recv, &dummy_thread)) return 192;
-        if (cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, static_cast<Thread*>(nullptr))) return 197;
-        if (!cap_bind_slot<BindingSlotKind::ThreadOwnBaton>(&dst_bind, &src_baton, &dummy_thread)) return 193;
-        if (!dst_bind.is_kernel_binding() || dst_bind.binding_kind() != BindingSlotKind::ThreadOwnBaton) return 194;
-        if (((dst_bind.flags() >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnBaton)) return 195;
-        if (dst_bind.binding_owner_as<BindingSlotKind::ThreadOwnBaton>() != &dummy_thread) return 196;
+        if (cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_bind, &src_sched, static_cast<Thread*>(nullptr))) return 197;
+        if (!cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_bind, &src_sched, &dummy_thread)) return 193;
+        if (!dst_bind.is_kernel_binding() || dst_bind.binding_kind() != BindingSlotKind::ThreadOwnSchedNode) return 194;
+        if (((dst_bind.flags() >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnSchedNode)) return 195;
+        if (dst_bind.binding_owner_as<BindingSlotKind::ThreadOwnSchedNode>() != &dummy_thread) return 196;
         if (dst_bind.binding_owner_as<BindingSlotKind::ThreadVSpace>() != nullptr) return 198;
 
         cdt_remove_and_reparent(&dst_bind);
-        cdt_remove_and_reparent(&src_baton);
+        cdt_remove_and_reparent(&src_sched);
         cdt_remove_and_reparent(&src_cnode);
         cdt_remove_and_reparent(&src_ram);
         cdt_remove_and_reparent(&src_recv);
@@ -170,7 +170,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(ObjectRightEnum<ObjectRights::CNode>);
         static_assert(ObjectRightEnum<ObjectRights::Ram>);
         static_assert(ObjectRightEnum<ObjectRights::IOPort>);
-        static_assert(ObjectRightEnum<ObjectRights::Baton>);
+        static_assert(ObjectRightEnum<ObjectRights::SchedNode>);
         static_assert(ObjectRightEnum<ObjectRights::RecvNotification>);
         static_assert(ObjectRightEnum<ObjectRights::IRQHandler>);
         static_assert(ObjectRightEnum<ObjectRights::RecvEndpoint>);
@@ -205,8 +205,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_OUT));
         constexpr CapRights dc_rights = CapRights::for_device_control(SlotRights::REVOKE, CommRights::NONE);
         static_assert(dc_rights.object == 0 && dc_rights.has(SlotRights::REVOKE));
-        constexpr CapRights made_rights = CapRights::make(SlotRights::NONE, CommRights::GRANT, ObjectRights::Baton::USE);
-        static_assert(made_rights.has_object(ObjectRights::Baton::USE));
+        constexpr CapRights made_rights = CapRights::make(SlotRights::NONE, CommRights::GRANT, ObjectRights::SchedNode::USE);
+        static_assert(made_rights.has_object(ObjectRights::SchedNode::USE));
         constexpr CapRights parts_rights = CapRights::from_parts(SlotRights::NONE, CommRights::NONE, 0x0005);
         static_assert(parts_rights.has_object(ObjectRights::Memory::READ | ObjectRights::Memory::EXECUTE));
 
@@ -377,7 +377,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     {
         Notification* n1 = test_ram->retype_notification();
         Endpoint* ep1 = test_ram->retype_endpoint();
-        Baton* b1 = test_ram->retype_baton();
+        SchedNode* b1 = test_ram->retype_sched_node();
         CNode* cn1 = test_ram->retype_cnode(2);
         TCB* t1 = test_ram->retype_tcb();
         PageTableObject* pt1 = test_ram->retype_pagetable(1);

@@ -210,11 +210,11 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                 adopt_new_recv_notification_slot(out.slot, ram->children_root_ptr(), notif, child_rights);
                 return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::Baton) {
+            } else if (type == ObjectType::SchedNode) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                Baton* baton = ram->retype_baton();
-                if (!baton) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                adopt_new_object_slot(out.slot, ram->children_root_ptr(), baton, child_rights);
+                SchedNode* sched_node = ram->retype_sched_node();
+                if (!sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                adopt_new_object_slot(out.slot, ram->children_root_ptr(), sched_node, child_rights);
                 return InvocationOutcome::capAttached();
             } else if (type == ObjectType::TCB) {
                 if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));

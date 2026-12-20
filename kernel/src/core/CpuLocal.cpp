@@ -174,9 +174,9 @@ void initCpuLocal() {
     Scheduler& sched = Kernel::instance().getScheduler();
     while (true) {
         __asm__ volatile("cli" ::: "memory");
-        Baton* rb = sched.base_domain.root_baton;
-        if (rb && rb->is_dispatch_ready() && rb->has_budget()) {
-            Thread* next = sched.prepareRootBatonResume(rb);
+        SchedNode* rb = sched.base_domain.root_sched;
+        if (rb && rb->is_dispatch_ready() && rb->has_remaining_time()) {
+            Thread* next = sched.prepareRootSchedNodeResume(rb);
             if (next) {
                 dispatch_to_user(next);
             }
