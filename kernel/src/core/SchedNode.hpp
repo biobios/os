@@ -20,7 +20,7 @@ class SchedNode : public ObjectHeader {
     friend void cartesianPushDownPathTo(SchedNode* node);
     friend void cartesianPush(SchedNode*& root, SchedNode* running, SchedNode* target);
     friend void cartesianPopLeaf(SchedNode*& root, SchedNode* leaf);
-    friend SchedNode* cartesianSplitAt(SchedNode*& root, SchedNode* expired, std::uint64_t elapsed);
+    friend SchedNode* cartesianSplitAt(SchedNode*& root, SchedNode* target, std::uint64_t elapsed);
     friend SchedNode* cartesianZipMerge(SchedNode* left_tree, SchedNode* right_tree);
     friend SchedNodeChainLocation locate_sched_node_chain(SchedNode* node);
     friend SchedNode* find_frozen_root(SchedNode* node);
