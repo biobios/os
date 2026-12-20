@@ -58,6 +58,53 @@ inline int test_cartesian_tree_algorithms() {
     if (c.cartesian_left != &a) return 22;
     if (a.cartesian_parent != &c) return 23;
 
+    // Generalized non-root cartesianSplitAt tests (with pending lazy_delta)
+    {
+        SchedNode sa, sb, sc, sd, se, sf;
+        sa.is_infinite = true;
+        sa.remaining_us = ~0ULL;
+        sb.remaining_us = 10;
+        sc.remaining_us = 40;
+        sd.remaining_us = 25;
+        se.remaining_us = 15;
+        sf.remaining_us = 30;
+
+        SchedNode* r = nullptr;
+        cartesianPush(r, nullptr, &sa);
+        cartesianPush(r, &sa, &sb);
+        cartesianPush(r, &sb, &sc);
+        cartesianPush(r, &sc, &sd);
+        cartesianPush(r, &sd, &se);
+        cartesianPush(r, &se, &sf);
+
+        // Pending lazy_delta on root before non-root intermediate split at sd
+        r->lazy_delta = 5;
+        SchedNode* right = cartesianSplitAt(r, &sd, 3);
+        // Left tree: {sa(inf), sb(5), sc(35)}, root = sb
+        if (r != &sb || sb.cartesian_parent != nullptr) return 24;
+        if (sb.cartesian_left != &sa || sa.cartesian_parent != &sb) return 25;
+        if (sb.cartesian_right != &sc || sc.cartesian_parent != &sb) return 26;
+        if (sb.get_effective_remaining() != 5 || sc.get_effective_remaining() != 35) return 27;
+        // Right tree: {se(10, lazy=3 -> eff=7), sf(30, lazy=5 pending on sf + 3 on se)}, root = se
+        if (right != &se || se.cartesian_parent != nullptr) return 28;
+        if (se.cartesian_left != nullptr || se.cartesian_right != &sf || sf.cartesian_parent != &se) return 29;
+        if (se.get_effective_remaining() != 7 || se.lazy_delta != 3 || sf.lazy_delta != 5) return 30;
+        cartesianPushDown(right);
+        if (se.remaining_us != 7 || se.lazy_delta != 0 || sf.get_effective_remaining() != 22) return 37;
+        if (sd.remaining_us != 20 || sd.lazy_delta != 0) return 31;
+        if (sd.cartesian_parent != nullptr || sd.cartesian_left != nullptr || sd.cartesian_right != nullptr) return 32;
+
+        // Split at leaf sf
+        SchedNode* r_leaf = cartesianSplitAt(right, &sf, 0);
+        if (r_leaf != nullptr || right != &se || se.cartesian_right != nullptr) return 33;
+        if (sf.remaining_us != 22 || sf.cartesian_parent != nullptr) return 34;
+
+        // Split at leftmost non-root sa
+        SchedNode* r_left = cartesianSplitAt(r, &sa, 0);
+        if (r != nullptr || r_left != &sb || sb.cartesian_left != nullptr || sb.cartesian_parent != nullptr) return 35;
+        if (sb.cartesian_right != &sc || sc.cartesian_parent != &sb) return 36;
+    }
+
     return 0;
 }
 

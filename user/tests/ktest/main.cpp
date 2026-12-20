@@ -15380,6 +15380,344 @@ static void run_pull_state_query_tests() {
     }
 }
 
+// -----------------------------------------------------------------------------
+// SchedNode 3-State (WAIT_START), CDT callee_cslot & Intermediate Revoke Tests (Issue 0110)
+// -----------------------------------------------------------------------------
+static std::uint32_t g_i110_b_next = 0;
+static std::uint32_t g_i110_c_next = 0;
+static std::uint32_t g_i110_f_next = 0;
+static std::uint32_t g_i110_revoke_cap = 0;
+static bool          g_i110_delete_after_revoke = false;
+static volatile bool g_i110_c_spin = false;
+static volatile bool g_i110_c_resumed = false;
+static volatile bool g_i110_d_resumed = false;
+static volatile bool g_i110_b_entered = false;
+static volatile bool g_i110_c_entered = false;
+static volatile oz::SchedReason g_i110_b_sw_reason = oz::SchedReason::NONE;
+static volatile oz::SchedReason g_i110_c_sw_reason = oz::SchedReason::NONE;
+static volatile oz::SchedReason g_i110_irq_sw_reason = oz::SchedReason::NONE;
+static std::uint32_t g_i110_irq_ep = 0;
+static std::uint32_t g_i110_irq_next = 0;
+
+static void i110_f_worker() {
+    oz::sys_sched_node_switch(g_i110_f_next, 50000);
+    worker_exit();
+}
+
+static void i110_b_worker() {
+    g_i110_b_entered = true;
+    oz::SchedResult r = oz::sys_sched_node_switch(g_i110_b_next, 50000);
+    g_i110_b_sw_reason = r.reason;
+    worker_exit();
+}
+
+static void i110_c_delegate_worker() {
+    g_i110_c_entered = true;
+    oz::SchedResult r = oz::sys_sched_node_switch(g_i110_c_next, 50000);
+    g_i110_c_sw_reason = r.reason;
+    worker_exit();
+}
+
+static void i110_revoke_leaf_worker() {
+    g_i110_c_entered = true;
+    std::uint32_t target = g_i110_revoke_cap;
+    bool do_del = g_i110_delete_after_revoke;
+    if (target != 0) {
+        oz::sys_cap_revoke(target);
+        if (do_del) {
+            oz::sys_cap_delete(target);
+        }
+    }
+    while (g_i110_c_spin) {
+        __asm__ volatile("pause");
+    }
+    g_i110_c_resumed = true;
+    g_i110_d_resumed = true;
+    worker_exit();
+}
+
+static void i110_spin_leaf_worker() {
+    g_i110_c_entered = true;
+    while (g_i110_c_spin) {
+        __asm__ volatile("pause");
+    }
+    g_i110_c_resumed = true;
+    worker_exit();
+}
+
+static void i110_irq_handler_worker() {
+    oz::IPCMessage msg{}, rep{};
+    if (oz::sys_recv(g_i110_irq_ep, &msg) == 0) {
+        oz::SchedResult r = oz::sys_sched_node_switch(g_i110_irq_next, 50000);
+        g_i110_irq_sw_reason = r.reason;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+void run_sched_node_3state_and_revoke_tests() {
+    oz::sys_debug_print("\n\r--- [SchedNode 3-State & Intermediate Revoke Tests (Issue 0110)] ---\n\r");
+
+    // [1/5] Active A->B->C: revoke B's delegation cap while B survives -> A gets REVOKED, B->C stays frozen
+    {
+        g_i110_b_entered = false;
+        g_i110_c_entered = false;
+        g_i110_c_resumed = false;
+        g_i110_c_spin = false;
+        g_i110_b_sw_reason = oz::SchedReason::NONE;
+        g_i110_delete_after_revoke = false;
+
+        std::uint32_t c_tcb = ktest_make_worker(i110_revoke_leaf_worker, 0x700F40000000ULL);
+        std::uint32_t c_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_b);
+
+        std::uint32_t b_tcb = ktest_make_worker(i110_b_worker, 0x700F41000000ULL);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_b);
+        std::uint32_t b_deleg = oz::sys_cap_mint(b_b, oz::CapRights::ALL.raw());
+
+        g_i110_b_next = c_b;
+        g_i110_revoke_cap = b_deleg;
+
+        oz::SchedResult r_a = oz::sys_sched_node_switch(b_deleg, 50000);
+        oz::SchedNodeStateInfo a_info{}, b_info{}, c_info{};
+        oz::sys_sched_node_get_state(oz::CAP_ROOT_SCHED_NODE, &a_info, false);
+        oz::sys_sched_node_get_state(b_b, &b_info, true);
+        oz::sys_sched_node_get_state(c_b, &c_info, true);
+
+        // Re-switching B must Direct-Forward straight into C and unwind cleanly back to B
+        oz::SchedResult r_res = oz::sys_sched_node_switch(b_b, 50000);
+
+        oz::sys_cap_delete(b_deleg);
+        oz::sys_cap_delete(b_b);
+        oz::sys_cap_delete(c_b);
+        oz::sys_cap_delete(b_tcb);
+        oz::sys_cap_delete(c_tcb);
+
+        TEST_REPORT("KTEST", "Issue110 [1/5] Active A->B->C revoke B (survives): REVOKED + frozen B->C resume",
+                    r_a.reason == oz::SchedReason::REVOKED &&
+                    a_info.last_unwind_reason == oz::SchedReason::REVOKED &&
+                    b_info.state == oz::SchedNodeState::WAIT_START &&
+                    b_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                    c_info.state == oz::SchedNodeState::RUNNING &&
+                    g_i110_b_entered && g_i110_c_entered && g_i110_c_resumed &&
+                    g_i110_b_sw_reason == oz::SchedReason::ORPHANED &&
+                    r_res.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // [2/5] Active A->B->C: revoke & destroy B -> A gets REVOKED, C becomes independent WAIT_START & runnable
+    {
+        g_i110_b_entered = false;
+        g_i110_c_entered = false;
+        g_i110_c_resumed = false;
+        g_i110_c_spin = true;
+        g_i110_delete_after_revoke = false;
+
+        std::uint32_t c_tcb = ktest_make_worker(i110_revoke_leaf_worker, 0x700F42000000ULL);
+        std::uint32_t c_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_b);
+
+        std::uint32_t b_tcb = ktest_make_worker(i110_b_worker, 0x700F43000000ULL);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_b);
+
+        g_i110_b_next = c_b;
+        g_i110_revoke_cap = b_b;
+
+        oz::SchedResult r_a = oz::sys_sched_node_switch(b_b, 50000);
+        // Deleting B after revoke triggers ~SchedNode() on B, releasing B->C so C becomes standalone WAIT_START
+        oz::sys_cap_delete(b_b);
+        oz::SchedNodeStateInfo c_info{};
+        oz::sys_sched_node_get_state(c_b, &c_info, true);
+
+        // C is now independent WAIT_START + Ready and directly switchable from A
+        g_i110_c_spin = false;
+        oz::SchedResult r_c = oz::sys_sched_node_switch(c_b, 50000);
+
+        oz::sys_cap_delete(c_b);
+        oz::sys_cap_delete(b_tcb);
+        oz::sys_cap_delete(c_tcb);
+
+        TEST_REPORT("KTEST", "Issue110 [2/5] Active A->B->C revoke+destroy B: REVOKED + C standalone WAIT_START",
+                    r_a.reason == oz::SchedReason::REVOKED &&
+                    c_info.state == oz::SchedNodeState::WAIT_START &&
+                    c_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                    g_i110_c_resumed && r_c.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // [3/5] Active 4-level A->B->C->D: revoke & destroy B -> A gets REVOKED, C->D stays intact frozen subchain
+    {
+        g_i110_b_entered = false;
+        g_i110_c_entered = false;
+        g_i110_d_resumed = false;
+        g_i110_c_spin = true;
+        g_i110_c_sw_reason = oz::SchedReason::NONE;
+        g_i110_delete_after_revoke = false;
+
+        std::uint32_t d_tcb = ktest_make_worker(i110_revoke_leaf_worker, 0x700F44000000ULL);
+        std::uint32_t d_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(d_tcb, d_b);
+
+        std::uint32_t c_tcb = ktest_make_worker(i110_c_delegate_worker, 0x700F45000000ULL);
+        std::uint32_t c_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_b);
+
+        std::uint32_t b_tcb = ktest_make_worker(i110_b_worker, 0x700F46000000ULL);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_b);
+
+        g_i110_b_next = c_b;
+        g_i110_c_next = d_b;
+        g_i110_revoke_cap = b_b;
+
+        oz::SchedResult r_a = oz::sys_sched_node_switch(b_b, 50000);
+        // Destroy B after revoke -> C->D remains intact as a frozen WAIT_START subchain
+        oz::sys_cap_delete(b_b);
+        oz::SchedNodeStateInfo c_info{}, d_info{};
+        oz::sys_sched_node_get_state(c_b, &c_info, true);
+        oz::sys_sched_node_get_state(d_b, &d_info, true);
+
+        oz::SchedResult r_d_deadlk = oz::sys_sched_node_switch(d_b, 50000);
+        g_i110_c_spin = false;
+        oz::SchedResult r_c_res = oz::sys_sched_node_switch(c_b, 50000);
+
+        oz::sys_cap_delete(d_b);
+        oz::sys_cap_delete(c_b);
+        oz::sys_cap_delete(d_tcb);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(b_tcb);
+
+        TEST_REPORT("KTEST", "Issue110 [3/5] Active A->B->C->D revoke+destroy B: REVOKED + frozen C->D intact",
+                    r_a.reason == oz::SchedReason::REVOKED &&
+                    c_info.state == oz::SchedNodeState::WAIT_START &&
+                    c_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                    d_info.state == oz::SchedNodeState::RUNNING &&
+                    static_cast<std::int64_t>(r_d_deadlk.reason) == oz::SYS_ERR_DEADLK &&
+                    g_i110_d_resumed &&
+                    g_i110_c_sw_reason == oz::SchedReason::ORPHANED &&
+                    r_c_res.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // [4/5] Frozen F->B->C: revoke B while frozen (B survives) -> F standalone REVOKED, B->C frozen subchain
+    {
+        g_i110_b_entered = false;
+        g_i110_c_entered = false;
+        g_i110_c_resumed = false;
+        g_i110_c_spin = true;
+        g_i110_b_sw_reason = oz::SchedReason::NONE;
+
+        std::uint32_t c_tcb = ktest_make_worker(i110_spin_leaf_worker, 0x700F47000000ULL);
+        std::uint32_t c_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_b);
+
+        std::uint32_t b_tcb = ktest_make_worker(i110_b_worker, 0x700F48000000ULL);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_b);
+        std::uint32_t b_deleg = oz::sys_cap_mint(b_b, oz::CapRights::ALL.raw());
+
+        std::uint32_t f_tcb = ktest_make_worker(i110_f_worker, 0x700F49000000ULL);
+        std::uint32_t f_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(f_tcb, f_b);
+
+        g_i110_f_next = b_deleg;
+        g_i110_b_next = c_b;
+
+        oz::SchedResult r_to = oz::sys_sched_node_switch(f_b, 5000);
+        // Revoke B's delegation cap while F->B->C is frozen
+        oz::sys_cap_revoke(b_deleg);
+
+        oz::SchedNodeStateInfo f_info{}, b_info{}, c_info{};
+        oz::sys_sched_node_get_state(f_b, &f_info, false);
+        oz::sys_sched_node_get_state(b_b, &b_info, true);
+        oz::sys_sched_node_get_state(c_b, &c_info, true);
+
+        oz::SchedResult r_c_deadlk = oz::sys_sched_node_switch(c_b, 50000);
+        g_i110_c_spin = false;
+        oz::SchedResult r_b_res = oz::sys_sched_node_switch(b_b, 50000);
+
+        oz::sys_cap_delete(b_deleg);
+        oz::sys_cap_delete(b_b);
+        oz::sys_cap_delete(c_b);
+        oz::sys_cap_delete(f_b);
+        oz::sys_cap_delete(f_tcb);
+        oz::sys_cap_delete(b_tcb);
+        oz::sys_cap_delete(c_tcb);
+
+        TEST_REPORT("KTEST", "Issue110 [4/5] Frozen F->B->C revoke B (survives): F REVOKED + B->C frozen",
+                    r_to.reason == oz::SchedReason::TIMEOUT &&
+                    f_info.state == oz::SchedNodeState::WAIT_START &&
+                    f_info.last_unwind_reason == oz::SchedReason::REVOKED &&
+                    b_info.state == oz::SchedNodeState::WAIT_START &&
+                    b_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                    c_info.state == oz::SchedNodeState::RUNNING &&
+                    static_cast<std::int64_t>(r_c_deadlk.reason) == oz::SYS_ERR_DEADLK &&
+                    g_i110_c_resumed &&
+                    g_i110_b_sw_reason == oz::SchedReason::ORPHANED &&
+                    r_b_res.reason == oz::SchedReason::ORPHANED);
+    }
+
+    // [5/5] IRQ Domain V_IRQ->B->C: revoke B inside IRQ -> V_IRQ gets REVOKED, B->C stays frozen
+    {
+        g_i110_b_entered = false;
+        g_i110_c_entered = false;
+        g_i110_c_resumed = false;
+        g_i110_c_spin = true;
+        g_i110_b_sw_reason = oz::SchedReason::NONE;
+        g_i110_irq_sw_reason = oz::SchedReason::NONE;
+        g_i110_delete_after_revoke = false;
+
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x8A);
+        g_i110_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+
+        std::uint32_t c_tcb = ktest_make_worker(i110_revoke_leaf_worker, 0x700F4A000000ULL);
+        std::uint32_t c_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(c_tcb, c_b);
+
+        std::uint32_t b_tcb = ktest_make_worker(i110_b_worker, 0x700F4B000000ULL);
+        std::uint32_t b_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(b_tcb, b_b);
+        std::uint32_t b_deleg = oz::sys_cap_mint(b_b, oz::CapRights::ALL.raw());
+
+        std::uint32_t h_tcb = ktest_make_worker(i110_irq_handler_worker, 0x700F4C000000ULL);
+        std::uint32_t h_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(h_tcb, h_b);
+
+        g_i110_irq_next = b_deleg;
+        g_i110_b_next = c_b;
+        g_i110_revoke_cap = b_deleg;
+
+        // Arm IRQ handler on Recv
+        oz::sys_sched_node_switch(h_b, 50000);
+        // Trigger IRQ -> V_IRQ -> B -> C (revokes b_deleg) -> V_IRQ gets REVOKED -> Reply exits IRQ domain
+        oz::sys_irq_trigger(irq);
+
+        oz::SchedNodeStateInfo b_info{}, c_info{};
+        oz::sys_sched_node_get_state(b_b, &b_info, true);
+        oz::sys_sched_node_get_state(c_b, &c_info, true);
+
+        g_i110_c_spin = false;
+        oz::SchedResult r_b_res = oz::sys_sched_node_switch(b_b, 50000);
+
+        oz::sys_cap_delete(b_deleg);
+        oz::sys_cap_delete(b_b);
+        oz::sys_cap_delete(c_b);
+        oz::sys_cap_delete(h_b);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(b_tcb);
+        oz::sys_cap_delete(c_tcb);
+        oz::sys_cap_delete(irq);
+
+        TEST_REPORT("KTEST", "Issue110 [5/5] IRQ V_IRQ->B->C revoke B: V_IRQ REVOKED + frozen B->C resume",
+                    g_i110_irq_sw_reason == oz::SchedReason::REVOKED &&
+                    b_info.state == oz::SchedNodeState::WAIT_START &&
+                    b_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                    c_info.state == oz::SchedNodeState::RUNNING &&
+                    g_i110_c_resumed &&
+                    g_i110_b_sw_reason == oz::SchedReason::ORPHANED &&
+                    r_b_res.reason == oz::SchedReason::ORPHANED);
+    }
+}
+
 } // namespace oz::ktest
 
 extern "C" void _start() {
@@ -15429,6 +15767,7 @@ extern "C" void _start() {
     oz::ktest::run_sched_unified_dispatch_exit_tests();
     oz::ktest::run_notification_redesign_tests();
     oz::ktest::run_pull_state_query_tests();
+    oz::ktest::run_sched_node_3state_and_revoke_tests();
 
     oz::test::print_summary("KTEST");
     oz::test::exit_qemu();

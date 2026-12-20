@@ -8,6 +8,7 @@
 #include "core/VSpace.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Thread.hpp"
+#include "core/Scheduler.hpp"
 #include "core/CapOperations.hpp"
 #include "core/IRQDispatch.hpp"
 #include "hardware/IOMMU.hpp"
@@ -136,6 +137,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IrqNotif>{}));
         static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupFaultNotif>{}));
         static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}));
+        static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}));
+        static_assert(can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<Thread*>(nullptr)));
+        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<SchedNode*>(nullptr)));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<SchedNode*>(nullptr)));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupIoas>{}, static_cast<IOPageTableObject*>(nullptr)));
         static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
@@ -143,6 +148,11 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<Thread*>(nullptr)));
         static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<Thread*>(nullptr)));
         static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}, static_cast<Notification*>(nullptr)));
+
+        // 3-state SchedNodeState enum values
+        static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_START) == 0);
+        static_assert(static_cast<std::uint8_t>(SchedNodeState::RUNNING) == 1);
+        static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_RETURN) == 2);
 
         if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_sched, &dummy_thread)) return 188;
         if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_bind, &src_frame, &dummy_thread)) return 189;
@@ -161,6 +171,59 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         cdt_remove_and_reparent(&src_cnode);
         cdt_remove_and_reparent(&src_ram);
         cdt_remove_and_reparent(&src_recv);
+
+        // SchedNodeCallee binding & intermediate CDT Revoke on paused 3-node chain F -> B -> C
+        {
+            SchedNode nf, nb, nc;
+            nf.add_ref();
+            nb.add_ref();
+            nc.add_ref();
+            nf.is_infinite = true;
+            nb.remaining_us = 20000;
+            nc.remaining_us = 30000;
+
+            if (nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root()) return 420;
+
+            Capability cap_f, cap_b, cap_c;
+            mint_object_cap_slot(&cap_f, nullptr, &nf, CapRights::ALL);
+            mint_object_cap_slot(&cap_b, nullptr, &nb, CapRights::ALL);
+            mint_object_cap_slot(&cap_c, nullptr, &nc, CapRights::ALL);
+
+            SchedDomain tmp_dom{};
+            if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&nf.callee_cslot, &cap_b, &nf)) return 421;
+            tmp_dom.push_leaf(nullptr, &nf);
+            if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&nb.callee_cslot, &cap_c, &nb)) return 422;
+            tmp_dom.push_leaf(&nf, &nb);
+            tmp_dom.push_leaf(&nb, &nc);
+
+            if (nf.callee_cslot.binding_owner_as<BindingSlotKind::SchedNodeCallee>() != &nf) return 423;
+            if (nf.get_bound_callee() != &nb || nb.get_bound_callee() != &nc) return 424;
+
+            // Revoke B's CDT children -> revokes nf.callee_cslot while B and C stay alive
+            cdt_revoke_children(&cap_b);
+            if (nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root()) return 425;
+            if (nf.last_unwind_reason() != SchedReason::REVOKED) return 426;
+            if (!nf.callee_cslot.is_null() || nf.get_callee() != nullptr) return 427;
+            // B -> C remains a frozen WAIT_START subchain
+            if (!nb.is_frozen_root() || nb.get_callee() != &nc || nb.get_tail() != &nc) return 428;
+            if (nc.get_caller() != &nb || nb.get_caller() != nullptr) return 429;
+            if (tmp_dom.running_sched != nullptr || tmp_dom.cartesian_root != nullptr) return 430;
+
+            // Revoke C's CDT children -> releases B -> C, C becomes standalone WAIT_START
+            cdt_revoke_children(&cap_c);
+            if (nb.is_frozen_root() || nb.get_state() != SchedNodeState::WAIT_START) return 431;
+            if (nb.last_unwind_reason() != SchedReason::REVOKED) return 432;
+            if (nc.get_state() != SchedNodeState::WAIT_START || nc.get_caller() != nullptr) return 433;
+            if (!nb.callee_cslot.is_null()) return 434;
+
+            cdt_remove_and_reparent(&cap_c);
+            cdt_remove_and_reparent(&cap_b);
+            cdt_remove_and_reparent(&cap_f);
+            // Release extra keep-alive refs without deleting stack objects
+            (void)nc.release_ref();
+            (void)nb.release_ref();
+            (void)nf.release_ref();
+        }
 
         // Compile-time ObjectRightEnum, CapRights, and TypedCap::has_right checks
         static_assert(ObjectRightEnum<ObjectRights::Memory>);
