@@ -230,7 +230,7 @@ namespace {
 
             std::uint64_t now = oz::x86_64::rdtsc();
             Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
-                current, current->get_active_sched(), SchedReason::BLOCKED, now);
+                current, current->get_active_sched(), UnwindReason::Blocked, now);
             return {next};
         }
 
@@ -296,7 +296,7 @@ oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
     cur->notify_or_log_fault();
 
     if (SchedNode* b = cur->get_active_sched()) {
-        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, b, SchedReason::BLOCKED, now);
+        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, b, UnwindReason::Blocked, now);
         return {next};
     }
 

@@ -54,10 +54,9 @@ void IRQHandler::unregisterAndReset() {
             sched->chargeAndPause(charge_t, now);
         }
         if (virtual_sched.get_callee() != nullptr) {
-            sched->detachIrqRootSubchain(&domain, SchedReason::ORPHANED, 0);
-        } else {
-            domain.pop_leaf(&virtual_sched, /*orphan_thread=*/true);
+            kernel_panic("IRQHandler::unregisterAndReset: V_IRQ must not delegate via Switch");
         }
+        domain.pop_leaf(&virtual_sched, /*orphan_thread=*/true);
         if (is_current) {
             Thread* next = sched->finishAndPopIrqDomain(&domain, false);
             sched->pending_destruction_decision = {next};

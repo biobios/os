@@ -64,28 +64,24 @@ public:
     Thread* unwindDomain(
         SchedDomain* dom,
         SchedNode* caller_s,
-        SchedReason reason,
-        std::uint64_t detail_rdx = 0);
+        UnwindReason reason);
     LeafSchedNodeKind classifyLeafSchedNode(SchedNode* node) const;
     LeafDetachResult detachAndUnwindLeafSchedNode(
         SchedNode* node,
         Thread* fallback_charge_thread,
-        SchedReason reason,
+        UnwindReason reason,
         std::uint64_t now,
         bool orphan_thread,
         bool set_pending_decision);
     Thread* popSchedNodeAndReturnToCaller(
         Thread* current,
         SchedNode* node,
-        SchedReason reason,
+        UnwindReason reason,
         std::uint64_t now,
-        std::uint64_t override_detail_rdx = 0,
-        bool use_override_detail = false,
         bool orphan_node = false);
 
     DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, Thread* handler_thread, std::uint64_t now);
     void popIrqDomainOnReply(SchedNode* v_irq);
-    void detachIrqRootSubchain(SchedDomain* dom, SchedReason reason, std::uint64_t detail_rdx);
     Thread* finishAndPopIrqDomain(SchedDomain* dom, bool is_timeout);
     void unlinkPausedDomain(SchedDomain* d);
 

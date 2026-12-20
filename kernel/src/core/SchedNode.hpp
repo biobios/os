@@ -13,6 +13,13 @@ struct SchedNodeChainLocation;
 
 enum class ThreadState : std::uint8_t;
 
+enum class UnwindReason : std::uint8_t {
+    Timeout,
+    Blocked,
+    Orphaned,
+    Revoked,
+};
+
 class SchedNode : public ObjectHeader {
     friend class Scheduler;
     friend struct SchedDomain;
@@ -24,8 +31,8 @@ class SchedNode : public ObjectHeader {
     friend SchedNode* cartesianZipMerge(SchedNode* left_tree, SchedNode* right_tree);
     friend SchedNodeChainLocation locate_sched_node_chain(SchedNode* node);
     friend SchedNode* find_frozen_root(SchedNode* node);
-    friend void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev, SchedReason reason, std::uint64_t detail);
-    friend void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail, bool orphan_tail);
+    friend void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev);
+    friend void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail);
     friend int test_cartesian_tree_algorithms();
 
 public:
@@ -57,10 +64,6 @@ private:
     // --- Metadata ---
     SchedDomain* owner_domain{nullptr};          // Top-most SchedNode (caller_sched == nullptr) owning domain
 
-    // --- 直近アンワインド理由 (Pull 型照会用) ---
-    SchedReason   last_unwind_reason_{SchedReason::NONE};
-    std::uint64_t last_unwind_detail_{0};
-
     inline void resetCartesian() {
         cartesian_parent = nullptr;
         cartesian_left = nullptr;
@@ -76,6 +79,7 @@ public:
 
     static void on_callee_cslot_released(SchedNode* caller, SchedNode* callee);
     void detach_callee_link();
+    void attach_prelinked_callee(SchedNode* child);
 
     SchedNode();
     ~SchedNode();
@@ -86,17 +90,6 @@ public:
     SchedNode* get_tail() const { return tail_sched; }
     SchedDomain* get_owner_domain() const { return owner_domain; }
     std::uint64_t get_lazy_delta() const { return lazy_delta; }
-
-    void record_unwind(SchedReason reason, std::uint64_t detail = 0) {
-        last_unwind_reason_ = reason;
-        last_unwind_detail_ = detail;
-    }
-    SchedReason last_unwind_reason() const { return last_unwind_reason_; }
-    std::uint64_t last_unwind_detail() const { return last_unwind_detail_; }
-    void clear_last_unwind() {
-        last_unwind_reason_ = SchedReason::NONE;
-        last_unwind_detail_ = 0;
-    }
 
     inline void detach_chain_links_to_wait_start() {
         if (!callee_cslot.is_null()) {
@@ -205,8 +198,8 @@ inline SchedNode* resolve_notify_sched_node(SchedNode* active_node) {
     }
     return active_node;
 }
-void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev, SchedReason reason, std::uint64_t detail = 0);
-void unwind_frozen_tail(SchedNode* root, SchedNode* tail, SchedReason reason, std::uint64_t detail = 0, bool orphan_tail = false);
+void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev);
+void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail = false);
 
 static_assert(alignof(SchedNode) >= 8, "SchedNode must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(SchedNode), "SchedNode must be non-polymorphic");

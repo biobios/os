@@ -16,7 +16,6 @@ void SchedDomain::push_leaf(SchedNode* caller_s, SchedNode* child) {
     child->tail_sched    = nullptr;
     child->sub_min_sched = nullptr;
     if (caller_s) {
-        caller_s->clear_last_unwind();
         caller_s->callee_sched = child;
         caller_s->state        = SchedNodeState::WAIT_RETURN;
         child->owner_domain    = nullptr;
@@ -134,67 +133,6 @@ void Scheduler::popIrqDomainOnReply(SchedNode* v_irq) {
     dom->reset_runtime_state();
 }
 
-void Scheduler::detachIrqRootSubchain(SchedDomain* dom, SchedReason reason, std::uint64_t detail_rdx) {
-    if (!dom) return;
-    SchedNode* v_irq = dom->root_sched;
-    if (!v_irq) return;
-
-    // 1. Capture child and tail before splitting/unlinking
-    SchedNode* child = v_irq->callee_sched;
-    SchedNode* tail = dom->running_sched;
-
-    // 2. Split Cartesian tree at child using generalized cartesianSplitAt
-    SchedNode* child_sub = nullptr;
-    if (child && dom->cartesian_root) {
-        child_sub = cartesianSplitAt(dom->cartesian_root, child, 0);
-    }
-    if (dom->cartesian_root) {
-        cartesianPushDown(v_irq);
-        v_irq->resetCartesian();
-        dom->cartesian_root = nullptr;
-    }
-
-    // 3. Deliver switch result to V_IRQ's current handler thread if waiting in SchedNodeOp::Switch
-    v_irq->record_unwind(reason, detail_rdx);
-    Thread* h_t = v_irq->thread;
-    if (h_t && !h_t->is_in_fault_ipc()) {
-        set_sched_node_switch_result(h_t, reason, detail_rdx);
-    }
-
-    // 4. Sever raw parent-child link and clear domain running_sched
-    if (child) {
-        child->caller_sched = nullptr;
-    }
-    v_irq->callee_sched = nullptr;
-    dom->running_sched = nullptr;
-
-    // 5. Detach child (single WAIT_START SchedNode or multi-node frozen WAIT_START subchain)
-    if (child) {
-        if (child == tail) {
-            child->detach_chain_links_to_wait_start();
-        } else {
-            child->owner_domain = nullptr;
-            child->sub_min_sched = child_sub;
-            child->tail_sched = tail;
-            child->state = SchedNodeState::WAIT_START;
-        }
-        if (child->dispatch_state() == SchedNodeDispatchState::Ready) {
-            child->signal_bound_notif();
-        }
-    }
-
-    // 6. Release v_irq->callee_cslot after child state is updated (may destroy child)
-    if (!v_irq->callee_cslot.is_null()) {
-        cdt_remove_and_reparent(&v_irq->callee_cslot);
-    }
-
-    // 7. Reset V_IRQ
-    if (reason == SchedReason::TIMEOUT) {
-        v_irq->remaining_us = 0;
-    }
-    v_irq->reset_to_wait_start(/*clear_remaining=*/false);
-}
-
 static void complete_irq_domain_exit(IRQHandler* irq, SchedNode* v_irq) {
     if (v_irq->remaining_us == 0) {
         irq->mask();
@@ -245,32 +183,26 @@ Thread* Scheduler::finishAndPopIrqDomain(SchedDomain* dom, bool is_timeout) {
 Thread* Scheduler::unwindDomain(
     SchedDomain* dom,
     SchedNode* caller_s,
-    SchedReason reason,
-    std::uint64_t detail_rdx)
+    UnwindReason reason)
 {
     if (!dom) {
         return nullptr;
     }
     const bool is_current = (dom == current_domain);
     while (caller_s != nullptr) {
-        caller_s->record_unwind(reason, detail_rdx);
         caller_s->callee_sched = nullptr;
         caller_s->state = SchedNodeState::RUNNING;
         cartesianPushDownPathTo(caller_s);
         dom->running_sched = caller_s;
+        caller_s->signal_bound_notif();
 
         Thread* c = caller_s->thread;
         if (!caller_s->has_remaining_time()) {
-            if (c && c->is_dispatchable()) {
-                set_sched_node_switch_result(c, reason, detail_rdx);
-            }
             caller_s = dom->pop_leaf(caller_s, /*orphan_thread=*/false);
-            reason = SchedReason::TIMEOUT;
-            detail_rdx = 0;
+            reason = UnwindReason::Timeout;
             continue;
         }
         if (c && c->is_dispatchable()) {
-            set_sched_node_switch_result(c, reason, detail_rdx);
             if (is_current) {
                 rearmLapicTimerFromCartesianRoot();
                 return c;
@@ -279,28 +211,27 @@ Thread* Scheduler::unwindDomain(
         }
 
         // Unwind past invalid parent SchedNode
-        SchedReason next_reason = SchedReason::ORPHANED;
+        UnwindReason next_reason = UnwindReason::Orphaned;
         if (!c) {
-            next_reason = SchedReason::ORPHANED;
+            next_reason = UnwindReason::Orphaned;
         } else if (c->is_blocked()) {
-            next_reason = SchedReason::BLOCKED;
+            next_reason = UnwindReason::Blocked;
         } else {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
 
         caller_s = dom->pop_leaf(caller_s, /*orphan_thread=*/false);
         reason = next_reason;
-        detail_rdx = 0;
     }
 
     dom->running_sched = nullptr;
     if (dom->owner_irq != nullptr) {
         if (is_current) {
-            return finishAndPopIrqDomain(dom, reason == SchedReason::TIMEOUT);
+            return finishAndPopIrqDomain(dom, reason == UnwindReason::Timeout);
         }
         IRQHandler* irq = dom->owner_irq;
         SchedNode* v_irq = &irq->virtual_sched;
-        teardownIrqDomainState(dom, reason == SchedReason::TIMEOUT);
+        teardownIrqDomainState(dom, reason == UnwindReason::Timeout);
         unlinkPausedDomain(dom);
         complete_irq_domain_exit(irq, v_irq);
         return nullptr;
@@ -332,7 +263,7 @@ LeafSchedNodeKind Scheduler::classifyLeafSchedNode(SchedNode* node) const {
 LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
     SchedNode* node,
     Thread* fallback_charge_thread,
-    SchedReason reason,
+    UnwindReason reason,
     std::uint64_t now,
     bool orphan_thread,
     bool set_pending_decision)
@@ -346,9 +277,9 @@ LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
         Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                ? cpu.current_thread
                                : fallback_charge_thread;
-        std::uint64_t consumed_us = chargeAndPause(charge_t, now);
+        (void)chargeAndPause(charge_t, now);
         SchedNode* caller_s = loc.domain->pop_leaf(node, orphan_thread);
-        Thread* next = unwindDomain(loc.domain, caller_s, reason, consumed_us);
+        Thread* next = unwindDomain(loc.domain, caller_s, reason);
         if (set_pending_decision) {
             pending_destruction_decision = {next};
         }
@@ -356,11 +287,11 @@ LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
     }
     if (loc.domain != nullptr && loc.domain != current_domain && loc.domain->running_sched == node) {
         SchedNode* caller_s = loc.domain->pop_leaf(node, orphan_thread);
-        unwindDomain(loc.domain, caller_s, reason, 0);
+        unwindDomain(loc.domain, caller_s, reason);
         return {LeafDetachStatus::UnwoundPausedDomain, nullptr};
     }
     if (loc.frozen_root != nullptr && loc.frozen_root != node && loc.frozen_root->tail_sched == node) {
-        unwind_frozen_tail(loc.frozen_root, node, reason, 0, orphan_thread);
+        unwind_frozen_tail(loc.frozen_root, node, orphan_thread);
         return {LeafDetachStatus::UnwoundFrozenTail, nullptr};
     }
     return {};
@@ -369,16 +300,13 @@ LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
 Thread* Scheduler::popSchedNodeAndReturnToCaller(
     Thread* current,
     SchedNode* node,
-    SchedReason reason,
+    UnwindReason reason,
     std::uint64_t now,
-    std::uint64_t override_detail_rdx,
-    bool use_override_detail,
     bool orphan_node)
 {
-    std::uint64_t consumed_us = chargeAndPause(current, now);
+    (void)chargeAndPause(current, now);
     SchedNode* caller_s = current_domain->pop_leaf(node, orphan_node);
-    std::uint64_t detail = use_override_detail ? override_detail_rdx : consumed_us;
-    return unwindDomain(current_domain, caller_s, reason, detail);
+    return unwindDomain(current_domain, caller_s, reason);
 }
 
 void Scheduler::unlinkPausedDomain(SchedDomain* d) {
@@ -417,26 +345,50 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
 
     if (dom->running_sched) {
         SchedNode* rb = dom->running_sched;
+        if (dom->cartesian_root && !dom->cartesian_root->has_remaining_time()) {
+            if (cpu.current_thread && cpu.current_thread->last_switched_in != 0) {
+                (void)chargeAndPause(cpu.current_thread, oz::x86_64::rdtsc());
+            }
+            SchedNode* expired = dom->cartesian_root;
+            if (expired == rb) {
+                expired->remaining_us = 0;
+                SchedNode* caller_s = dom->pop_leaf(expired, /*orphan_thread=*/false);
+                return {unwindDomain(dom, caller_s, UnwindReason::Timeout)};
+            }
+            expired->sub_min_sched = cartesianSplitAt(dom->cartesian_root, expired, 0);
+            expired->tail_sched = rb;
+            SchedNode* caller_s = expired->caller_sched;
+            if (caller_s == nullptr) {
+                expired->owner_domain = nullptr;
+            }
+            expired->state = SchedNodeState::WAIT_START;
+            expired->remaining_us = 0;
+            expired->caller_sched = nullptr;
+            if (caller_s) {
+                caller_s->detach_callee_link();
+            }
+            return {unwindDomain(dom, caller_s, UnwindReason::Timeout)};
+        }
+
         Thread* rb_t = rb->thread;
         if (rb_t && rb_t->is_dispatchable() && rb_t->get_active_sched() == rb) {
             rearmLapicTimerFromCartesianRoot();
             return {rb_t};
         }
         std::uint64_t now = oz::x86_64::rdtsc();
-        std::uint64_t consumed_us = 0;
         if (cpu.current_thread && cpu.current_thread->last_switched_in != 0) {
-            consumed_us = chargeAndPause(cpu.current_thread, now);
+            (void)chargeAndPause(cpu.current_thread, now);
         }
         SchedNode* caller_s = dom->pop_leaf(rb, /*orphan_thread=*/false);
-        SchedReason reason = SchedReason::ORPHANED;
+        UnwindReason reason = UnwindReason::Orphaned;
         if (!rb_t) {
-            reason = SchedReason::ORPHANED;
+            reason = UnwindReason::Orphaned;
         } else if (rb_t->is_blocked() || rb_t->get_active_sched() != rb) {
-            reason = SchedReason::BLOCKED;
+            reason = UnwindReason::Blocked;
         } else {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
-        return {unwindDomain(dom, caller_s, reason, consumed_us)};
+        return {unwindDomain(dom, caller_s, reason)};
     }
 
     if (dom->owner_irq != nullptr) {
@@ -453,7 +405,6 @@ SchedNode* Scheduler::spliceFrozenSubchain(SchedNode* caller_s, SchedNode* froze
 
     frozen_root->caller_sched = caller_s;
     if (caller_s) {
-        caller_s->clear_last_unwind();
         caller_s->callee_sched = frozen_root;
         caller_s->state = SchedNodeState::WAIT_RETURN;
         frozen_root->owner_domain = nullptr;
@@ -511,7 +462,7 @@ DispatchDecision Scheduler::tick() {
             return {prev};
         }
 
-        std::uint64_t elapsed_us = chargeAndPause(prev, now);
+        (void)chargeAndPause(prev, now);
         SchedNode* expired = dom->cartesian_root;
 
         if (expired == dom->running_sched) {
@@ -520,12 +471,7 @@ DispatchDecision Scheduler::tick() {
 
             prev->state = ThreadState::Runnable;
 
-            Thread* next = unwindDomain(dom, caller_s, SchedReason::TIMEOUT, elapsed_us);
-            return {next};
-        } else if (dom->owner_irq != nullptr && expired == dom->root_sched) {
-            prev->state = ThreadState::Runnable;
-            detachIrqRootSubchain(dom, SchedReason::TIMEOUT, elapsed_us);
-            Thread* next = unwindDomain(dom, nullptr, SchedReason::TIMEOUT, elapsed_us);
+            Thread* next = unwindDomain(dom, caller_s, UnwindReason::Timeout);
             return {next};
         } else {
             expired->sub_min_sched = cartesianSplitAt(dom->cartesian_root, expired, 0);
@@ -545,7 +491,7 @@ DispatchDecision Scheduler::tick() {
                 caller_s->detach_callee_link();
             }
 
-            Thread* next = unwindDomain(dom, caller_s, SchedReason::TIMEOUT, elapsed_us);
+            Thread* next = unwindDomain(dom, caller_s, UnwindReason::Timeout);
             return {next};
         }
     }

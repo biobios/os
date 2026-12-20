@@ -8,110 +8,120 @@
 
 namespace oz {
 
-DispatchDecision sys_sched_node_switch_handler(Thread* cur, Capability* slot, std::uint64_t time_limit_us) {
-    auto fail_self = [&](std::uint64_t status) -> DispatchDecision {
-        set_invocation_result(cur, IpcPayload(status));
-        return {cur};
+InvocationOutcome sys_sched_node_switch_handler(
+    Thread* cur, Capability* caller_slot, Capability* callee_slot, std::uint64_t time_limit_us) {
+    auto fail = [](std::int64_t status) -> InvocationOutcome {
+        return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(status)));
     };
 
-    if (!cur) return {nullptr};
+    if (!cur) return InvocationOutcome::dispatch(static_cast<Thread*>(nullptr));
     auto& sched = Kernel::instance().getScheduler();
-    SchedNode* current_sched = cur->get_active_sched();
-    if (!current_sched) current_sched = sched.current_domain->running_sched;
 
-    auto fail_unwind = [&](SchedReason reason) -> DispatchDecision {
-        if (current_sched) {
-            current_sched->record_unwind(reason, 0);
-        }
-        return fail_self(static_cast<std::uint64_t>(reason));
-    };
-
-    auto sched_cap = TypedCap<SchedNodeData>::from(slot);
-    if (!sched_cap) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
+    auto caller_cap = TypedCap<SchedNodeData>::from(caller_slot);
+    if (!caller_cap) {
+        return fail(SYS_ERR_INVALID_TYPE);
     }
-    if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_PERM));
+    if (!caller_cap.has_right(ObjectRights::SchedNode::USE)) {
+        return fail(SYS_ERR_PERM);
     }
-    if (!sched_cap->sched_node) {
-        return fail_unwind(SchedReason::ORPHANED);
-    }
-    SchedNode* node = sched_cap->sched_node;
-
-    // 1. Common: reject active / waiting-return SchedNode in chain (deadlock guard)
-    if (node->is_in_chain()) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
+    if (!caller_cap->sched_node) {
+        return fail(SYS_ERR_INVALID);
     }
 
-    // 2. Validate call-chain depth BEFORE any subchain splicing / mutation
+    auto callee_cap = TypedCap<SchedNodeData>::from(callee_slot);
+    if (!callee_cap) {
+        return fail(SYS_ERR_INVALID_TYPE);
+    }
+    if (!callee_cap.has_right(ObjectRights::SchedNode::USE)) {
+        return fail(SYS_ERR_PERM);
+    }
+    if (!callee_cap->sched_node) {
+        return fail(SYS_ERR_INVALID);
+    }
+
+    SchedNode* caller_node = caller_cap->sched_node;
+    SchedNode* callee_node = callee_cap->sched_node;
+
+    if (caller_node == callee_node) {
+        return fail(SYS_ERR_DEADLK);
+    }
+
+    // 1. Validate caller (A): must be either current active leaf or standalone WAIT_START with no callee
+    if (caller_node->get_callee() != nullptr || !caller_node->callee_cslot.is_null()) {
+        return fail(SYS_ERR_BUSY);
+    }
+    SchedNodeChainLocation loc_a = locate_sched_node_chain(caller_node);
+    const bool a_is_active_leaf = (loc_a.domain != nullptr &&
+                                   loc_a.domain == sched.current_domain &&
+                                   loc_a.domain->running_sched == caller_node);
+    const bool a_is_standalone_wait = (caller_node->get_state() == SchedNodeState::WAIT_START &&
+                                       !caller_node->is_frozen_root() &&
+                                       caller_node->get_caller() == nullptr);
+    if (!a_is_active_leaf && !a_is_standalone_wait) {
+        return fail(SYS_ERR_BUSY);
+    }
+
+    // 2. Validate callee (B): must not be in an active chain or already a child of another node
+    if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr) {
+        return fail(SYS_ERR_DEADLK);
+    }
+
+    // 3. Validate cycle & call-chain depth (<= 32) BEFORE any mutation
     std::size_t caller_depth = 0;
-    for (SchedNode* p = current_sched; p != nullptr && caller_depth <= 32; p = p->get_caller()) {
+    for (SchedNode* p = caller_node; p != nullptr && caller_depth <= 32; p = p->get_caller()) {
         ++caller_depth;
     }
     std::size_t sub_depth = 1;
-    if (node->is_frozen_root()) {
+    if (callee_node->is_frozen_root()) {
         sub_depth = 0;
-        for (SchedNode* s = node; s != nullptr && sub_depth <= 32; s = s->get_callee()) {
+        for (SchedNode* s = callee_node; s != nullptr && sub_depth <= 32; s = s->get_callee()) {
+            if (s == caller_node) {
+                return fail(SYS_ERR_DEADLK);
+            }
             ++sub_depth;
         }
     }
     if (caller_depth + sub_depth > 32) {
-        return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
+        return fail(SYS_ERR_DEADLK);
     }
 
-    Thread* target = node->thread;
-
-    if (node->is_frozen_root()) {
-        // 3. Frozen WAIT_START: validate tail_sched / actual_target
-        SchedNode* true_target = node->get_tail() ? node->get_tail() : node;
-        Thread* actual_target = true_target->thread;
-        if (actual_target == cur) {
-            return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
-        }
-    } else {
-        // 4. Standalone WAIT_START: thread == nullptr
-        if (!target) {
-            return fail_unwind(SchedReason::ORPHANED);
-        }
-        // 5. Standalone WAIT_START: reject self switch
-        if (target == cur) {
-            return fail_self(static_cast<std::uint64_t>(SYS_ERR_DEADLK));
-        }
-        // 6. Standalone WAIT_START: Blocked* or active SchedNode mismatch
-        if (target->is_blocked() || target->get_active_sched() != node) {
-            return fail_unwind(SchedReason::BLOCKED);
+    // 4. Active leaf self-thread deadlock guard
+    if (a_is_active_leaf) {
+        SchedNode* true_target = callee_node->is_frozen_root()
+                                     ? (callee_node->get_tail() ? callee_node->get_tail() : callee_node)
+                                     : callee_node;
+        if (true_target->thread == cur) {
+            return fail(SYS_ERR_DEADLK);
         }
     }
 
-    // 8. Validate remaining time BEFORE mutating SchedNode remaining_us
-    if (time_limit_us == 0 && !node->has_remaining_time()) {
-        return fail_unwind(SchedReason::TIMEOUT);
+    // 5. Bind CDT delegation link A -> B
+    if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&caller_node->callee_cslot, callee_slot, caller_node)) {
+        return fail(SYS_ERR_INVALID);
     }
 
-    if (current_sched) {
-        if (!current_sched->callee_cslot.is_null()) {
-            return fail_self(static_cast<std::uint64_t>(SYS_ERR_BUSY));
-        }
-        if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&current_sched->callee_cslot, slot, current_sched)) {
-            return fail_self(static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        }
-    }
-
+    // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
     if (time_limit_us > 0) {
-        node->set_remaining_time(time_limit_us);
+        callee_node->set_remaining_time(time_limit_us);
+    }
+
+    // 7. Attach as frozen pre-link or push onto active domain and let resolveCurrentDispatch switch/unwind
+    if (a_is_standalone_wait) {
+        caller_node->attach_prelinked_callee(callee_node);
+        return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
 
     std::uint64_t now = oz::x86_64::rdtsc();
-    sched.chargeAndPause(cur, now);
+    (void)sched.chargeAndPause(cur, now);
 
-    if (node->is_frozen_root()) {
-        sched.spliceFrozenSubchain(current_sched, node);
-        return sched.resolveCurrentDispatch(nullptr, nullptr, {});
+    if (callee_node->is_frozen_root()) {
+        sched.spliceFrozenSubchain(caller_node, callee_node);
+    } else {
+        sched.current_domain->push_leaf(caller_node, callee_node);
     }
-
-    sched.current_domain->push_leaf(current_sched, node);
-    sched.rearmLapicTimerFromCartesianRoot();
-    return {target};
+    // Return payloadOnly(0) so finalize_kernel_invocation writes immediate success to cur
+    // before resolveCurrentDispatch switches to callee's tail or immediately unwinds back to A.
+    return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
 IpcPayload sys_sched_node_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask) {
@@ -169,8 +179,11 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot
         return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
-        case SchedNodeOp::Switch:
-            return InvocationOutcome::dispatch(sys_sched_node_switch_handler(ctx, resolved.slot, args.payload[0]));
+        case SchedNodeOp::Switch: {
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+            return sys_sched_node_switch_handler(ctx, resolved.slot, in.slot, args.payload[0]);
+        }
 
         case SchedNodeOp::BindNotif: {
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
@@ -183,8 +196,7 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot
             if (!sched_cap.has_right(ObjectRights::SchedNode::READ_STATE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            const std::uint64_t flags = args.payload[0];
-            if ((flags & ~SchedNodeGetStateFlags::PEEK) != 0) {
+            if (args.payload[0] != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             SchedNode* node = sched_cap->sched_node;
@@ -211,14 +223,12 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot
                 }
             }
             const std::uint64_t meta = pack_sched_node_state_meta(
-                node->get_state(), node->dispatch_state(), node->is_infinite);
-            const SchedReason reason = node->last_unwind_reason();
-            const std::uint64_t detail = node->last_unwind_detail();
-            if ((flags & SchedNodeGetStateFlags::PEEK) == 0) {
-                node->clear_last_unwind();
-            }
-            return InvocationOutcome::payloadOnly(
-                IpcPayload(0, meta, remaining_us, static_cast<std::uint64_t>(reason), detail));
+                node->get_state(),
+                node->dispatch_state(),
+                node->is_infinite,
+                node->get_callee() != nullptr,
+                node->thread != nullptr);
+            return InvocationOutcome::payloadOnly(IpcPayload(0, meta, remaining_us));
         }
 
         default:

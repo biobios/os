@@ -132,7 +132,7 @@ DispatchDecision handle_send_endpoint_call(
 
     std::uint64_t now = oz::x86_64::rdtsc();
     Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
-        cur, sched_to_lend, SchedReason::BLOCKED, now);
+        cur, sched_to_lend, UnwindReason::Blocked, now);
     return {next};
 }
 

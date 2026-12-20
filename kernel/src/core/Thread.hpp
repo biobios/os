@@ -331,16 +331,6 @@ inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::ui
     t->trap_frame.r12 = d5;
 }
 
-inline void set_sched_node_switch_result(Thread* caller, SchedReason reason, std::uint64_t detail_rdx = 0) {
-    set_invocation_result_words(caller, static_cast<std::uint64_t>(reason), detail_rdx);
-}
-
-inline void orphan_sched_node_waiter(Thread* t) {
-    if (t != nullptr && !t->is_in_fault_ipc()) {
-        set_sched_node_switch_result(t, SchedReason::ORPHANED, 0);
-    }
-}
-
 inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
     if (!dst || dst->is_in_fault_ipc()) {
         return; // Protect user registers of Fault IPC waiter

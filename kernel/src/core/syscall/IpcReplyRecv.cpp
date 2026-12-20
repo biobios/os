@@ -286,7 +286,7 @@ bool try_rendezvous_send_waiter(
             out_decision = p1.next_dec;
             return true;
         }
-        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, SchedReason::BLOCKED, now);
+        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, UnwindReason::Blocked, now);
         out_decision = {next};
         return true;
     }
@@ -381,7 +381,7 @@ DispatchDecision handle_recv_phase(
         own_guard.commit_if_alive();
         return p1.next_dec;
     }
-    Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, SchedReason::BLOCKED, now);
+    Thread* next = sched.popSchedNodeAndReturnToCaller(cur, cur->own_sched, UnwindReason::Blocked, now);
     return {next};
 }
 

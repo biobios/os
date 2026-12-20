@@ -182,12 +182,23 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             nb.remaining_us = 20000;
             nc.remaining_us = 30000;
 
+            Notification notif_f, notif_b;
+            notif_f.add_ref();
+            notif_b.add_ref();
+            notif_f.on_recv_cap_created();
+            notif_b.on_recv_cap_created();
+
             if (nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root()) return 420;
 
-            Capability cap_f, cap_b, cap_c;
+            Capability cap_f, cap_b, cap_c, cap_nf, cap_nb;
             mint_object_cap_slot(&cap_f, nullptr, &nf, CapRights::ALL);
             mint_object_cap_slot(&cap_b, nullptr, &nb, CapRights::ALL);
             mint_object_cap_slot(&cap_c, nullptr, &nc, CapRights::ALL);
+            mint_send_notification_slot(&cap_nf, nullptr, &notif_f, CapRights::ALL, 0x1ULL, 0);
+            mint_send_notification_slot(&cap_nb, nullptr, &notif_b, CapRights::ALL, 0x2ULL, 0);
+
+            if (!cap_bind_slot<BindingSlotKind::SchedNodeBoundNotif>(&nf.bound_notif_cslot, &cap_nf, &nf, NotifMask{0x1ULL, 0})) return 435;
+            if (!cap_bind_slot<BindingSlotKind::SchedNodeBoundNotif>(&nb.bound_notif_cslot, &cap_nb, &nb, NotifMask{0x2ULL, 0})) return 436;
 
             SchedDomain tmp_dom{};
             if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&nf.callee_cslot, &cap_b, &nf)) return 421;
@@ -202,7 +213,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             // Revoke B's CDT children -> revokes nf.callee_cslot while B and C stay alive
             cdt_revoke_children(&cap_b);
             if (nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root()) return 425;
-            if (nf.last_unwind_reason() != SchedReason::REVOKED) return 426;
+            if (notif_f.poll().lo != 0x1ULL) return 426;
             if (!nf.callee_cslot.is_null() || nf.get_callee() != nullptr) return 427;
             // B -> C remains a frozen WAIT_START subchain
             if (!nb.is_frozen_root() || nb.get_callee() != &nc || nb.get_tail() != &nc) return 428;
@@ -212,14 +223,22 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             // Revoke C's CDT children -> releases B -> C, C becomes standalone WAIT_START
             cdt_revoke_children(&cap_c);
             if (nb.is_frozen_root() || nb.get_state() != SchedNodeState::WAIT_START) return 431;
-            if (nb.last_unwind_reason() != SchedReason::REVOKED) return 432;
+            if (notif_b.poll().lo != 0x2ULL) return 432;
             if (nc.get_state() != SchedNodeState::WAIT_START || nc.get_caller() != nullptr) return 433;
             if (!nb.callee_cslot.is_null()) return 434;
 
+            cdt_remove_and_reparent(&nb.bound_notif_cslot);
+            cdt_remove_and_reparent(&nf.bound_notif_cslot);
+            cdt_remove_and_reparent(&cap_nb);
+            cdt_remove_and_reparent(&cap_nf);
             cdt_remove_and_reparent(&cap_c);
             cdt_remove_and_reparent(&cap_b);
             cdt_remove_and_reparent(&cap_f);
             // Release extra keep-alive refs without deleting stack objects
+            notif_b.on_recv_cap_destroyed();
+            notif_f.on_recv_cap_destroyed();
+            (void)notif_b.release_ref();
+            (void)notif_f.release_ref();
             (void)nc.release_ref();
             (void)nb.release_ref();
             (void)nf.release_ref();

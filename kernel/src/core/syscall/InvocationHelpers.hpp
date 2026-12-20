@@ -76,7 +76,7 @@ constexpr bool op_accepts_input_cap(RecvEndpointOp op) {
 }
 
 constexpr bool op_accepts_input_cap(SchedNodeOp op) {
-    return op == SchedNodeOp::BindNotif;
+    return op == SchedNodeOp::Switch || op == SchedNodeOp::BindNotif;
 }
 
 constexpr bool op_accepts_input_cap(IRQOp op) {

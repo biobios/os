@@ -208,8 +208,8 @@ enum class RamOp : std::uint32_t {
 };
 
 enum class SchedNodeOp : std::uint32_t {
-    // Switch:    CapMode=NONE, rdx=time_limit_us (0で注入なし)
-    //            -> out: (rsi=SchedReason/SYS_ERR_*, rdx=detail) | req: SchedNode USE
+    // Switch:    target = A_cap (req: SchedNode USE, GRANT), CapMode=COPY/COPY_EXT, r12=B_cap (req: SchedNode USE, DUPLICATE, GRANT),
+    //            rdx=time_limit_us (0でBの既存RemainingTimeを維持) -> out: (rsi=0 または同期エラーコード)
     Switch    = 1,
     // BindNotif: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
     //            -> out: (rsi=0) | req: SchedNode BIND_NOTIF
@@ -217,8 +217,8 @@ enum class SchedNodeOp : std::uint32_t {
     // Derive:    CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //            -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive    = 5,
-    // GetState:  CapMode=NONE, rdx=SchedNodeGetStateFlags (0: consume unwind reason, PEEK: non-destructive)
-    //            -> out: (rsi=0, rdx=packed_meta, r10=remaining_us, r8=last_unwind_reason, r9=last_unwind_detail) | req: SchedNode READ_STATE
+    // GetState:  CapMode=NONE, rdx=0 (reserved)
+    //            -> out: (rsi=0, rdx=packed_meta, r10=remaining_us) | req: SchedNode READ_STATE
     GetState  = 6,
 };
 
