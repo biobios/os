@@ -49,7 +49,26 @@ IPC におけるメッセージおよび Capability の受け渡しは、固定�
 
 ## 3. Notification
 
-`Notification` は、ビットマスクによる非同期シグナルの蓄積と待機を担う同期プリミティブである。同期 IPC である `Endpoint` とは役割を分離し、割り込みやフォールト通知、`SchedNode` の状態遷移通知などの非同期イベント伝達に用いる。
+### 3.1 2 種類の Capability と役割分離
+
+`Notification` は、128 ビットのビットマスクによる非同期シグナルの蓄積・待機およびイベント集約を担うカーネルオブジェクトであり、役割の異なる 2 種類の Capability によって参照される。同期 IPC である `Endpoint` とは役割を分離し、割り込みやフォールト通知、`SchedNode` の状態遷移通知などの多対 1 非同期イベント伝達（Doorbell）に用いる。
+
+- **`RecvNotification`（受信・管理側）**: 受信・管理側が保持する Capability であり、シグナルの待機（`Wait`）・非ブロッキング取得（`Poll`）、送信側 Capability の生成・派生（`CreateSendNotification` / `DeriveSendNotification`）、および親への階層バインド管理（`BindParent` / `UnbindParent`）を担う。
+- **`SendNotification`（送信・通知先側）**: 送信元や他カーネルオブジェクトの非同期通知先として配布される送信専用の Capability であり、128 ビットのシグナルマスクを保持し、`Signal` 操作によって対象 `Notification` へ非同期シグナルを送出する。マスクの付与および既付与マスクの上書き禁止の原則は [capability_and_cdt.md](./capability_and_cdt.md) の `Badge` 規則に従う。マスク未設定（ゼロ）の `SendNotification` は、`Signal` 実行時や他オブジェクトへのバインド時に 128 ビットマスクを指定して使用できる。
+- **通知元からの状態取得モデル**: `SchedNode`、`Endpoint`、`TCB`、`IRQHandler`、`IommuGroup` 等のカーネルオブジェクトへ `SendNotification` をバインドした場合、`Notification` はイベント発生の起床合図を伝達し、具体的なイベント種別や付随情報は各通知元オブジェクトへの直接参照によって取得する。
+
+### 3.2 蓄積・待機・キャンセルと受信側不在の検知
+
+- **128 ビットマスクの蓄積と起床**: `Signal` は 128 ビットのマスクを既存の蓄積ビットへ論理和（OR）で蓄積する。`Wait` で待機中のスレッドが存在する場合は FIFO 先頭の 1 スレッドを起床させ、蓄積されていた全 128 ビットを渡したうえで蓄積状態をクリアする。
+- **`Wait` と `Poll`**: `Wait` は蓄積ビットが非ゼロであれば即座に全 128 ビットを取得・クリアして返却し、ゼロであれば対象スレッドを待機状態へ遷移させ、駆動元の `SchedNode` を `BLOCKED` 理由を伴って上位の委譲元へアンワインドする。`Poll` は非ブロッキングで蓄積ビットを取得・クリアする。
+- **`CancelIPC` による待機解除**: `Wait` で待機中のスレッドに対して `TCB` の `CancelIPC` を実行すると、対象スレッドは待機キューから外れ、キャンセルエラーを伴って `Runnable` 状態へ復帰する。
+- **受信側不在の検知**: `Notification` は `RecvNotification` による参照の有無を追跡する。ある `Notification` を指す `RecvNotification` がすべて消滅した場合、その `Notification` で待機中の全スレッドをキャンセルエラーで解放する。
+
+### 3.3 階層化（Radix-128 通知ツリー）
+
+- **親へのバインド**: `RecvNotification` は `BindParent` により、親となる別の `Notification` を指す `SendNotification` を CDT に参加する内部 CSlot として最大 1 つ保持でき、多段のイベント集約ツリー（Radix-128 階層）を構成できる。`UnbindParent` または親 Capability の `Revoke` により内部 CSlot が解放されると親子リンクが解除される。
+- **立ち上がりエッジ伝播とホップ上限**: 待機スレッドが不在の状態で蓄積ビットがゼロから非ゼロへ遷移した際（およびバインド時点で未消費の蓄積ビットが存在し待機スレッドが不在の際）、カーネルは設定されたマスクを用いて親へシグナルを伝播する。親方向への伝播は一定の上限ホップ数の範囲内で反復実行し、1 回の `Signal` によるカーネル処理時間を有界に保つ。
+- **子への直接 `Wait`**: 親にバインドされた子 `RecvNotification` に対しても直接 `Wait` を行える。子に待機スレッドが存在する場合は、その待機スレッドが蓄積ビットを優先して消費する。
 
 ## 4. IPC ベースのフォールト処理
 
