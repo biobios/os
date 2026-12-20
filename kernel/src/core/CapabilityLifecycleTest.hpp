@@ -996,6 +996,76 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (empty_opt || empty_opt.has_value() || empty_opt.value_or(7U) != 7U) return 364;
         std::optional<std::uint16_t> set_opt = static_cast<std::uint16_t>(42U);
         if (!set_opt || !set_opt.has_value() || *set_opt != 42U || set_opt.value_or(7U) != 42U) return 365;
+
+        // 12h. Strong address types (PhysAddr/PhysFrame/VirtAddr/UserVirtAddr)
+        static_assert(sizeof(PhysAddr) == 8 && alignof(PhysAddr) == 8);
+        static_assert(sizeof(PhysFrame) == 8 && alignof(PhysFrame) == 8);
+        static_assert(sizeof(VirtAddr) == 8 && alignof(VirtAddr) == 8);
+        static_assert(sizeof(UserVirtAddr) == 8 && alignof(UserVirtAddr) == 8);
+        static_assert(__is_trivially_copyable(PhysAddr) && !__is_polymorphic(PhysAddr));
+        static_assert(__is_trivially_copyable(PhysFrame) && !__is_polymorphic(PhysFrame));
+        static_assert(__is_trivially_copyable(VirtAddr) && !__is_polymorphic(VirtAddr));
+        static_assert(__is_trivially_copyable(UserVirtAddr) && !__is_polymorphic(UserVirtAddr));
+
+        PhysAddr pa{};
+        if (!PhysAddr::null().is_null()) return 366;
+        if (!PhysAddr::try_from_raw(MAX_PHYS_ADDR, pa) || pa.raw() != MAX_PHYS_ADDR) return 367;
+        if (PhysAddr::try_from_raw(MAX_PHYS_ADDR + 1ULL, pa)) return 368;
+        if (pa.is_page_aligned() || !pa.align_down().is_page_aligned()) return 369;
+        if (PhysAddr::from_raw(0x1234ULL).align_down().raw() != 0x1000ULL) return 370;
+        if (PhysAddr::from_raw(0x1000ULL).add(0x40ULL).raw() != 0x1040ULL) return 371;
+        if (!(PhysAddr::from_raw(0x1000ULL) < PhysAddr::from_raw(0x2000ULL))) return 372;
+
+        PhysFrame pf{};
+        if (!PhysFrame::try_from_raw(0ULL, pf) || !pf.is_null()) return 373;
+        if (!PhysFrame::try_from_raw(0x1000ULL, pf) || pf.pfn() != 1ULL || pf.raw() != 0x1000ULL) return 374;
+        if (PhysFrame::try_from_raw(0x1ULL, pf)) return 375;
+        if (PhysFrame::try_from_raw(0x1001ULL, pf)) return 376;
+        if (PhysFrame::try_from_raw(0x1FFFULL, pf)) return 377;
+        if (PhysFrame::try_from_raw(MAX_PHYS_ADDR, pf)) return 378;
+        if (PhysFrame::try_from_raw(MAX_PHYS_ADDR + 1ULL, pf)) return 379;
+        constexpr std::uintptr_t MAX_PHYS_FRAME = MAX_PHYS_ADDR & ~PAGE_MASK;
+        if (!PhysFrame::try_from_raw(MAX_PHYS_FRAME, pf) || pf.raw() != MAX_PHYS_FRAME) return 380;
+
+        PhysFrame pf_next{};
+        if (!PhysFrame::from_raw_checked(0x2000ULL).try_next(3, pf_next) || pf_next.raw() != 0x5000ULL) return 381;
+        if (!pf.try_next(0, pf_next) || pf_next != pf) return 382;
+        if (pf.try_next(1, pf_next)) return 383;
+        if (PhysFrame::from_raw_checked(0x1000ULL).try_next(~static_cast<std::size_t>(0), pf_next)) return 384;
+
+        VirtAddr va_user = VirtAddr::from_raw(USER_SPACE_LIMIT - 1ULL);
+        VirtAddr va_non_user = VirtAddr::from_raw(USER_SPACE_LIMIT);
+        VirtAddr va_high = kernel_virt_base();
+        if (!va_user.is_user() || !va_user.is_canonical()) return 385;
+        if (va_non_user.is_user() || va_non_user.is_canonical()) return 386;
+        if (va_high.is_user() || !va_high.is_canonical()) return 387;
+        VirtAddr va_idx = VirtAddr::from_raw((1ULL << 39) | (2ULL << 30) | (3ULL << 21) | (4ULL << 12) | 0x567ULL);
+        if (va_idx.pml4_index() != 1 || va_idx.pdpt_index() != 2 ||
+            va_idx.pd_index() != 3 || va_idx.pt_index() != 4 || va_idx.page_offset() != 0x567ULL) {
+            return 388;
+        }
+
+        UserVirtAddr uva{};
+        if (!UserVirtAddr::try_from(0ULL, uva) || uva.is_non_null()) return 389;
+        if (!UserVirtAddr::try_from(USER_SPACE_LIMIT - 1ULL, uva) || !uva.is_non_null()) return 390;
+        if (UserVirtAddr::try_from(USER_SPACE_LIMIT, uva)) return 391;
+        if (!UserVirtAddr::try_from_range(USER_SPACE_LIMIT - PAGE_SIZE, PAGE_SIZE, uva)) return 392;
+        if (UserVirtAddr::try_from_range(USER_SPACE_LIMIT - PAGE_SIZE, PAGE_SIZE + 1ULL, uva)) return 393;
+        if (UserVirtAddr::try_from_range(USER_SPACE_LIMIT - PAGE_SIZE, ~static_cast<std::size_t>(0), uva)) return 394;
+        if (UserVirtAddr::try_from_range(USER_SPACE_LIMIT, 0, uva)) return 395;
+        if (!UserVirtAddr::try_from_range(0, USER_SPACE_LIMIT, uva)) return 396;
+        if (UserVirtAddr::try_from_range(0, USER_SPACE_LIMIT + 1ULL, uva)) return 397;
+
+        if (is_direct_mappable_span(PhysAddr::null(), PAGE_SIZE)) return 398;
+        if (is_direct_mappable_span(PhysAddr::from_raw(PAGE_SIZE), ~static_cast<std::size_t>(0))) return 399;
+        if (!is_direct_mappable_span(PhysAddr::from_raw(PAGE_SIZE), PAGE_SIZE)) return 400;
+
+        PhysFrame rt_frame{};
+        void* rt_virt = test_ram->alloc_back_pages(1, rt_frame, true);
+        if (!rt_virt) return 401;
+        if (phys_to_virt(rt_frame) != rt_virt) return 402;
+        if (virt_to_phys_direct(rt_virt) != rt_frame.addr()) return 403;
+        test_ram->reset();
     }
 
     // Reclaim test_ram slice cleanly
