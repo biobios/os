@@ -35,10 +35,6 @@ public:
     // --- バインド情報 ---
     Thread* thread{nullptr};                     // 紐づくスレッド
 
-    // Global registry intrusive list
-    SchedNode* reg_prev_{nullptr};
-    SchedNode* reg_next_{nullptr};
-
     bool is_infinite{false};                     // ルート SchedNode 専用: 無限仮想時間フラグ
 
 private:
@@ -178,8 +174,6 @@ public:
 
     void cancel() { node_ = nullptr; }
 };
-
-void unbind_thread_from_all_sched_nodes(Thread* ctx);
 
 struct SchedNodeChainLocation {
     SchedNode*   head{nullptr};        // Top-most SchedNode (caller_sched == nullptr)

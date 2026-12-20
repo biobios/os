@@ -406,8 +406,6 @@ Thread::~Thread() {
         oz::x86_64::setKernelStack(0);
     }
 
-    unbind_thread_from_all_sched_nodes(this);
-
     // 内部 CSlot 解放前にフォールトマスクをクリア
     this->fault_ep_mask = 0;
     if (!own_sched_cslot.is_null()) {

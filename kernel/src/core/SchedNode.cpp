@@ -9,17 +9,8 @@
 
 namespace oz {
 
-static SchedNode* s_sched_node_list_head = nullptr;
-
 SchedNode::SchedNode()
-    : ObjectHeader(KernelObjectKind::SchedNode) {
-    reg_prev_ = nullptr;
-    reg_next_ = s_sched_node_list_head;
-    if (s_sched_node_list_head) {
-        s_sched_node_list_head->reg_prev_ = this;
-    }
-    s_sched_node_list_head = this;
-}
+    : ObjectHeader(KernelObjectKind::SchedNode) {}
 
 SchedNodeChainLocation locate_sched_node_chain(SchedNode* node) {
     SchedNodeChainLocation loc{};
@@ -256,23 +247,7 @@ void SchedNode::detach_from_execution() {
 }
 
 SchedNode::~SchedNode() {
-    if (reg_prev_) {
-        reg_prev_->reg_next_ = reg_next_;
-    } else if (s_sched_node_list_head == this) {
-        s_sched_node_list_head = reg_next_;
-    }
-    if (reg_next_) {
-        reg_next_->reg_prev_ = reg_prev_;
-    }
-    reg_prev_ = nullptr;
-    reg_next_ = nullptr;
-
     detach_from_execution();
-
-    for_each_registered_thread([this](Thread* t) {
-        if (!t) return;
-        if (t->own_sched == this) t->own_sched = nullptr;
-    });
 
     Scheduler& sched = Kernel::instance().getScheduler();
     if (sched.base_domain.root_sched == this) {
@@ -310,15 +285,6 @@ void SchedNode::signal_bound_notif() {
     NotifMask m = get_bound_mask();
     if (n && m.non_zero()) {
         n->signal(m.lo, m.hi);
-    }
-}
-
-void unbind_thread_from_all_sched_nodes(Thread* ctx) {
-    if (!ctx) return;
-    for (SchedNode* n = s_sched_node_list_head; n != nullptr; n = n->reg_next_) {
-        if (n->thread == ctx) {
-            n->thread = nullptr;
-        }
     }
 }
 
