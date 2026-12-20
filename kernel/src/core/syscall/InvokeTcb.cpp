@@ -250,7 +250,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             }
             std::uint64_t rip = args.payload[0];
             std::uint64_t user_rsp = args.payload[1];
-            if (rip == 0 || rip >= USER_SPACE_LIMIT || user_rsp == 0 || user_rsp >= USER_SPACE_LIMIT) {
+            UserVirtAddr user_rip{}, user_stack{};
+            if (!UserVirtAddr::try_from(rip, user_rip) || !user_rip.is_non_null() ||
+                !UserVirtAddr::try_from(user_rsp, user_stack) || !user_stack.is_non_null()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 

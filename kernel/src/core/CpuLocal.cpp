@@ -6,6 +6,7 @@
 #include "hardware/x86_64.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/Serial.hpp"
+#include "memory/Address.hpp"
 
 void dprint(const char*);
 
@@ -17,8 +18,6 @@ alignas(16) static std::uint8_t s_bsp_kernel_stack[KERNEL_STACK_SIZE];
 alignas(16) static std::uint8_t s_bsp_df_ist_stack[DF_IST_STACK_SIZE];
 alignas(16) static std::uint8_t s_bsp_nmi_ist_stack[NMI_IST_STACK_SIZE];
 alignas(16) static std::uint8_t s_bsp_mc_ist_stack[MC_IST_STACK_SIZE];
-
-static constexpr std::uintptr_t USER_SPACE_LIMIT_ADDR = 0x0000800000000000ULL;
 
 [[noreturn]] void kernel_panic(const char* msg) {
     dprint("[KERNEL PANIC] ");
@@ -45,7 +44,7 @@ void initCpuLocal() {
     g_bsp_cpu_local = CpuLocal{};
     g_bsp_cpu_local.self = &g_bsp_cpu_local;
     g_bsp_cpu_local.kernel_stack_top = reinterpret_cast<std::uintptr_t>(s_bsp_kernel_stack + KERNEL_STACK_SIZE) & ~15ULL;
-    g_bsp_cpu_local.kernel_cr3 = reinterpret_cast<std::uintptr_t>(getMasterPML4()) - oz::KERNEL_VIRT_OFFSET;
+    g_bsp_cpu_local.kernel_cr3 = kernel_virt_to_phys(getMasterPML4()).raw();
     g_bsp_cpu_local.cpu_id = 0;
 
     oz::x86_64::writeMSR(oz::x86_64::MSR_GS_BASE, reinterpret_cast<std::uint64_t>(&g_bsp_cpu_local));
@@ -77,7 +76,8 @@ void initCpuLocal() {
             kernel_panic("dispatch_to_user: thread/vspace invariant violation");
         }
 
-        if (next->trap_frame.rip >= USER_SPACE_LIMIT_ADDR ||
+        UserVirtAddr next_rip{};
+        if (!UserVirtAddr::try_from(next->trap_frame.rip, next_rip) ||
             next->trap_frame.cs != USER_CS_SELECTOR ||
             next->trap_frame.ss != USER_DS_SELECTOR) {
             if (next == prev) {

@@ -68,6 +68,10 @@ struct PciEcamView {
         return false;
     }
 
+    static PciEcamView from_phys(PhysAddr phys) {
+        return PciEcamView{reinterpret_cast<std::uintptr_t>(phys_to_virt(phys))};
+    }
+
     static PciEcamView from_mcfg(
         ::PCIe::MemorymappedConfigurationSpaceDescriptionTable* mcfg,
         std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
@@ -79,7 +83,7 @@ struct PciEcamView {
             if (base_addr == 0 || (base_addr & 0xFFFULL) != 0) continue;
             if (desc->PCISegmentGroupNumber == segment &&
                 bus >= desc->StartPCIBusNumber && bus <= desc->EndPCIBusNumber) {
-                return PciEcamView{desc->getEcamPhys(bus, dev, func) + DIRECT_MAP_OFFSET};
+                return from_phys(PhysAddr::from_raw(desc->getEcamPhys(bus, dev, func)));
             }
         }
         return {};

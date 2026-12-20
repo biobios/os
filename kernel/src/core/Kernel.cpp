@@ -151,8 +151,8 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
     if (initrd_file && initrd_file->base_address) {
-        std::uintptr_t initrd_raw_phys = initrd_file->base_address - oz::DIRECT_MAP_OFFSET;
-        initrd_offset = initrd_raw_phys & 0xFFFULL;
+        PhysAddr initrd_raw_phys = virt_to_phys_direct(VirtAddr::from_raw(initrd_file->base_address));
+        initrd_offset = initrd_raw_phys.raw() & PAGE_MASK;
     }
 
     auto* pfd = fm.allocatePages(1);
@@ -164,11 +164,13 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
         kernel_panic("Kernel: invalid BootInfo physical address");
     }
     void* bootinfo_raw = phys_to_virt(bootinfo_phys);
-    __builtin_memset(bootinfo_raw, 0, 4096);
+    __builtin_memset(bootinfo_raw, 0, PAGE_SIZE);
     oz::BootInfo* bootinfo_virt = std::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
     bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
     bootinfo_virt->initrd_offset = initrd_offset;
-    bootinfo_virt->fb_phys_addr = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
+    bootinfo_virt->fb_phys_addr = platform_info_->frame_buffer_base
+        ? virt_to_phys_direct(platform_info_->frame_buffer_base).raw()
+        : 0;
     bootinfo_virt->fb_size = platform_info_->frame_buffer_size;
     bootinfo_virt->fb_width = platform_info_->frame_buffer_horizontal;
     bootinfo_virt->fb_height = platform_info_->frame_buffer_vertical;
@@ -235,15 +237,15 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
 
     // 6. Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
     if (initrd_file && initrd_file->base_address) {
-        std::uintptr_t initrd_raw_phys = initrd_file->base_address - oz::DIRECT_MAP_OFFSET;
-        std::uintptr_t initrd_aligned_phys = initrd_raw_phys & ~0xFFFULL;
+        PhysAddr initrd_raw_phys = virt_to_phys_direct(VirtAddr::from_raw(initrd_file->base_address));
+        PhysAddr initrd_aligned_phys = initrd_raw_phys.align_down();
         std::size_t initrd_pages = (initrd_file->size + initrd_offset + 4095) / 4096;
         if (initrd_pages == 0) initrd_pages = 1;
         CapRights ro_rights = CapRights::for_frame(
             SlotRights::ALL,
             CommRights::ALL,
             ObjectRights::Memory::READ | ObjectRights::Memory::CACHED | ObjectRights::Memory::SUB_FRAME);
-        init_frame_slot(init_root_cnode->getSlot(CAP_INITRD), initrd_aligned_phys,
+        init_frame_slot(init_root_cnode->getSlot(CAP_INITRD), initrd_aligned_phys.raw(),
                         static_cast<std::uint32_t>(initrd_pages), ro_rights, 0);
         dprint("[Kernel] InitRD Frame capability created (Slot 244).\n\r");
     }
@@ -255,7 +257,9 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
     // 8. Setup FrameBuffer Multi-page Device Frame capability (Slot 246)
-    std::uintptr_t fb_phys = reinterpret_cast<std::uintptr_t>(platform_info_->frame_buffer_base) - oz::DIRECT_MAP_OFFSET;
+    std::uintptr_t fb_phys = platform_info_->frame_buffer_base
+        ? virt_to_phys_direct(platform_info_->frame_buffer_base).raw()
+        : 0;
     std::uint64_t fb_size = platform_info_->frame_buffer_size;
     if (fb_phys != 0 && fb_size != 0) {
         std::size_t fb_pages = (fb_size + 4095) / 4096;
@@ -340,7 +344,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
 }
 
 void Kernel::remapKernelWX() {
-    const std::uintptr_t kernel_base_virt = 0xFFFFFFFF80000000ULL;
+    const std::uintptr_t kernel_base_virt = kernel_virt_base().raw();
     const std::uintptr_t k_start = reinterpret_cast<std::uintptr_t>(__kernel_virt_start);
     const std::uintptr_t k_end   = (reinterpret_cast<std::uintptr_t>(__kernel_virt_end) + 0xFFFULL) & ~0xFFFULL;
     const std::uintptr_t boot_start   = reinterpret_cast<std::uintptr_t>(__boot_start);
@@ -383,7 +387,7 @@ void Kernel::remapKernelWX() {
             } else {
                 kernel_panic("Kernel::remapKernelWX: uncategorized kernel page");
             }
-            (*pt)[pt_idx].set(v - oz::KERNEL_VIRT_OFFSET, flags);
+            (*pt)[pt_idx].set(PhysFrame::from_checked(kernel_virt_to_phys(VirtAddr::from_raw(v))), flags);
         }
 
         boot_pd_kernel[pd_idx].set(pt_phys, PageFlags::Present | PageFlags::Writable);
@@ -436,20 +440,21 @@ void Kernel::run() {
 namespace {
 
 struct BootPageLookup {
-    std::uintptr_t phys_addr{0};
-    PageFlags      flags{PageFlags::None};
-    bool           present{false};
+    PhysFrame phys_frame{};
+    PageFlags flags{PageFlags::None};
+    bool      present{false};
 };
 
 // Boot-only helpers operating on a newly allocated PML4 not yet loaded into CR3 (no invlpg needed).
-PageTable* boot_resolve_or_alloc_pt(PageTable* pml4, RamObject& boot_ram, std::uintptr_t vaddr) {
-    if (!pml4 || vaddr >= USER_SPACE_LIMIT) {
+PageTable* boot_resolve_or_alloc_pt(PageTable* pml4, RamObject& boot_ram, UserVirtAddr vaddr) {
+    if (!pml4) {
         return nullptr;
     }
+    const VirtAddr va = vaddr.to_virt();
     const std::size_t indices[3] = {
-        paging::pml4Index(vaddr),
-        paging::pdptIndex(vaddr),
-        paging::pdIndex(vaddr),
+        va.pml4_index(),
+        va.pdpt_index(),
+        va.pd_index(),
     };
     PageTable* cur = pml4;
     for (std::size_t step = 0; step < 3; ++step) {
@@ -463,19 +468,20 @@ PageTable* boot_resolve_or_alloc_pt(PageTable* pml4, RamObject& boot_ram, std::u
         } else if (step > 0 && entry.isHuge()) {
             return nullptr;
         }
-        cur = std::launder(reinterpret_cast<PageTable*>(entry.getAddress() + DIRECT_MAP_OFFSET));
+        cur = std::launder(phys_to_virt<PageTable>(entry.getFrame()));
     }
     return cur;
 }
 
-BootPageLookup boot_lookup_user_page(PageTable* pml4, std::uintptr_t vaddr) {
-    if (!pml4 || vaddr >= USER_SPACE_LIMIT) {
+BootPageLookup boot_lookup_user_page(PageTable* pml4, UserVirtAddr vaddr) {
+    if (!pml4) {
         return {};
     }
+    const VirtAddr va = vaddr.to_virt();
     const std::size_t indices[3] = {
-        paging::pml4Index(vaddr),
-        paging::pdptIndex(vaddr),
-        paging::pdIndex(vaddr),
+        va.pml4_index(),
+        va.pdpt_index(),
+        va.pd_index(),
     };
     PageTable* cur = pml4;
     for (std::size_t step = 0; step < 3; ++step) {
@@ -483,22 +489,22 @@ BootPageLookup boot_lookup_user_page(PageTable* pml4, std::uintptr_t vaddr) {
         if (!entry.isPresent() || (step > 0 && entry.isHuge())) {
             return {};
         }
-        cur = std::launder(reinterpret_cast<PageTable*>(entry.getAddress() + DIRECT_MAP_OFFSET));
+        cur = std::launder(phys_to_virt<PageTable>(entry.getFrame()));
     }
-    const PageTableEntry& leaf = (*cur)[paging::ptIndex(vaddr)];
+    const PageTableEntry& leaf = (*cur)[va.pt_index()];
     if (!leaf.isPresent()) {
         return {};
     }
-    return {leaf.getAddress(), leaf.getFlags(), true};
+    return {leaf.getFrame(), leaf.getFlags(), true};
 }
 
 bool boot_map_user_page(PageTable* pml4, RamObject& boot_ram,
-                        std::uintptr_t vaddr, std::uintptr_t paddr, PageFlags flags) {
+                        UserVirtAddr vaddr, PhysFrame pframe, PageFlags flags) {
     PageTable* pt = boot_resolve_or_alloc_pt(pml4, boot_ram, vaddr);
     if (!pt) {
         return false;
     }
-    (*pt)[paging::ptIndex(vaddr)].set(paddr, flags | PageFlags::Present | PageFlags::User);
+    (*pt)[vaddr.to_virt().pt_index()].set(pframe, flags | PageFlags::Present | PageFlags::User);
     return true;
 }
 
@@ -514,7 +520,8 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     if (!elf::isValidElf(&ehdr)) {
         return nullptr;
     }
-    if (ehdr.e_entry >= USER_SPACE_LIMIT) {
+    UserVirtAddr entry_va{};
+    if (!UserVirtAddr::try_from(ehdr.e_entry, entry_va)) {
         return nullptr;
     }
     if (ehdr.e_phentsize != sizeof(elf::Elf64_Phdr)) {
@@ -546,9 +553,10 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
         std::uint64_t filesz = phdr.p_filesz;
         std::uint64_t offset = phdr.p_offset;
 
+        UserVirtAddr seg_va{};
         if (filesz > memsz) return nullptr;
         if (offset > file_size || filesz > file_size - offset) return nullptr;
-        if (vaddr >= USER_SPACE_LIMIT || memsz > USER_SPACE_LIMIT - vaddr) return nullptr;
+        if (!UserVirtAddr::try_from_range(vaddr, memsz, seg_va)) return nullptr;
 
         std::uintptr_t vaddr_aligned = vaddr & ~0xFFFULL;
         std::uintptr_t vaddr_offset  = vaddr - vaddr_aligned;
@@ -565,16 +573,17 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
             seg_flags |= PageFlags::NoExecute;
         }
 
-        for (std::uint64_t p = 0; p < map_size; p += 4096) {
-            std::uintptr_t page_vaddr = vaddr_aligned + p;
-            if (page_vaddr >= USER_SPACE_LIMIT) return nullptr;
+        for (std::uint64_t p = 0; p < map_size; p += PAGE_SIZE) {
+            UserVirtAddr page_va{};
+            if (!UserVirtAddr::try_from(vaddr_aligned + p, page_va)) return nullptr;
+            std::uintptr_t page_vaddr = page_va.raw();
 
-            std::uintptr_t paddr = 0;
+            PhysFrame pframe{};
             void* virt_ptr = nullptr;
-            auto existing = boot_lookup_user_page(pml4, page_vaddr);
+            auto existing = boot_lookup_user_page(pml4, page_va);
             if (existing.present) {
-                paddr = existing.phys_addr;
-                virt_ptr = phys_to_virt(PhysAddr::from_raw(paddr));
+                pframe = existing.phys_frame;
+                virt_ptr = phys_to_virt(pframe);
                 PageFlags merged_flags = PageFlags::Present | PageFlags::User;
                 if (((existing.flags | seg_flags) & PageFlags::Writable) != PageFlags::None) {
                     merged_flags |= PageFlags::Writable;
@@ -582,13 +591,11 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
                 if (((existing.flags & seg_flags) & PageFlags::NoExecute) != PageFlags::None) {
                     merged_flags |= PageFlags::NoExecute;
                 }
-                if (!boot_map_user_page(pml4, boot_ram, page_vaddr, paddr, merged_flags)) return nullptr;
+                if (!boot_map_user_page(pml4, boot_ram, page_va, pframe, merged_flags)) return nullptr;
             } else {
-                PhysFrame pframe{};
                 virt_ptr = boot_ram.alloc_back_pages(1, pframe, true);
                 if (!virt_ptr) return nullptr;
-                paddr = pframe.raw();
-                if (!boot_map_user_page(pml4, boot_ram, page_vaddr, paddr, seg_flags)) return nullptr;
+                if (!boot_map_user_page(pml4, boot_ram, page_va, pframe, seg_flags)) return nullptr;
             }
 
             std::uint64_t page_vaddr_start = page_vaddr;
@@ -614,11 +621,15 @@ Thread* Kernel::loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t
     void* stack_mem1 = boot_ram.alloc_back_pages(1, stack_phys1, true);
     if (!stack_mem0 || !stack_mem1) return nullptr;
 
-    std::uintptr_t stack_virt = 0x700000000000 - 8192;
+    UserVirtAddr stack_va0{}, stack_va1{};
+    if (!UserVirtAddr::try_from(0x700000000000ULL - 8192, stack_va0) ||
+        !UserVirtAddr::try_from(0x700000000000ULL - 4096, stack_va1)) {
+        return nullptr;
+    }
     constexpr PageFlags stack_flags =
         PageFlags::Present | PageFlags::Writable | PageFlags::User | PageFlags::NoExecute;
-    if (!boot_map_user_page(pml4, boot_ram, stack_virt, stack_phys0.raw(), stack_flags)) return nullptr;
-    if (!boot_map_user_page(pml4, boot_ram, stack_virt + 4096, stack_phys1.raw(), stack_flags)) return nullptr;
+    if (!boot_map_user_page(pml4, boot_ram, stack_va0, stack_phys0, stack_flags)) return nullptr;
+    if (!boot_map_user_page(pml4, boot_ram, stack_va1, stack_phys1, stack_flags)) return nullptr;
 
     CNode* init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;

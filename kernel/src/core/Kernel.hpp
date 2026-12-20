@@ -15,7 +15,7 @@ namespace oz {
 PageTable* getMasterPML4();
 class RamObject;
 
-class Kernel : public PhysicalAddressProvider {
+class Kernel {
 public:
     static Kernel& instance();
 

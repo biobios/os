@@ -35,7 +35,7 @@ inline bool isValidSdtHeader(const ACPI::SystemDescriptionTableHeader* hdr) {
     return verifyChecksum(hdr, hdr->Length);
 }
 
-class ExtendedSystemDescriptionTableWrapper : public oz::PhysicalAddressProvider {
+class ExtendedSystemDescriptionTableWrapper {
     ACPI::ExtendedSystemDescriptionTable* table;
    public:
     ExtendedSystemDescriptionTableWrapper(ACPI::ExtendedSystemDescriptionTable* table) : table(table) {}
@@ -48,8 +48,7 @@ class ExtendedSystemDescriptionTableWrapper : public oz::PhysicalAddressProvider
         for (std::size_t i = 0; i < size; i++) {
             std::uint64_t entry_phys = table->getEntry(i);
             if (entry_phys == 0) continue;
-            auto entryPhysPtr = createPhysicalAddress<ACPI::SystemDescriptionTableHeader>(entry_phys);
-            ACPI::SystemDescriptionTableHeader* entry = oz::phys_to_virt(entryPhysPtr);
+            auto* entry = oz::phys_to_virt<ACPI::SystemDescriptionTableHeader>(oz::PhysAddr::from_raw(entry_phys));
             if (entry->sameSignature(T::SIGNATURE) &&
                 isValidSdtHeader(entry) &&
                 entry->Length >= sizeof(T)) {

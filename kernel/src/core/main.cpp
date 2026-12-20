@@ -123,14 +123,6 @@ extern "C" [[gnu::section(".boot")]] void init(oz_boot::PlatformInfo* platformIn
     __builtin_unreachable();
 }
 
-class BootInfoProvider : public oz::PhysicalAddressProvider {
-public:
-    template <typename T>
-    static oz::PhysicalAddress<T> getPhys(T* p) {
-        return createPhysicalAddress<T>(reinterpret_cast<std::uintptr_t>(p));
-    }
-};
-
 extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     __asm__ volatile("cli");
     oz::hardware::Serial::init();
@@ -140,7 +132,8 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     }
 
     // 6. Convert PlatformInfo pointer to direct map virtual address
-    oz_boot::PlatformInfo* platformInfo = oz::phys_to_virt(BootInfoProvider::getPhys(platformInfoPhys));
+    auto* platformInfo = oz::phys_to_virt<oz_boot::PlatformInfo>(
+        oz::PhysAddr::from_raw(reinterpret_cast<std::uintptr_t>(platformInfoPhys)));
 
     // 7. Unmap lower identity mapping
     boot_pml4[0].clear();
@@ -152,16 +145,24 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     }
 
     // 8. Convert PlatformInfo member physical pointers to direct map virtual addresses
-    platformInfo->frame_buffer_base = oz::phys_to_virt(BootInfoProvider::getPhys(static_cast<std::uint8_t*>(platformInfo->frame_buffer_base)));
-    platformInfo->memory_map.buffer = oz::phys_to_virt(BootInfoProvider::getPhys(static_cast<std::uint8_t*>(platformInfo->memory_map.buffer)));
-    if (platformInfo->RSDP) {
-        platformInfo->RSDP = oz::phys_to_virt(BootInfoProvider::getPhys(platformInfo->RSDP));
+    if (platformInfo->frame_buffer_base != nullptr) {
+        platformInfo->frame_buffer_base = oz::phys_to_virt<std::uint8_t>(
+            oz::PhysAddr::from_raw(reinterpret_cast<std::uintptr_t>(platformInfo->frame_buffer_base)));
+    }
+    if (platformInfo->memory_map.buffer != nullptr) {
+        platformInfo->memory_map.buffer = oz::phys_to_virt<std::uint8_t>(
+            oz::PhysAddr::from_raw(reinterpret_cast<std::uintptr_t>(platformInfo->memory_map.buffer)));
+    }
+    if (platformInfo->RSDP != nullptr) {
+        platformInfo->RSDP = oz::phys_to_virt<ACPI::RootSystemDescriptionPointer>(
+            oz::PhysAddr::from_raw(reinterpret_cast<std::uintptr_t>(platformInfo->RSDP)));
     }
 
     for (std::uint64_t i = 0; i < platformInfo->num_modules; ++i) {
-        platformInfo->modules[i].base_address = reinterpret_cast<std::uint64_t>(
-            oz::phys_to_virt(BootInfoProvider::getPhys(reinterpret_cast<void*>(platformInfo->modules[i].base_address)))
-        );
+        if (platformInfo->modules[i].base_address != 0) {
+            platformInfo->modules[i].base_address = reinterpret_cast<std::uint64_t>(
+                oz::phys_to_virt<void>(oz::PhysAddr::from_raw(platformInfo->modules[i].base_address)));
+        }
     }
 
     // 9. Initialize architecture specifics (cli must remain active until initial dispatch_to_user)

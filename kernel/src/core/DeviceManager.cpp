@@ -487,8 +487,8 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
         if ((cmd & 0x0002U) == 0) {
             cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10) | 0x0002U));
         }
-        std::uintptr_t tbl_virt = bars[msix.table_bar].phys_base + msix.table_offset + DIRECT_MAP_OFFSET;
-        auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
+        auto* tbl = phys_to_virt<volatile PCI::MSIX::TableEntry>(
+            PhysAddr::from_raw(bars[msix.table_bar].phys_base).add(msix.table_offset));
         tbl[msi_idx].Vector_Control = 1; // Mask vector before reprogramming address/data
         __asm__ volatile("" ::: "memory");
         tbl[msi_idx].MessageAddressLower32Bits = static_cast<std::uint32_t>(msg_addr);
@@ -500,9 +500,8 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
             if (!d || !d->config_virt || !d->is_msix_table_valid() || idx >= d->msix.num_vectors) return;
             pci::PciEcamView d_cfg{d->config_virt};
             if ((d_cfg.read16(0x04) & 0x0002U) == 0) return;
-            std::uintptr_t t_virt = d->bars[d->msix.table_bar].phys_base +
-                                    d->msix.table_offset + DIRECT_MAP_OFFSET;
-            auto* t = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(t_virt);
+            auto* t = phys_to_virt<volatile PCI::MSIX::TableEntry>(
+                PhysAddr::from_raw(d->bars[d->msix.table_bar].phys_base).add(d->msix.table_offset));
             t[idx].Vector_Control = masked ? 1U : 0U;
         };
         handler.setHwMaskOwner(this, msi_idx, msix_hw_mask);
@@ -556,9 +555,8 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
             if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && cfg) {
                 std::uint16_t cmd = cfg.read16(0x04);
                 if (cmd & 0x0002U) {
-                    std::uintptr_t tbl_virt = dev->bars[dev->msix.table_bar].phys_base +
-                                              dev->msix.table_offset + DIRECT_MAP_OFFSET;
-                    auto* tbl = reinterpret_cast<volatile PCI::MSIX::TableEntry*>(tbl_virt);
+                    auto* tbl = phys_to_virt<volatile PCI::MSIX::TableEntry>(
+                        PhysAddr::from_raw(dev->bars[dev->msix.table_bar].phys_base).add(dev->msix.table_offset));
                     tbl[i].Vector_Control = 1; // Mask vector
                 } else {
                     std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
@@ -870,7 +868,7 @@ void DeviceManager::init(void* rsdp_virt) {
     if (!rsdp_virt) return;
     auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(rsdp_virt);
     if (!ACPIUtils::isValidRsdpV2(rsdp)) return;
-    auto* xsdt = reinterpret_cast<ACPI::ExtendedSystemDescriptionTable*>(rsdp->XsdtAddress + DIRECT_MAP_OFFSET);
+    auto* xsdt = phys_to_virt<ACPI::ExtendedSystemDescriptionTable>(PhysAddr::from_raw(rsdp->XsdtAddress));
     ACPIUtils::ExtendedSystemDescriptionTableWrapper xsdt_wrap(xsdt);
 
     auto* mcfg = xsdt_wrap.getTable<PCIe::MemorymappedConfigurationSpaceDescriptionTable>();
@@ -888,7 +886,8 @@ void DeviceManager::init(void* rsdp_virt) {
 
         for (std::uint32_t bus = desc->StartPCIBusNumber; bus <= desc->EndPCIBusNumber; ++bus) {
             for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                pci::PciEcamView f0_cfg{desc->getEcamPhys(static_cast<std::uint8_t>(bus), dev, 0) + DIRECT_MAP_OFFSET};
+                auto f0_cfg = pci::PciEcamView::from_phys(
+                    PhysAddr::from_raw(desc->getEcamPhys(static_cast<std::uint8_t>(bus), dev, 0)));
                 std::uint16_t f0_vid = f0_cfg.read16(0x00);
                 if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
 

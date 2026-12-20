@@ -20,11 +20,6 @@ inline constexpr std::uintptr_t DIRECT_MAP_SPAN    = DIRECT_MAP_END - DIRECT_MAP
 inline constexpr std::uintptr_t KERNEL_VIRT_OFFSET = 0xFFFF'FFFF'8000'0000ULL;
 } // namespace detail
 
-// Temporary compatibility aliases (removed in Commit 3)
-using detail::DIRECT_MAP_OFFSET;
-using detail::DIRECT_MAP_END;
-using detail::KERNEL_VIRT_OFFSET;
-
 class PhysAddr {
 private:
     std::uintptr_t value_{0};
@@ -239,74 +234,6 @@ constexpr VirtAddr kernel_virt_base() noexcept {
 constexpr bool is_direct_mappable_span(PhysAddr base, std::size_t size) noexcept {
     return !base.is_null() && base.raw() < detail::DIRECT_MAP_SPAN &&
            size <= detail::DIRECT_MAP_SPAN - base.raw();
-}
-
-// ===========================================================================
-// Temporary compatibility layer (removed in Commit 3)
-// ===========================================================================
-template <typename T = void>
-class PhysicalAddress;
-
-class PhysicalAddressProvider {
-protected:
-    template <typename T = void>
-    static constexpr PhysicalAddress<T> createPhysicalAddress(std::uintptr_t v) {
-        return PhysicalAddress<T>{v};
-    }
-
-    template <typename T = void>
-    static constexpr PhysicalAddress<T> offsetPhysicalAddress(PhysicalAddress<T> p, std::ptrdiff_t offset) {
-        return PhysicalAddress<T>{p.value + offset};
-    }
-
-    template <typename T = void>
-    static constexpr PhysicalAddress<T> nullPhysicalAddress() {
-        return PhysicalAddress<T>{0};
-    }
-};
-
-template <typename T>
-class PhysicalAddress {
-private:
-    std::uintptr_t value;
-
-    constexpr explicit PhysicalAddress(std::uintptr_t v) : value{v} {}
-    constexpr PhysicalAddress() : value{0} {}
-
-public:
-    constexpr PhysicalAddress(const PhysicalAddress&) = default;
-    constexpr PhysicalAddress& operator=(const PhysicalAddress&) = default;
-
-    constexpr std::uintptr_t get() const { return value; }
-    constexpr explicit operator bool() const { return value != 0; }
-    constexpr bool operator==(const PhysicalAddress& other) const { return value == other.value; }
-    constexpr bool operator!=(const PhysicalAddress& other) const { return value != other.value; }
-    constexpr bool operator<(const PhysicalAddress& other) const { return value < other.value; }
-    constexpr bool operator<=(const PhysicalAddress& other) const { return value <= other.value; }
-    constexpr bool operator>(const PhysicalAddress& other) const { return value > other.value; }
-    constexpr bool operator>=(const PhysicalAddress& other) const { return value >= other.value; }
-
-    constexpr std::ptrdiff_t operator-(const PhysicalAddress& other) const {
-        return static_cast<std::ptrdiff_t>(value - other.value);
-    }
-
-    friend class PhysicalAddressProvider;
-
-    template <typename U>
-    friend inline U* phys_to_virt(PhysicalAddress<U> phys_addr);
-
-    template <typename To, typename From>
-    friend inline PhysicalAddress<To> physical_address_cast(PhysicalAddress<From> phys);
-};
-
-template <typename To, typename From>
-inline PhysicalAddress<To> physical_address_cast(PhysicalAddress<From> phys) {
-    return PhysicalAddress<To>{phys.value};
-}
-
-template <typename T>
-inline T* phys_to_virt(PhysicalAddress<T> phys_addr) {
-    return reinterpret_cast<T*>(phys_addr.get() + DIRECT_MAP_OFFSET);
 }
 
 } // namespace oz

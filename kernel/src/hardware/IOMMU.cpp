@@ -66,7 +66,7 @@ struct DeviceScopeEntry {
 };
 
 struct DrhdUnit {
-    std::uintptr_t reg_phys{0};
+    PhysFrame      reg_phys{};
     std::uintptr_t reg_virt{0};
     std::size_t    mmio_size{4096};
     std::uint64_t  cap{0};
@@ -81,7 +81,7 @@ struct DrhdUnit {
     PhysFrame      qi_ring_phys{};
     VtdEntry128*   qi_ring_virt{nullptr};
     std::size_t    qi_tail_idx{0};
-    std::uintptr_t qi_wait_phys{0};
+    PhysAddr       qi_wait_phys{};
     volatile std::uint32_t* qi_wait_virt{nullptr};
 
     PhysFrame      irte_table_phys{};
@@ -238,7 +238,7 @@ bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec) {
 
     // Wait Descriptor (type=5, SW=1, FN=1, StatusData=seq)
     std::uint64_t wait_lo = 0x5ULL | (1ULL << 5) | (1ULL << 6) | (static_cast<std::uint64_t>(seq) << 32);
-    qi_enqueue(u, wait_lo, static_cast<std::uint64_t>(u.qi_wait_phys));
+    qi_enqueue(u, wait_lo, static_cast<std::uint64_t>(u.qi_wait_phys.raw()));
 
     __asm__ volatile("" ::: "memory");
     mmio_write64(u, REG_IQT, static_cast<std::uint64_t>(u.qi_tail_idx) << 4);
@@ -398,7 +398,7 @@ void parse_drhd_device_scopes(
 }
 
 bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
-    u.reg_virt = u.reg_phys + DIRECT_MAP_OFFSET;
+    u.reg_virt = reinterpret_cast<std::uintptr_t>(phys_to_virt(u.reg_phys));
     u.cap = mmio_read64(u, REG_CAP);
     u.ecap = mmio_read64(u, REG_ECAP);
 
@@ -440,7 +440,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
         void* wait_virt = boot_ram.alloc_front(64, 64, true);
         if (!wait_virt) return false;
         u.qi_wait_virt = reinterpret_cast<volatile std::uint32_t*>(wait_virt);
-        u.qi_wait_phys = reinterpret_cast<std::uintptr_t>(wait_virt) - DIRECT_MAP_OFFSET;
+        u.qi_wait_phys = virt_to_phys_direct(wait_virt);
     }
 
     if (u.has_ir) {
@@ -562,7 +562,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     if (!rsdp_virt) return;
     auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(rsdp_virt);
     if (!ACPIUtils::isValidRsdpV2(rsdp)) return;
-    auto* xsdt = reinterpret_cast<ACPI::ExtendedSystemDescriptionTable*>(rsdp->XsdtAddress + DIRECT_MAP_OFFSET);
+    auto* xsdt = phys_to_virt<ACPI::ExtendedSystemDescriptionTable>(PhysAddr::from_raw(rsdp->XsdtAddress));
     ACPIUtils::ExtendedSystemDescriptionTableWrapper xsdt_wrap(xsdt);
 
     auto* mcfg = xsdt_wrap.getTable<PCIe::MemorymappedConfigurationSpaceDescriptionTable>();
@@ -586,7 +586,9 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
         if (hdr.Type == 0 && hdr.Length >= sizeof(ACPI::DmarDrhd)) {
             ACPI::DmarDrhd drhd{};
             __builtin_memcpy(&drhd, base + offset, sizeof(drhd));
-            if (drhd.RegisterBaseAddress == 0 || (drhd.RegisterBaseAddress & 0xFFFULL) != 0) {
+            PhysFrame drhd_reg_frame{};
+            if (drhd.RegisterBaseAddress == 0 ||
+                !PhysFrame::try_from_raw(drhd.RegisterBaseAddress, drhd_reg_frame)) {
                 kernel_panic("IOMMU: invalid DRHD RegisterBaseAddress");
             }
             if (g_drhd_count >= MAX_DRHD_UNITS) {
@@ -597,7 +599,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
             unit.flags = drhd.Flags;
             unit.include_pci_all = (drhd.Flags & 0x1U) != 0;
             unit.segment = drhd.SegmentNumber;
-            unit.reg_phys = drhd.RegisterBaseAddress;
+            unit.reg_phys = drhd_reg_frame;
             unit.mmio_size = 4096;
             parse_drhd_device_scopes(unit, base + offset, hdr.Length, mcfg);
         } else if (hdr.Type == 1 && hdr.Length >= sizeof(ACPI::DmarRmrr)) {
@@ -621,7 +623,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     bool all_48 = true;
     bool all_39 = true;
     for (std::size_t i = 0; i < g_drhd_count; ++i) {
-        std::uintptr_t vreg = g_drhds[i].reg_phys + DIRECT_MAP_OFFSET;
+        auto vreg = reinterpret_cast<std::uintptr_t>(phys_to_virt(g_drhds[i].reg_phys));
         std::uint64_t cap = *reinterpret_cast<const volatile std::uint64_t*>(vreg + REG_CAP);
         std::uint32_t sagaw = static_cast<std::uint32_t>((cap >> 8) & 0x1FULL);
         if ((sagaw & (1U << 2)) == 0) all_48 = false;
@@ -658,13 +660,15 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
             std::uint16_t seg = desc->PCISegmentGroupNumber;
             for (std::uint32_t b = desc->StartPCIBusNumber; b <= desc->EndPCIBusNumber; ++b) {
                 for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                    pci::PciEcamView f0_cfg{desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, 0) + DIRECT_MAP_OFFSET};
+                    auto f0_cfg = pci::PciEcamView::from_phys(
+                        PhysAddr::from_raw(desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, 0)));
                     std::uint16_t f0_vid = f0_cfg.read16(0x00);
                     if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
 
                     std::uint8_t max_func = (f0_cfg.read8(0x0E) & 0x80U) ? 8 : 1;
                     for (std::uint8_t func = 0; func < max_func; ++func) {
-                        pci::PciEcamView cfg{desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, func) + DIRECT_MAP_OFFSET};
+                        auto cfg = pci::PciEcamView::from_phys(
+                            PhysAddr::from_raw(desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, func)));
                         std::uint16_t vid = cfg.read16(0x00);
                         if (vid == 0xFFFFU || vid == 0x0000U) continue;
 
@@ -742,7 +746,7 @@ bool is_drhd_mmio_overlap(std::uintptr_t base, std::size_t size) {
     if (size == 0) return false;
     std::uintptr_t end = (base > SIZE_MAX - size) ? SIZE_MAX : (base + size);
     for (std::size_t i = 0; i < g_drhd_count; ++i) {
-        std::uintptr_t mmio_start = g_drhds[i].reg_phys & ~0xFFFULL;
+        std::uintptr_t mmio_start = g_drhds[i].reg_phys.raw();
         std::size_t msize = g_drhds[i].mmio_size;
         std::uintptr_t mmio_end = (mmio_start > SIZE_MAX - msize) ? SIZE_MAX : (mmio_start + msize);
         if (base < mmio_end && end > mmio_start) {
@@ -754,7 +758,7 @@ bool is_drhd_mmio_overlap(std::uintptr_t base, std::size_t size) {
 
 std::size_t drhd_count() { return g_drhd_count; }
 std::uintptr_t drhd_mmio_base(std::size_t idx) {
-    return (idx < g_drhd_count) ? g_drhds[idx].reg_phys : 0;
+    return (idx < g_drhd_count) ? g_drhds[idx].reg_phys.raw() : 0;
 }
 std::size_t drhd_mmio_size(std::size_t idx) {
     return (idx < g_drhd_count) ? g_drhds[idx].mmio_size : 0;

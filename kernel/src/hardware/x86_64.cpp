@@ -367,10 +367,33 @@ std::uint64_t oz::x86_64::getTssIst(std::uint8_t ist_index) {
     return tss.ist[ist_index - 1];
 }
 
-constexpr std::uint64_t END_OF_INTERRUPT_REGISTER_ADDR = oz::DIRECT_MAP_OFFSET + 0xfee000b0ULL;
+namespace {
+
+constexpr std::uintptr_t LAPIC_PHYS_BASE     = 0xFEE0'0000ULL;
+constexpr std::uint32_t  LAPIC_REG_EOI       = 0x0B0U;
+constexpr std::uint32_t  LAPIC_REG_SVR       = 0x0F0U;
+constexpr std::uint32_t  LAPIC_REG_ICR_LOW   = 0x300U;
+constexpr std::uint32_t  LAPIC_REG_LVT_TIMER = 0x320U;
+constexpr std::uint32_t  LAPIC_REG_INIT_CNT  = 0x380U;
+constexpr std::uint32_t  LAPIC_REG_CURR_CNT  = 0x390U;
+constexpr std::uint32_t  LAPIC_REG_DIV_CFG   = 0x3E0U;
+
+volatile std::uint32_t* s_lapic_base = nullptr;
+
+inline volatile std::uint32_t* lapic_reg(std::uint32_t offset) {
+    if (!s_lapic_base) {
+        oz::kernel_panic("LAPIC: accessed before initLAPIC()");
+    }
+    return s_lapic_base + (offset / sizeof(std::uint32_t));
+}
+
+} // namespace
+
 __attribute__((no_caller_saved_registers))
 void oz::x86_64::notifyEndOfInterrupt() {
-    *reinterpret_cast<volatile std::uint32_t*>(END_OF_INTERRUPT_REGISTER_ADDR) = 0;
+    if (s_lapic_base) {
+        s_lapic_base[LAPIC_REG_EOI / sizeof(std::uint32_t)] = 0;
+    }
 }
 
 void oz::x86_64::setPageMap(const void* map) {
@@ -440,9 +463,10 @@ void oz::x86_64::initLAPIC() {
     writeIO8(0x21, 0xFF);
     writeIO8(0xA1, 0xFF);
 
+    s_lapic_base = oz::phys_to_virt<volatile std::uint32_t>(oz::PhysAddr::from_raw(LAPIC_PHYS_BASE));
+
     // Enable LAPIC via Spurious Interrupt Vector Register (SVR): bit 8 = Software Enable, vector = 0xFF
-    volatile std::uint32_t* svr = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee000f0ULL);
-    *svr = 0x1FFU;
+    *lapic_reg(LAPIC_REG_SVR) = 0x1FFU;
 }
 
 std::uint8_t oz::x86_64::readIO8(std::uint16_t addr) {
@@ -505,14 +529,14 @@ static std::uint64_t s_lapic_ticks_per_us = 100;
 static std::uint64_t s_tsc_ticks_per_us = 1000;
 
 void oz::x86_64::calibrateTimers() {
-    volatile std::uint32_t* divide_config = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee003e0ULL);
+    volatile std::uint32_t* divide_config = lapic_reg(LAPIC_REG_DIV_CFG);
     *divide_config = 0x3; // Divide by 16
 
-    volatile std::uint32_t* lvt_timer = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00320ULL);
+    volatile std::uint32_t* lvt_timer = lapic_reg(LAPIC_REG_LVT_TIMER);
     *lvt_timer = (1 << 16) | APIC_TIMER_VECTOR; // Masked, One-shot mode
 
-    volatile std::uint32_t* initial_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00380ULL);
-    volatile std::uint32_t* current_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00390ULL);
+    volatile std::uint32_t* initial_count = lapic_reg(LAPIC_REG_INIT_CNT);
+    volatile std::uint32_t* current_count = lapic_reg(LAPIC_REG_CURR_CNT);
 
     // Disable speaker, set gate low (Port 0x61 bit 0 & 1 = 0)
     std::uint8_t p61 = oz::x86_64::readIO8(0x61);
@@ -577,8 +601,8 @@ std::uint32_t oz::x86_64::usToLAPICTicksClamped(std::uint64_t time_budget_us) {
 }
 
 void oz::x86_64::setLAPICOneShot(std::uint64_t time_budget_us, std::uint8_t vector) {
-    volatile std::uint32_t* lvt_timer = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00320ULL);
-    volatile std::uint32_t* initial_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00380ULL);
+    volatile std::uint32_t* lvt_timer = lapic_reg(LAPIC_REG_LVT_TIMER);
+    volatile std::uint32_t* initial_count = lapic_reg(LAPIC_REG_INIT_CNT);
 
     std::uint32_t ticks = usToLAPICTicksClamped(time_budget_us);
     if (ticks == 0) {
@@ -593,8 +617,8 @@ void oz::x86_64::setLAPICOneShot(std::uint64_t time_budget_us, std::uint8_t vect
 }
 
 void oz::x86_64::setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector) {
-    volatile std::uint32_t* lvt_timer = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00320ULL);
-    volatile std::uint32_t* initial_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00380ULL);
+    volatile std::uint32_t* lvt_timer = lapic_reg(LAPIC_REG_LVT_TIMER);
+    volatile std::uint32_t* initial_count = lapic_reg(LAPIC_REG_INIT_CNT);
 
     if (ticks == 0) {
         *initial_count = 0;
@@ -607,12 +631,12 @@ void oz::x86_64::setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector
 }
 
 std::uint32_t oz::x86_64::getLAPICCurrentCount() {
-    volatile std::uint32_t* current_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00390ULL);
+    volatile std::uint32_t* current_count = lapic_reg(LAPIC_REG_CURR_CNT);
     return *current_count;
 }
 
 void oz::x86_64::sendLAPICIPI(std::uint8_t vector) {
-    volatile std::uint32_t* icr_low = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00300ULL);
+    volatile std::uint32_t* icr_low = lapic_reg(LAPIC_REG_ICR_LOW);
     while ((*icr_low & (1U << 12)) != 0) {
         __asm__ volatile("pause");
     }
@@ -620,8 +644,8 @@ void oz::x86_64::sendLAPICIPI(std::uint8_t vector) {
 }
 
 void oz::x86_64::stopLAPICTimer() {
-    volatile std::uint32_t* lvt_timer = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00320ULL);
-    volatile std::uint32_t* initial_count = reinterpret_cast<volatile std::uint32_t*>(oz::DIRECT_MAP_OFFSET + 0xfee00380ULL);
+    volatile std::uint32_t* lvt_timer = lapic_reg(LAPIC_REG_LVT_TIMER);
+    volatile std::uint32_t* initial_count = lapic_reg(LAPIC_REG_INIT_CNT);
     *initial_count = 0;
     *lvt_timer = (1 << 16) | APIC_TIMER_VECTOR; // Masked
 }
@@ -635,8 +659,7 @@ std::uint64_t oz::x86_64::getLAPICTicksPerUs() {
 }
 
 void oz::x86_64::initAPICTimer() {
-    std::uintptr_t apic_base = oz::DIRECT_MAP_OFFSET + 0xfee00000ULL;
-    volatile std::uint32_t* divide_config = reinterpret_cast<volatile std::uint32_t*>(apic_base + 0x3e0);
+    volatile std::uint32_t* divide_config = lapic_reg(LAPIC_REG_DIV_CFG);
 
     // Set divide config to 16
     *divide_config = 0x3;
