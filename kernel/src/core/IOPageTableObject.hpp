@@ -10,8 +10,20 @@
 namespace oz {
 
 struct IoPageTableEntry {
+private:
     std::uint64_t value{0};
 
+    constexpr void set(std::uintptr_t phys_addr, std::uint64_t flags) {
+        value = (phys_addr & PHYS_MASK) | (flags & (READ | WRITE));
+    }
+    constexpr void set(PhysFrame frame, std::uint64_t flags) noexcept {
+        set(frame.raw(), flags);
+    }
+    constexpr void clear() { value = 0; }
+
+    friend struct IoPageTable;
+
+public:
     static constexpr std::uint64_t READ      = 1ULL << 0;
     static constexpr std::uint64_t WRITE     = 1ULL << 1;
     static constexpr std::uint64_t PHYS_MASK = 0x000F'FFFF'FFFF'F000ULL;
@@ -25,29 +37,23 @@ struct IoPageTableEntry {
         (void)PhysFrame::try_from_raw(value & PHYS_MASK, out);
         return out;
     }
-
-    constexpr void set(std::uintptr_t phys_addr, std::uint64_t flags) {
-        value = (phys_addr & PHYS_MASK) | (flags & (READ | WRITE));
-    }
-    constexpr void set(PhysFrame frame, std::uint64_t flags) noexcept {
-        set(frame.raw(), flags);
-    }
-    constexpr void clear() { value = 0; }
 };
 static_assert(sizeof(IoPageTableEntry) == 8, "IoPageTableEntry must be 8 bytes");
 
 struct alignas(4096) IoPageTable {
+public:
     static constexpr std::size_t ENTRY_COUNT = 512;
+
+private:
     IoPageTableEntry entries[ENTRY_COUNT];
 
-    constexpr IoPageTableEntry& operator[](std::size_t index) { return entries[index]; }
+public:
     constexpr const IoPageTableEntry& operator[](std::size_t index) const { return entries[index]; }
 
-    void clear() {
-        for (std::size_t i = 0; i < ENTRY_COUNT; ++i) {
-            entries[i].clear();
-        }
-    }
+    // VT-d protocol-complete mutators (implemented in IOPageTableObject.cpp)
+    void map_entry(std::size_t idx, PhysFrame frame, std::uint64_t flags);
+    void unmap_entry(std::size_t idx);
+    void clear_all();
 };
 static_assert(sizeof(IoPageTable) == 4096, "IoPageTable must be 4096 bytes");
 static_assert(alignof(IoPageTable) == 4096, "IoPageTable must be 4096-byte aligned");

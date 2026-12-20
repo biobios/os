@@ -147,43 +147,109 @@ inline void mmio_write64(const DrhdUnit& u, std::uintptr_t off, std::uint64_t va
     *reinterpret_cast<volatile std::uint64_t*>(u.reg_virt + off) = val;
 }
 
-bool set_gcmd_bit(const DrhdUnit& u, std::uint32_t bit, bool enable) {
-    std::uint32_t gsts = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
-    if (enable) {
-        gsts |= bit;
-    } else {
-        gsts &= ~bit;
+struct GcmdReg {
+    static std::uint32_t read_status(const DrhdUnit& u) {
+        return mmio_read32(u, REG_GSTS);
     }
-    mmio_write32(u, REG_GCMD, gsts);
-    for (std::uint32_t spin = 0; spin < 10000000; ++spin) {
-        bool state = (mmio_read32(u, REG_GSTS) & bit) != 0;
-        if (state == enable) return true;
-        __asm__ volatile("pause");
-    }
-    return false;
-}
 
-bool trigger_gcmd_oneshot(const DrhdUnit& u, std::uint32_t bit) {
-    std::uint32_t gsts = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
-    mmio_write32(u, REG_GCMD, gsts | bit);
-    for (std::uint32_t spin = 0; spin < 10000000; ++spin) {
-        if ((mmio_read32(u, REG_GSTS) & bit) != 0) return true;
-        __asm__ volatile("pause");
+    static bool update_persistent(const DrhdUnit& u, std::uint32_t set_bits,
+                                  std::uint32_t clear_bits = 0,
+                                  std::uint32_t timeout_spins = 10000000U) {
+        if (((set_bits | clear_bits) & GCMD_ONESHOT_MASK) != 0 ||
+            (set_bits & clear_bits) != 0) {
+            kernel_panic("IOMMU: invalid GCMD persistent bit mask");
+        }
+        std::uint32_t target_mask = set_bits | clear_bits;
+        std::uint32_t gcmd = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
+        gcmd = (gcmd & ~clear_bits) | set_bits;
+        mmio_write32(u, REG_GCMD, gcmd);
+        for (std::uint32_t spin = 0; spin < timeout_spins; ++spin) {
+            if ((mmio_read32(u, REG_GSTS) & target_mask) == set_bits) {
+                return true;
+            }
+            __asm__ volatile("pause");
+        }
+        return false;
     }
-    return false;
+
+    static bool trigger_oneshot(const DrhdUnit& u, std::uint32_t bit,
+                                bool wait_cleared = false,
+                                std::uint32_t timeout_spins = 10000000U) {
+        if ((bit & ~GCMD_ONESHOT_MASK) != 0 || bit == 0 || (bit & (bit - 1U)) != 0) {
+            kernel_panic("IOMMU: invalid GCMD one-shot bit");
+        }
+        std::uint32_t gcmd = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
+        mmio_write32(u, REG_GCMD, gcmd | bit);
+        for (std::uint32_t spin = 0; spin < timeout_spins; ++spin) {
+            bool is_set = (mmio_read32(u, REG_GSTS) & bit) != 0;
+            if (is_set != wait_cleared) {
+                return true;
+            }
+            __asm__ volatile("pause");
+        }
+        return false;
+    }
+};
+
+struct FstsReg {
+    static std::uint32_t read(const DrhdUnit& u) {
+        return mmio_read32(u, REG_FSTS);
+    }
+
+    static constexpr bool has_qi_error(std::uint32_t fsts) {
+        return (fsts & FSTS_QI_ERR_MASK) != 0;
+    }
+
+    static constexpr bool has_pending_fault(std::uint32_t fsts) {
+        return (fsts & ((1U << 1) | FSTS_FAULT_RW1C_MASK)) != 0;
+    }
+
+    static void clear_all_rw1c(const DrhdUnit& u) {
+        mmio_write32(u, REG_FSTS, FSTS_ALL_RW1C_MASK);
+    }
+
+    static void clear_fault_rw1c(const DrhdUnit& u, std::uint32_t fsts) {
+        std::uint32_t rw1c = fsts & FSTS_FAULT_RW1C_MASK;
+        if (rw1c != 0) {
+            mmio_write32(u, REG_FSTS, rw1c);
+        }
+    }
+};
+
+void clear_fault_record_overflow(const DrhdUnit& u, std::uint16_t idx) {
+    std::uintptr_t fr_off = static_cast<std::uintptr_t>(u.fro_offset) + static_cast<std::uintptr_t>(idx) * 16ULL;
+    mmio_write64(u, fr_off + 8, 1ULL << 63);
 }
 
 void flush_write_buffer(const DrhdUnit& u) {
     if (!u.rwbf) return;
-    std::uint32_t gsts = mmio_read32(u, REG_GSTS) & ~GCMD_ONESHOT_MASK;
-    mmio_write32(u, REG_GCMD, gsts | GCMD_WBF);
-    for (std::uint32_t spin = 0; spin < 10000000; ++spin) {
-        if ((mmio_read32(u, REG_GSTS) & GCMD_WBF) == 0) {
-            return;
-        }
-        __asm__ volatile("pause");
+    if (!GcmdReg::trigger_oneshot(u, GCMD_WBF, /*wait_cleared=*/true)) {
+        kernel_panic("IOMMU: WBF timeout");
     }
-    kernel_panic("IOMMU: WBF timeout");
+}
+
+// Publish: write upper 64 bits (DID/AW or SID/SVT) first, barrier, then lower 64 bits (Present).
+void publish_vtd_entry(const DrhdUnit& u, VtdEntry128& entry, std::uint64_t lo, std::uint64_t hi) {
+    entry.hi = hi;
+    __asm__ volatile("" ::: "memory");
+    entry.lo = lo;
+    clflush_range(&entry, sizeof(VtdEntry128));
+    flush_write_buffer(u);
+}
+
+// Clear: zero lower 64 bits (Present) first, barrier, then upper 64 bits.
+void clear_vtd_entry(const DrhdUnit& u, VtdEntry128& entry) {
+    entry.lo = 0;
+    __asm__ volatile("" ::: "memory");
+    entry.hi = 0;
+    clflush_range(&entry, sizeof(VtdEntry128));
+    flush_write_buffer(u);
+}
+
+void write_qi_descriptor(VtdEntry128& slot, std::uint64_t lo, std::uint64_t hi) {
+    slot.lo = lo;
+    slot.hi = hi;
+    clflush_range(&slot, sizeof(VtdEntry128));
 }
 
 void register_invalidate_context_and_iotlb(const DrhdUnit& u) {
@@ -207,9 +273,7 @@ void qi_enqueue(DrhdUnit& u, std::uint64_t lo, std::uint64_t hi) {
     if (is_qi_ring_full(idx, iqh)) {
         kernel_panic("IOMMU: QI ring full");
     }
-    u.qi_ring_virt[idx].lo = lo;
-    u.qi_ring_virt[idx].hi = hi;
-    clflush_range(&u.qi_ring_virt[idx], sizeof(VtdEntry128));
+    write_qi_descriptor(u.qi_ring_virt[idx], lo, hi);
     u.qi_tail_idx = (idx + 1) & 0xFFU;
 }
 
@@ -252,8 +316,8 @@ bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec) {
         if (*u.qi_wait_virt == seq) {
             return true;
         }
-        std::uint32_t fsts = mmio_read32(u, REG_FSTS);
-        if ((fsts & FSTS_QI_ERR_MASK) != 0) {
+        std::uint32_t fsts = FstsReg::read(u);
+        if (FstsReg::has_qi_error(fsts)) {
             dprint("[IOMMU] ERROR: QI fault detected FSTS=0x");
             dprint_hex(fsts);
             dprint("\n\r");
@@ -320,11 +384,7 @@ bool ensure_context_table_for_unit(DrhdUnit& u, std::uint8_t bus, RamObject& boo
     u.context_tables_virt[bus] = reinterpret_cast<VtdEntry128*>(ctx_virt);
     clflush_range(u.context_tables_virt[bus], 4096);
 
-    u.root_table_virt[bus].hi = 0;
-    __asm__ volatile("" ::: "memory");
-    u.root_table_virt[bus].lo = ctx_phys.raw() | 0x1ULL; // Present
-    clflush_range(&u.root_table_virt[bus], sizeof(VtdEntry128));
-    flush_write_buffer(u);
+    publish_vtd_entry(u, u.root_table_virt[bus], ctx_phys.raw() | 0x1ULL, 0ULL); // Present
     if (g_iommu_caching_mode) {
         mark_context_cache_flush_pending();
     }
@@ -461,20 +521,20 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     }
 
     // Ensure TE/IRE/QIE are off before reconfiguring tables
-    std::uint32_t gsts = mmio_read32(u, REG_GSTS);
-    if ((gsts & GCMD_TE) && !set_gcmd_bit(u, GCMD_TE, false)) return false;
-    if ((gsts & GCMD_IRE) && !set_gcmd_bit(u, GCMD_IRE, false)) return false;
-    if ((gsts & GCMD_QIE) && !set_gcmd_bit(u, GCMD_QIE, false)) return false;
+    std::uint32_t gsts = GcmdReg::read_status(u);
+    if ((gsts & GCMD_TE) && !GcmdReg::update_persistent(u, 0, GCMD_TE)) return false;
+    if ((gsts & GCMD_IRE) && !GcmdReg::update_persistent(u, 0, GCMD_IRE)) return false;
+    if ((gsts & GCMD_QIE) && !GcmdReg::update_persistent(u, 0, GCMD_QIE)) return false;
 
     // 1. Configure Primary Fault Reporting (vector = IOMMU_FAULT_VECTOR)
     for (std::uint16_t i = 0; i < u.nfr_count; ++i) {
         std::uintptr_t fr_off = static_cast<std::uintptr_t>(u.fro_offset) + static_cast<std::uintptr_t>(i) * 16ULL;
         std::uint64_t hi = mmio_read64(u, fr_off + 8);
         if (hi & (1ULL << 63)) {
-            mmio_write64(u, fr_off + 8, 1ULL << 63);
+            clear_fault_record_overflow(u, i);
         }
     }
-    mmio_write32(u, REG_FSTS, FSTS_ALL_RW1C_MASK);
+    FstsReg::clear_all_rw1c(u);
     mmio_write32(u, REG_FEUADDR, 0);
     mmio_write32(u, REG_FEADDR, 0xFEE00000U | (static_cast<std::uint32_t>(oz::x86_64::getLocalAPICID()) << 12));
     mmio_write32(u, REG_FEDATA, oz::x86_64::IOMMU_FAULT_VECTOR);
@@ -483,7 +543,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     // 2. Set Root Table Address & latch via SRTP
     flush_write_buffer(u);
     mmio_write64(u, REG_RTADDR, u.root_table_phys.raw());
-    if (!trigger_gcmd_oneshot(u, GCMD_SRTP)) {
+    if (!GcmdReg::trigger_oneshot(u, GCMD_SRTP)) {
         dprint("[IOMMU] ERROR: GCMD.SRTP timeout\n\r");
         return false;
     }
@@ -496,7 +556,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
         mmio_write64(u, REG_IQT, 0);
         mmio_write64(u, REG_IQA, u.qi_ring_phys.raw()); // QS=0 (4 KiB = 256 descriptors), DW=0 (128-bit)
         u.qi_tail_idx = 0;
-        if (!set_gcmd_bit(u, GCMD_QIE, true)) {
+        if (!GcmdReg::update_persistent(u, GCMD_QIE)) {
             dprint("[IOMMU] ERROR: GCMD.QIE timeout\n\r");
             return false;
         }
@@ -506,7 +566,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     if (u.has_ir) {
         // IRTA: S = 7 -> 2^(7+1) = 256 entries, EIME = 0 (xAPIC mode)
         mmio_write64(u, REG_IRTA, u.irte_table_phys.raw() | 7ULL);
-        if (!trigger_gcmd_oneshot(u, GCMD_SIRTP)) {
+        if (!GcmdReg::trigger_oneshot(u, GCMD_SIRTP)) {
             dprint("[IOMMU] ERROR: GCMD.SIRTP timeout\n\r");
             return false;
         }
@@ -514,18 +574,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
             return false;
         }
         // Ensure CFI = 0 (Compatibility Format Interrupts blocked) while enabling IRE
-        std::uint32_t gsts_ire = mmio_read32(u, REG_GSTS) & ~(GCMD_ONESHOT_MASK | GCMD_CFI);
-        mmio_write32(u, REG_GCMD, gsts_ire | GCMD_IRE);
-        bool ire_ok = false;
-        for (std::uint32_t spin = 0; spin < 10000000; ++spin) {
-            std::uint32_t cur = mmio_read32(u, REG_GSTS);
-            if ((cur & GCMD_IRE) != 0 && (cur & GCMD_CFI) == 0) {
-                ire_ok = true;
-                break;
-            }
-            __asm__ volatile("pause");
-        }
-        if (!ire_ok) {
+        if (!GcmdReg::update_persistent(u, GCMD_IRE, GCMD_CFI)) {
             dprint("[IOMMU] ERROR: GCMD.IRE timeout\n\r");
             return false;
         }
@@ -536,7 +585,7 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     }
 
     // 6. Enable DMA Translation (TE)
-    if (!set_gcmd_bit(u, GCMD_TE, true)) {
+    if (!GcmdReg::update_persistent(u, GCMD_TE)) {
         dprint("[IOMMU] ERROR: GCMD.TE timeout\n\r");
         return false;
     }
@@ -587,11 +636,7 @@ std::optional<std::uint16_t> allocate_irte_raw(std::uint16_t segment, std::uint1
                              | (static_cast<std::uint64_t>(apic_id) << 40);   // DST (xAPIC)
             std::uint64_t hi = static_cast<std::uint64_t>(source_id)          // SID [15:0]
                              | (1ULL << 18);                                  // SVT=01b, SQ=00b
-            u->irte_table_virt[idx].hi = hi;
-            __asm__ volatile("" ::: "memory");
-            u->irte_table_virt[idx].lo = lo;
-            clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
-            flush_write_buffer(*u);
+            publish_vtd_entry(*u, u->irte_table_virt[idx], lo, hi);
             mark_iec_flush_pending();
             return static_cast<std::uint16_t>(idx);
         }
@@ -608,11 +653,7 @@ void free_irte_raw(std::uint16_t segment, std::uint16_t source_id, std::uint16_t
     if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return;
 
     std::size_t idx = static_cast<std::size_t>(irte_index);
-    u->irte_table_virt[idx].lo = 0;
-    __asm__ volatile("" ::: "memory");
-    u->irte_table_virt[idx].hi = 0;
-    clflush_range(&u->irte_table_virt[idx], sizeof(VtdEntry128));
-    flush_write_buffer(*u);
+    clear_vtd_entry(*u, u->irte_table_virt[idx]);
     // Defer clearing irte_used_bitmap until qi_flush_sync(..., inv_iec=true) succeeds
     u->pending_free_irte_bitmap[idx / 64] |= (1ULL << (idx % 64));
     mark_iec_flush_pending();
@@ -899,7 +940,7 @@ void flush_iotlb_if_pending() {
             if (!g_drhds[i].active) continue;
             flush_write_buffer(g_drhds[i]);
             if (need_qi && !qi_flush_sync(g_drhds[i], need_ctx, need_iotlb, need_iec)) {
-                std::uint32_t fsts = mmio_read32(g_drhds[i], REG_FSTS);
+                std::uint32_t fsts = FstsReg::read(g_drhds[i]);
                 dprint("[IOMMU] ERROR: qi_flush_sync failed on DRHD ");
                 dprint_dec(i);
                 dprint(" FSTS=0x");
@@ -945,11 +986,9 @@ bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev
 
     std::size_t idx = (static_cast<std::size_t>(dev) << 3) | static_cast<std::size_t>(func);
     // Write hi first (DID + AW), then lo (SLPTPTR + Present)
-    ctx_tbl[idx].hi = (static_cast<std::uint64_t>(did) << 8) | static_cast<std::uint64_t>(g_iommu_aw_bits & 0x7U);
-    __asm__ volatile("" ::: "memory");
-    ctx_tbl[idx].lo = (slpt_phys & ~0xFFFULL) | 0x1ULL;
-    clflush_range(&ctx_tbl[idx], sizeof(VtdEntry128));
-    flush_write_buffer(*u);
+    std::uint64_t lo = (slpt_phys & ~0xFFFULL) | 0x1ULL;
+    std::uint64_t hi = (static_cast<std::uint64_t>(did) << 8) | static_cast<std::uint64_t>(g_iommu_aw_bits & 0x7U);
+    publish_vtd_entry(*u, ctx_tbl[idx], lo, hi);
 
     if (g_iommu_caching_mode) {
         mark_context_cache_flush_pending();
@@ -967,11 +1006,7 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
     if (!ctx_tbl) return;
 
     std::size_t idx = (static_cast<std::size_t>(dev) << 3) | static_cast<std::size_t>(func);
-    ctx_tbl[idx].lo = 0;
-    __asm__ volatile("" ::: "memory");
-    ctx_tbl[idx].hi = 0;
-    clflush_range(&ctx_tbl[idx], sizeof(VtdEntry128));
-    flush_write_buffer(*u);
+    clear_vtd_entry(*u, ctx_tbl[idx]);
     mark_context_cache_flush_pending();
     mark_iotlb_flush_pending();
 }
@@ -988,8 +1023,8 @@ void handle_fault_interrupt() {
         DrhdUnit& u = g_drhds[u_idx];
         if (!u.active) continue;
 
-        std::uint32_t pre_fsts = mmio_read32(u, REG_FSTS);
-        if ((pre_fsts & FSTS_QI_ERR_MASK) != 0) {
+        std::uint32_t pre_fsts = FstsReg::read(u);
+        if (FstsReg::has_qi_error(pre_fsts)) {
             dprint("[IOMMU] ERROR: QI error detected in fault interrupt FSTS=0x");
             dprint_hex(pre_fsts);
             dprint("\n\r");
@@ -1024,7 +1059,7 @@ void handle_fault_interrupt() {
                 }
 
                 // Clear F bit (RW1C)
-                mmio_write64(u, fr_off + 8, 1ULL << 63);
+                clear_fault_record_overflow(u, i);
 
                 if (g_fault_callback) {
                     g_fault_callback(u.segment, sid, fi, reason, is_read);
@@ -1032,18 +1067,16 @@ void handle_fault_interrupt() {
             }
 
             // Re-read FSTS after clearing fault records and clear only Fault RW1C bits
-            std::uint32_t post_fsts = mmio_read32(u, REG_FSTS);
-            if ((post_fsts & FSTS_QI_ERR_MASK) != 0) {
+            std::uint32_t post_fsts = FstsReg::read(u);
+            if (FstsReg::has_qi_error(post_fsts)) {
                 dprint("[IOMMU] ERROR: QI error detected during fault drain FSTS=0x");
                 dprint_hex(post_fsts);
                 dprint("\n\r");
                 kernel_panic("IOMMU: QI error in fault interrupt");
             }
-            if (post_fsts & FSTS_FAULT_RW1C_MASK) {
-                mmio_write32(u, REG_FSTS, post_fsts & FSTS_FAULT_RW1C_MASK);
-            }
+            FstsReg::clear_fault_rw1c(u, post_fsts);
             ++iter;
-        } while ((mmio_read32(u, REG_FSTS) & ((1U << 1) | FSTS_FAULT_RW1C_MASK)) != 0 && iter < MAX_DRAIN_ITERS);
+        } while (FstsReg::has_pending_fault(FstsReg::read(u)) && iter < MAX_DRAIN_ITERS);
     }
 }
 

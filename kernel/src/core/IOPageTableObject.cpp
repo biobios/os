@@ -7,6 +7,32 @@
 
 namespace oz {
 
+void IoPageTable::map_entry(std::size_t idx, PhysFrame frame, std::uint64_t flags) {
+    if (idx >= ENTRY_COUNT) return;
+    entries[idx].set(frame, flags);
+    iommu::clflush_range(&entries[idx], sizeof(IoPageTableEntry));
+    iommu::mark_wbf_pending();
+    if (iommu::is_caching_mode()) {
+        iommu::mark_iotlb_flush_pending();
+    }
+}
+
+void IoPageTable::unmap_entry(std::size_t idx) {
+    if (idx >= ENTRY_COUNT || !entries[idx].isPresent()) return;
+    entries[idx].clear();
+    iommu::clflush_range(&entries[idx], sizeof(IoPageTableEntry));
+    iommu::mark_wbf_pending();
+    iommu::mark_iotlb_flush_pending();
+}
+
+void IoPageTable::clear_all() {
+    for (std::size_t i = 0; i < ENTRY_COUNT; ++i) {
+        entries[i].clear();
+    }
+    iommu::clflush_range(this, sizeof(IoPageTable));
+    iommu::mark_wbf_pending();
+}
+
 IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::IOPageTableObject),
       hw_phys_(hw_phys),
@@ -14,8 +40,7 @@ IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
       domain_id_{},
       level_(level) {
     auto* b = std::construct_at(phys_to_virt<Body>(hw_phys_));
-    b->hw.clear();
-    iommu::clflush_range(&b->hw, sizeof(IoPageTable));
+    b->hw.clear_all();
 }
 
 IOPageTableObject::~IOPageTableObject() {
@@ -25,9 +50,7 @@ IOPageTableObject::~IOPageTableObject() {
             cdt_remove_and_reparent(&shadows[i]);
         }
     }
-    IoPageTable* hw = hw_table();
-    hw->clear();
-    iommu::clflush_range(hw, sizeof(IoPageTable));
+    hw_table()->clear_all();
 }
 
 int IOPageTableObject::map_child_table(std::size_t idx, Capability* child_slot) {
@@ -45,12 +68,7 @@ int IOPageTableObject::map_child_table(std::size_t idx, Capability* child_slot) 
     }
 
     child_iopt->add_ref();
-    (*hw)[idx].set(child_iopt->phys_addr(), IoPageTableEntry::READ | IoPageTableEntry::WRITE);
-    iommu::clflush_range(&(*hw)[idx], sizeof(IoPageTableEntry));
-    if (iommu::is_caching_mode()) {
-        iommu::mark_iotlb_flush_pending();
-    }
-    iommu::mark_wbf_pending();
+    hw->map_entry(idx, child_iopt->phys_addr(), IoPageTableEntry::READ | IoPageTableEntry::WRITE);
 
     shadow->init_internal_node(CapType::IoPtShadow, static_cast<std::uint16_t>(idx));
     cdt_insert_child(child_slot, shadow);
@@ -98,12 +116,7 @@ int IOPageTableObject::map_frame(std::size_t idx, Capability* frame_slot, std::u
         !base_frame.try_next(page_offset, target_phys)) {
         return SYS_ERR_INVALID;
     }
-    (*hw)[idx].set(target_phys, pte_flags);
-    iommu::clflush_range(&(*hw)[idx], sizeof(IoPageTableEntry));
-    if (iommu::is_caching_mode()) {
-        iommu::mark_iotlb_flush_pending();
-    }
-    iommu::mark_wbf_pending();
+    hw->map_entry(idx, target_phys, pte_flags);
 
     shadow->init_internal_node(CapType::IoPtShadow, static_cast<std::uint16_t>(idx));
     cdt_insert_child(frame_slot, shadow);
@@ -151,11 +164,7 @@ void io_pt_shadow_release(CdtNode* node) {
 
     if (idx < 512) {
         IoPageTable* hw = ShadowedTableBody<IoPageTable>::hw_from_shadow_node(node, idx);
-        if ((*hw)[idx].isPresent()) {
-            (*hw)[idx].clear();
-            iommu::clflush_range(&(*hw)[idx], sizeof(IoPageTableEntry));
-            iommu::mark_iotlb_flush_pending();
-        }
+        hw->unmap_entry(idx);
     }
 
     node->reset_node();
