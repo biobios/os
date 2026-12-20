@@ -55,44 +55,43 @@ struct BdfKey {
 struct IommuGroupEntry;
 
 struct PciDeviceEntry {
-    std::uint16_t segment{0};
-    std::uint8_t  bus{0};
-    std::uint8_t  dev{0};
-    std::uint8_t  func{0};
-
-    std::uint16_t vendor_id{0};
-    std::uint16_t device_id{0};
-    std::uint8_t  base_class{0};
-    std::uint8_t  sub_class{0};
-    std::uint8_t  prog_if{0};
-    std::uint8_t  header_type{0};
-
-    bool          is_bridge{false};
-    bool          is_multifunction{false};
-    bool          is_pcie{false};
-    std::uint8_t  device_port_type{0};
-    bool          has_flr{false};
-    std::uint8_t  pcie_cap_offset{0};
-    bool          acs_isolated{false};
-    std::uint8_t  secondary_bus{0};
-    std::uint8_t  subordinate_bus{0};
-
-    std::uintptr_t config_virt{0};
-    PciBarInfo     bars[6]{};
-    std::uint32_t  raw_bars[6]{};
-    MsixInfo       msix{};
-    MsiInfo        msi{};
-
     Capability        irq_cslots[MAX_DEVICE_IRQS]{};
-    iommu::UniqueIrte irte_handles[MAX_DEVICE_IRQS]{};
-    bool              irq_active[MAX_DEVICE_IRQS]{};
 
-    IommuGroupEntry* group{nullptr};
-    std::uint32_t    ref_count{0};
-    bool             has_alias_sid{false};
-    std::uint16_t    alias_sid{0};
-    std::uint64_t    flr_start_tsc{0};
-    bool             flr_in_progress{false};
+    std::uintptr_t    config_virt{0};
+    IommuGroupEntry*  group{nullptr};
+    std::uint64_t     flr_start_tsc{0};
+    PciBarInfo        bars[6]{};
+
+    std::uint32_t     ref_count{0};
+    MsixInfo          msix{};
+    std::uint32_t     raw_bars[6]{};
+    iommu::UniqueIrte irte_handles[MAX_DEVICE_IRQS]{};
+
+    std::uint16_t     segment{0};
+    std::uint16_t     vendor_id{0};
+    std::uint16_t     device_id{0};
+    std::uint16_t     alias_sid{0};
+
+    std::uint8_t      bus{0};
+    std::uint8_t      dev{0};
+    std::uint8_t      func{0};
+    std::uint8_t      base_class{0};
+    std::uint8_t      sub_class{0};
+    std::uint8_t      prog_if{0};
+    std::uint8_t      header_type{0};
+    bool              is_bridge{false};
+    bool              is_multifunction{false};
+    bool              is_pcie{false};
+    std::uint8_t      device_port_type{0};
+    bool              has_flr{false};
+    std::uint8_t      pcie_cap_offset{0};
+    bool              acs_isolated{false};
+    std::uint8_t      secondary_bus{0};
+    std::uint8_t      subordinate_bus{0};
+    bool              has_alias_sid{false};
+    bool              flr_in_progress{false};
+    MsiInfo           msi{};
+    bool              irq_active[MAX_DEVICE_IRQS]{};
 
     std::uint32_t segment_bdf() const {
         return (static_cast<std::uint32_t>(segment) << 16) |
