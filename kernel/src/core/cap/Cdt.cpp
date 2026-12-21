@@ -1,9 +1,8 @@
 #include "core/cap/Cdt.hpp"
-#include "core/cap/Capability.hpp"
 
 namespace oz {
 
-static CdtNode       g_revoke_root{};
+static CdtRoot       g_revoke_root{};
 static ObjectHeader* g_dead_head = nullptr;
 static ObjectHeader* g_dead_tail = nullptr;
 static bool          g_in_drain  = false;
@@ -12,7 +11,23 @@ bool is_in_destruction_drain() {
     return g_in_drain;
 }
 
-static void enqueue_dead_object(ObjectHeader* obj) {
+namespace {
+
+inline CdtLink* first_child_of(CdtHeader* parent) {
+    return parent->is_cdt_root()
+        ? reinterpret_cast<CdtRoot*>(parent)->child_
+        : reinterpret_cast<CdtNode*>(parent)->child_;
+}
+
+inline void set_first_child_of(CdtHeader* parent, CdtLink* child) {
+    if (parent->is_cdt_root()) {
+        reinterpret_cast<CdtRoot*>(parent)->child_ = child;
+    } else {
+        reinterpret_cast<CdtNode*>(parent)->child_ = child;
+    }
+}
+
+void enqueue_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     obj->next_dead_ = nullptr;
     if (g_dead_tail) {
@@ -23,7 +38,7 @@ static void enqueue_dead_object(ObjectHeader* obj) {
     g_dead_tail = obj;
 }
 
-static ObjectHeader* pop_dead_object() {
+ObjectHeader* pop_dead_object() {
     ObjectHeader* obj = g_dead_head;
     if (!obj) return nullptr;
     g_dead_head = obj->next_dead_;
@@ -34,36 +49,42 @@ static ObjectHeader* pop_dead_object() {
     return obj;
 }
 
-static void clear_internal_node(CdtNode* node) {
-    node->reset_node();
-}
-
-static void release_cdt_node_nonrecursive(CdtNode* node) {
+void release_cdt_node_nonrecursive(CdtLink* node) {
     if (!node) return;
-    if (node->is_pt_shadow()) {
-        pt_shadow_release(node);
-        return;
+    switch (node->type()) {
+        case CapType::PtTableShadow:
+            pt_table_shadow_release(node);
+            return;
+        case CapType::PtFrameShadow:
+            pt_frame_shadow_release(node);
+            return;
+        case CapType::IoPtShadow:
+            io_pt_shadow_release(node);
+            return;
+        case CapType::RamRoot:
+            reinterpret_cast<CdtNode*>(node)->reset_node();
+            return;
+        case CapType::CdtRoot:
+            kernel_panic("release_cdt_node_nonrecursive: CdtRoot cannot be released");
+        default:
+            release_cap_slot_node(reinterpret_cast<CdtNode*>(node));
+            return;
     }
-    if (node->is_io_pt_shadow()) {
-        io_pt_shadow_release(node);
-        return;
-    }
-    if (node->is_ram_root()) {
-        clear_internal_node(node);
-        return;
-    }
-    static_cast<Capability*>(node)->release_and_clear();
 }
 
-static void drain_destruction_loop() {
+void drain_destruction_loop() {
     while (g_revoke_root.first_child() != nullptr || g_dead_head != nullptr) {
         // 優先順位 A: g_revoke_root 配下の葉ノードを 1 つ取り出して解放
-        if (CdtNode* curr = g_revoke_root.first_child()) {
-            while (curr->first_child() != nullptr) {
-                curr = curr->first_child();
+        if (CdtLink* curr = g_revoke_root.first_child()) {
+            while (!curr->is_shadow_node()) {
+                auto* node = reinterpret_cast<CdtNode*>(curr);
+                if (node->first_child() == nullptr) {
+                    break;
+                }
+                curr = node->first_child();
             }
-            CdtNode* p = curr->parent();
-            p->set_first_child(curr->next_sibling());
+            CdtHeader* p = curr->parent();
+            set_first_child_of(p, curr->next_sibling());
             curr->set_parent(nullptr);
             curr->set_next_sibling(nullptr);
             release_cdt_node_nonrecursive(curr);
@@ -76,40 +97,34 @@ static void drain_destruction_loop() {
     }
 }
 
-static void drain_destruction() {
+void drain_destruction() {
     if (g_in_drain) return;
     g_in_drain = true;
     drain_destruction_loop();
     g_in_drain = false;
 }
 
-void release_dead_object(ObjectHeader* obj) {
-    if (!obj) return;
-    enqueue_dead_object(obj);
-    if (!g_in_drain) {
-        drain_destruction();
-    }
-}
-
-void cdt_insert_child(CdtNode* parent, CdtNode* child) {
+void cdt_insert_child_impl(CdtHeader* parent, CdtLink* child) {
     if (!parent || !child) return;
     if (child->parent() != nullptr) {
         kernel_panic("cdt_insert_child: already linked");
     }
     child->set_parent(parent);
     if (!child->is_shadow_node()) {
-        child->set_first_child(nullptr);
+        reinterpret_cast<CdtNode*>(child)->set_first_child(nullptr);
     }
-    child->set_next_sibling(parent->first_child());
-    parent->set_first_child(child);
+    child->set_next_sibling(first_child_of(parent));
+    set_first_child_of(parent, child);
 }
 
-static void unlink_and_reparent_cdt_node(CdtNode* target) {
-    CdtNode* parent = target->parent();
-    CdtNode* first_child = target->first_child();
-    CdtNode* last_child = nullptr;
-    for (CdtNode* c = first_child; c != nullptr; ) {
-        CdtNode* next = c->next_sibling();
+void unlink_and_reparent_cdt_node(CdtLink* target) {
+    CdtHeader* parent = target->parent();
+    CdtLink* first_child = target->is_shadow_node()
+        ? nullptr
+        : reinterpret_cast<CdtNode*>(target)->first_child();
+    CdtLink* last_child = nullptr;
+    for (CdtLink* c = first_child; c != nullptr; ) {
+        CdtLink* next = c->next_sibling();
         c->set_parent(parent);
         if (!parent) {
             c->set_next_sibling(nullptr);
@@ -119,15 +134,15 @@ static void unlink_and_reparent_cdt_node(CdtNode* target) {
     }
 
     if (parent) {
-        if (parent->first_child() == target) {
+        if (first_child_of(parent) == target) {
             if (last_child) {
                 last_child->set_next_sibling(target->next_sibling());
-                parent->set_first_child(first_child);
+                set_first_child_of(parent, first_child);
             } else {
-                parent->set_first_child(target->next_sibling());
+                set_first_child_of(parent, target->next_sibling());
             }
         } else {
-            CdtNode* prev = parent->first_child();
+            CdtLink* prev = first_child_of(parent);
             while (prev && prev->next_sibling() != target) {
                 prev = prev->next_sibling();
             }
@@ -145,12 +160,50 @@ static void unlink_and_reparent_cdt_node(CdtNode* target) {
 
     target->set_parent(nullptr);
     if (!target->is_shadow_node()) {
-        target->set_first_child(nullptr);
+        reinterpret_cast<CdtNode*>(target)->set_first_child(nullptr);
     }
     target->set_next_sibling(nullptr);
 }
 
-void cdt_remove_and_reparent(CdtNode* target) {
+void cdt_revoke_children_impl(CdtHeader* root) {
+    if (!root) return;
+    CdtLink* first = first_child_of(root);
+    if (!first) return;
+
+    // root の直接の子リスト全体を g_revoke_root 配下へ O(直接の子数) で移譲 (splice)
+    CdtLink* last = nullptr;
+    for (CdtLink* c = first; c != nullptr; c = c->next_sibling()) {
+        c->set_parent(g_revoke_root.cdt_header());
+        last = c;
+    }
+    last->set_next_sibling(g_revoke_root.first_child());
+    g_revoke_root.set_first_child(first);
+    set_first_child_of(root, nullptr);
+
+    if (!g_in_drain) {
+        drain_destruction();
+    }
+}
+
+} // namespace
+
+void release_dead_object(ObjectHeader* obj) {
+    if (!obj) return;
+    enqueue_dead_object(obj);
+    if (!g_in_drain) {
+        drain_destruction();
+    }
+}
+
+void cdt_insert_child(CdtRoot* parent, CdtLink* child) {
+    cdt_insert_child_impl(parent ? parent->cdt_header() : nullptr, child);
+}
+
+void cdt_insert_child(CdtNode* parent, CdtLink* child) {
+    cdt_insert_child_impl(parent ? parent->cdt_header() : nullptr, child);
+}
+
+void cdt_remove_and_reparent(CdtLink* target) {
     if (!target || target->is_null_node()) return;
 
     unlink_and_reparent_cdt_node(target);
@@ -166,28 +219,17 @@ void cdt_remove_and_reparent(CdtNode* target) {
     g_in_drain = false;
 }
 
-void cdt_revoke_subtree(CdtNode* root) {
-    if (!root || root->is_null_node()) return;
-    cdt_revoke_children(root);
+void cdt_revoke_children(CdtRoot* root) {
+    cdt_revoke_children_impl(root ? root->cdt_header() : nullptr);
 }
 
 void cdt_revoke_children(CdtNode* root) {
-    if (!root || !root->first_child()) return;
+    cdt_revoke_children_impl(root ? root->cdt_header() : nullptr);
+}
 
-    // root の直接の子リスト全体を g_revoke_root 配下へ O(直接の子数) で移譲 (splice)
-    CdtNode* first = root->first_child();
-    CdtNode* last  = nullptr;
-    for (CdtNode* c = first; c != nullptr; c = c->next_sibling()) {
-        c->set_parent(&g_revoke_root);
-        last = c;
-    }
-    last->set_next_sibling(g_revoke_root.first_child());
-    g_revoke_root.set_first_child(first);
-    root->set_first_child(nullptr);
-
-    if (!g_in_drain) {
-        drain_destruction();
-    }
+void cdt_revoke_subtree(CdtNode* root) {
+    if (!root || root->is_null_node()) return;
+    cdt_revoke_children(root);
 }
 
 } // namespace oz

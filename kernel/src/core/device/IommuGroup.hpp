@@ -22,8 +22,8 @@ struct BdfKey {
 };
 
 struct IommuGroupEntry {
-    Capability      ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
-    Capability      fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif
+    IOPageTableSlot ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
+    SendNotifSlot   fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif
 
     PciDeviceEntry* devices[MAX_GROUP_BDFS]{};      // Endpoints only (exposed to userspace)
     std::size_t     device_count{0};
@@ -45,9 +45,9 @@ struct IommuGroupEntry {
     void add_ref();
     void release_ref();
 
-    [[nodiscard]] int bind_ioas(Capability* iopt_slot);
+    [[nodiscard]] int bind_ioas(CapSlotPtr iopt_slot);
     int unbind_ioas();
-    [[nodiscard]] int set_fault_notification(Capability* notif_slot, NotifMask mask);
+    [[nodiscard]] int set_fault_notification(CapSlotPtr notif_slot, NotifMask mask);
     void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
     static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);

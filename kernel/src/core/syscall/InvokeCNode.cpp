@@ -21,11 +21,11 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
     auto* cnode = cnode_cap->cnode;
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(*resolved.slot, cptr, resolved.parent_rights);
+        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights, resolved.cnode_slot);
     };
 
     auto resolve_src = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(*resolved.slot, cptr, resolved.parent_rights);
+        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights, resolved.cnode_slot);
     };
 
     auto op = static_cast<CNodeOp>(args.op);

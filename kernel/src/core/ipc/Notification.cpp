@@ -32,7 +32,7 @@ void Notification::on_recv_cap_destroyed() {
     }
 }
 
-int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, NotifMask mask) {
+int Notification::bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, NotifMask mask) {
     if (!self_slot || !parent_slot || parent_slot->is_null()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
@@ -45,9 +45,9 @@ int Notification::bind_parent(Capability* self_slot, Capability* parent_slot, No
         return static_cast<int>(SYS_ERR_INVALID);
     }
 
-    // Pin owner and parent via stack Capabilities while releasing existing parent_cslot
-    Capability self_pin;
-    Capability parent_pin;
+    // Pin owner and parent via stack CapSlots while releasing existing parent_cslot
+    CapSlot self_pin;
+    CapSlot parent_pin;
     cap_derive_temp(self_slot, &self_pin);
     cap_derive_temp(parent_slot, &parent_pin);
 
@@ -97,7 +97,7 @@ void Notification::signal(std::uint64_t lo, std::uint64_t hi) {
             break;
         }
 
-        auto pcap = TypedCap<SendNotificationData>::from(&cur->parent_cslot);
+        const auto* pcap = cur->parent_cslot.get();
         if (!pcap || !pcap->notification) {
             break;
         }

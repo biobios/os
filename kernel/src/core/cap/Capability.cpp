@@ -46,7 +46,7 @@ void destroy_dead_object(ObjectHeader* obj) {
     }
 }
 
-void acquire_slot_references(Capability* slot) {
+void acquire_slot_references(CapSlotPtr slot) {
     if (!slot) return;
     switch (slot->type()) {
         case CapType::Frame:
@@ -126,10 +126,12 @@ void acquire_slot_references(Capability* slot) {
                 c->cnode->add_ref();
             }
             break;
-        case CapType::PtShadow:
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
-            kernel_panic("acquire_slot_references: internal CDT node reached Capability path");
+        case CapType::CdtRoot:
+            kernel_panic("acquire_slot_references: internal CDT node reached CapSlot path");
     }
 }
 
@@ -154,47 +156,64 @@ void BindingTraits<BindingSlotKind::DeviceIrq>::on_release(PciDeviceEntry* owner
 
 namespace {
 
+template <typename DataT>
+inline DataT* slot_data_at(CdtNode* node) {
+    return std::launder(reinterpret_cast<DataT*>(
+        reinterpret_cast<std::uint8_t*>(node) + 32));
+}
+
+template <typename DataT>
+inline const DataT* slot_data_at(const CdtNode* node) {
+    return std::launder(reinterpret_cast<const DataT*>(
+        reinterpret_cast<const std::uint8_t*>(node) + 32));
+}
+
+inline void clear_cap_slot_node(CdtNode* node) {
+    __builtin_memset(reinterpret_cast<std::uint8_t*>(node) + 32, 0, 32);
+    node->reset_node();
+}
+
 template <BindingSlotKind K>
-void* extract_verified_binding_owner(const Capability* slot) {
-    if (!BindingTraits<K>::matches_type(slot->type())) {
-        kernel_panic("Capability::release_and_clear: BindingSlotKind/CapType mismatch");
+void* extract_verified_binding_owner(const CdtNode* node) {
+    if (!BindingTraits<K>::matches_type(node->type())) {
+        kernel_panic("release_cap_slot_node: BindingSlotKind/CapType mismatch");
     }
     if constexpr (BindingTraits<K>::has_release_hook) {
-        return slot->binding_owner_as<K>();
+        return slot_data_at<typename BindingTraits<K>::CapData>(node)->binding_owner;
     }
     return nullptr;
 }
 
-void* extract_binding_owner_verified(const Capability* slot, BindingSlotKind kind) {
+void* extract_binding_owner_verified(const CdtNode* node, BindingSlotKind kind) {
     switch (kind) {
         case BindingSlotKind::None:
             return nullptr;
         case BindingSlotKind::ThreadVSpace:
-            return extract_verified_binding_owner<BindingSlotKind::ThreadVSpace>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::ThreadVSpace>(node);
         case BindingSlotKind::ThreadFaultEp:
-            return extract_verified_binding_owner<BindingSlotKind::ThreadFaultEp>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::ThreadFaultEp>(node);
         case BindingSlotKind::ThreadFaultNotif:
-            return extract_verified_binding_owner<BindingSlotKind::ThreadFaultNotif>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::ThreadFaultNotif>(node);
         case BindingSlotKind::ThreadOwnSchedNode:
-            return extract_verified_binding_owner<BindingSlotKind::ThreadOwnSchedNode>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::ThreadOwnSchedNode>(node);
         case BindingSlotKind::NotifParent:
-            return extract_verified_binding_owner<BindingSlotKind::NotifParent>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::NotifParent>(node);
         case BindingSlotKind::EndpointBoundNotif:
-            return extract_verified_binding_owner<BindingSlotKind::EndpointBoundNotif>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::EndpointBoundNotif>(node);
         case BindingSlotKind::SchedNodeBoundNotif:
-            return extract_verified_binding_owner<BindingSlotKind::SchedNodeBoundNotif>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::SchedNodeBoundNotif>(node);
         case BindingSlotKind::SchedNodeCallee:
-            return extract_verified_binding_owner<BindingSlotKind::SchedNodeCallee>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::SchedNodeCallee>(node);
         case BindingSlotKind::IrqNotif:
-            return extract_verified_binding_owner<BindingSlotKind::IrqNotif>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::IrqNotif>(node);
         case BindingSlotKind::IommuGroupIoas:
-            return extract_verified_binding_owner<BindingSlotKind::IommuGroupIoas>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::IommuGroupIoas>(node);
         case BindingSlotKind::IommuGroupFaultNotif:
-            return extract_verified_binding_owner<BindingSlotKind::IommuGroupFaultNotif>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::IommuGroupFaultNotif>(node);
         case BindingSlotKind::DeviceIrq:
-            return extract_verified_binding_owner<BindingSlotKind::DeviceIrq>(slot);
+            return extract_verified_binding_owner<BindingSlotKind::DeviceIrq>(node);
     }
-    kernel_panic("Capability::release_and_clear: invalid BindingSlotKind");
+    kernel_panic("release_cap_slot_node: invalid BindingSlotKind");
 }
 
 template <BindingSlotKind K>
@@ -252,138 +271,127 @@ void dispatch_binding_cslot_release_internal(BindingSlotKind kind, void* owner, 
 
 } // namespace
 
-void Capability::release_and_clear() {
-    CapType t = type();
+void release_cap_slot_node(CdtNode* node) {
+    if (!node) return;
+    CapType t = node->type();
     if (t == CapType::Null) return;
-    if (parent() != nullptr || first_child() != nullptr) {
-        kernel_panic("Capability::release_and_clear: called on linked CDT node");
+    if (node->parent() != nullptr || node->first_child() != nullptr) {
+        kernel_panic("release_cap_slot_node: called on linked CDT node");
     }
 
     if (t == CapType::Placeholder) {
-        Thread* owner = nullptr;
-        if (auto ph = TypedCap<PlaceholderData>::from(this)) {
-            owner = ph->owner_thread;
-            ph->owner_thread = nullptr;
-        }
+        auto* ph = slot_data_at<PlaceholderData>(node);
+        Thread* owner = ph->owner_thread;
+        ph->owner_thread = nullptr;
         // スロットを先に Null 化してからキャンセル処理を行い、再帰・中途半端な残存を防止
-        clear_without_release();
+        clear_cap_slot_node(node);
         if (owner && owner->state == ThreadState::BlockedOnRecv) {
             owner->cancel_ipc();
         }
         return;
     }
 
-    bool is_binding = is_kernel_binding();
-    BindingSlotKind bkind = binding_kind();
-    void* bowner = is_binding ? extract_binding_owner_verified(this, bkind) : nullptr;
+    bool is_binding = node->is_kernel_binding();
+    BindingSlotKind bkind = node->binding_kind();
+    void* bowner = is_binding ? extract_binding_owner_verified(node, bkind) : nullptr;
     void* btarget = nullptr;
 
-    ObjectHeader*    obj_to_release = nullptr;
+    ObjectHeader*    obj_to_release    = nullptr;
     Endpoint*        recv_ep_notify    = nullptr;
     Endpoint*        send_ep_notify    = nullptr;
     Notification*    recv_notif_notify = nullptr;
     IRQHandler*      irq_h             = nullptr;
-    IommuGroupEntry* iommu_grp_ptr  = nullptr;
-    PciDeviceEntry*  pci_dev_ptr    = nullptr;
+    IommuGroupEntry* iommu_grp_ptr     = nullptr;
+    PciDeviceEntry*  pci_dev_ptr       = nullptr;
 
     switch (t) {
         case CapType::Null:
         case CapType::Placeholder:
             return;
         case CapType::Frame:
-            if (auto f = TypedCap<FrameData>::from(this)) {
-                pci_dev_ptr = f->owner_device;
-            }
+            pci_dev_ptr = slot_data_at<FrameData>(node)->owner_device;
             break;
         case CapType::IOPort:
         case CapType::DeviceControl:
             break;
         case CapType::IommuGroup:
-            if (auto g = TypedCap<IommuGroupData>::from(this)) {
-                iommu_grp_ptr = g->group;
-            }
+            iommu_grp_ptr = slot_data_at<IommuGroupData>(node)->group;
             break;
         case CapType::Device:
-            if (auto d = TypedCap<DeviceData>::from(this)) {
-                pci_dev_ptr = d->device;
-            }
+            pci_dev_ptr = slot_data_at<DeviceData>(node)->device;
             break;
-        case CapType::IRQHandler:
-            if (auto irq = TypedCap<IRQHandlerData>::from(this)) {
-                irq_h = irq->handler;
-                if (!irq_h && irq->vector < 256) {
-                    irq_h = &g_irq_handlers[irq->vector];
-                }
-                if (is_binding) btarget = irq_h;
+        case CapType::IRQHandler: {
+            const auto* irq = slot_data_at<IRQHandlerData>(node);
+            irq_h = irq->handler;
+            if (!irq_h && irq->vector < 256) {
+                irq_h = &g_irq_handlers[irq->vector];
             }
+            if (is_binding) btarget = irq_h;
             break;
+        }
         case CapType::Ram:
-            if (auto r = TypedCap<RamData>::from(this)) {
-                obj_to_release = r->ram;
-            }
+            obj_to_release = slot_data_at<RamData>(node)->ram;
             break;
         case CapType::PageTable:
-        case CapType::VSpace:
-            if (auto pt = TypedCap<PageTableData>::from(this)) {
-                obj_to_release = pt->self_pt;
-                if (is_binding) btarget = pt->self_pt;
-            }
+        case CapType::VSpace: {
+            const auto* pt = slot_data_at<PageTableData>(node);
+            obj_to_release = pt->self_pt;
+            if (is_binding) btarget = pt->self_pt;
             break;
-        case CapType::IOPageTable:
-            if (auto iopt = TypedCap<IOPageTableData>::from(this)) {
-                obj_to_release = iopt->table;
-                if (is_binding) btarget = iopt->table;
-            }
+        }
+        case CapType::IOPageTable: {
+            const auto* iopt = slot_data_at<IOPageTableData>(node);
+            obj_to_release = iopt->table;
+            if (is_binding) btarget = iopt->table;
             break;
-        case CapType::RecvEndpoint:
-            if (auto recv = TypedCap<RecvEndpointData>::from(this)) {
-                recv_ep_notify = recv->endpoint;
-                obj_to_release = recv->endpoint;
-            }
+        }
+        case CapType::RecvEndpoint: {
+            const auto* recv = slot_data_at<RecvEndpointData>(node);
+            recv_ep_notify = recv->endpoint;
+            obj_to_release = recv->endpoint;
             break;
-        case CapType::SendEndpoint:
-            if (auto send = TypedCap<SendEndpointData>::from(this)) {
-                send_ep_notify = send->endpoint;
-                obj_to_release = send->endpoint;
-                if (is_binding) btarget = send->endpoint;
-            }
+        }
+        case CapType::SendEndpoint: {
+            const auto* send = slot_data_at<SendEndpointData>(node);
+            send_ep_notify = send->endpoint;
+            obj_to_release = send->endpoint;
+            if (is_binding) btarget = send->endpoint;
             break;
-        case CapType::RecvNotification:
-            if (auto n = TypedCap<RecvNotificationData>::from(this)) {
-                recv_notif_notify = n->notification;
-                obj_to_release = n->notification;
-            }
+        }
+        case CapType::RecvNotification: {
+            const auto* n = slot_data_at<RecvNotificationData>(node);
+            recv_notif_notify = n->notification;
+            obj_to_release = n->notification;
             break;
-        case CapType::SendNotification:
-            if (auto n = TypedCap<SendNotificationData>::from(this)) {
-                obj_to_release = n->notification;
-                if (is_binding) btarget = n->notification;
-            }
+        }
+        case CapType::SendNotification: {
+            const auto* n = slot_data_at<SendNotificationData>(node);
+            obj_to_release = n->notification;
+            if (is_binding) btarget = n->notification;
             break;
-        case CapType::SchedNode:
-            if (auto b = TypedCap<SchedNodeData>::from(this)) {
-                obj_to_release = b->sched_node;
-                if (is_binding) btarget = b->sched_node;
-            }
+        }
+        case CapType::SchedNode: {
+            const auto* b = slot_data_at<SchedNodeData>(node);
+            obj_to_release = b->sched_node;
+            if (is_binding) btarget = b->sched_node;
             break;
+        }
         case CapType::TCB:
-            if (auto tc = TypedCap<TcbData>::from(this)) {
-                obj_to_release = tc->tcb;
-            }
+            obj_to_release = slot_data_at<TcbData>(node)->tcb;
             break;
         case CapType::CNode:
-            if (auto cn = TypedCap<CNodeData>::from(this)) {
-                obj_to_release = cn->cnode;
-            }
+            obj_to_release = slot_data_at<CNodeData>(node)->cnode;
             break;
-        case CapType::PtShadow:
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
-            kernel_panic("Capability::release_and_clear: internal CDT node reached Capability path");
+        case CapType::CdtRoot:
+            kernel_panic("release_cap_slot_node: internal CDT node reached CapSlot path");
     }
 
     // 先行してスロットを Null 化し、コールバック／デストラクタ内の再入 UAF・WAF を防止
-    clear_without_release();
+    clear_cap_slot_node(node);
 
     if (is_binding && bowner) {
         dispatch_binding_cslot_release_internal(bkind, bowner, btarget);

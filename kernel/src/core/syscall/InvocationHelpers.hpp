@@ -15,14 +15,14 @@
 namespace oz {
 
 struct InputCapResult {
-    Capability* slot{nullptr};
+    CapSlotPtr slot{nullptr};
     int tier1_err{0};
 };
 
 // Validates r12 input Cap according to rax[5:4] (IpcSendCapMode),
 // enforcing the same CommRights::GRANT and SlotRights::DUPLICATE rules as SendEndpoint IPC.
 inline InputCapResult resolve_invocation_input_cap(
-    Thread* ctx, const Capability* receiver_slot, const InvocationArgs& args, bool required) {
+    Thread* ctx, ConstCapSlotPtr receiver_slot, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
             return {nullptr, SYS_ERR_INVALID};
@@ -56,7 +56,7 @@ inline InputCapResult resolve_invocation_input_cap(
 }
 
 struct OutputSlotResult {
-    Capability* slot{nullptr};
+    CapSlot* slot{nullptr};
     int tier1_err{0};
 };
 
@@ -134,13 +134,13 @@ template <typename OpEnum>
     if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
         return {nullptr, SYS_ERR_PERM};
     }
-    if (!res.slot) {
+    if (!res.cnode_slot) {
         return {nullptr, SYS_ERR_INVALID_CPTR};
     }
-    if (!res.slot->is_null()) {
+    if (!res.cnode_slot->is_null()) {
         return {nullptr, SYS_ERR_SLOT_OCCUPIED};
     }
-    return {res.slot, 0};
+    return {res.cnode_slot, 0};
 }
 
 [[nodiscard]] inline OutputSlotResult resolve_invocation_output_slot(
@@ -154,7 +154,7 @@ inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
     return true;
 }
 
-inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_slot, const InvocationArgs& args) {
+inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlotPtr receiver_slot, const InvocationArgs& args) {
     // CapMode=00: self-derive from receiver_slot; CapMode=10/01: explicit parent in r12
     // payload[0] = requested_rights, payload[1] = badge/mask_lo, payload[2] = mask_hi, recv_cptr (r13) = dest_cptr
     if (!receiver_slot || receiver_slot->is_null()) {
@@ -170,7 +170,7 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, Capability* receiver_
         return InvocationOutcome::tier1Error(out.tier1_err);
     }
 
-    Capability* parent_slot = in.slot ? in.slot : receiver_slot;
+    CapSlotPtr parent_slot = in.slot ? in.slot : receiver_slot;
     CapRights requested_rights{};
     if (!parse_cap_rights_arg(args.payload[0], requested_rights)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));

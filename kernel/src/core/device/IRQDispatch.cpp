@@ -16,9 +16,9 @@ IRQHandler::~IRQHandler() {
     }
 }
 
-bool IRQHandler::setNotification(Capability* notif_slot, NotifMask mask) {
-    Capability notif_pin;
-    if (notif_slot != nullptr) {
+bool IRQHandler::setNotification(CapSlotPtr notif_slot, NotifMask mask) {
+    CapSlot notif_pin;
+    if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
     }
     if (!notif_cslot.is_null()) {

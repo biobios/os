@@ -142,15 +142,15 @@ public:
     [[nodiscard]] CNode* retype_cnode(std::uint8_t size_bits) {
         if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) return nullptr;
         std::size_t slot_count = 1ULL << size_bits;
-        if (slot_count > (SIZE_MAX / sizeof(Capability))) return nullptr;
-        std::size_t slots_bytes = slot_count * sizeof(Capability);
+        if (slot_count > (SIZE_MAX / sizeof(CapSlot))) return nullptr;
+        std::size_t slots_bytes = slot_count * sizeof(CapSlot);
 
         std::size_t hdr_off = 0;
         if (!align_up_checked(front_offset_, alignof(CNode), hdr_off)) return nullptr;
         if (hdr_off > tail_offset_ || sizeof(CNode) > tail_offset_ - hdr_off) return nullptr;
 
         std::size_t arr_off = 0;
-        if (!align_up_checked(hdr_off + sizeof(CNode), alignof(Capability), arr_off)) return nullptr;
+        if (!align_up_checked(hdr_off + sizeof(CNode), alignof(CapSlot), arr_off)) return nullptr;
         if (arr_off > tail_offset_ || slots_bytes > tail_offset_ - arr_off) return nullptr;
 
         front_offset_ = arr_off + slots_bytes;
@@ -159,7 +159,7 @@ public:
         void* arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
         __builtin_memset(hdr_virt, 0, sizeof(CNode));
         __builtin_memset(arr_virt, 0, slots_bytes);
-        return new (hdr_virt) CNode(size_bits, reinterpret_cast<Capability*>(arr_virt));
+        return new (hdr_virt) CNode(size_bits, reinterpret_cast<CapSlot*>(arr_virt));
     }
 
     [[nodiscard]] Endpoint* retype_endpoint() {
@@ -186,7 +186,7 @@ public:
         return new (mem) Thread(Kernel::instance().getScheduler().allocateThreadId());
     }
 
-    [[nodiscard]] RamObject* slice(std::size_t req_pages, Capability* dest_slot,
+    [[nodiscard]] RamObject* slice(std::size_t req_pages, CapSlot* dest_slot,
                                    CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
         if (!dest_slot || !dest_slot->is_null()) return nullptr;
 

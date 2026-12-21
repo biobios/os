@@ -48,9 +48,11 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
         case CapType::SendEndpoint:
         case CapType::Placeholder:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-        case CapType::PtShadow:
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
+        case CapType::CdtRoot:
             kernel_panic("dispatch_kernel_invocation: internal CDT node reached invocation");
     }
     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));

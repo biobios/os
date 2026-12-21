@@ -4,19 +4,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
+#include <type_traits>
+#include <utility>
 
 namespace oz {
 
-class PageTableObject;
-class IOPageTableObject;
-struct PciDeviceEntry;
+struct CdtHeader;
+struct CdtRoot;
+struct CdtLink;
 struct CdtNode;
-struct Capability;
 struct ObjectHeader;
 
 [[noreturn]] void kernel_panic(const char* msg);
-void pt_shadow_release(CdtNode* node);
-void io_pt_shadow_release(CdtNode* node);
+void pt_table_shadow_release(CdtLink* link);
+void pt_frame_shadow_release(CdtLink* link);
+void io_pt_shadow_release(CdtLink* link);
+void release_cap_slot_node(CdtNode* node);
 void release_dead_object(ObjectHeader* obj);
 void destroy_dead_object(ObjectHeader* obj);
 bool is_in_destruction_drain();
@@ -38,12 +41,12 @@ enum class BindingSlotKind : std::uint8_t {
 };
 
 enum class KernelObjectKind : std::uint8_t {
-    RamObject       = 0,
-    PageTableObject = 1,
-    CNode           = 2,
-    Endpoint        = 3,
-    Notification    = 4,
-    SchedNode             = 5,
+    RamObject         = 0,
+    PageTableObject   = 1,
+    CNode             = 2,
+    Endpoint          = 3,
+    Notification      = 4,
+    SchedNode         = 5,
     TCB               = 6,
     IOPageTableObject = 7,
 };
@@ -74,96 +77,23 @@ struct ObjectHeader {
 };
 static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");
 
-struct alignas(8) CdtNode {
-private:
-    static constexpr std::uint64_t PT_SHADOW_FLAG_DEVICE_OWNER = 1ULL << 32;
+struct alignas(8) CdtHeader {
+    std::uint64_t flags_{0};
+    //   [7:0]   CapType (PtTableShadow / RamRoot / IoPtShadow / PtFrameShadow / CdtRoot を含む)
+    //   [15:8]  BindingSlotKind (CapSlot / CapSlotOf のみ使用)
+    //   [31:16] aux (シャドウノードの pt_entry_index 0..511 等)
+    //   [63:32] CapRights (CapSlot / CapSlotOf のみ使用)
 
-    CdtNode*      cdt_parent_{nullptr};       //  8 bytes
-    union {
-        CdtNode*           next_child_{nullptr};    //  8 bytes
-        PageTableObject*   shadow_child_pt_;        //  8 bytes (CapType::PtShadow 専用)
-        IOPageTableObject* shadow_child_iopt_;      //  8 bytes (CapType::IoPtShadow 専用)
-        PciDeviceEntry*    shadow_owner_device_;    //  8 bytes (CapType::PtShadow && PT_SHADOW_FLAG_DEVICE_OWNER)
-    };
-    CdtNode*      cdt_next_sibling_{nullptr}; //  8 bytes
-    std::uint64_t flags_{0};                  //  8 bytes
-    //   [7:0]   CapType (including PtShadow = 0xF0, RamRoot = 0xF1)
-    //   [15:8]  BindingSlotKind (0 = None; non-zero = kernel binding CSlot)
-    //   [31:16] pt_entry_index (0..511, when type() == CapType::PtShadow; unused otherwise)
-    //   [63:32] CapRights (Capability slots only)
-
-public:
-    CdtNode* parent() const { return cdt_parent_; }
-    void set_parent(CdtNode* p) { cdt_parent_ = p; }
-    CdtNode* next_sibling() const { return cdt_next_sibling_; }
-    void set_next_sibling(CdtNode* s) { cdt_next_sibling_ = s; }
     std::uint64_t flags() const { return flags_; }
     void set_flags(std::uint64_t f) { flags_ = f; }
-    void reset_node() {
-        cdt_parent_       = nullptr;
-        next_child_       = nullptr;
-        cdt_next_sibling_ = nullptr;
-        flags_            = 0;
-    }
 
-    CapType type() const { return static_cast<CapType>(flags_ & 0xFF); }
-
-    CdtNode* first_child() const {
-        return is_shadow_node() ? nullptr : next_child_;
-    }
-    void set_first_child(CdtNode* c) {
-        if (is_shadow_node()) kernel_panic("CdtNode: shadow node cannot have CDT children");
-        next_child_ = c;
-    }
-
-    bool has_shadow_owner_device() const {
-        return is_pt_shadow() && (flags_ & PT_SHADOW_FLAG_DEVICE_OWNER) != 0;
-    }
-
-    void set_shadow_child_pt(PageTableObject* child_pt) {
-        if (!is_pt_shadow()) kernel_panic("CdtNode: set_shadow_child_pt on non-PT_SHADOW");
-        flags_ &= ~PT_SHADOW_FLAG_DEVICE_OWNER;
-        shadow_child_pt_ = child_pt;
-    }
-    PageTableObject* take_shadow_child_pt() {
-        if (!is_pt_shadow()) kernel_panic("CdtNode: take_shadow_child_pt on non-PT_SHADOW");
-        if (has_shadow_owner_device()) return nullptr;
-        PageTableObject* pt = shadow_child_pt_;
-        shadow_child_pt_ = nullptr;
-        return pt;
-    }
-
-    void set_shadow_owner_device(PciDeviceEntry* dev) {
-        if (!is_pt_shadow()) kernel_panic("CdtNode: set_shadow_owner_device on non-PT_SHADOW");
-        flags_ |= PT_SHADOW_FLAG_DEVICE_OWNER;
-        shadow_owner_device_ = dev;
-    }
-    PciDeviceEntry* take_shadow_owner_device() {
-        if (!is_pt_shadow()) kernel_panic("CdtNode: take_shadow_owner_device on non-PT_SHADOW");
-        if (!has_shadow_owner_device()) return nullptr;
-        PciDeviceEntry* dev = shadow_owner_device_;
-        shadow_owner_device_ = nullptr;
-        flags_ &= ~PT_SHADOW_FLAG_DEVICE_OWNER;
-        return dev;
-    }
-
-    void set_shadow_child_iopt(IOPageTableObject* child_iopt) {
-        if (!is_io_pt_shadow()) kernel_panic("CdtNode: set_shadow_child_iopt on non-IO_PT_SHADOW");
-        shadow_child_iopt_ = child_iopt;
-    }
-    IOPageTableObject* take_shadow_child_iopt() {
-        if (!is_io_pt_shadow()) kernel_panic("CdtNode: take_shadow_child_iopt on non-IO_PT_SHADOW");
-        IOPageTableObject* pt = shadow_child_iopt_;
-        shadow_child_iopt_ = nullptr;
-        return pt;
-    }
-
-    std::size_t pt_shadow_index() const {
-        return static_cast<std::size_t>((flags_ >> 16) & 0xFFFFULL);
+    CapType type() const { return static_cast<CapType>(flags_ & 0xFFULL); }
+    void set_type(CapType t) {
+        flags_ = (flags_ & ~0xFFULL) | static_cast<std::uint8_t>(t);
     }
 
     BindingSlotKind binding_kind() const {
-        return static_cast<BindingSlotKind>((flags_ >> 8) & 0xFF);
+        return static_cast<BindingSlotKind>((flags_ >> 8) & 0xFFULL);
     }
     void set_binding_kind(BindingSlotKind kind) {
         flags_ = (flags_ & ~0x000000000000FF00ULL) | (static_cast<std::uint64_t>(kind) << 8);
@@ -172,44 +102,212 @@ public:
         return binding_kind() != BindingSlotKind::None;
     }
 
-    bool is_pt_shadow()    const { return type() == CapType::PtShadow; }
+    std::uint16_t aux() const {
+        return static_cast<std::uint16_t>((flags_ >> 16) & 0xFFFFULL);
+    }
+    std::size_t pt_shadow_index() const {
+        return static_cast<std::size_t>(aux());
+    }
+
+    CapRights rights() const {
+        return CapRights::from_raw(static_cast<std::uint32_t>((flags_ >> 32) & 0xFFFFFFFFULL));
+    }
+    void set_rights(CapRights r) {
+        flags_ = (flags_ & 0x00000000FFFFFFFFULL) | (static_cast<std::uint64_t>(r.raw()) << 32);
+    }
+
+    bool is_null_node() const { return type() == CapType::Null; }
+    bool is_cdt_root() const { return type() == CapType::CdtRoot; }
+    bool is_ram_root() const { return type() == CapType::RamRoot; }
+    bool is_pt_table_shadow() const { return type() == CapType::PtTableShadow; }
+    bool is_pt_frame_shadow() const { return type() == CapType::PtFrameShadow; }
     bool is_io_pt_shadow() const { return type() == CapType::IoPtShadow; }
-    bool is_shadow_node()  const { return is_pt_shadow() || is_io_pt_shadow(); }
-    bool is_ram_root()     const { return type() == CapType::RamRoot; }
+    bool is_shadow_node() const {
+        return is_pt_table_shadow() || is_pt_frame_shadow() || is_io_pt_shadow();
+    }
     bool is_internal_cdt_node() const {
-        return static_cast<std::uint8_t>(flags_ & 0xFF) >= 0xF0;
-    }
-    bool is_null_node() const {
-        return type() == CapType::Null;
-    }
-    void init_internal_node(CapType node_type, std::uint16_t aux = 0) {
-        cdt_parent_ = nullptr;
-        next_child_ = nullptr;
-        cdt_next_sibling_ = nullptr;
-        flags_ = static_cast<std::uint64_t>(node_type)
-               | (static_cast<std::uint64_t>(aux) << 16);
+        return (flags_ & 0xFFULL) >= 0xF0ULL;
     }
 };
-static_assert(sizeof(CdtNode) == 32, "CdtNode must be exactly 32 bytes");
-static_assert(__is_standard_layout(CdtNode), "CdtNode must be standard-layout");
+static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
 
+struct alignas(8) CdtRoot {
+    CdtHeader header_{static_cast<std::uint64_t>(CapType::CdtRoot)}; // offset 0 (8B)
+    CdtLink*  child_{nullptr};                                       // offset 8 (8B)
+
+    constexpr CdtRoot() = default;
+    CdtRoot(const CdtRoot&) = delete;
+    CdtRoot& operator=(const CdtRoot&) = delete;
+    CdtRoot(CdtRoot&&) = delete;
+    CdtRoot& operator=(CdtRoot&&) = delete;
+    ~CdtRoot() = default;
+
+    CdtHeader* cdt_header() { return &header_; }
+    const CdtHeader* cdt_header() const { return &header_; }
+
+    CdtLink* first_child() const { return child_; }
+    void set_first_child(CdtLink* c) { child_ = c; }
+
+    void reset() {
+        header_.flags_ = static_cast<std::uint64_t>(CapType::CdtRoot);
+        child_ = nullptr;
+    }
+};
+static_assert(sizeof(CdtRoot) == 16 && alignof(CdtRoot) == 8 &&
+              __is_standard_layout(CdtRoot) && __is_trivially_destructible(CdtRoot));
+static_assert(__builtin_offsetof(CdtRoot, header_) == 0 &&
+              __builtin_offsetof(CdtRoot, child_) == 8);
+
+struct alignas(8) CdtLink {
+    CdtHeader  header_{};              // offset 0  (8B)
+    CdtHeader* parent_{nullptr};       // offset 8  (8B): CdtRoot または CdtNode の先頭
+    CdtLink*   next_sibling_{nullptr}; // offset 16 (8B)
+
+    std::uint64_t flags() const { return header_.flags(); }
+    void set_flags(std::uint64_t f) { header_.set_flags(f); }
+
+    CdtHeader* parent() const { return parent_; }
+    void set_parent(CdtHeader* p) { parent_ = p; }
+    CdtLink* next_sibling() const { return next_sibling_; }
+    void set_next_sibling(CdtLink* s) { next_sibling_ = s; }
+
+    CapType type() const { return header_.type(); }
+    void set_type(CapType t) { header_.set_type(t); }
+    BindingSlotKind binding_kind() const { return header_.binding_kind(); }
+    void set_binding_kind(BindingSlotKind kind) { header_.set_binding_kind(kind); }
+    bool is_kernel_binding() const { return header_.is_kernel_binding(); }
+    std::uint16_t aux() const { return header_.aux(); }
+    std::size_t pt_shadow_index() const { return header_.pt_shadow_index(); }
+    CapRights rights() const { return header_.rights(); }
+    void set_rights(CapRights r) { header_.set_rights(r); }
+
+    bool is_null_node() const { return header_.is_null_node(); }
+    bool is_cdt_root() const { return header_.is_cdt_root(); }
+    bool is_ram_root() const { return header_.is_ram_root(); }
+    bool is_pt_table_shadow() const { return header_.is_pt_table_shadow(); }
+    bool is_pt_frame_shadow() const { return header_.is_pt_frame_shadow(); }
+    bool is_io_pt_shadow() const { return header_.is_io_pt_shadow(); }
+    bool is_shadow_node() const { return header_.is_shadow_node(); }
+    bool is_internal_cdt_node() const { return header_.is_internal_cdt_node(); }
+
+    void reset_link() {
+        header_.flags_ = 0;
+        parent_ = nullptr;
+        next_sibling_ = nullptr;
+    }
+
+    void init_internal_link(CapType node_type, std::uint16_t aux_val = 0) {
+        parent_ = nullptr;
+        next_sibling_ = nullptr;
+        header_.flags_ = static_cast<std::uint64_t>(node_type)
+                       | (static_cast<std::uint64_t>(aux_val) << 16);
+    }
+};
+static_assert(sizeof(CdtLink) == 24 && alignof(CdtLink) == 8 && __is_standard_layout(CdtLink));
+static_assert(__builtin_offsetof(CdtLink, header_) == 0);
+
+template <typename T>
+    requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+struct alignas(8) CdtLeaf {
+    CdtLink link_{}; // offset 0  (24B)
+    T       data_{}; // offset 24 (<= 8B)
+
+    CdtLink* cdt_link() { return &link_; }
+    const CdtLink* cdt_link() const { return &link_; }
+
+    CdtHeader* parent() const { return link_.parent(); }
+    CdtLink* next_sibling() const { return link_.next_sibling(); }
+    CapType type() const { return link_.type(); }
+    std::uint16_t aux() const { return link_.aux(); }
+    std::size_t pt_shadow_index() const { return link_.pt_shadow_index(); }
+
+    bool is_pt_table_shadow() const { return link_.is_pt_table_shadow(); }
+    bool is_pt_frame_shadow() const { return link_.is_pt_frame_shadow(); }
+    bool is_io_pt_shadow() const { return link_.is_io_pt_shadow(); }
+    bool is_shadow_node() const { return link_.is_shadow_node(); }
+    bool is_internal_cdt_node() const { return link_.is_internal_cdt_node(); }
+    bool is_null_node() const { return link_.is_null_node(); }
+
+    T& data() { return data_; }
+    const T& data() const { return data_; }
+    T take_data() {
+        T val = data_;
+        data_ = T{};
+        return val;
+    }
+
+    void init_leaf(CapType node_type, std::uint16_t aux_val, T val) {
+        link_.init_internal_link(node_type, aux_val);
+        data_ = val;
+    }
+
+    void reset_leaf() {
+        link_.reset_link();
+        data_ = T{};
+    }
+};
+static_assert(sizeof(CdtLeaf<void*>) == 32 && alignof(CdtLeaf<void*>) == 8 &&
+              __is_standard_layout(CdtLeaf<void*>));
+static_assert(__builtin_offsetof(CdtLeaf<void*>, link_) == 0);
+
+struct alignas(8) CdtNode {
+    CdtLink  link_{};         // offset 0  (24B)
+    CdtLink* child_{nullptr}; // offset 24 (8B)
+
+    CdtHeader* cdt_header() { return &link_.header_; }
+    const CdtHeader* cdt_header() const { return &link_.header_; }
+    CdtLink* cdt_link() { return &link_; }
+    const CdtLink* cdt_link() const { return &link_; }
+
+    CdtHeader* parent() const { return link_.parent(); }
+    void set_parent(CdtHeader* p) { link_.set_parent(p); }
+    CdtLink* next_sibling() const { return link_.next_sibling(); }
+    void set_next_sibling(CdtLink* s) { link_.set_next_sibling(s); }
+    CdtLink* first_child() const { return child_; }
+    void set_first_child(CdtLink* c) { child_ = c; }
+
+    std::uint64_t flags() const { return link_.flags(); }
+    void set_flags(std::uint64_t f) { link_.set_flags(f); }
+    CapType type() const { return link_.type(); }
+    BindingSlotKind binding_kind() const { return link_.binding_kind(); }
+    void set_binding_kind(BindingSlotKind kind) { link_.set_binding_kind(kind); }
+    bool is_kernel_binding() const { return link_.is_kernel_binding(); }
+
+    bool is_ram_root() const { return link_.is_ram_root(); }
+    bool is_internal_cdt_node() const { return link_.is_internal_cdt_node(); }
+    bool is_null_node() const { return link_.is_null_node(); }
+
+    void reset_node() {
+        link_.reset_link();
+        child_ = nullptr;
+    }
+
+    void init_internal_node(CapType node_type, std::uint16_t aux_val = 0) {
+        link_.init_internal_link(node_type, aux_val);
+        child_ = nullptr;
+    }
+};
+static_assert(sizeof(CdtNode) == 32 && alignof(CdtNode) == 8 && __is_standard_layout(CdtNode));
+static_assert(__builtin_offsetof(CdtNode, link_) == 0 &&
+              __builtin_offsetof(CdtNode, child_) == 24);
+
+template <typename ShadowLeafT>
 struct ShadowSlotArray {
-    CdtNode slots[512];
+    static_assert(sizeof(ShadowLeafT) == 32, "ShadowLeafT must be 32 bytes");
+    static_assert(__is_standard_layout(ShadowLeafT), "ShadowLeafT must be standard-layout");
+    ShadowLeafT slots[512];
 };
-static_assert(sizeof(ShadowSlotArray) == 512 * sizeof(CdtNode), "ShadowSlotArray must be 16 KiB");
-static_assert(__is_trivially_destructible(ShadowSlotArray), "ShadowSlotArray must be trivially destructible");
-static_assert(__is_standard_layout(ShadowSlotArray), "ShadowSlotArray must be standard-layout");
 
-template <typename HwTable>
+template <typename HwTable, typename ShadowLeafT>
 struct alignas(4096) ShadowedTableBody {
-    HwTable         hw;      // +0x0000 .. +0x0FFF (4 KiB)
-    ShadowSlotArray shadow;  // +0x1000 .. +0x4FFF (16 KiB, 512 x CdtNode)
+    HwTable                      hw;      // +0x0000 .. +0x0FFF (4 KiB)
+    ShadowSlotArray<ShadowLeafT> shadow;  // +0x1000 .. +0x4FFF (16 KiB)
 
     static constexpr std::uintptr_t SHADOW_OFFSET = sizeof(HwTable);
-    static constexpr std::size_t    BODY_SIZE     = sizeof(HwTable) + sizeof(ShadowSlotArray);
+    static constexpr std::size_t    BODY_SIZE     = sizeof(HwTable) + sizeof(ShadowSlotArray<ShadowLeafT>);
     static constexpr std::size_t    BODY_PAGES    = BODY_SIZE / 4096ULL;
 
-    static HwTable* hw_from_shadow_node(CdtNode* node, std::size_t idx) {
+    static HwTable* hw_from_shadow_node(ShadowLeafT* node, std::size_t idx) {
         static_assert(sizeof(HwTable) == 4096 && alignof(HwTable) == 4096);
         static_assert(__is_standard_layout(HwTable));
         static_assert(__is_standard_layout(ShadowedTableBody));
@@ -217,7 +315,7 @@ struct alignas(4096) ShadowedTableBody {
         static_assert(__builtin_offsetof(ShadowedTableBody, shadow) == 0x1000);
         static_assert(sizeof(ShadowedTableBody) == 0x5000);
 
-        CdtNode* shadow_base = node - idx;
+        ShadowLeafT* shadow_base = node - idx;
         auto* body = std::launder(reinterpret_cast<ShadowedTableBody*>(
             reinterpret_cast<std::uintptr_t>(shadow_base)
             - __builtin_offsetof(ShadowedTableBody, shadow)));
@@ -225,9 +323,62 @@ struct alignas(4096) ShadowedTableBody {
     }
 };
 
-void cdt_insert_child(CdtNode* parent, CdtNode* child);
-void cdt_remove_and_reparent(CdtNode* target);
-void cdt_revoke_subtree(CdtNode* root);
+struct CdtParentPtr {
+    CdtHeader* header{nullptr};
+
+    constexpr CdtParentPtr() = default;
+    constexpr CdtParentPtr(std::nullptr_t) : header(nullptr) {}
+    CdtParentPtr(CdtRoot* r) : header(r ? r->cdt_header() : nullptr) {}
+    CdtParentPtr(CdtNode* n) : header(n ? n->cdt_header() : nullptr) {}
+    template <typename S>
+        requires (!std::is_same_v<S, CdtRoot> && !std::is_same_v<S, CdtNode> &&
+                  requires(S* s) { s->cdt_node(); } &&
+                  std::is_same_v<decltype(std::declval<S*>()->cdt_node()), CdtNode*>)
+    CdtParentPtr(S* s) : header(s ? s->cdt_node()->cdt_header() : nullptr) {}
+
+    explicit constexpr operator bool() const { return header != nullptr; }
+};
+
+void cdt_insert_child(CdtRoot* parent, CdtLink* child);
+void cdt_insert_child(CdtNode* parent, CdtLink* child);
+void cdt_remove_and_reparent(CdtLink* target);
+void cdt_revoke_children(CdtRoot* root);
 void cdt_revoke_children(CdtNode* root);
+void cdt_revoke_subtree(CdtNode* root);
+
+inline bool is_descendant_of(const CdtLink* node, const CdtNode* ancestor) {
+    if (!node || !ancestor) return false;
+    const CdtHeader* anc_hdr = ancestor->cdt_header();
+    if (&node->header_ == anc_hdr) return true;
+    const CdtHeader* cur = node->parent();
+    while (cur != nullptr) {
+        if (cur == anc_hdr) return true;
+        if (cur->is_cdt_root()) return false;
+        cur = reinterpret_cast<const CdtNode*>(cur)->parent();
+    }
+    return false;
+}
+
+inline void cdt_insert_child(CdtRoot* parent, CdtNode* child) {
+    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
+}
+inline void cdt_insert_child(CdtNode* parent, CdtNode* child) {
+    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
+}
+template <typename T>
+inline void cdt_insert_child(CdtRoot* parent, CdtLeaf<T>* child) {
+    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
+}
+template <typename T>
+inline void cdt_insert_child(CdtNode* parent, CdtLeaf<T>* child) {
+    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
+}
+inline void cdt_remove_and_reparent(CdtNode* target) {
+    cdt_remove_and_reparent(target ? target->cdt_link() : nullptr);
+}
+template <typename T>
+inline void cdt_remove_and_reparent(CdtLeaf<T>* target) {
+    cdt_remove_and_reparent(target ? target->cdt_link() : nullptr);
+}
 
 } // namespace oz

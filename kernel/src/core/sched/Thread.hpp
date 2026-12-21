@@ -68,7 +68,7 @@ public:
     std::uint64_t user_fs_base{0};
     std::uint64_t user_gs_base{0};
 
-    Capability root_cslot{};
+    CNodeSlot root_cslot{};
 
     // SchedNode Scheduling Context (v2 Independent Capability Model)
     std::uint64_t last_switched_in{0};
@@ -108,16 +108,16 @@ public:
     std::uint8_t  ipc_send_flags{0};
 
     inline PhysFrame get_pml4_phys() const {
-        auto cap = TypedCap<PageTableData>::from(&vspace_cslot);
+        const auto* cap = vspace_cslot.get();
         return (cap && cap->self_pt) ? cap->self_pt->phys_addr() : PhysFrame::null();
     }
 
     inline Endpoint* get_fault_ep() const {
-        auto cap = TypedCap<SendEndpointData>::from(&fault_ep_cslot);
+        const auto* cap = fault_ep_cslot.get();
         return cap ? cap->endpoint : nullptr;
     }
     inline std::uint64_t get_fault_badge() const {
-        auto cap = TypedCap<SendEndpointData>::from(&fault_ep_cslot);
+        const auto* cap = fault_ep_cslot.get();
         return cap ? cap->badge : 0;
     }
     inline Endpoint* resolve_fault_ep(std::uint8_t vec) const {
@@ -129,11 +129,11 @@ public:
         return get_fault_ep();
     }
     inline Notification* get_fault_notif() const {
-        auto cap = TypedCap<SendNotificationData>::from(&fault_notif_cslot);
+        const auto* cap = fault_notif_cslot.get();
         return cap ? cap->notification : nullptr;
     }
     inline NotifMask get_fault_notif_mask() const {
-        auto cap = TypedCap<SendNotificationData>::from(&fault_notif_cslot);
+        const auto* cap = fault_notif_cslot.get();
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
     void signal_fault_notif();
@@ -186,12 +186,12 @@ public:
     FpuState fpu_state{};
     Endpoint* blocking_ep{nullptr};
     Notification* blocking_notif{nullptr};
-    CdtNode recv_placeholder_root{};
-    Capability ipc_send_slot{};
-    Capability vspace_cslot{};
-    Capability fault_ep_cslot{};
-    Capability fault_notif_cslot{};
-    Capability own_sched_cslot{};
+    CdtRoot recv_placeholder_root{};
+    CapSlot ipc_send_slot{};
+    PageTableSlot vspace_cslot{};
+    SendEpSlot fault_ep_cslot{};
+    SendNotifSlot fault_notif_cslot{};
+    SchedNodeSlot own_sched_cslot{};
 
     inline void detach_own_sched_cslot() {
         own_sched = nullptr;
@@ -228,15 +228,15 @@ public:
 
 inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
     if (!ctx) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+        return {nullptr, nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
     }
     if (packed_cptr == CPTR_ROOT) {
-        return {nullptr, &ctx->root_cslot, CapRights::NONE, 0};
+        return {nullptr, &ctx->root_cslot, nullptr, CapRights::NONE, 0};
     }
     if (ctx->root_cslot.type() == CapType::CNode) {
         return resolve_cslot(ctx->root_cslot, packed_cptr, CapRights::NONE);
     }
-    return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+    return {nullptr, nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
 }
 
 static_assert(alignof(Thread) == 64, "Thread must be 64-byte aligned");
@@ -250,11 +250,11 @@ static_assert((__builtin_offsetof(Thread, fpu_state) % 16) == 0,
               "Thread::fpu_state must be 16-byte aligned for fxsave64/fxrstor64");
 #pragma GCC diagnostic pop
 
-inline Capability* consume_or_release_recv_placeholder(Thread* tcb) {
+inline CapSlot* consume_or_release_recv_placeholder(Thread* tcb) {
     if (!tcb) return nullptr;
-    CdtNode* node = tcb->recv_placeholder_root.first_child();
+    CdtLink* node = tcb->recv_placeholder_root.first_child();
     if (!node) return nullptr;
-    Capability* ph = static_cast<Capability*>(node);
+    auto* ph = reinterpret_cast<CapSlot*>(node);
     if (auto ph_data = TypedCap<PlaceholderData>::from(ph)) {
         ph_data->owner_thread = nullptr;
     }
@@ -262,7 +262,7 @@ inline Capability* consume_or_release_recv_placeholder(Thread* tcb) {
     return ph;
 }
 
-inline void place_recv_placeholder(Thread* tcb, Capability* slot) {
+inline void place_recv_placeholder(Thread* tcb, CapSlot* slot) {
     if (!tcb || !slot) return;
     init_placeholder_slot(slot, tcb);
     cdt_insert_child(&tcb->recv_placeholder_root, slot);

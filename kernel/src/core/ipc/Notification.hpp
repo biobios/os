@@ -16,7 +16,7 @@ private:
     std::uint32_t recv_cap_count_{0};
 
     // CDT-participating parent binding slot (SendNotification)
-    alignas(64) Capability parent_cslot{};
+    alignas(64) SendNotifSlot parent_cslot{};
 
 public:
     Notification();
@@ -49,15 +49,15 @@ public:
 
     // Hierarchical Radix-128 Notification methods
     Notification* get_parent() const {
-        auto cap = TypedCap<SendNotificationData>::from(&parent_cslot);
+        const auto* cap = parent_cslot.get();
         return cap ? cap->notification : nullptr;
     }
     NotifMask get_parent_mask() const {
-        auto cap = TypedCap<SendNotificationData>::from(&parent_cslot);
+        const auto* cap = parent_cslot.get();
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
 
-    [[nodiscard]] int bind_parent(Capability* self_slot, Capability* parent_slot, NotifMask mask);
+    [[nodiscard]] int bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, NotifMask mask);
     int unbind_parent();
 
 private:

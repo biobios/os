@@ -318,7 +318,7 @@ void setup_root_server_caps(Thread* init_thread,
                             x86_64::FrameManager& fm,
                             Scheduler& scheduler,
                             const oz_boot::PlatformInfo* platform_info) {
-    auto root_cap = TypedCap<CNodeData>::from(&init_thread->root_cslot);
+    const auto* root_cap = init_thread->root_cslot.get();
     if (!root_cap || !root_cap->cnode) return;
     CNode* init_root_cnode = root_cap->cnode;
 

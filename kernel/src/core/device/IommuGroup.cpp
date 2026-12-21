@@ -11,12 +11,11 @@
 
 namespace oz {
 
-void init_iommu_group_slot(Capability* slot, IommuGroupEntry* group, CapRights rights) {
-    if (!slot || !slot->is_null()) {
+void init_iommu_group_slot(CapSlot* slot, IommuGroupEntry* group, CapRights rights) {
+    if (!slot || !slot->is_clean_null()) {
         kernel_panic("init_iommu_group_slot: target slot is not null");
     }
-    slot->clear_without_release();
-    std::construct_at(reinterpret_cast<IommuGroupData*>(slot->data), IommuGroupData{
+    slot->emplace_data(IommuGroupData{
         .group = group,
         .group_id = group ? group->group_id : 0,
         .reserved = {}
@@ -67,7 +66,7 @@ void IommuGroupEntry::release_ref() {
     }
 }
 
-int IommuGroupEntry::bind_ioas(Capability* iopt_slot) {
+int IommuGroupEntry::bind_ioas(CapSlotPtr iopt_slot) {
     auto iopt_cap = TypedCap<IOPageTableData>::from(iopt_slot);
     if (!iopt_cap) {
         return SYS_ERR_INVALID_TYPE;
@@ -142,15 +141,15 @@ int IommuGroupEntry::unbind_ioas() {
     return 0;
 }
 
-int IommuGroupEntry::set_fault_notification(Capability* notif_slot, NotifMask mask) {
+int IommuGroupEntry::set_fault_notification(CapSlotPtr notif_slot, NotifMask mask) {
     auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
     if (notif_val.error != 0) {
         return notif_val.error;
     }
     mask = notif_val.effective_mask;
 
-    Capability notif_pin;
-    if (notif_slot != nullptr) {
+    CapSlot notif_pin;
+    if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
     }
     if (!fault_notif_cslot.is_null()) {
@@ -171,7 +170,7 @@ void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint
                     | (is_read ? (1ULL << 62) : 0ULL)
                     | (static_cast<std::uint64_t>(reason) << 32)
                     | static_cast<std::uint64_t>(source_id);
-    if (auto cap = TypedCap<SendNotificationData>::from(&fault_notif_cslot)) {
+    if (const auto* cap = fault_notif_cslot.get()) {
         const NotifMask m{cap->mask[0], cap->mask[1]};
         if (cap->notification && m.non_zero()) {
             cap->notification->signal(m.lo, m.hi);

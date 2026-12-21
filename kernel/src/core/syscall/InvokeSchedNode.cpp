@@ -10,7 +10,7 @@
 namespace oz {
 
 InvocationOutcome sys_sched_node_switch_handler(
-    Thread* cur, Capability* caller_slot, Capability* callee_slot, std::uint64_t time_limit_us) {
+    Thread* cur, CapSlotPtr caller_slot, CapSlotPtr callee_slot, std::uint64_t time_limit_us) {
     auto fail = [](std::int64_t status) -> InvocationOutcome {
         return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(status)));
     };
@@ -125,7 +125,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-IpcPayload sys_sched_node_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask) {
+IpcPayload sys_sched_node_bind_notification_handler(CapSlotPtr slot, CapSlotPtr notif_slot, NotifMask mask) {
     auto sched_cap = TypedCap<SchedNodeData>::from(slot);
     if (!sched_cap) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
@@ -142,10 +142,10 @@ IpcPayload sys_sched_node_bind_notification_handler(Capability* slot, Capability
     }
     mask = notif_val.effective_mask;
 
-    Capability sched_pin;
-    Capability notif_pin;
+    CapSlot sched_pin;
+    CapSlot notif_pin;
     cap_derive_temp(slot, &sched_pin);
-    if (notif_slot != nullptr) {
+    if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
     }
 
@@ -154,7 +154,7 @@ IpcPayload sys_sched_node_bind_notification_handler(Capability* slot, Capability
     }
 
     bool ok = true;
-    if (notif_slot != nullptr) {
+    if (notif_slot) {
         ok = !sched_pin.is_null() && !notif_pin.is_null() &&
              cap_bind_slot<BindingSlotKind::SchedNodeBoundNotif>(&node->bound_notif_cslot, &notif_pin, node, mask);
         if (ok && node->dispatch_state() == SchedNodeDispatchState::Ready) {

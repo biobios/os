@@ -9,12 +9,19 @@
 
 namespace oz {
 
+class CapSlotPtr;
+struct PciDeviceEntry;
+
 class PageTableObject : public ObjectHeader {
 public:
-    using Body = ShadowedTableBody<PageTable>;
-    static constexpr std::size_t    BODY_PAGES    = Body::BODY_PAGES;
-    static constexpr std::uintptr_t BODY_SIZE     = Body::BODY_SIZE;
-    static constexpr std::uintptr_t SHADOW_OFFSET = Body::SHADOW_OFFSET;
+    using TableShadow = CdtLeaf<PageTableObject*>;
+    using FrameShadow = CdtLeaf<PciDeviceEntry*>;
+    using TableBody   = ShadowedTableBody<PageTable, TableShadow>;
+    using FrameBody   = ShadowedTableBody<PageTable, FrameShadow>;
+
+    static constexpr std::size_t    BODY_PAGES    = TableBody::BODY_PAGES;
+    static constexpr std::uintptr_t BODY_SIZE     = TableBody::BODY_SIZE;
+    static constexpr std::uintptr_t SHADOW_OFFSET = TableBody::SHADOW_OFFSET;
 
 private:
     PhysFrame    hw_phys_{};
@@ -27,21 +34,27 @@ public:
 
     std::uint8_t level() const { return level_; }
 
-    Body* body() const {
-        return std::launder(phys_to_virt<Body>(hw_phys_));
+    TableBody* table_body() const {
+        return std::launder(phys_to_virt<TableBody>(hw_phys_));
+    }
+    FrameBody* frame_body() const {
+        return std::launder(phys_to_virt<FrameBody>(hw_phys_));
     }
     PageTable* hw_table() const {
-        return &body()->hw;
+        return (level_ == 1) ? &frame_body()->hw : &table_body()->hw;
     }
     PhysFrame phys_addr() const noexcept {
         return hw_phys_;
     }
-    CdtNode* shadow_slots() const {
-        return body()->shadow.slots;
+    TableShadow* table_shadow_slots() const {
+        return table_body()->shadow.slots;
+    }
+    FrameShadow* frame_shadow_slots() const {
+        return frame_body()->shadow.slots;
     }
 
-    [[nodiscard]] int map_child_table(std::uint64_t idx, Capability* child_slot);
-    [[nodiscard]] int map_frame(std::uint64_t pt_idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags);
+    [[nodiscard]] int map_child_table(std::uint64_t idx, CapSlotPtr child_slot);
+    [[nodiscard]] int map_frame(std::uint64_t pt_idx, CapSlotPtr frame_slot, std::uint64_t page_offset, std::uint64_t req_flags);
     [[nodiscard]] int unmap_entry(std::size_t idx);
 
     bool validate_index(std::uint64_t idx, std::size_t& out_index) const {
@@ -58,15 +71,23 @@ public:
 static_assert(sizeof(PageTableObject) == 32, "PageTableObject header must be 32 bytes");
 static_assert(alignof(PageTableObject) >= 8, "PageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(PageTableObject), "PageTableObject must be non-polymorphic");
-static_assert(__is_standard_layout(ShadowedTableBody<PageTable>),
-              "ShadowedTableBody<PageTable> must be standard-layout");
-static_assert(sizeof(ShadowedTableBody<PageTable>) == PageTableObject::BODY_SIZE,
-              "ShadowedTableBody<PageTable> size mismatch");
-static_assert(__builtin_offsetof(ShadowedTableBody<PageTable>, hw) == 0,
-              "ShadowedTableBody<PageTable>::hw must be at offset 0");
-static_assert(__builtin_offsetof(ShadowedTableBody<PageTable>, shadow) == PageTableObject::SHADOW_OFFSET,
-              "ShadowedTableBody<PageTable>::shadow must be at SHADOW_OFFSET");
-static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(CdtNode) == PageTableObject::BODY_SIZE,
+static_assert(__is_standard_layout(PageTableObject::TableBody),
+              "PageTableObject::TableBody must be standard-layout");
+static_assert(__is_standard_layout(PageTableObject::FrameBody),
+              "PageTableObject::FrameBody must be standard-layout");
+static_assert(sizeof(PageTableObject::TableBody) == PageTableObject::BODY_SIZE &&
+              sizeof(PageTableObject::FrameBody) == PageTableObject::BODY_SIZE,
+              "PageTableObject body size mismatch");
+static_assert(PageTableObject::TableBody::BODY_PAGES == PageTableObject::FrameBody::BODY_PAGES,
+              "TableBody and FrameBody page counts must match");
+static_assert(__builtin_offsetof(PageTableObject::TableBody, hw) == 0 &&
+              __builtin_offsetof(PageTableObject::FrameBody, hw) == 0,
+              "PageTableObject body hw must be at offset 0");
+static_assert(__builtin_offsetof(PageTableObject::TableBody, shadow) == PageTableObject::SHADOW_OFFSET &&
+              __builtin_offsetof(PageTableObject::FrameBody, shadow) == PageTableObject::SHADOW_OFFSET,
+              "PageTableObject body shadow must be at SHADOW_OFFSET");
+static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(PageTableObject::TableShadow) == PageTableObject::BODY_SIZE &&
+              PageTableObject::SHADOW_OFFSET + 512 * sizeof(PageTableObject::FrameShadow) == PageTableObject::BODY_SIZE,
               "Shadow slots must occupy +0x1000..+0x4FFF");
 
 using VSpace = PageTableObject;
@@ -76,6 +97,7 @@ void mark_tlb_flush_pending();
 void flush_tlb_if_pending();
 
 // CDT シャドウスロット解放コールバック
-void pt_shadow_release(CdtNode* node);
+void pt_table_shadow_release(CdtLink* link);
+void pt_frame_shadow_release(CdtLink* link);
 
 } // namespace oz

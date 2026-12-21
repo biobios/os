@@ -74,13 +74,13 @@ void Endpoint::signal_bound_notif() {
     }
 }
 
-bool Endpoint::bind_notification(Capability* self_slot, Capability* notif_slot, NotifMask mask) {
+bool Endpoint::bind_notification(CapSlotPtr self_slot, CapSlotPtr notif_slot, NotifMask mask) {
     if (!notif_slot || notif_slot->is_null()) {
         unbind_notification();
         return true;
     }
-    Capability ep_pin;
-    Capability notif_pin;
+    CapSlot ep_pin;
+    CapSlot notif_pin;
     cap_derive_temp(self_slot, &ep_pin);
     cap_derive_temp(notif_slot, &notif_pin);
 

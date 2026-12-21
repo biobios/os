@@ -94,19 +94,18 @@ template <> struct BindingTraits<BindingSlotKind::DeviceIrq>
     static void on_release(PciDeviceEntry* owner, IRQHandler* target);
 };
 
+template <ValidCapData DataType>
+    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
 template <BindingSlotKind K>
     requires (requires { BindingTraits<K>::has_release_hook; } &&
-              BindingTraits<K>::has_release_hook)
-inline typename BindingTraits<K>::Owner* Capability::binding_owner_as() const {
+              BindingTraits<K>::has_release_hook &&
+              std::is_same_v<DataType, typename BindingTraits<K>::CapData>)
+inline typename BindingTraits<K>::Owner* CapSlotOf<DataType>::binding_owner_as() const {
     static_assert(K != BindingSlotKind::None);
-    if (binding_kind() != K) {
+    if (binding_kind() != K || is_null()) {
         return nullptr;
     }
-    using CapData = typename BindingTraits<K>::CapData;
-    if (auto p = TypedCap<CapData>::from(this)) {
-        return static_cast<typename BindingTraits<K>::Owner*>(p->binding_owner);
-    }
-    return nullptr;
+    return static_cast<typename BindingTraits<K>::Owner*>(data_.binding_owner);
 }
 
 } // namespace oz

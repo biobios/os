@@ -8,7 +8,7 @@
 
 namespace oz {
 
-struct Capability;
+class CapSlotPtr;
 class Thread;
 
 struct InvocationOutcome {
@@ -57,8 +57,8 @@ struct InvocationOutcome {
 };
 
 // SchedNode Invocation Handlers
-InvocationOutcome sys_sched_node_switch_handler(Thread* cur, Capability* caller_slot, Capability* callee_slot, std::uint64_t time_limit_us);
-IpcPayload sys_sched_node_bind_notification_handler(Capability* slot, Capability* notif_slot, NotifMask mask);
+InvocationOutcome sys_sched_node_switch_handler(Thread* cur, CapSlotPtr caller_slot, CapSlotPtr callee_slot, std::uint64_t time_limit_us);
+IpcPayload sys_sched_node_bind_notification_handler(CapSlotPtr slot, CapSlotPtr notif_slot, NotifMask mask);
 
 // System Call Handlers (4 Pure IPC Primitives)
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf);

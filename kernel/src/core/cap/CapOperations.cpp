@@ -3,9 +3,9 @@
 
 namespace oz {
 
-bool is_same_kernel_object(const Capability* a, const Capability* b) {
+bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b) {
     if (!a || !b || a->is_null() || b->is_null()) return false;
-    if (a == b) return true; // 同一スロット
+    if (a.cdt_node() == b.cdt_node()) return true; // 同一スロット
     if (a->type() != b->type()) return false;
 
     switch (a->type()) {
@@ -93,18 +93,20 @@ bool is_same_kernel_object(const Capability* a, const Capability* b) {
         case CapType::Null:
         case CapType::Placeholder:
             return false;
-        case CapType::PtShadow:
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
-            kernel_panic("is_same_kernel_object: internal CDT node reached Capability comparison");
+        case CapType::CdtRoot:
+            kernel_panic("is_same_kernel_object: internal CDT node reached CapSlot comparison");
     }
     return false;
 }
 
 bool cap_derive_slot(
-    Capability* receiver,
-    Capability* arg1_cap,
-    Capability* dest_slot,
+    CapSlotPtr receiver,
+    CapSlotPtr arg1_cap,
+    CapSlotPtr dest_slot,
     CapRights requested_rights,
     std::uint64_t badge,
     std::uint64_t badge_hi
@@ -113,7 +115,6 @@ bool cap_derive_slot(
     // フェーズ 1: 事前検証（Pre-condition Check）- スロット変更前に全条件を検査
     // =========================================================================
 
-    // 1. 基本ポインタ妥当性検査
     if (!receiver || receiver->is_null()) return false;
     if (!arg1_cap || arg1_cap->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
@@ -121,12 +122,10 @@ bool cap_derive_slot(
         return false;
     }
 
-    // 2. Lifecycle 検証: arg1_cap は複製権限（DUPLICATE）を保持しているか
     if (!arg1_cap->rights().has(SlotRights::DUPLICATE)) {
         return false;
     }
 
-    // 5. 基本安全性検証および認可検証
     if (arg1_cap->type() == CapType::SendEndpoint ||
         arg1_cap->type() == CapType::SendNotification) {
         requested_rights.object = 0;
@@ -134,46 +133,36 @@ bool cap_derive_slot(
     CapRights final_rights = requested_rights;
 
     if (is_same_kernel_object(receiver, arg1_cap)) {
-        // [パターン B: 同一カーネルオブジェクト間の派生（Authority と Lifecycle の分離）]
-        // 要求権限は親 Cap の部分集合でなければならない（単調減少・昇格禁止）
         if (!requested_rights.is_subset_of(arg1_cap->rights())) {
             return false;
         }
-        // receiver (Authority): 権限認可元スロット
-        // 要求権限は receiver の権限範囲内でなければならない
         if (!requested_rights.is_subset_of(receiver->rights())) {
             return false;
         }
     } else if (receiver->type() == CapType::CNode) {
-        // [パターン A: CNode レシーバー]
-        // CNode 自身のスロット挿入権限を検証
         auto recv_cnode = TypedCap<CNodeData>::from(receiver);
         if (!recv_cnode || !recv_cnode.has_right(ObjectRights::CNode::INSERT)) {
             return false;
         }
-        // スロット権限および通信権限の単調減少（昇格禁止）を検証
         bool slot_ok = (static_cast<std::uint8_t>(requested_rights.slot) & ~static_cast<std::uint8_t>(arg1_cap->rights().slot)) == 0;
         bool comm_ok = (static_cast<std::uint8_t>(requested_rights.comm) & ~static_cast<std::uint8_t>(arg1_cap->rights().comm)) == 0;
         if (!slot_ok || !comm_ok) {
             return false;
         }
-        // CNode は ObjectRights を不透明（Opaque）として扱い、親 Cap の型固有権限をそのまま透過継承する
         final_rights = CapRights::from_parts(requested_rights.slot, requested_rights.comm, arg1_cap->rights().object);
     } else {
         return false;
     }
 
-    // 7. バッジ/マスク操作事前検証（スロット書き込み前に検証し、途中失敗によるスロット破損を防止）
     if (badge != 0 || badge_hi != 0) {
         if (arg1_cap->type() == CapType::SendEndpoint) {
             if (badge_hi != 0) return false;
             auto ep = TypedCap<SendEndpointData>::from(arg1_cap);
-            if (!ep || ep->badge != 0) return false; // 親がすでにバッジ付きなら新規バッジ付与禁止
+            if (!ep || ep->badge != 0) return false;
         } else if (arg1_cap->type() == CapType::SendNotification) {
             auto notif = TypedCap<SendNotificationData>::from(arg1_cap);
             if (!notif || notif->mask[0] != 0 || notif->mask[1] != 0) return false;
         } else {
-            // バッジ/マスク非対応型（Frame, TCB, RecvNotification 等）への付与要求は不正
             return false;
         }
     }
@@ -182,11 +171,9 @@ bool cap_derive_slot(
     // フェーズ 2: スロット実体生成・設定（以降は失敗しないことが保証される）
     // =========================================================================
 
-    // 8. 型安全データ構築および基本ヘッダの複製（内部フラグやバインディング種別は引き継がない）
     copy_cap_data(dest_slot, arg1_cap);
     dest_slot->init_header(arg1_cap->type(), final_rights);
 
-    // 9. TypedCap を用いた型安全なバッジ/マスク設定
     if (badge != 0 || badge_hi != 0) {
         if (auto ep = TypedCap<SendEndpointData>::from(dest_slot)) {
             ep->badge = badge;
@@ -196,114 +183,114 @@ bool cap_derive_slot(
         }
     }
 
-    // 10. カーネルオブジェクト参照カウント加算
     acquire_slot_references(dest_slot);
-
-    // 11. CDT 派生ツリーへ挿入（親ノードは arg1_cap）
     cdt_insert_child(arg1_cap, dest_slot);
 
     return true;
 }
 
-void copy_cap_data(Capability* dest_slot, const Capability* src_slot) {
+void copy_cap_data(CapSlotPtr dest_slot, ConstCapSlotPtr src_slot) {
     if (!dest_slot || !src_slot) return;
+    std::uint8_t* dst = dest_slot.raw_data_bytes();
     switch (src_slot->type()) {
         case CapType::Frame:
             if (auto s = TypedCap<FrameData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<FrameData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<FrameData*>(dst), *s);
             }
             break;
         case CapType::PageTable:
         case CapType::VSpace:
             if (auto s = TypedCap<PageTableData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<PageTableData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<PageTableData*>(dst), *s);
             }
             break;
         case CapType::IOPageTable:
             if (auto s = TypedCap<IOPageTableData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<IOPageTableData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IOPageTableData*>(dst), *s);
             }
             break;
         case CapType::Ram:
             if (auto s = TypedCap<RamData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<RamData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<RamData*>(dst), *s);
             }
             break;
         case CapType::IOPort:
             if (auto s = TypedCap<IOPortData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<IOPortData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IOPortData*>(dst), *s);
             }
             break;
         case CapType::IRQHandler:
             if (auto s = TypedCap<IRQHandlerData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<IRQHandlerData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IRQHandlerData*>(dst), *s);
             }
             break;
         case CapType::CNode:
             if (auto s = TypedCap<CNodeData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<CNodeData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<CNodeData*>(dst), *s);
             }
             break;
         case CapType::TCB:
             if (auto s = TypedCap<TcbData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<TcbData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<TcbData*>(dst), *s);
             }
             break;
         case CapType::RecvEndpoint:
             if (auto s = TypedCap<RecvEndpointData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<RecvEndpointData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<RecvEndpointData*>(dst), *s);
             }
             break;
         case CapType::SendEndpoint:
             if (auto s = TypedCap<SendEndpointData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<SendEndpointData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<SendEndpointData*>(dst), *s);
             }
             break;
         case CapType::RecvNotification:
             if (auto s = TypedCap<RecvNotificationData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<RecvNotificationData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<RecvNotificationData*>(dst), *s);
             }
             break;
         case CapType::SendNotification:
             if (auto s = TypedCap<SendNotificationData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<SendNotificationData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<SendNotificationData*>(dst), *s);
             }
             break;
         case CapType::SchedNode:
             if (auto s = TypedCap<SchedNodeData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<SchedNodeData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<SchedNodeData*>(dst), *s);
             }
             break;
         case CapType::Placeholder:
             if (auto s = TypedCap<PlaceholderData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<PlaceholderData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<PlaceholderData*>(dst), *s);
             }
             break;
         case CapType::DeviceControl:
             if (auto s = TypedCap<DeviceControlData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<DeviceControlData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<DeviceControlData*>(dst), *s);
             }
             break;
         case CapType::IommuGroup:
             if (auto s = TypedCap<IommuGroupData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<IommuGroupData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<IommuGroupData*>(dst), *s);
             }
             break;
         case CapType::Device:
             if (auto s = TypedCap<DeviceData>::from(src_slot)) {
-                std::construct_at(reinterpret_cast<DeviceData*>(dest_slot->data), *s);
+                std::construct_at(reinterpret_cast<DeviceData*>(dst), *s);
             }
             break;
         case CapType::Null:
             break;
-        case CapType::PtShadow:
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
-            kernel_panic("copy_cap_data: internal CDT node reached Capability copy");
+        case CapType::CdtRoot:
+            kernel_panic("copy_cap_data: internal CDT node reached CapSlot copy");
     }
 }
 
-bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
+bool cap_ipc_derive_slot(CapSlotPtr src_slot, CapSlotPtr dest_slot) {
     if (!src_slot || src_slot->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
     if (src_slot->type() == CapType::Placeholder) return false;
@@ -312,7 +299,6 @@ bool cap_ipc_derive_slot(Capability* src_slot, Capability* dest_slot) {
     dest_slot->init_header(src_slot->type(), src_slot->rights());
 
     acquire_slot_references(dest_slot);
-
     cdt_insert_child(src_slot, dest_slot);
     return true;
 }

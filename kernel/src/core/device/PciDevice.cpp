@@ -139,12 +139,11 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
     }
 }
 
-void init_device_slot(Capability* slot, PciDeviceEntry* dev, CapRights rights) {
-    if (!slot || !slot->is_null()) {
+void init_device_slot(CapSlot* slot, PciDeviceEntry* dev, CapRights rights) {
+    if (!slot || !slot->is_clean_null()) {
         kernel_panic("init_device_slot: target slot is not null");
     }
-    slot->clear_without_release();
-    std::construct_at(reinterpret_cast<DeviceData*>(slot->data), DeviceData{
+    slot->emplace_data(DeviceData{
         .device = dev,
         .segment_bdf = dev ? dev->segment_bdf() : 0,
         .reserved = {}
@@ -263,7 +262,7 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
     return SYS_ERR_INVALID;
 }
 
-int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, Capability* device_slot, Capability* dst_slot) {
+int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, CapSlotPtr device_slot, CapSlot* dst_slot) {
     if (bar_idx >= 6 || !device_slot || !dst_slot || !dst_slot->is_null()) {
         return SYS_ERR_INVALID;
     }
@@ -369,7 +368,7 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
     return SYS_ERR_PERM;
 }
 
-int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
+int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlotPtr irq_slot) {
     if (flr_in_progress) return SYS_ERR_BUSY;
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
         return SYS_ERR_INVALID;
@@ -441,7 +440,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, Capability* irq_slot) {
     }
 
     {
-        Capability irq_pin;
+        CapSlot irq_pin;
         if (!cap_derive_temp(irq_slot, &irq_pin)) {
             return SYS_ERR_INVALID;
         }

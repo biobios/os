@@ -402,9 +402,11 @@ enum class CapType : std::uint8_t {
     IommuGroup       = 17,
     Device           = 18,
     SendNotification = 19, // 送信専用通知 (Signal・128-bit マスク保持)
-    PtShadow        = 0xF0, // カーネル内部専用: PageTableObject::shadow_slots()
+    PtTableShadow   = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()
+    PtFrameShadow   = 0xF3, // カーネル内部専用: L1 PageTableObject::frame_shadow_slots()
+    CdtRoot         = 0xF4, // カーネル内部専用: 親・兄弟を持たない純粋ルートアンカー
 };
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;

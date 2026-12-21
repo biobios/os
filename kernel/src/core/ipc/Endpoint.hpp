@@ -28,7 +28,7 @@ private:
     std::uint32_t recv_cap_count_{0};
     std::uint32_t send_cap_count_{0};
 
-    alignas(64) Capability bound_notif_cslot{};
+    alignas(64) SendNotifSlot bound_notif_cslot{};
 
 public:
     Endpoint();
@@ -58,14 +58,14 @@ public:
     bool has_send_waiters() const { return send_waiter_head != nullptr; }
 
     // Notification バインド管理
-    [[nodiscard]] bool bind_notification(Capability* self_slot, Capability* notif_slot, NotifMask mask);
+    [[nodiscard]] bool bind_notification(CapSlotPtr self_slot, CapSlotPtr notif_slot, NotifMask mask);
     void unbind_notification();
     Notification* get_bound_notification() const {
-        auto cap = TypedCap<SendNotificationData>::from(&bound_notif_cslot);
+        const auto* cap = bound_notif_cslot.get();
         return cap ? cap->notification : nullptr;
     }
     NotifMask get_bound_mask() const {
-        auto cap = TypedCap<SendNotificationData>::from(&bound_notif_cslot);
+        const auto* cap = bound_notif_cslot.get();
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
     void signal_bound_notif();

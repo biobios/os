@@ -17,13 +17,13 @@ namespace oz {
 // no CPU time theft) and temporarily masks the IRQ line until acknowledged.
 class IRQHandler {
 public:
-    Capability   ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
-    Capability   notif_cslot{};                // CDT-participating Notification binding (budget exhaustion)
-    Endpoint     irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
-    SchedNode        virtual_sched{};              // Embedded virtual IRQ SchedNode
-    Thread*      inflight_handler{nullptr};    // Handler currently processing this IRQ
-    CallNode     virtual_root{};               // Virtual root R_IRQ (virtual_irq_owner = this, own_sched = &virtual_sched)
-    SchedDomain  domain{};                     // Embedded execution domain for this IRQ
+    SendNotifSlot notif_cslot{};                // CDT-participating Notification binding (budget exhaustion)
+    Endpoint      irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
+    SchedNode     virtual_sched{};              // Embedded virtual IRQ SchedNode
+    CdtRoot       ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
+    Thread*       inflight_handler{nullptr};    // Handler currently processing this IRQ
+    CallNode      virtual_root{};               // Virtual root R_IRQ (virtual_irq_owner = this, own_sched = &virtual_sched)
+    SchedDomain   domain{};                     // Embedded execution domain for this IRQ
 
 private:
     using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
@@ -57,15 +57,17 @@ public:
             new (&virtual_root) CallNode{};
             new (&virtual_sched) SchedNode();
             new (&irq_endpoint) Endpoint();
-            new (&ep_cap_root) Capability{};
-            new (&notif_cslot) Capability{};
+            new (&ep_cap_root) CdtRoot{};
+            new (&notif_cslot) SendNotifSlot{};
             initialized_ = true;
         } else {
             if (is_registered_ || cap_ref_count_ != 0) {
                 kernel_panic("IRQHandler::init: re-init on active handler");
             }
-            ep_cap_root.clear_without_release();
-            notif_cslot.clear_without_release();
+            ep_cap_root.reset();
+            if (!notif_cslot.is_clean_null()) {
+                kernel_panic("IRQHandler::init: re-init with active notif_cslot");
+            }
             virtual_root = CallNode{};
             virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
         }
@@ -141,10 +143,10 @@ public:
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
     // Bind SendNotification and 128-bit mask (for budget-exhaustion signaling)
-    [[nodiscard]] bool setNotification(Capability* notif_slot, NotifMask mask);
+    [[nodiscard]] bool setNotification(CapSlotPtr notif_slot, NotifMask mask);
 
     void notifyBudgetExhausted() {
-        if (auto cap = TypedCap<SendNotificationData>::from(&notif_cslot)) {
+        if (const auto* cap = notif_cslot.get()) {
             const NotifMask m{cap->mask[0], cap->mask[1]};
             if (cap->notification && m.non_zero()) {
                 cap->notification->signal(m.lo, m.hi);

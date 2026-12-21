@@ -19,10 +19,12 @@ namespace oz {
     oz::sys_exit(1);
     for (;;) {}
 }
-void cdt_insert_child(CdtNode* /*parent*/, CdtNode* /*child*/) {}
-void cdt_remove_and_reparent(CdtNode* target) {
+void cdt_insert_child(CdtRoot* /*parent*/, CdtLink* /*child*/) {}
+void cdt_insert_child(CdtNode* /*parent*/, CdtLink* /*child*/) {}
+void cdt_remove_and_reparent(CdtLink* target) {
     if (target && !target->is_internal_cdt_node()) {
-        static_cast<Capability*>(target)->clear_without_release();
+        __builtin_memset(reinterpret_cast<std::uint8_t*>(reinterpret_cast<CdtNode*>(target)) + 32, 0, 32);
+        reinterpret_cast<CdtNode*>(target)->reset_node();
     }
 }
 }
@@ -2458,15 +2460,15 @@ static void run_hierarchical_pagetable_tests() {
 // 7. CNode & Self-Delimiting cptr Addressing Tests (Step 1)
 // =============================================================================
 alignas(32) static std::uint8_t s_cnode_hdr1[sizeof(CNode)];
-alignas(64) static std::uint8_t s_cnode_slots1_buf[16 * sizeof(Capability)];
+alignas(64) static std::uint8_t s_cnode_slots1_buf[16 * sizeof(CapSlot)];
 alignas(32) static std::uint8_t s_cnode_hdr2[sizeof(CNode)];
-alignas(64) static std::uint8_t s_cnode_slots2_buf[8 * sizeof(Capability)];
+alignas(64) static std::uint8_t s_cnode_slots2_buf[8 * sizeof(CapSlot)];
 
 static CNode* make_test_cnode1(std::uint8_t size_bits) {
-    return new (s_cnode_hdr1) CNode(size_bits, reinterpret_cast<Capability*>(s_cnode_slots1_buf));
+    return new (s_cnode_hdr1) CNode(size_bits, reinterpret_cast<CapSlot*>(s_cnode_slots1_buf));
 }
 static CNode* make_test_cnode2(std::uint8_t size_bits) {
-    return new (s_cnode_hdr2) CNode(size_bits, reinterpret_cast<Capability*>(s_cnode_slots2_buf));
+    return new (s_cnode_hdr2) CNode(size_bits, reinterpret_cast<CapSlot*>(s_cnode_slots2_buf));
 }
 
 static void run_cnode_and_cptr_tests() {
@@ -2537,7 +2539,7 @@ static void run_cnode_and_cptr_tests() {
     {
         CNode* cnode = make_test_cnode1(4);
 
-        Capability root_slot;
+        CapSlot root_slot;
         adopt_new_object_slot(&root_slot, nullptr, cnode, CapRights::ALL);
 
         ResolvedSlot res_def = resolve_cslot(root_slot, CPTR_ROOT);
@@ -2554,10 +2556,10 @@ static void run_cnode_and_cptr_tests() {
     {
         CNode* cnode = make_test_cnode1(4);
 
-        Capability root_slot;
+        CapSlot root_slot;
         adopt_new_object_slot(&root_slot, nullptr, cnode, CapRights::ALL);
 
-        Capability* s5 = cnode->getSlot(5);
+        CapSlot* s5 = cnode->getSlot(5);
         init_frame_slot(s5, 0x10000, 1,
                         CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
                                              ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
@@ -2579,18 +2581,18 @@ static void run_cnode_and_cptr_tests() {
         CNode* root_cnode = make_test_cnode1(4); // Radix 4 (16 slots)
         CNode* child_cnode = make_test_cnode2(3); // Radix 3 (8 slots)
 
-        Capability root_slot;
+        CapSlot root_slot;
         adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
 
         // Put child CNode at slot 2 of root CNode with Guard: val=5 (0b101), len=3
-        Capability* s2 = root_cnode->getSlot(2);
+        CapSlot* s2 = root_cnode->getSlot(2);
         adopt_new_object_slot(s2, nullptr, child_cnode,
                               CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
                                                    ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
                               0b101, 3);
 
         // Put Frame cap at slot 6 of child CNode
-        Capability* child_s6 = child_cnode->getSlot(6);
+        CapSlot* child_s6 = child_cnode->getSlot(6);
         init_frame_slot(child_s6, 0x20000, 1,
                         CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
                                              ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
@@ -2617,10 +2619,10 @@ static void run_cnode_and_cptr_tests() {
         CNode* root_cnode = make_test_cnode1(4);
         CNode* child_cnode = make_test_cnode2(3);
 
-        Capability root_slot;
+        CapSlot root_slot;
         adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
 
-        Capability* s2 = root_cnode->getSlot(2);
+        CapSlot* s2 = root_cnode->getSlot(2);
         adopt_new_object_slot(s2, nullptr, child_cnode,
                               CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
                                                    ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
@@ -2641,11 +2643,11 @@ static void run_cnode_and_cptr_tests() {
         CNode* root_cnode = make_test_cnode1(4);
         CNode* child_cnode = make_test_cnode2(3);
 
-        Capability root_slot;
+        CapSlot root_slot;
         adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
 
         // Slot 5 is a Frame (not a CNode)
-        Capability* s5 = root_cnode->getSlot(5);
+        CapSlot* s5 = root_cnode->getSlot(5);
         init_frame_slot(s5, 0x30000, 1);
 
         // Traversal requiring further steps through slot 5
@@ -2654,7 +2656,7 @@ static void run_cnode_and_cptr_tests() {
         bool not_cnode_ok = (res_not_cnode.error == SYS_ERR_LOOKUP_NOT_CNODE);
 
         // Slot 3 is a CNode without READ right
-        Capability* s3 = root_cnode->getSlot(3);
+        CapSlot* s3 = root_cnode->getSlot(3);
         adopt_new_object_slot(s3, nullptr, child_cnode, CapRights::NONE);
 
         std::uint64_t cptr_no_read = encode_cptr((3 << 3) | 1, 7);

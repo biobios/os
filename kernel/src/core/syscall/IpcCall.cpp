@@ -12,7 +12,7 @@ namespace oz {
 namespace {
 
 DispatchDecision handle_send_endpoint_call(
-    Thread* cur, TrapFrame* tf, Capability* sender_ep_slot, SchedNode* cur_sched) {
+    Thread* cur, TrapFrame* tf, CapSlotPtr sender_ep_slot, SchedNode* cur_sched) {
     auto ep_cap = TypedCap<SendEndpointData>::from(sender_ep_slot);
     if (!ep_cap || !ep_cap->endpoint) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
@@ -36,7 +36,7 @@ DispatchDecision handle_send_endpoint_call(
     std::uint64_t send_cptr = (cap_mode != IpcSendCapMode::NONE) ? r12 : CPTR_NULL;
 
     SchedNode* sched_to_lend = cur_sched;
-    Capability* send_src_slot = nullptr;
+    CapSlotPtr send_src_slot = nullptr;
 
     if (cap_mode != IpcSendCapMode::NONE) {
         if (!ep_cap.has_comm_right(CommRights::GRANT)) {
@@ -99,7 +99,7 @@ DispatchDecision handle_send_endpoint_call(
 
     if (receiver) {
         receiver->blocking_ep = nullptr;
-        Capability* server_recv_slot = consume_or_release_recv_placeholder(receiver);
+        CapSlot* server_recv_slot = consume_or_release_recv_placeholder(receiver);
         bool cap_transferred = false;
         if (cur->ipc_has_send_cap && server_recv_slot != nullptr && server_recv_slot->is_null()) {
             cap_transferred = cap_ipc_derive_slot(&cur->ipc_send_slot, server_recv_slot);

@@ -108,7 +108,7 @@ ReplyPhaseResult handle_normal_reply_phase(
     Scheduler& sched = Kernel::instance().getScheduler();
 
     // Step 1: Pre-validation (no side effects)
-    Capability* src_slot = nullptr;
+    CapSlotPtr src_slot = nullptr;
     bool is_copy_delete = (cap_mode == IpcSendCapMode::COPY_DELETE);
     if (cap_mode != IpcSendCapMode::NONE) {
         if (send_cptr == CPTR_NULL) {
@@ -161,7 +161,7 @@ ReplyPhaseResult handle_normal_reply_phase(
 
     {
         // Step 2: Stack temporary derivation (placeholder is consumed uniformly in Step 5)
-        Capability reply_cap_temp;
+        CapSlot reply_cap_temp;
         if (cap_mode != IpcSendCapMode::NONE) {
             cap_derive_temp(src_slot, &reply_cap_temp);
         }
@@ -198,7 +198,7 @@ ReplyPhaseResult handle_normal_reply_phase(
             cleanup_ipc_send_slot(client);
             client_alive = (get_thread_by_id(client_id) == client);
             if (client_alive) {
-                Capability* client_recv_slot = consume_or_release_recv_placeholder(client);
+                CapSlot* client_recv_slot = consume_or_release_recv_placeholder(client);
                 if (!reply_cap_temp.is_null() && client_recv_slot && client_recv_slot->is_null()) {
                     if (cap_ipc_derive_slot(&reply_cap_temp, client_recv_slot)) {
                         set_ipc_status_only(client, IPC_FLAG_ATTACH_CAP);

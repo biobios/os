@@ -27,12 +27,12 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     return 0;
 }
 
-InvocationOutcome tcb_unbind_sched_node(Capability* target_slot, Thread* target_thread) {
+InvocationOutcome tcb_unbind_sched_node(CapSlotPtr target_slot, Thread* target_thread) {
     SchedNode* old_own = target_thread->own_sched;
     if (!old_own && target_thread->own_sched_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
-    Capability target_pin;
+    CapSlot target_pin;
     cap_derive_temp(target_slot, &target_pin);
     if (old_own) {
         old_own->thread = nullptr;
@@ -41,7 +41,7 @@ InvocationOutcome tcb_unbind_sched_node(Capability* target_slot, Thread* target_
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-InvocationOutcome tcb_bind_sched_node(Capability* target_slot, Thread* target_thread, Capability* sched_slot) {
+InvocationOutcome tcb_bind_sched_node(CapSlotPtr target_slot, Thread* target_thread, CapSlotPtr sched_slot) {
     auto sched_cap = TypedCap<SchedNodeData>::from(sched_slot);
     if (!sched_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -57,8 +57,8 @@ InvocationOutcome tcb_bind_sched_node(Capability* target_slot, Thread* target_th
 
     bool bound = false;
     {
-        Capability target_pin;
-        Capability sched_pin;
+        CapSlot target_pin;
+        CapSlot sched_pin;
         cap_derive_temp(target_slot, &target_pin);
         cap_derive_temp(sched_slot, &sched_pin);
 
@@ -161,8 +161,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             }
             bool copied = false;
             {
-                Capability target_pin;
-                Capability input_pin;
+                CapSlot target_pin;
+                CapSlot input_pin;
                 cap_derive_temp(resolved.slot, &target_pin);
                 cap_derive_temp(in.slot, &input_pin);
 
@@ -201,8 +201,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             }
             bool bound = false;
             {
-                Capability target_pin;
-                Capability input_pin;
+                CapSlot target_pin;
+                CapSlot input_pin;
                 cap_derive_temp(resolved.slot, &target_pin);
                 cap_derive_temp(in.slot, &input_pin);
 
@@ -263,8 +263,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             bool ok = true;
             {
-                Capability target_pin;
-                Capability input_pin;
+                CapSlot target_pin;
+                CapSlot input_pin;
                 cap_derive_temp(resolved.slot, &target_pin);
                 if (in.slot) {
                     cap_derive_temp(in.slot, &input_pin);
@@ -303,8 +303,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             bool ok = true;
             {
-                Capability target_pin;
-                Capability input_pin;
+                CapSlot target_pin;
+                CapSlot input_pin;
                 cap_derive_temp(resolved.slot, &target_pin);
                 if (in.slot) {
                     cap_derive_temp(in.slot, &input_pin);
@@ -375,7 +375,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cleanup_ipc_send_slot(target_thread);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
-            Capability target_pin;
+            CapSlot target_pin;
             cap_derive_temp(resolved.slot, &target_pin);
             bool cancel_ok = target_thread->cancel_ipc();
             if (!cancel_ok) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));

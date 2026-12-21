@@ -73,9 +73,9 @@ private:
 
 public:
     // CDT-participating bound notification CSlot
-    alignas(64) Capability bound_notif_cslot{};
+    alignas(64) SendNotifSlot bound_notif_cslot{};
     // CDT-participating delegation link CSlot (caller -> callee)
-    alignas(64) Capability callee_cslot{};
+    alignas(64) SchedNodeSlot callee_cslot{};
 
     static void on_callee_cslot_released(SchedNode* caller, SchedNode* callee);
     void detach_callee_link();
@@ -131,7 +131,7 @@ public:
     }
 
     SchedNode* get_bound_callee() const {
-        auto cap = TypedCap<SchedNodeData>::from(&callee_cslot);
+        const auto* cap = callee_cslot.get();
         return cap ? cap->sched_node : nullptr;
     }
 
@@ -144,11 +144,11 @@ public:
     }
 
     Notification* get_bound_notification() const {
-        auto cap = TypedCap<SendNotificationData>::from(&bound_notif_cslot);
+        const auto* cap = bound_notif_cslot.get();
         return cap ? cap->notification : nullptr;
     }
     NotifMask get_bound_mask() const {
-        auto cap = TypedCap<SendNotificationData>::from(&bound_notif_cslot);
+        const auto* cap = bound_notif_cslot.get();
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
 

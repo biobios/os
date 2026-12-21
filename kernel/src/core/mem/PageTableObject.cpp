@@ -28,13 +28,18 @@ PageTableObject::PageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys),
       level_(level) {
-    auto* b = std::construct_at(phys_to_virt<Body>(hw_phys_));
-    b->hw.clear();
-    if (level_ == 4) {
-        PageTable* master = getMasterPML4();
-        if (master) {
-            for (std::size_t i = 256; i < 512; ++i) {
-                b->hw[i] = (*master)[i];
+    if (level_ == 1) {
+        auto* b = std::construct_at(phys_to_virt<FrameBody>(hw_phys_));
+        b->hw.clear();
+    } else {
+        auto* b = std::construct_at(phys_to_virt<TableBody>(hw_phys_));
+        b->hw.clear();
+        if (level_ == 4) {
+            PageTable* master = getMasterPML4();
+            if (master) {
+                for (std::size_t i = 256; i < 512; ++i) {
+                    b->hw[i] = (*master)[i];
+                }
             }
         }
     }
@@ -44,14 +49,26 @@ PageTableObject::~PageTableObject() {
     if (level_ == 4) {
         evict_pml4_from_cr3();
     }
-    std::size_t limit = (level_ == 4) ? 256 : 512;
-    CdtNode* shadows = shadow_slots();
-    for (std::size_t i = 0; i < limit; ++i) {
-        if (shadows[i].is_pt_shadow()) {
-            cdt_remove_and_reparent(&shadows[i]);
+    if (level_ == 1) {
+        FrameShadow* shadows = frame_shadow_slots();
+        for (std::size_t i = 0; i < 512; ++i) {
+            if (shadows[i].is_pt_frame_shadow()) {
+                cdt_remove_and_reparent(&shadows[i]);
+            }
         }
+        frame_body()->hw.clear();
+        std::destroy_at(frame_body());
+    } else {
+        std::size_t limit = (level_ == 4) ? 256 : 512;
+        TableShadow* shadows = table_shadow_slots();
+        for (std::size_t i = 0; i < limit; ++i) {
+            if (shadows[i].is_pt_table_shadow()) {
+                cdt_remove_and_reparent(&shadows[i]);
+            }
+        }
+        table_body()->hw.clear();
+        std::destroy_at(table_body());
     }
-    hw_table()->clear();
 }
 
 void PageTableObject::evict_pml4_from_cr3() {
@@ -60,8 +77,8 @@ void PageTableObject::evict_pml4_from_cr3() {
     }
 }
 
-int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) {
-    if (!child_slot) return static_cast<int>(SYS_ERR_INVALID);
+int PageTableObject::map_child_table(std::uint64_t idx, CapSlotPtr child_slot) {
+    if (level_ == 1 || !child_slot) return static_cast<int>(SYS_ERR_INVALID);
     auto child = TypedCap<PageTableData>::from(child_slot);
     if (!child) return static_cast<int>(SYS_ERR_INVALID);
 
@@ -70,9 +87,9 @@ int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) 
     if (level_ == 4 && idx >= 256) return static_cast<int>(SYS_ERR_INVALID);
     if (idx >= 512) return static_cast<int>(SYS_ERR_INVALID);
 
-    PageTable* hw = hw_table();
-    CdtNode* shadow = &shadow_slots()[idx];
-    if ((*hw)[idx].isPresent() || shadow->is_pt_shadow()) {
+    PageTable* hw = &table_body()->hw;
+    TableShadow* shadow = &table_shadow_slots()[idx];
+    if ((*hw)[idx].isPresent() || shadow->is_pt_table_shadow()) {
         return static_cast<int>(SYS_ERR_BUSY);
     }
 
@@ -83,14 +100,13 @@ int PageTableObject::map_child_table(std::uint64_t idx, Capability* child_slot) 
     child_pt->add_ref();
     (*hw)[idx].set(child_pt->phys_addr(), pflags);
 
-    shadow->init_internal_node(CapType::PtShadow, static_cast<std::uint16_t>(idx));
+    shadow->init_leaf(CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child_pt);
     cdt_insert_child(child_slot, shadow);
-    shadow->set_shadow_child_pt(child_pt);
 
     return 0;
 }
 
-int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
+int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlotPtr frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
     if (level_ != 1 || pt_idx >= 512 || !frame_slot) return static_cast<int>(SYS_ERR_INVALID);
     if ((req_flags & ~(MapFrameFlags::WRITABLE | MapFrameFlags::EXECUTABLE | MapFrameFlags::NO_CACHE)) != 0) {
         return static_cast<int>(SYS_ERR_INVALID);
@@ -102,9 +118,9 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     }
     if (page_offset >= frame->page_count) return static_cast<int>(SYS_ERR_INVALID);
 
-    PageTable* hw = hw_table();
-    CdtNode* shadow = &shadow_slots()[pt_idx];
-    if ((*hw)[pt_idx].isPresent() || shadow->is_pt_shadow()) {
+    PageTable* hw = &frame_body()->hw;
+    FrameShadow* shadow = &frame_shadow_slots()[pt_idx];
+    if ((*hw)[pt_idx].isPresent() || shadow->is_pt_frame_shadow()) {
         return static_cast<int>(SYS_ERR_BUSY);
     }
 
@@ -139,55 +155,75 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, Capability* frame_slot, std
     }
     (*hw)[pt_idx].set(target_phys, pflags);
 
-    shadow->init_internal_node(CapType::PtShadow, static_cast<std::uint16_t>(pt_idx));
-    cdt_insert_child(frame_slot, shadow);
-    if (frame->owner_device != nullptr) {
-        frame->owner_device->add_ref();
-        shadow->set_shadow_owner_device(frame->owner_device);
-    } else {
-        shadow->set_shadow_child_pt(nullptr);
+    PciDeviceEntry* owner_dev = frame->owner_device;
+    if (owner_dev != nullptr) {
+        owner_dev->add_ref();
     }
+    shadow->init_leaf(CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), owner_dev);
+    cdt_insert_child(frame_slot, shadow);
 
     return 0;
 }
 
 int PageTableObject::unmap_entry(std::size_t idx) {
     if (idx >= 512 || (level_ == 4 && idx >= 256)) return static_cast<int>(SYS_ERR_INVALID);
-    CdtNode* shadow = &shadow_slots()[idx];
-    if (!shadow->is_pt_shadow()) {
-        return static_cast<int>(SYS_ERR_INVALID);
+    if (level_ == 1) {
+        FrameShadow* shadow = &frame_shadow_slots()[idx];
+        if (!shadow->is_pt_frame_shadow()) {
+            return static_cast<int>(SYS_ERR_INVALID);
+        }
+        cdt_remove_and_reparent(shadow);
+    } else {
+        TableShadow* shadow = &table_shadow_slots()[idx];
+        if (!shadow->is_pt_table_shadow()) {
+            return static_cast<int>(SYS_ERR_INVALID);
+        }
+        cdt_remove_and_reparent(shadow);
     }
-    cdt_remove_and_reparent(shadow);
     return 0;
 }
 
-void pt_shadow_release(CdtNode* node) {
-    if (!node || !node->is_pt_shadow()) return;
+void pt_table_shadow_release(CdtLink* link) {
+    if (!link || !link->is_pt_table_shadow()) return;
+    auto* node = reinterpret_cast<PageTableObject::TableShadow*>(link);
 
     std::size_t idx = node->pt_shadow_index();
-    PciDeviceEntry* owner_dev = nullptr;
-    PageTableObject* child_pt = nullptr;
-    if (node->has_shadow_owner_device()) {
-        owner_dev = node->take_shadow_owner_device();
-    } else {
-        child_pt = node->take_shadow_child_pt();
-    }
+    PageTableObject* child_pt = node->take_data();
 
     if (idx < 512) {
-        PageTable* hw = ShadowedTableBody<PageTable>::hw_from_shadow_node(node, idx);
+        PageTable* hw = PageTableObject::TableBody::hw_from_shadow_node(node, idx);
         if ((*hw)[idx].isPresent()) {
             (*hw)[idx].clear();
             mark_tlb_flush_pending();
         }
     }
 
-    node->reset_node();
+    node->reset_leaf();
+
+    if (child_pt) {
+        child_pt->release();
+    }
+}
+
+void pt_frame_shadow_release(CdtLink* link) {
+    if (!link || !link->is_pt_frame_shadow()) return;
+    auto* node = reinterpret_cast<PageTableObject::FrameShadow*>(link);
+
+    std::size_t idx = node->pt_shadow_index();
+    PciDeviceEntry* owner_dev = node->take_data();
+
+    if (idx < 512) {
+        PageTable* hw = PageTableObject::FrameBody::hw_from_shadow_node(node, idx);
+        if ((*hw)[idx].isPresent()) {
+            (*hw)[idx].clear();
+            mark_tlb_flush_pending();
+        }
+    }
+
+    node->reset_leaf();
 
     if (owner_dev) {
         owner_dev->release_ref();
-    }
-    if (child_pt) {
-        child_pt->release();
     }
 }
 
