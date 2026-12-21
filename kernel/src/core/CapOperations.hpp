@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/Capability.hpp"
+#include "core/BindingTraits.hpp"
 #include "core/Endpoint.hpp"
 #include <oz/ErrorCodes.hpp>
 #include <memory>

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Capability.hpp"
+#include "core/BindingTraits.hpp"
 #include "core/PageTableObject.hpp"
 #include "core/IOPageTableObject.hpp"
 #include "core/RamObject.hpp"

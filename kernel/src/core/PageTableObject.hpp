@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <new>
-#include "core/Capability.hpp"
+#include "core/Cdt.hpp"
 #include "memory/PageTable.hpp"
 #include "memory/Address.hpp"
 

@@ -1,4 +1,5 @@
 #include "core/IOPageTableObject.hpp"
+#include "core/Capability.hpp"
 #include <oz/ErrorCodes.hpp>
 #include <oz/SyscallNumbers.hpp>
 #include "hardware/IOMMU.hpp"

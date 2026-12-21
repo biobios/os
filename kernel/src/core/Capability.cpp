@@ -1,4 +1,5 @@
 #include "core/Capability.hpp"
+#include "core/BindingTraits.hpp"
 #include "core/CapOperations.hpp"
 #include "core/RamObject.hpp"
 #include "core/PageTableObject.hpp"
@@ -355,7 +356,7 @@ static ObjectHeader* pop_dead_object() {
     return obj;
 }
 
-static void destroy_dead_object(ObjectHeader* obj) {
+void destroy_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     switch (obj->kind()) {
         case KernelObjectKind::RamObject:

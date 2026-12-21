@@ -1,4 +1,5 @@
 #include "core/PageTableObject.hpp"
+#include "core/Capability.hpp"
 #include <oz/SyscallNumbers.hpp>
 #include "core/CpuLocal.hpp"
 #include "core/DeviceManager.hpp"
