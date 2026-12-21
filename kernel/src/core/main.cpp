@@ -8,7 +8,8 @@
 #include "core/bootStructures.hpp"
 #include "hardware/x86_64.hpp"
 #include "hardware/Serial.hpp"
-#include "core/Syscall.hpp"
+#include "arch/x86_64/SyscallInit.hpp"
+#include "arch/x86_64/TrapFrame.hpp"
 #include "core/CpuLocal.hpp"
 #include "utils/utils.hpp"
 
@@ -169,9 +170,13 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
 
     // 9. Initialize architecture specifics (cli must remain active until initial dispatch_to_user)
     oz::x86_64::enableSSE();
-    oz::x86_64::initGDTR();
+    oz::x86_64::initGDTR({
+        .df_stack_top = oz::getDfIstStackTop(),
+        .nmi_stack_top = oz::getNmiIstStackTop(),
+        .mc_stack_top = oz::getMcIstStackTop(),
+    });
     oz::initCpuLocal();
-    oz::x86_64::initIDTR();
+    oz::x86_64::initIDTR(oz::trap_stub_table);
     oz::x86_64::initLAPIC();
     oz::initSyscall();
 

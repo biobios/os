@@ -1,4 +1,4 @@
-#include "core/Syscall.hpp"
+#include "arch/x86_64/SyscallInit.hpp"
 #include "arch/x86_64/TrapFrame.hpp"
 #include "hardware/x86_64.hpp"
 

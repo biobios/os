@@ -80,10 +80,16 @@ constexpr std::uint16_t TSS_SELECTOR = 6 * 8;
 constexpr std::uint8_t APIC_TIMER_VECTOR = 32;
 constexpr std::uint8_t IOMMU_FAULT_VECTOR = 254;
 
-void initGDTR();
+struct IstStacks {
+    std::uint64_t df_stack_top{0};
+    std::uint64_t nmi_stack_top{0};
+    std::uint64_t mc_stack_top{0};
+};
+
+void initGDTR(const IstStacks& ist);
 void setKernelStack(std::uint64_t rsp);
 void setInterruptDescriptor(std::uint8_t index, void* handler, std::uint8_t ist = 0);
-void initIDTR();
+void initIDTR(void* const (&trap_stubs)[MAX_INTERRUPTS_COUNT]);
 std::uint8_t getIdtEntryIst(std::uint8_t vector);
 std::uint64_t getTssIst(std::uint8_t ist_index);
 __attribute__((no_caller_saved_registers))

@@ -1,0 +1,255 @@
+#include <cstdint>
+
+#include <oz/SyscallNumbers.hpp>
+
+#include "arch/x86_64/TrapFrame.hpp"
+#include "core/CapOperations.hpp"
+#include "core/CpuLocal.hpp"
+#include "core/Endpoint.hpp"
+#include "core/IRQDispatch.hpp"
+#include "core/IRQHandler.hpp"
+#include "core/IpcPayload.hpp"
+#include "core/Kernel.hpp"
+#include "core/SchedNode.hpp"
+#include "core/Scheduler.hpp"
+#include "core/Thread.hpp"
+#include "hardware/IOMMU.hpp"
+#include "hardware/x86_64.hpp"
+#include "utils/utils.hpp"
+
+namespace {
+
+[[noreturn]] void dumpTrapAndHalt(const char* name, const oz::TrapFrame* tf) {
+    char hexStr[17];
+    dprint("\n\nEXCEPTION: ");
+    dprint(name ? name : "Unknown");
+    dprint("\nVector: 0x");
+    oz::utils::to_hex(tf->trap_num, hexStr);
+    dprint(hexStr);
+    dprint("\nRIP: 0x");
+    oz::utils::to_hex(tf->rip, hexStr);
+    dprint(hexStr);
+    dprint("\nCS: 0x");
+    oz::utils::to_hex(tf->cs, hexStr);
+    dprint(hexStr);
+    dprint("\nRFLAGS: 0x");
+    oz::utils::to_hex(tf->rflags, hexStr);
+    dprint(hexStr);
+    dprint("\nRSP: 0x");
+    oz::utils::to_hex(tf->rsp, hexStr);
+    dprint(hexStr);
+    dprint("\nSS: 0x");
+    oz::utils::to_hex(tf->ss, hexStr);
+    dprint(hexStr);
+    dprint("\nError Code: 0x");
+    oz::utils::to_hex(tf->error_code, hexStr);
+    dprint(hexStr);
+    dprint("\nHALT.\n");
+    while (true) { __asm__ volatile("cli; hlt"); }
+}
+
+const char* exceptionName(std::uint64_t vec) {
+    switch (vec) {
+        case 0:  return "#DE Divide Error";
+        case 1:  return "#DB Debug";
+        case 2:  return "NMI Interrupt";
+        case 3:  return "#BP Breakpoint";
+        case 4:  return "#OF Overflow";
+        case 5:  return "#BR BOUND Range Exceeded";
+        case 6:  return "#UD Invalid Opcode";
+        case 7:  return "#NM Device Not Available";
+        case 8:  return "#DF Double Fault";
+        case 10: return "#TS Invalid TSS";
+        case 11: return "#NP Segment Not Present";
+        case 12: return "#SS Stack-Segment Fault";
+        case 13: return "#GP General Protection";
+        case 14: return "#PF Page Fault";
+        case 16: return "#MF x87 Floating-Point Error";
+        case 17: return "#AC Alignment Check";
+        case 18: return "#MC Machine Check";
+        case 19: return "#XM SIMD Floating-Point Exception";
+        case 20: return "#VE Virtualization Exception";
+        case 21: return "#CP Control Protection Exception";
+        default: return "CPU Exception";
+    }
+}
+
+oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
+    using namespace oz;
+    std::uint64_t vec = tf->trap_num;
+
+    // NMI(2), #DF(8), #MC(18) are system/fatal exceptions fixed to halt
+    if (vec >= 32 || ((1u << static_cast<std::uint8_t>(vec)) & oz::USER_FAULT_EXCEPTION_MASK) == 0) {
+        dumpTrapAndHalt(exceptionName(vec), tf);
+    }
+
+    if ((tf->cs & 3) == 0) {
+        if (vec == 14) {
+            std::uint64_t cr2;
+            __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+            char hexStr[17];
+            dprint("\nCR2: 0x");
+            oz::utils::to_hex(cr2, hexStr);
+            dprint(hexStr);
+            dumpTrapAndHalt("#PF Kernel Page Fault", tf);
+        }
+        dumpTrapAndHalt(exceptionName(vec), tf);
+    }
+
+    Thread* current = oz::get_cpu_local().current_thread;
+    if (!current) {
+        dumpTrapAndHalt(exceptionName(vec), tf);
+    }
+
+    std::uint64_t fault_addr = 0;
+    if (vec == 14) {
+        __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr));
+    }
+    current->fault_addr = fault_addr;
+
+    Endpoint* ep = current->resolve_fault_ep(static_cast<std::uint8_t>(vec));
+    if (ep && ep->is_server_alive()) {
+        std::uint64_t fbadge = current->get_fault_badge();
+        current->ipc_badge = fbadge;
+        current->reply_grant_allowed = false;
+        current->ipc_has_send_cap = false;
+        current->ipc_send_flags = 0;
+
+        Thread* pager = ep->pop_recv_waiter();
+
+        if (pager) {
+            pager->blocking_ep = nullptr;
+            consume_or_release_recv_placeholder(pager);
+            IpcPayload fault_payload(vec, fault_addr, tf->error_code, tf->rip, tf->rsp, 0);
+            set_ipc_message_result(pager, 0, fbadge, fault_payload);
+
+            CallNode* root = (current->call_root != nullptr)
+                                 ? current->call_root
+                                 : static_cast<CallNode*>(current);
+            SchedNode* b = current->get_active_sched();
+            current->call_root = root;
+            current->call_next = pager;
+            pager->call_prev = current;
+            pager->call_next = nullptr;
+            pager->call_root = root;
+            if (b) {
+                b->thread = pager;
+            }
+
+            current->state = ThreadState::BlockedOnCall;
+            current->blocking_ep = nullptr;
+            oz::unblock_thread_raw(pager);
+            return {pager};
+        }
+
+        current->state = ThreadState::BlockedOnCall;
+        current->blocking_ep = ep;
+        ep->add_send_waiter(current);
+
+        ep->signal_bound_notif();
+
+        std::uint64_t now = oz::x86_64::rdtsc();
+        Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
+            current, current->get_active_sched(), UnwindReason::Blocked, now);
+        return {next};
+    }
+
+    return suspend_current_on_unhandled_fault(current);
+}
+
+oz::DispatchDecision handleIRQTrap(std::uint8_t vector) {
+    oz::Thread* current = oz::get_cpu_local().current_thread;
+
+    auto* handler = oz::irq::getHandler(vector);
+    if (!handler) {
+        oz::x86_64::notifyEndOfInterrupt();
+        return {current};
+    }
+
+    if (handler->isMasked()) {
+        handler->setPending(true);
+        oz::x86_64::notifyEndOfInterrupt();
+        return {current};
+    }
+
+    handler->mask();
+    oz::x86_64::notifyEndOfInterrupt();
+
+    if (handler->virtual_sched.remaining_us == 0) {
+        handler->setPending(true);
+        oz::cdt_revoke_children(&handler->ep_cap_root);
+        handler->notifyBudgetExhausted();
+        return {current};
+    }
+
+    if (handler->inflight_handler != nullptr || handler->is_domain_active()) {
+        handler->setPending(true);
+        return {current};
+    }
+
+    oz::Thread* handler_thread = handler->irq_endpoint.pop_recv_waiter();
+    if (!handler_thread) {
+        handler->setPending(true);
+        return {current};
+    }
+
+    handler_thread->blocking_ep = nullptr;
+    consume_or_release_recv_placeholder(handler_thread);
+    handler->inflight_handler = handler_thread;
+
+    return oz::Kernel::instance().getScheduler().pushIrqDomain(
+        handler, current, handler_thread, oz::x86_64::rdtsc());
+}
+
+} // namespace
+
+oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
+    if (!cur) {
+        return {nullptr};
+    }
+
+    Scheduler& sched = Kernel::instance().getScheduler();
+    std::uint64_t now = oz::x86_64::rdtsc();
+    consume_or_release_recv_placeholder(cur);
+    cleanup_ipc_send_slot(cur);
+    cur->capture_fault_info();
+    cur->state = ThreadState::BlockedOnFault;
+    cur->notify_or_log_fault();
+
+    if (SchedNode* b = cur->get_active_sched()) {
+        Thread* next = sched.popSchedNodeAndReturnToCaller(cur, b, UnwindReason::Blocked, now);
+        return {next};
+    }
+
+    return {nullptr};
+}
+
+extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
+    using namespace oz;
+    DispatchDecision dec{};
+    std::uint64_t vec = tf->trap_num;
+
+    if (vec == 0xFF) {
+        // LAPIC Spurious Interrupt: do NOT send EOI
+        dec = {get_cpu_local().current_thread};
+    } else if (vec == oz::x86_64::APIC_TIMER_VECTOR) {
+        oz::x86_64::notifyEndOfInterrupt();
+        dec = Kernel::instance().getScheduler().tick();
+    } else if (vec == oz::x86_64::IOMMU_FAULT_VECTOR) {
+        oz::iommu::handle_fault_interrupt();
+        oz::x86_64::notifyEndOfInterrupt();
+        dec = {get_cpu_local().current_thread};
+    } else if (vec >= 33 && vec <= 253) {
+        dec = handleIRQTrap(static_cast<std::uint8_t>(vec));
+    } else if (vec >= 32) {
+        oz::x86_64::notifyEndOfInterrupt();
+        dec = {get_cpu_local().current_thread};
+    } else {
+        dec = handleCpuExceptionTrap(tf);
+    }
+
+    if (dec.next) {
+        dispatch_to_user(dec.next);
+    }
+    enter_idle_loop();
+}

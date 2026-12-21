@@ -13,7 +13,6 @@
 #include "core/CapOperations.hpp"
 #include "core/IRQDispatch.hpp"
 #include "core/IRQHandler.hpp"
-#include "core/Syscall.hpp"
 #include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
 #include "core/DeviceManager.hpp"
