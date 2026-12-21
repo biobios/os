@@ -1,5 +1,4 @@
 #include "hardware/IOMMU.hpp"
-#include "core/RamObject.hpp"
 #include "hardware/ACPI.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/x86_64.hpp"
@@ -396,12 +395,30 @@ DrhdUnit* find_drhd_for_device(std::uint16_t segment, std::uint8_t bus, std::uin
     return (idx >= 0) ? &g_drhds[idx] : nullptr;
 }
 
-bool ensure_context_table_for_unit(DrhdUnit& u, std::uint8_t bus, RamObject& boot_ram) {
+void* alloc_boot_pages(const BootTableAllocator& alloc, std::size_t page_count,
+                       PhysFrame& out_frame, bool zero) {
+    if (!alloc.alloc_pages) return nullptr;
+    std::uintptr_t raw_phys = 0;
+    void* virt = alloc.alloc_pages(alloc.ctx, page_count, raw_phys, zero);
+    if (!virt) return nullptr;
+    if (!PhysFrame::try_from_raw(raw_phys, out_frame)) {
+        return nullptr;
+    }
+    return virt;
+}
+
+void* alloc_boot_bytes(const BootTableAllocator& alloc, std::size_t size,
+                       std::size_t align, bool zero) {
+    if (!alloc.alloc_bytes) return nullptr;
+    return alloc.alloc_bytes(alloc.ctx, size, align, zero);
+}
+
+bool ensure_context_table_for_unit(DrhdUnit& u, std::uint8_t bus, const BootTableAllocator& alloc) {
     if (!u.root_table_virt) return false;
     if (u.context_tables_virt[bus] != nullptr) return true;
 
     PhysFrame ctx_phys{};
-    void* ctx_virt = boot_ram.alloc_back_pages(1, ctx_phys, true);
+    void* ctx_virt = alloc_boot_pages(alloc, 1, ctx_phys, true);
     if (!ctx_virt) return false;
 
     u.context_tables_phys[bus] = ctx_phys;
@@ -486,7 +503,7 @@ void parse_drhd_device_scopes(
     }
 }
 
-bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
+bool init_drhd_unit(DrhdUnit& u, const BootTableAllocator& alloc) {
     u.reg_virt = reinterpret_cast<std::uintptr_t>(phys_to_virt(u.reg_phys));
     u.cap = mmio_read64(u, REG_CAP);
     u.ecap = mmio_read64(u, REG_ECAP);
@@ -517,30 +534,30 @@ bool init_drhd_unit(DrhdUnit& u, RamObject& boot_ram) {
     if (unit_domains < g_max_domains) g_max_domains = static_cast<std::uint16_t>(unit_domains);
 
     // Allocate Root Table (4 KiB), QI Ring (4 KiB), QI Wait Flag (64B), IRTE Table (4 KiB)
-    void* root_virt = boot_ram.alloc_back_pages(1, u.root_table_phys, true);
+    void* root_virt = alloc_boot_pages(alloc, 1, u.root_table_phys, true);
     if (!root_virt) return false;
     u.root_table_virt = reinterpret_cast<VtdEntry128*>(root_virt);
     clflush_range(u.root_table_virt, 4096);
 
     if (u.has_qi) {
-        void* qi_virt = boot_ram.alloc_back_pages(1, u.qi_ring_phys, true);
+        void* qi_virt = alloc_boot_pages(alloc, 1, u.qi_ring_phys, true);
         if (!qi_virt) return false;
         u.qi_ring_virt = reinterpret_cast<VtdEntry128*>(qi_virt);
-        void* wait_virt = boot_ram.alloc_front(64, 64, true);
+        void* wait_virt = alloc_boot_bytes(alloc, 64, 64, true);
         if (!wait_virt) return false;
         u.qi_wait_virt = reinterpret_cast<volatile std::uint32_t*>(wait_virt);
         u.qi_wait_phys = virt_to_phys_direct(wait_virt);
     }
 
     if (u.has_ir) {
-        void* irte_virt = boot_ram.alloc_back_pages(1, u.irte_table_phys, true);
+        void* irte_virt = alloc_boot_pages(alloc, 1, u.irte_table_phys, true);
         if (!irte_virt) return false;
         u.irte_table_virt = reinterpret_cast<VtdEntry128*>(irte_virt);
         clflush_range(u.irte_table_virt, 4096);
     }
 
     // Pre-allocate Context Table for Bus 0 on this DRHD unit
-    if (!ensure_context_table_for_unit(u, 0, boot_ram)) {
+    if (!ensure_context_table_for_unit(u, 0, alloc)) {
         return false;
     }
 
@@ -683,7 +700,7 @@ void free_irte_raw(std::uint16_t segment, std::uint16_t source_id, std::uint16_t
 
 } // namespace
 
-void init(void* rsdp_virt, RamObject& boot_ram) {
+void init(void* rsdp_virt, const BootTableAllocator& alloc) {
     g_drhd_count = 0;
     g_iommu_enabled = false;
     g_iommu_pt_levels = 4;
@@ -784,7 +801,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     std::size_t active_units = 0;
     bool all_ire = true;
     for (std::size_t i = 0; i < g_drhd_count; ++i) {
-        if (!init_drhd_unit(g_drhds[i], boot_ram)) {
+        if (!init_drhd_unit(g_drhds[i], alloc)) {
             kernel_panic("IOMMU: failed to initialize DRHD unit");
         }
         ++active_units;
@@ -813,7 +830,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
                         std::uint16_t vid = cfg.read16(0x00);
                         if (vid == 0xFFFFU || vid == 0x0000U) continue;
 
-                        if (!ensure_context_table(seg, static_cast<std::uint8_t>(b), dev, func, boot_ram)) {
+                        if (!ensure_context_table(seg, static_cast<std::uint8_t>(b), dev, func, alloc)) {
                             kernel_panic("IOMMU: failed to pre-allocate Context Table");
                         }
 
@@ -830,7 +847,7 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
                             if (!has_pcie_cap || port_type == 7 || port_type == 8) {
                                 std::uint8_t sec_bus = cfg.read8(0x19);
                                 if (sec_bus != 0) {
-                                    if (!ensure_context_table(seg, sec_bus, 0, 0, boot_ram)) {
+                                    if (!ensure_context_table(seg, sec_bus, 0, 0, alloc)) {
                                         kernel_panic("IOMMU: failed to pre-allocate alias Context Table");
                                     }
                                 }
@@ -859,11 +876,12 @@ void init(void* rsdp_virt, RamObject& boot_ram) {
     dprint(" TE=1\n\r");
 }
 
-bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func, RamObject& boot_ram) {
+bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func,
+                          const BootTableAllocator& alloc) {
     if (dev >= 32 || func >= 8) return false;
     DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u) return false;
-    return ensure_context_table_for_unit(*u, bus, boot_ram);
+    return ensure_context_table_for_unit(*u, bus, alloc);
 }
 
 bool is_enabled() { return g_iommu_enabled; }

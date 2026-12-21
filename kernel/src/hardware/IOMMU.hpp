@@ -3,11 +3,13 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace oz {
+namespace oz::iommu {
 
-class RamObject;
-
-namespace iommu {
+struct BootTableAllocator {
+    void* ctx{nullptr};
+    void* (*alloc_pages)(void* ctx, std::size_t page_count, std::uintptr_t& out_phys, bool zero){nullptr};
+    void* (*alloc_bytes)(void* ctx, std::size_t size, std::size_t align, bool zero){nullptr};
+};
 
 inline constexpr std::size_t   MAX_DRHD_UNITS = 8;
 inline constexpr std::uint16_t MAX_DOMAINS    = 256;
@@ -16,11 +18,12 @@ inline constexpr std::size_t   IRTE_COUNT     = 256; // 256 * 16B = 4 KiB (IRTA.
 using FaultCallbackFn = void (*)(std::uint16_t segment, std::uint16_t source_id,
                                  std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
-// Initialize Intel VT-d units from ACPI DMAR table using boot_ram for tables.
-void init(void* rsdp_virt, RamObject& boot_ram);
+// Initialize Intel VT-d units from ACPI DMAR table using alloc for tables.
+void init(void* rsdp_virt, const BootTableAllocator& alloc);
 
-// Pre-allocate Context Table for a PCI (segment, bus, dev, func) from boot_ram.
-bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func, RamObject& boot_ram);
+// Pre-allocate Context Table for a PCI (segment, bus, dev, func) using alloc.
+bool ensure_context_table(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func,
+                          const BootTableAllocator& alloc);
 
 bool is_enabled();
 std::uint8_t pt_levels();      // 3 (39-bit) or 4 (48-bit)
@@ -145,5 +148,4 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
 void handle_fault_interrupt();
 void set_fault_callback(FaultCallbackFn cb);
 
-} // namespace iommu
-} // namespace oz
+} // namespace oz::iommu

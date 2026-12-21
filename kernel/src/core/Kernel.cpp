@@ -49,6 +49,28 @@ extern char __kernel_virt_end[];
 
 namespace oz {
 
+namespace {
+
+oz::iommu::BootTableAllocator make_boot_table_allocator(RamObject& ram) {
+    return oz::iommu::BootTableAllocator{
+        .ctx = &ram,
+        .alloc_pages = [](void* ctx, std::size_t page_count, std::uintptr_t& out_phys, bool zero) -> void* {
+            auto* r = static_cast<RamObject*>(ctx);
+            PhysFrame frame{};
+            void* ptr = r->alloc_back_pages(page_count, frame, zero);
+            if (!ptr) return nullptr;
+            out_phys = frame.raw();
+            return ptr;
+        },
+        .alloc_bytes = [](void* ctx, std::size_t size, std::size_t align, bool zero) -> void* {
+            auto* r = static_cast<RamObject*>(ctx);
+            return r->alloc_front(size, align, zero);
+        },
+    };
+}
+
+} // namespace
+
 Scheduler* g_scheduler_ptr = nullptr;
 static Kernel* g_kernel_instance = nullptr;
 
@@ -414,7 +436,7 @@ void Kernel::run() {
     RamObject boot_ram(boot_ut_phys, 1024);
 
     // Phase 1 IOMMU initialization (VT-d DMA translation + IRTE default-deny)
-    oz::iommu::init(platform_info_->RSDP, boot_ram);
+    oz::iommu::init(platform_info_->RSDP, make_boot_table_allocator(boot_ram));
 
     const oz_boot::BootModuleInfo* initrd_file = findBootModule("initrd.tar");
     Thread* init_thread = loadRootServerFromInitrd(boot_ram, initrd_file);
