@@ -2,7 +2,7 @@
 #include "core/Capability.hpp"
 #include <oz/SyscallNumbers.hpp>
 #include "core/CpuLocal.hpp"
-#include "core/DeviceManager.hpp"
+#include "core/PciDevice.hpp"
 #include "core/Endpoint.hpp"
 #include "core/Notification.hpp"
 #include "core/IRQHandler.hpp"

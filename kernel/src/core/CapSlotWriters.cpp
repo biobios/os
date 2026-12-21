@@ -1,6 +1,6 @@
 #include "core/Capability.hpp"
 #include "core/CNode.hpp"
-#include "core/DeviceManager.hpp"
+#include "core/PciDevice.hpp"
 #include "core/Endpoint.hpp"
 #include "core/IOPageTableObject.hpp"
 #include "core/IRQHandler.hpp"
