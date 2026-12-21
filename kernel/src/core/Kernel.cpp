@@ -24,11 +24,7 @@
 #include "utils/new_delete.hpp"
 #include "utils/utils.hpp"
 #include "core/SchedNode.hpp"
-#ifdef OZ_DEBUG
-#include "core/CartesianTreeTest.hpp"
-#include "core/CapabilityLifecycleTest.hpp"
-#include "core/CNodeTest.hpp"
-#endif
+#include "tests/KernelTests.hpp"
 
 extern "C" {
 extern volatile oz::PageTable boot_pd_kernel;
@@ -327,37 +323,7 @@ void Kernel::setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const
     adopt_new_object_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), nullptr, irq_cnode, CapRights::ALL);
     dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
 
-#ifdef OZ_DEBUG
-    int test_res = test_cartesian_tree_algorithms();
-    if (test_res == 0) {
-        dprint("[Kernel] Cartesian Tree self-tests PASSED!\n\r");
-    } else {
-        dprint("[Kernel] Cartesian Tree self-tests FAILED at step ");
-        dprint_dec(test_res);
-        dprint("\n\r");
-        kernel_panic("Kernel: Cartesian Tree self-tests failed");
-    }
-
-    int cap_test_res = test_capability_lifecycle_algorithms(boot_ram);
-    if (cap_test_res == 0) {
-        dprint("[Kernel] Capability Lifecycle self-tests PASSED!\n\r");
-    } else {
-        dprint("[Kernel] Capability Lifecycle self-tests FAILED at step ");
-        dprint_dec(cap_test_res);
-        dprint("\n\r");
-        kernel_panic("Kernel: Capability Lifecycle self-tests failed");
-    }
-
-    int cnode_test_res = test_cnode_and_slotref_algorithms();
-    if (cnode_test_res == 0) {
-        dprint("[Kernel] CNode & cptr addressing self-tests PASSED!\n\r");
-    } else {
-        dprint("[Kernel] CNode & cptr addressing self-tests FAILED at step ");
-        dprint_dec(cnode_test_res);
-        dprint("\n\r");
-        kernel_panic("Kernel: CNode & cptr addressing self-tests failed");
-    }
-#endif
+    run_kernel_self_tests(boot_ram);
 }
 
 void Kernel::remapKernelWX() {
