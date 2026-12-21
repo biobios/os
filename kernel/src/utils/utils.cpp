@@ -1,5 +1,12 @@
 #include "utils/utils.hpp"
-#include "hardware/Serial.hpp"
+
+namespace {
+oz::utils::LogSinkFn s_log_sink = nullptr;
+} // namespace
+
+void oz::utils::set_log_sink(LogSinkFn fn) {
+    s_log_sink = fn;
+}
 
 void oz::utils::to_hex(std::uint64_t num, char* str) {
     std::int64_t i;
@@ -19,7 +26,9 @@ void oz::utils::to_hex(std::uint64_t num, char* str) {
 
 
 void dprint(const char* str) {
-    oz::hardware::Serial::writeString(str);
+    if (s_log_sink && str) {
+        s_log_sink(str);
+    }
 }
 
 void dprint_hex(std::uint64_t val) {

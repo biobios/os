@@ -27,6 +27,9 @@ namespace oz{
     [[noreturn]] void kernel_panic(const char* msg);
 
     namespace utils{
+        using LogSinkFn = void (*)(const char*);
+        void set_log_sink(LogSinkFn fn);
+
         void to_hex(std::uint64_t num, char* str);
         constexpr std::uint64_t exponentiate(std::uint64_t base, std::uint64_t exponent){
             std::uint64_t result = 1;

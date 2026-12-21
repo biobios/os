@@ -10,6 +10,7 @@
 #include "hardware/Serial.hpp"
 #include "core/Syscall.hpp"
 #include "core/CpuLocal.hpp"
+#include "utils/utils.hpp"
 
 // Early boot page tables
 extern "C" {
@@ -126,6 +127,7 @@ extern "C" [[gnu::section(".boot")]] void init(oz_boot::PlatformInfo* platformIn
 extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
     __asm__ volatile("cli");
     oz::hardware::Serial::init();
+    oz::utils::set_log_sink(&oz::hardware::Serial::writeString);
 
     if (platformInfoPhys == nullptr) {
         oz::kernel_panic("kernel_main: null PlatformInfo");
