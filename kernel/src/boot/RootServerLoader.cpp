@@ -9,14 +9,14 @@
 #include <oz/CapabilityTypes.hpp>
 #include <oz/ELF.hpp>
 
-#include "core/CNode.hpp"
-#include "core/CapOperations.hpp"
-#include "core/IRQHandler.hpp"
-#include "core/RamObject.hpp"
-#include "core/SchedNode.hpp"
-#include "core/Scheduler.hpp"
-#include "core/Thread.hpp"
-#include "core/VSpace.hpp"
+#include "core/cap/CNode.hpp"
+#include "core/cap/CapOperations.hpp"
+#include "core/device/IRQHandler.hpp"
+#include "core/mem/RamObject.hpp"
+#include "core/sched/SchedNode.hpp"
+#include "core/sched/Scheduler.hpp"
+#include "core/sched/Thread.hpp"
+#include "core/mem/VSpace.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
 #include "memory/Address.hpp"

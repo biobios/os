@@ -1,0 +1,106 @@
+#pragma once
+#include "core/sched/CpuLocal.hpp"
+#include "core/sched/Thread.hpp"
+#include "core/sched/SchedNode.hpp"
+#include "core/sched/SchedDomain.hpp"
+#include "core/sched/IScheduler.hpp"
+#include "core/device/IRQHandler.hpp"
+#include "core/ipc/Notification.hpp"
+#include "core/sched/CartesianTree.hpp"
+#include "hardware/x86_64.hpp"
+#include <cstdint>
+
+void dprint(const char*);
+void dprint_hex(std::uint64_t);
+void dprint_dec(std::uint64_t);
+
+namespace oz {
+
+PageTable* getMasterPML4();
+
+enum class LeafSchedNodeKind : std::uint8_t {
+    NotLeaf,
+    CurrentDomainRunning,
+    PausedDomainRunning,
+    FrozenTail,
+};
+
+enum class LeafDetachStatus : std::uint8_t {
+    NotLeaf,
+    UnwoundCurrentDomain,
+    UnwoundPausedDomain,
+    UnwoundFrozenTail,
+};
+
+struct LeafDetachResult {
+    LeafDetachStatus status{LeafDetachStatus::NotLeaf};
+    Thread*          next_thread{nullptr};
+};
+
+class Scheduler {
+private:
+    std::uint64_t next_thread_id = 1;
+
+    void teardownIrqDomainState(SchedDomain* dom, bool is_timeout);
+
+public:
+    Scheduler() = default;
+
+    std::uint64_t allocateThreadId() { return next_thread_id++; }
+
+    SchedDomain  base_domain{};
+    SchedDomain* current_domain{&base_domain};
+    DispatchDecision pending_destruction_decision{};
+
+    DispatchDecision takePendingDestructionDecision() {
+        DispatchDecision d = pending_destruction_decision;
+        pending_destruction_decision = {};
+        return d;
+    }
+
+    void rearmLapicTimerFromCartesianRoot();
+    std::uint64_t chargeAndPause(Thread* cur, std::uint64_t now);
+
+    Thread* unwindDomain(
+        SchedDomain* dom,
+        SchedNode* caller_s,
+        UnwindReason reason);
+    LeafSchedNodeKind classifyLeafSchedNode(SchedNode* node) const;
+    LeafDetachResult detachAndUnwindLeafSchedNode(
+        SchedNode* node,
+        Thread* fallback_charge_thread,
+        UnwindReason reason,
+        std::uint64_t now,
+        bool orphan_thread,
+        bool set_pending_decision);
+    Thread* popSchedNodeAndReturnToCaller(
+        Thread* current,
+        SchedNode* node,
+        UnwindReason reason,
+        std::uint64_t now,
+        bool orphan_node = false);
+
+    DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, Thread* handler_thread, std::uint64_t now);
+    void popIrqDomainOnReply(SchedNode* v_irq);
+    Thread* finishAndPopIrqDomain(SchedDomain* dom, bool is_timeout);
+    void unlinkPausedDomain(SchedDomain* d);
+
+    Thread* prepareRootSchedNodeResume(SchedNode* rb);
+    DispatchDecision resolveCurrentDispatch(Thread* prev_cur, SchedNode* prev_sched, DispatchDecision pending);
+    SchedNode* spliceFrozenSubchain(SchedNode* caller_s, SchedNode* frozen_root);
+    DispatchDecision tick();
+
+    Thread* getCurrentContext() {
+        return get_cpu_local().current_thread;
+    }
+
+    Thread* getCurrentThread() {
+        return get_cpu_local().current_thread;
+    }
+};
+
+static_assert(scheduler<Scheduler>);
+
+extern Scheduler* g_scheduler_ptr;
+
+} // namespace oz

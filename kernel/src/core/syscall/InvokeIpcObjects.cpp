@@ -1,6 +1,6 @@
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/Endpoint.hpp"
-#include "core/Notification.hpp"
+#include "core/ipc/Endpoint.hpp"
+#include "core/ipc/Notification.hpp"
 
 namespace oz {
 

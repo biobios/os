@@ -1,7 +1,7 @@
 #pragma once
 
 #include "boot/BootStructures.hpp"
-#include "core/Scheduler.hpp"
+#include "core/sched/Scheduler.hpp"
 #include "memory/AddressSpace.hpp"
 #include "memory/FrameManager.hpp"
 #include "memory/PageTable.hpp"

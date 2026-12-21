@@ -1,7 +1,7 @@
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/IRQDispatch.hpp"
-#include "core/IRQHandler.hpp"
-#include "core/DeviceManager.hpp"
+#include "core/device/IRQDispatch.hpp"
+#include "core/device/IRQHandler.hpp"
+#include "core/device/DeviceManager.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
 

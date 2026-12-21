@@ -1,7 +1,7 @@
 #define OZ_TESTING_KERNEL_CNODE 1
 #include "syscall.hpp"
 #include "ioas_manager.hpp"
-#include "core/CNode.hpp"
+#include "core/cap/CNode.hpp"
 #include "sub_cspace.hpp"
 #include "vspace_manager.hpp"
 #include "heap_provider.hpp"

@@ -1,9 +1,9 @@
 #pragma once
 
 #include "core/Kernel.hpp"
-#include "core/Thread.hpp"
-#include "core/SchedNode.hpp"
-#include "core/Notification.hpp"
+#include "core/sched/Thread.hpp"
+#include "core/sched/SchedNode.hpp"
+#include "core/ipc/Notification.hpp"
 
 namespace oz {
 

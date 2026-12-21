@@ -1,7 +1,7 @@
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/PageTableObject.hpp"
-#include "core/IOPageTableObject.hpp"
-#include "core/RamObject.hpp"
+#include "core/mem/PageTableObject.hpp"
+#include "core/mem/IOPageTableObject.hpp"
+#include "core/mem/RamObject.hpp"
 #include "hardware/IOMMU.hpp"
 #include "memory/Address.hpp"
 

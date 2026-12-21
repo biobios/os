@@ -1,12 +1,12 @@
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/CartesianTree.hpp"
-#include "core/CpuLocal.hpp"
-#include "core/Endpoint.hpp"
-#include "core/IRQHandler.hpp"
+#include "core/sched/CartesianTree.hpp"
+#include "core/sched/CpuLocal.hpp"
+#include "core/ipc/Endpoint.hpp"
+#include "core/device/IRQHandler.hpp"
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
-#include "core/SchedNode.hpp"
-#include "core/Scheduler.hpp"
+#include "core/sched/SchedNode.hpp"
+#include "core/sched/Scheduler.hpp"
 #include "hardware/x86_64.hpp"
 
 namespace oz {

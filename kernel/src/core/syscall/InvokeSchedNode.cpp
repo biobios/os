@@ -1,9 +1,9 @@
 #include <oz/SchedTypes.hpp>
 #include "core/syscall/InvocationHelpers.hpp"
-#include "core/SchedNode.hpp"
-#include "core/Notification.hpp"
-#include "core/Scheduler.hpp"
-#include "core/CartesianTree.hpp"
+#include "core/sched/SchedNode.hpp"
+#include "core/ipc/Notification.hpp"
+#include "core/sched/Scheduler.hpp"
+#include "core/sched/CartesianTree.hpp"
 #include "core/Kernel.hpp"
 #include "hardware/x86_64.hpp"
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/CartesianTree.hpp"
+#include "core/sched/CartesianTree.hpp"
 
 namespace oz {
 

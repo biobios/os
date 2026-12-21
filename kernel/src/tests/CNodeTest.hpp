@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/CNode.hpp"
+#include "core/cap/CNode.hpp"
 #include "utils/utils.hpp"
 #include <cstdint>
 

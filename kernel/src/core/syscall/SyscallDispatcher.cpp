@@ -2,8 +2,8 @@
 #include <oz/Cptr.hpp>
 #include <oz/ErrorCodes.hpp>
 #include <oz/SyscallNumbers.hpp>
-#include "core/CpuLocal.hpp"
-#include "core/Thread.hpp"
+#include "core/sched/CpuLocal.hpp"
+#include "core/sched/Thread.hpp"
 #include "core/syscall/SyscallHandlers.hpp"
 
 namespace oz {

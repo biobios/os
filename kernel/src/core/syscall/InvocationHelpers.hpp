@@ -5,10 +5,10 @@
 #include <oz/Cptr.hpp>
 #include <oz/ErrorCodes.hpp>
 #include <oz/SyscallNumbers.hpp>
-#include "core/CNode.hpp"
-#include "core/CapOperations.hpp"
-#include "core/IpcPayload.hpp"
-#include "core/Thread.hpp"
+#include "core/cap/CNode.hpp"
+#include "core/cap/CapOperations.hpp"
+#include "core/ipc/IpcPayload.hpp"
+#include "core/sched/Thread.hpp"
 #include "core/syscall/InvocationDispatch.hpp"
 #include "core/syscall/SyscallHandlers.hpp"
 

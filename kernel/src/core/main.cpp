@@ -3,14 +3,14 @@
 #include "memory/Address.hpp"
 #include "memory/FrameManager.hpp"
 #include "core/Kernel.hpp"
-#include "core/Scheduler.hpp"
+#include "core/sched/Scheduler.hpp"
 #include "memory/PageTable.hpp"
 #include "boot/BootStructures.hpp"
 #include "hardware/x86_64.hpp"
 #include "hardware/Serial.hpp"
 #include "arch/x86_64/SyscallInit.hpp"
 #include "arch/x86_64/TrapFrame.hpp"
-#include "core/CpuLocal.hpp"
+#include "core/sched/CpuLocal.hpp"
 #include "utils/utils.hpp"
 
 // Early boot page tables
