@@ -28,7 +28,6 @@ public:
 
 private:
     void initSyscallAndStubs();
-    void remapKernelWX();
     const oz_boot::BootModuleInfo* findBootModule(const char* name);
     Thread* loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
     Thread* loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size);
