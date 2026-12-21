@@ -1,3 +1,4 @@
+#include <oz/SchedTypes.hpp>
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/SchedNode.hpp"
 #include "core/Notification.hpp"

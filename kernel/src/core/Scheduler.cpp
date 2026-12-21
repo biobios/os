@@ -3,7 +3,7 @@
 #include "core/Thread.hpp"
 #include "core/CartesianTree.hpp"
 #include "core/CapOperations.hpp"
-#include "core/syscall/SyscallCommon.hpp"
+#include "core/IpcPayload.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 

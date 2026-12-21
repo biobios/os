@@ -1,8 +1,10 @@
 #pragma once
 
-#include "core/syscall/SyscallCommon.hpp"
+#include <cstdint>
+#include <oz/CapabilityTypes.hpp>
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/CpuLocal.hpp"
+#include "core/IpcPayload.hpp"
 
 namespace oz {
 

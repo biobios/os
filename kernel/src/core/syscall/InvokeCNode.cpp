@@ -1,6 +1,8 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/IOPageTableObject.hpp"
-#include "core/KernelUtils.hpp"
+#include "core/PageTableObject.hpp"
+#include "core/RamObject.hpp"
+#include "utils/utils.hpp"
 
 namespace oz {
 

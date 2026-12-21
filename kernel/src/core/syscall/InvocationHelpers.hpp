@@ -1,11 +1,16 @@
 #pragma once
 
+#include <cstdint>
+#include <oz/CapabilityTypes.hpp>
+#include <oz/Cptr.hpp>
+#include <oz/ErrorCodes.hpp>
+#include <oz/SyscallNumbers.hpp>
+#include "core/CNode.hpp"
+#include "core/CapOperations.hpp"
+#include "core/IpcPayload.hpp"
+#include "core/Thread.hpp"
 #include "core/syscall/InvocationDispatch.hpp"
 #include "core/syscall/SyscallHandlers.hpp"
-#include "core/syscall/SyscallCommon.hpp"
-#include "core/CapOperations.hpp"
-#include "core/CNode.hpp"
-#include "core/Thread.hpp"
 
 namespace oz {
 

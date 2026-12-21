@@ -1,7 +1,10 @@
+#include <oz/CapabilityTypes.hpp>
+#include <oz/ErrorCodes.hpp>
+#include "core/CNode.hpp"
+#include "core/IpcPayload.hpp"
+#include "core/Thread.hpp"
 #include "core/syscall/InvocationDispatch.hpp"
 #include "core/syscall/SyscallHandlers.hpp"
-#include "core/CNode.hpp"
-#include "core/Thread.hpp"
 
 namespace oz {
 

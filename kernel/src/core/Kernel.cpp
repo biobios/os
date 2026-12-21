@@ -6,6 +6,7 @@
 #include <memory>
 
 #include <oz/BootInfo.hpp>
+#include <oz/CapabilityTypes.hpp>
 #include "core/CpuLocal.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/Endpoint.hpp"
@@ -13,7 +14,6 @@
 #include "core/IRQDispatch.hpp"
 #include "core/IRQHandler.hpp"
 #include "core/Syscall.hpp"
-#include "core/syscall/SyscallCommon.hpp"
 #include "core/RamObject.hpp"
 #include "core/VSpace.hpp"
 #include "core/DeviceManager.hpp"

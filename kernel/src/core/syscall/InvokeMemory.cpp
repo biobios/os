@@ -3,6 +3,7 @@
 #include "core/IOPageTableObject.hpp"
 #include "core/RamObject.hpp"
 #include "hardware/IOMMU.hpp"
+#include "memory/Address.hpp"
 
 namespace oz {
 

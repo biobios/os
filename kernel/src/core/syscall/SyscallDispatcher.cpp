@@ -1,8 +1,10 @@
-#include "core/syscall/SyscallHandlers.hpp"
-#include "core/Kernel.hpp"
-#include "core/Thread.hpp"
-#include "core/Scheduler.hpp"
+#include <cstdint>
+#include <oz/Cptr.hpp>
+#include <oz/ErrorCodes.hpp>
+#include <oz/SyscallNumbers.hpp>
 #include "core/CpuLocal.hpp"
+#include "core/Thread.hpp"
+#include "core/syscall/SyscallHandlers.hpp"
 
 namespace oz {
 

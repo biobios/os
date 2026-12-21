@@ -16,7 +16,7 @@
 #include "core/Scheduler.hpp"
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
-#include "core/syscall/SyscallCommon.hpp"
+#include "core/IpcPayload.hpp"
 
 namespace {
     alignas(16) std::uint64_t gdt[8] = {

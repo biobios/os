@@ -1,9 +1,8 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/Thread.hpp"
 #include "core/SchedNode.hpp"
-#include "core/Scheduler.hpp"
-#include "core/Kernel.hpp"
 #include "core/PageTableObject.hpp"
+#include "memory/Address.hpp"
 
 namespace oz {
 

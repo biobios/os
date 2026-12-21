@@ -1,33 +1,11 @@
 #pragma once
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
-#ifndef SIZE_MAX
-#define SIZE_MAX (~static_cast<std::size_t>(0))
-#endif
 #include <oz/SyscallNumbers.hpp>
-#include <oz/ErrorCodes.hpp>
-#include <oz/CapabilityTypes.hpp>
-#include <oz/SchedTypes.hpp>
 
-#include "core/Capability.hpp"
-#include "core/CapOperations.hpp"
 #include "core/Thread.hpp"
-#include "core/Kernel.hpp"
-#include "core/KernelUtils.hpp"
-#include "core/PageTableObject.hpp"
-#include "core/Endpoint.hpp"
-#include "core/Notification.hpp"
-#include "core/SchedNode.hpp"
-#include "core/CartesianTree.hpp"
-#include "core/RamObject.hpp"
-#include "core/IRQHandler.hpp"
-#include "core/IRQDispatch.hpp"
-#include "core/CNode.hpp"
-#include "hardware/x86_64.hpp"
-#include "memory/Address.hpp"
-#include "utils/utils.hpp"
 
 namespace oz {
 
