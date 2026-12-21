@@ -5,7 +5,7 @@
 #include "core/Kernel.hpp"
 #include "core/Scheduler.hpp"
 #include "memory/PageTable.hpp"
-#include "core/bootStructures.hpp"
+#include "boot/BootStructures.hpp"
 #include "hardware/x86_64.hpp"
 #include "hardware/Serial.hpp"
 #include "arch/x86_64/SyscallInit.hpp"
@@ -157,7 +157,7 @@ extern "C" void kernel_main(oz_boot::PlatformInfo* platformInfoPhys) {
             oz::PhysAddr::from_raw(reinterpret_cast<std::uintptr_t>(platformInfo->memory_map.buffer)));
     }
     if (platformInfo->RSDP != nullptr) {
-        platformInfo->RSDP = oz::phys_to_virt<ACPI::RootSystemDescriptionPointer>(
+        platformInfo->RSDP = oz::phys_to_virt<void>(
             oz::PhysAddr::from_raw(reinterpret_cast<std::uintptr_t>(platformInfo->RSDP)));
     }
 

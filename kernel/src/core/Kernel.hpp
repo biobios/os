@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "core/bootStructures.hpp"
+#include "boot/BootStructures.hpp"
 #include "core/Scheduler.hpp"
 #include "core/Thread.hpp"
 #include "memory/AddressSpace.hpp"

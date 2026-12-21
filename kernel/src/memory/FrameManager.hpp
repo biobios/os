@@ -4,7 +4,7 @@
 
 #include "memory/Address.hpp"
 #include "memory/IFrameManager.hpp"
-#include "core/bootStructures.hpp"
+#include "boot/BootStructures.hpp"
 #include "memory/paging.hpp"
 #include "utils/utils.hpp"
 

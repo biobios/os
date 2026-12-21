@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include "hardware/ACPI.hpp"
 
 namespace oz_boot{
     struct BootMemoryMap
@@ -54,7 +53,7 @@ namespace oz_boot{
         std::uint64_t frame_buffer_size;
         std::uint32_t frame_buffer_horizontal;
         std::uint32_t frame_buffer_vertical;
-        ACPI::RootSystemDescriptionPointer* RSDP;
+        void* RSDP;
         BootMemoryMap memory_map;
         std::uint64_t num_modules;
         BootModuleInfo modules[16];
