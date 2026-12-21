@@ -1,11 +1,7 @@
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
-
 #include "boot/BootStructures.hpp"
 #include "core/Scheduler.hpp"
-#include "core/Thread.hpp"
 #include "memory/AddressSpace.hpp"
 #include "memory/FrameManager.hpp"
 #include "memory/PageTable.hpp"
@@ -13,7 +9,6 @@
 namespace oz {
 
 PageTable* getMasterPML4();
-class RamObject;
 
 class Kernel {
 public:
@@ -28,10 +23,6 @@ public:
 
 private:
     void initSyscallAndStubs();
-    const oz_boot::BootModuleInfo* findBootModule(const char* name);
-    Thread* loadRootServerFromInitrd(RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
-    Thread* loadProcessFromElfBuffer(RamObject& boot_ram, const std::uint8_t* file_buf, std::size_t file_size);
-    void setupRootServerCaps(Thread* init_thread, RamObject& boot_ram, const oz_boot::BootModuleInfo* initrd_file);
 
     x86_64::FrameManager fm;
     KernelAddressSpace kernel_space;
