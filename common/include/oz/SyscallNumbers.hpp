@@ -226,14 +226,22 @@ enum class IRQOp : std::uint32_t {
     // SetNotification: CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
     //                  -> out: (rsi=0) | req: IRQHandler SET_NOTIFICATION
     SetNotification = 1,
-    // ConfigureBudget: CapMode=NONE, rdx=budget_us, r13=dest_cptr (未発行かつbudget>0時は必須、既発行時は0)
-    //                  -> out: (新規発行時は rax|=IPC_FLAG_ATTACH_CAP), (rsi=0) | req: IRQHandler CONFIGURE_BUDGET, (out親 INSERT)
+    // ConfigureBudget: CapMode=NONE, rdx=budget_us, r10=per_irq_limit_us
+    //                  -> out: (rsi=0) | req: IRQHandler CONFIGURE_BUDGET
     ConfigureBudget = 2,
     // Trigger:         CapMode=NONE -> out: (rsi=0) | req: IRQHandler TRIGGER
     Trigger         = 3,
     // Derive:          CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     //                  -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: out親 INSERT, parent DUPLICATE
     Derive          = 4,
+    // SetBudgetNotif:  CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=mask_lo, r10=mask_hi, r12=send_notif_cptr (SendNotification)
+    //                  -> out: (rsi=0) | req: IRQHandler CONFIGURE_BUDGET
+    SetBudgetNotif  = 5,
+    // BindSchedNode:   CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=sched_node_cptr
+    //                  -> out: (rsi=0) | req: IRQHandler BIND_SCHED_NODE, SchedNode USE
+    BindSchedNode   = 6,
+    // Ack:             CapMode=NONE -> out: (rsi=0) | req: IRQHandler ACK
+    Ack             = 7,
 };
 
 enum class IOPortOp : std::uint32_t {

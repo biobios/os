@@ -121,7 +121,7 @@ namespace ObjectRights {
     // SchedNode
     enum class SchedNode : std::uint16_t {
         NONE       = 0,
-        USE        = 1 << 0, // SchedNodeOp::Switch, TCBOp::BindSchedNode
+        USE        = 1 << 0, // SchedNodeOp::Switch, TCBOp::BindSchedNode, IRQOp::BindSchedNode
         BIND_NOTIF = 1 << 2, // SchedNodeOp::BindNotif
         READ_STATE = 1 << 3, // SchedNodeOp::GetState
         ALL        = 0xFFFF,
@@ -137,10 +137,12 @@ namespace ObjectRights {
     // IRQHandler
     enum class IRQHandler : std::uint16_t {
         NONE             = 0,
-        CONFIGURE_BUDGET = 1 << 0, // IRQOp::ConfigureBudget
+        CONFIGURE_BUDGET = 1 << 0, // IRQOp::ConfigureBudget, IRQOp::SetBudgetNotif
         TRIGGER          = 1 << 1, // IRQOp::Trigger
         SET_NOTIFICATION = 1 << 2, // IRQOp::SetNotification
         BIND_MSI         = 1 << 3, // DeviceOp::ConfigureMsi
+        BIND_SCHED_NODE  = 1 << 4, // IRQOp::BindSchedNode
+        ACK              = 1 << 5, // IRQOp::Ack
         ALL              = 0xFFFF,
     };
     // RecvEndpoint
@@ -408,6 +410,7 @@ enum class CapType : std::uint8_t {
     BoundSchedCallee    = 23, // カーネル内部専用: SchedNode::callee_cslot
     BoundIommuGroupIoas = 24, // カーネル内部専用: IommuGroupEntry::ioas_cslot
     BoundDeviceIrq      = 25, // カーネル内部専用: PciDeviceEntry::irq_cslots
+    BoundIrqSched       = 26, // カーネル内部専用: IRQHandler::sched_cslot
     PtTableShadow       = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()

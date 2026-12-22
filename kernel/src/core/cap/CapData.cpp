@@ -173,6 +173,12 @@ BoundCalleeSchedData::~BoundCalleeSchedData() {
     }
 }
 
+BoundIrqSchedData::~BoundIrqSchedData() {
+    if (owner && sched_node) {
+        IRQHandler::on_sched_cslot_released(owner, sched_node.get());
+    }
+}
+
 BoundIoasData::~BoundIoasData() {
     if (owner) {
         IommuGroupEntry::on_ioas_cslot_released(owner, table.get());

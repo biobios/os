@@ -114,6 +114,18 @@ inline bool cap_derive_temp(CapSlotPtr src_slot, CapSlot* dest_slot) {
         src_slot, CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
     return true;
 }
+
+[[nodiscard]] inline bool cap_bind_slot(
+    BoundIrqSchedSlot* dest_slot, CapSlotPtr src_slot, IRQHandler* owner) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
+        return false;
+    }
+    auto src_typed = TypedCap<const SchedNodeData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(
+        src_slot, CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
+    return true;
+}
 #endif
 
 [[nodiscard]] inline bool cap_bind_slot(

@@ -12,6 +12,7 @@ bool is_bound_cap_type(CapType t) {
         case CapType::BoundSchedCallee:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
             return true;
         default:
             return false;
@@ -118,6 +119,7 @@ void emplace_cloned_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights ri
         case CapType::BoundSchedCallee:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
             kernel_panic("emplace_cloned_slot: bound CapType cannot be copied");
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
@@ -225,6 +227,7 @@ bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b) {
         case CapType::BoundSchedCallee:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
             return false;
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:

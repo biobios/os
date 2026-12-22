@@ -363,6 +363,26 @@ struct BoundCalleeSchedData {
     BoundCalleeSchedData& operator=(BoundCalleeSchedData&&)      = delete;
     ~BoundCalleeSchedData();
 };
+
+struct BoundIrqSchedData {
+    RefPtr<SchedNode> sched_node{};
+    std::uint64_t     badge{0};
+    std::uint64_t     reserved{0};
+    IRQHandler*       owner{nullptr};
+
+    BoundIrqSchedData(RefPtr<SchedNode> s, std::uint64_t b, IRQHandler* own) noexcept
+        : sched_node(std::move(s)), badge(b), owner(own) {}
+    BoundIrqSchedData(const BoundIrqSchedData&) = delete;
+    BoundIrqSchedData(BoundIrqSchedData&& other) noexcept
+        : sched_node(std::move(other.sched_node)),
+          badge(other.badge),
+          owner(other.owner) {
+        other.owner = nullptr;
+    }
+    BoundIrqSchedData& operator=(const BoundIrqSchedData&) = delete;
+    BoundIrqSchedData& operator=(BoundIrqSchedData&&)      = delete;
+    ~BoundIrqSchedData();
+};
 #endif
 
 struct BoundIoasData {
@@ -428,6 +448,7 @@ static_assert(sizeof(BoundDeviceIrqData) == 32 && alignof(BoundDeviceIrqData) <=
 static_assert(sizeof(SchedNodeData) == 32 && alignof(SchedNodeData) <= 8 && __is_standard_layout(SchedNodeData));
 static_assert(sizeof(BoundOwnSchedData) == 32 && alignof(BoundOwnSchedData) <= 8 && __is_standard_layout(BoundOwnSchedData));
 static_assert(sizeof(BoundCalleeSchedData) == 32 && alignof(BoundCalleeSchedData) <= 8 && __is_standard_layout(BoundCalleeSchedData));
+static_assert(sizeof(BoundIrqSchedData) == 32 && alignof(BoundIrqSchedData) <= 8 && __is_standard_layout(BoundIrqSchedData));
 #endif
 
 template <typename T>
@@ -470,6 +491,7 @@ template <> struct CapTraits<BoundDeviceIrqData>   : CapTraitsBase<CapType::Boun
 template <> struct CapTraits<SchedNodeData>        : CapTraitsBase<CapType::SchedNode, ObjectRights::SchedNode> {};
 template <> struct CapTraits<BoundOwnSchedData>    : CapTraitsBase<CapType::BoundThreadOwnSched, void> {};
 template <> struct CapTraits<BoundCalleeSchedData> : CapTraitsBase<CapType::BoundSchedCallee, void> {};
+template <> struct CapTraits<BoundIrqSchedData>    : CapTraitsBase<CapType::BoundIrqSched, void> {};
 #endif
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致

@@ -54,6 +54,7 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
         case CapType::BoundSchedCallee:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
             kernel_panic("dispatch_kernel_invocation: bound CapType reached invocation");
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:

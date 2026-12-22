@@ -156,6 +156,9 @@ void release_cap_slot_node(CdtNode* node) {
         case CapType::BoundDeviceIrq:
             release_typed_slot_data<BoundDeviceIrqData>(node);
             return;
+        case CapType::BoundIrqSched:
+            release_typed_slot_data<BoundIrqSchedData>(node);
+            return;
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:

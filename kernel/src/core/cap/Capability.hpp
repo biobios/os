@@ -232,8 +232,10 @@ static_assert(sizeof(BoundDeviceIrqSlot) == 64 && alignof(BoundDeviceIrqSlot) ==
 #ifndef OZ_TESTING_KERNEL_CNODE
 using BoundOwnSchedSlot    = CapSlotOf<BoundOwnSchedData>;
 using BoundCalleeSchedSlot = CapSlotOf<BoundCalleeSchedData>;
+using BoundIrqSchedSlot    = CapSlotOf<BoundIrqSchedData>;
 static_assert(sizeof(BoundOwnSchedSlot) == 64 && alignof(BoundOwnSchedSlot) == 64 && __is_standard_layout(BoundOwnSchedSlot) && BoundOwnSchedSlot::verify_layout());
 static_assert(sizeof(BoundCalleeSchedSlot) == 64 && alignof(BoundCalleeSchedSlot) == 64 && __is_standard_layout(BoundCalleeSchedSlot) && BoundCalleeSchedSlot::verify_layout());
+static_assert(sizeof(BoundIrqSchedSlot) == 64 && alignof(BoundIrqSchedSlot) == 64 && __is_standard_layout(BoundIrqSchedSlot) && BoundIrqSchedSlot::verify_layout());
 #endif
 
 // CapSlot / CapSlotOf<T> の共通非所有ポインタビュー（CdtNode* 経由で strict aliasing UB を回避）
