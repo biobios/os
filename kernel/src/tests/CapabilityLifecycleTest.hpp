@@ -178,6 +178,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(!can_bind_ptr(static_cast<BoundOwnSchedSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
         static_assert(!can_bind_ptr(static_cast<BoundCalleeSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_bind_ptr(static_cast<BoundIoasSlot*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<BoundIrqSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_bind_ptr(static_cast<SendNotifSlot*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(can_bind_ptr(static_cast<BoundVSpaceSlot*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(can_bind_ptr(static_cast<BoundFaultEpSlot*>(nullptr), static_cast<Thread*>(nullptr)));
@@ -185,10 +186,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(can_bind_ptr(static_cast<BoundCalleeSchedSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
         static_assert(can_bind_ptr(static_cast<BoundIoasSlot*>(nullptr), static_cast<IommuGroupEntry*>(nullptr)));
         static_assert(can_bind_ptr(static_cast<BoundDeviceIrqSlot*>(nullptr), static_cast<PciDeviceEntry*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundIrqSchedSlot*>(nullptr), static_cast<IRQHandler*>(nullptr)));
         static_assert(can_bind_mask(static_cast<SendNotifSlot*>(nullptr)));
         static_assert(!can_bind_mask(static_cast<BoundVSpaceSlot*>(nullptr)));
         static_assert(!can_bind_mask(static_cast<BoundOwnSchedSlot*>(nullptr)));
         static_assert(!can_bind_mask(static_cast<BoundCalleeSchedSlot*>(nullptr)));
+        static_assert(!can_bind_mask(static_cast<BoundIrqSchedSlot*>(nullptr)));
 
         // 3-state SchedNodeState enum values
         static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_START) == 0);
@@ -1191,13 +1194,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!typed_bump || typed_bump[0].phys_addr != 0x1234000ULL) return 358;
         if (blk.withMetadata<BuddyFreeListEntry>()) return 359;
 
-        // 12e. CallNode::virtual_irq_owner & IRQHandler::from_virtual_root
-        static_assert(sizeof(CallNode) == 40);
+        // 12e. CallNode layout (virtual_irq_owner removed in Issue 0120) & IRQHandler::init() clean-null checks
+        static_assert(sizeof(CallNode) == 32);
         IRQHandler irq_test;
-        if (!irq_test.virtual_root.is_virtual_irq()) return 360;
-        if (IRQHandler::from_virtual_root(&irq_test.virtual_root) != &irq_test) return 361;
-        if (IRQHandler::from_virtual_root(static_cast<CallNode*>(&ft)) != nullptr) return 362;
-        if (IRQHandler::from_virtual_root(nullptr) != nullptr) return 363;
+        irq_test.init(252);
+        if (!irq_test.irq_notif_cslot.is_clean_null()) return 360;
+        if (!irq_test.sched_cslot.is_clean_null()) return 361;
+        if (!irq_test.virtual_sched.bound_notif_cslot.is_clean_null()) return 362;
+        if (!irq_test.isMasked() || irq_test.isRegistered() || irq_test.is_domain_active()) return 363;
 
         // 12f. Unaligned volatile compound-assignment guard
         auto can_assign = []<typename U>(U*) consteval -> bool {
@@ -1485,7 +1489,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(check_cloneable(static_cast<RecvNotificationData*>(nullptr)));
         static_assert(check_cloneable(static_cast<IRQHandlerData*>(nullptr)));
 
-        // 7 move-only CapData types (PlaceholderData + 6 Bound*Data)
+        // 8 move-only CapData types (PlaceholderData + 7 Bound*Data)
         static_assert(check_move_only(static_cast<PlaceholderData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundVSpaceData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundFaultEpData*>(nullptr)));
@@ -1493,6 +1497,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(check_move_only(static_cast<BoundCalleeSchedData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundIoasData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundDeviceIrqData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundIrqSchedData*>(nullptr)));
 
         // Bound* CapTypes must NOT be exposed in to_retype_cap_type() or treated as internal CDT nodes
         constexpr CapType bound_types[] = {
@@ -1502,6 +1507,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CapType::BoundSchedCallee,
             CapType::BoundIommuGroupIoas,
             CapType::BoundDeviceIrq,
+            CapType::BoundIrqSched,
         };
         for (CapType bt : bound_types) {
             if (to_retype_cap_type(static_cast<std::uint32_t>(bt)) != CapType::Null) return 440;

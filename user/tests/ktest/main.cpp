@@ -189,6 +189,25 @@ static int ktest_bind_irq_notif(std::uint32_t irq, std::uint32_t recv_notif, std
     return res;
 }
 
+static int ktest_bind_irq_budget_notif(std::uint32_t irq, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
+    if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
+        return oz::sys_irq_set_budget_notif(irq, 0, 0, 0);
+    }
+    oz::CapInfo info{};
+    if (oz::sys_cap_identify(recv_notif, &info) != 0) return oz::SYS_ERR_INVALID_CPTR;
+    if (info.type == static_cast<std::uint8_t>(oz::CapType::SendNotification)) {
+        return oz::sys_irq_set_budget_notif(irq, recv_notif, lo, hi);
+    }
+    if (info.type != static_cast<std::uint8_t>(oz::CapType::RecvNotification)) {
+        return oz::SYS_ERR_INVALID_TYPE;
+    }
+    std::uint32_t send_cap = oz::sys_notification_create_sender(recv_notif);
+    if (send_cap == oz::INVALID_CAP_ID) return oz::SYS_ERR_PERM;
+    int res = oz::sys_irq_set_budget_notif(irq, send_cap, lo, hi);
+    oz::sys_cap_delete(send_cap);
+    return res;
+}
+
 static int ktest_bind_iommu_fault_notif(std::uint32_t grp, std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {
     if (recv_notif == 0 || recv_notif == oz::INVALID_CAP_ID) {
         return oz::sys_iommu_group_set_fault_notification(grp, 0, 0, 0);
@@ -807,13 +826,17 @@ static void test_pf_client_thread() {
 }
 
 static volatile int g_irq_replenish_step = 0;
-static std::uint32_t g_test_irq_ep = 0;
-static volatile int g_test_irq_recv_res = 0;
+static std::uint32_t g_test_irq_notif = 0;
+static std::uint32_t g_test_irq_cap = 0;
+static volatile int g_test_irq_wait_res = 0;
+static volatile std::uint64_t g_test_irq_wait_mask = 0;
 
 static void test_irq_replenish_handler_entry() {
     g_irq_replenish_step = 1;
-    oz::IPCMessage msg{};
-    g_test_irq_recv_res = oz::sys_recv(g_test_irq_ep, &msg);
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_test_irq_cap);
+    g_test_irq_wait_res = oz::sys_notification_wait(g_test_irq_notif, &lo);
+    g_test_irq_wait_mask = lo;
     g_irq_replenish_step = 3;
     worker_exit();
 }
@@ -1211,33 +1234,25 @@ static void run_sched_scheduling_tests() {
     oz::sys_cap_delete(ep_p);
     oz::sys_cap_delete(g_pf_frame_cap);
 
-    // 6. Test IRQHandler & Boot CAP_IRQ_CNODE / RecvEndpoint Lifecycle
+    // 6. Test IRQHandler & Boot CAP_IRQ_CNODE / Notification Lifecycle (Issue 0120)
     std::uint32_t dummy_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x45);
-    std::uint32_t dummy_ep = oz::sys_irq_configure_budget_ep(dummy_irq, 50000);
-    TEST_REPORT("KTEST", "Acquire IRQHandler from CAP_IRQ_CNODE & issue RecvEndpoint",
-                dummy_irq != oz::INVALID_CAP_ID && dummy_ep != oz::INVALID_CAP_ID);
+    std::uint32_t dummy_notif = oz::sys_notification_create(oz::CAP_RAM);
+    int dummy_unreg_ack = oz::sys_irq_ack(dummy_irq);
+    int dummy_set_n = ktest_bind_irq_notif(dummy_irq, dummy_notif, 0x45ULL);
+    int dummy_cfg_ok = oz::sys_irq_configure_budget(dummy_irq, 50000, 0);
+    TEST_REPORT("KTEST", "Acquire IRQHandler from CAP_IRQ_CNODE, Ack guard & configure Notification",
+                dummy_irq != oz::INVALID_CAP_ID && dummy_notif != oz::INVALID_CAP_ID &&
+                dummy_unreg_ack == oz::SYS_ERR_INVALID && dummy_set_n == 0 && dummy_cfg_ok == 0);
 
-    std::uint32_t normal_sched = oz::sys_sched_node_create(oz::CAP_RAM);
-
-    // Reject CreateSendEndpoint on IRQ-issued RecvEndpoint
-    std::uint32_t dummy_send_slot = oz::g_slot_allocator.allocate_one();
-    std::int64_t no_send_ep = oz::sys_recv_endpoint_create_sender(
-        dummy_ep,
-        dummy_send_slot,
-        oz::CapRights::ALL,
-        0,
-        static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING)
-    );
-    oz::g_slot_allocator.free(dummy_send_slot);
-    TEST_REPORT("KTEST", "IRQ RecvEndpoint rejects CreateSendEndpoint without CREATE_SEND", no_send_ep == oz::SYS_ERR_PERM);
-
-    // Configure thread with own_sched
+    // Configure thread with own_sched and wait on IRQ event Notification
     std::uint32_t ithread = oz::sys_tcb_create(oz::CAP_RAM);
     std::uint32_t istack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
     std::uint64_t istack_top = 0x700050000000ULL + 16384;
     oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, istack, 0x700050000000ULL, 0x03, 16384);
-    g_test_irq_ep = dummy_ep;
-    g_test_irq_recv_res = 0;
+    g_test_irq_notif = dummy_notif;
+    g_test_irq_cap = dummy_irq;
+    g_test_irq_wait_res = -1;
+    g_test_irq_wait_mask = 0;
     ktest_tcb_configure(ithread, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
                           reinterpret_cast<std::uint64_t>(test_irq_replenish_handler_entry), istack_top);
 
@@ -1247,21 +1262,20 @@ static void run_sched_scheduling_tests() {
     g_irq_replenish_step = 0;
     SchedResult ires = ktest_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 50000);
     bool irq_resv_ok = (g_irq_replenish_step == 1 && ires.reason == SchedReason::BLOCKED);
-    TEST_REPORT("KTEST", "Thread sys_recv on IRQ RecvEndpoint initial block", irq_resv_ok);
+    TEST_REPORT("KTEST", "Thread Notification::Wait on IRQ initial block", irq_resv_ok);
 
     ires = ktest_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 50000);
     bool irq_blocked_ok = (g_irq_replenish_step == 1 && ires.reason == SchedReason::BLOCKED);
-    TEST_REPORT("KTEST", "Thread remains blocked until IRQ event/stop", irq_blocked_ok);
+    TEST_REPORT("KTEST", "Thread remains blocked until IRQ event/trigger", irq_blocked_ok);
 
-    // Budget == 0 auto-revokes RecvEndpoint and wakes waiter with SYS_ERR_CANCELLED
-    int stop_ret = oz::sys_irq_configure_budget(dummy_irq, 0, 0);
+    int trig_ret = oz::sys_irq_trigger(dummy_irq);
     ires = ktest_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 50000);
-    bool irq_complete_ok = (stop_ret == 0 && g_irq_replenish_step == 3 &&
-                            g_test_irq_recv_res == oz::SYS_ERR_CANCELLED &&
-                            (ires.reason == SchedReason::ORPHANED));
-    TEST_REPORT("KTEST", "Thread unblocked with SYS_ERR_CANCELLED on ConfigureBudget(0)", irq_complete_ok);
+    bool irq_complete_ok = (trig_ret == 0 && g_irq_replenish_step == 3 &&
+                            g_test_irq_wait_res == 0 && g_test_irq_wait_mask == 0x45ULL &&
+                            ires.reason == SchedReason::ORPHANED);
+    TEST_REPORT("KTEST", "Thread unblocked with event mask on IRQ Trigger", irq_complete_ok);
     oz::sys_cap_delete(dummy_irq);
-    oz::sys_cap_delete(normal_sched);
+    oz::sys_cap_delete(dummy_notif);
     oz::sys_cap_delete(ithread);
     oz::sys_cap_delete(own_sched);
 }
@@ -1799,6 +1813,22 @@ static void test_drop_on_fail_server_thread() {
     }
 }
 
+static std::uint32_t g_4b_irq_notif = 0;
+static std::uint32_t g_4b_last_irq_cap = 0;
+static volatile bool g_4b_entered = false;
+static volatile bool g_4b_after_del = false;
+static volatile int g_4b_del_res = -1;
+
+static void irq_refcount_4b_worker() {
+    std::uint64_t lo = 0;
+    if (oz::sys_notification_wait(g_4b_irq_notif, &lo) == 0 && lo == 0x11ULL) {
+        g_4b_entered = true;
+        g_4b_del_res = oz::sys_cap_delete(g_4b_last_irq_cap);
+        g_4b_after_del = true;
+    }
+    worker_exit();
+}
+
 static void run_capability_lifecycle_new_spec_tests() {
     oz::sys_debug_print("\n\r--- 5. Capability Lifecycle New Spec Tests (Phase 6) ---\n\r");
 
@@ -1979,18 +2009,40 @@ static void run_capability_lifecycle_new_spec_tests() {
     // 4b. IRQHandler cap_ref_count_ preserves registration until final cap is deleted
     {
         std::uint32_t irq_h1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x49);
-        std::uint32_t irq_ep = (irq_h1 != oz::INVALID_CAP_ID) ? oz::sys_irq_configure_budget_ep(irq_h1, 50000) : oz::INVALID_CAP_ID;
         std::uint32_t irq_h2 = oz::g_slot_allocator.allocate_one();
         std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
-        bool created = (irq_h1 != oz::INVALID_CAP_ID && irq_ep != oz::INVALID_CAP_ID && irq_h2 != oz::INVALID_CAP_ID);
+        std::uint32_t test_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t budget_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t h_doorbell = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t h_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t h_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t h_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, h_stack, 0x700F80000000ULL, 0x03, 16384);
+        ktest_tcb_configure(h_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                            reinterpret_cast<std::uint64_t>(irq_refcount_4b_worker), 0x700F80000000ULL + 16384);
+        g_4b_irq_notif = test_n;
+        g_4b_last_irq_cap = oz::INVALID_CAP_ID;
+        g_4b_entered = false;
+        g_4b_after_del = false;
+        g_4b_del_res = -1;
+
+        int cfg1 = (irq_h1 != oz::INVALID_CAP_ID) ? oz::sys_irq_configure_budget(irq_h1, 50000, 0) : -1;
+        bool created = (irq_h1 != oz::INVALID_CAP_ID && cfg1 == 0 && irq_h2 != oz::INVALID_CAP_ID &&
+                        tmp_slot != oz::INVALID_CAP_ID && test_n != oz::INVALID_CAP_ID &&
+                        budget_n != oz::INVALID_CAP_ID && h_doorbell != oz::INVALID_CAP_ID &&
+                        h_sched != oz::INVALID_CAP_ID && h_tcb != oz::INVALID_CAP_ID);
         bool copied = created && (oz::sys_cap_copy(irq_h2, irq_h1, oz::CapRights::ALL.raw()) == 0);
         int del1 = copied ? oz::sys_cap_delete(irq_h1) : -1;
 
-        // While CAP_IRQ_CNODE[0x49] and irq_h2 remain, irq_ep stays alive
-        std::uint32_t test_n = oz::sys_notification_create(oz::CAP_RAM);
-        int set_notif_alive = (test_n != oz::INVALID_CAP_ID)
-                                  ? ktest_bind_irq_notif(irq_h2, test_n, 0x11)
-                                  : -1;
+        // While CAP_IRQ_CNODE[0x49] and irq_h2 remain, registration stays alive
+        int set_notif_alive = ktest_bind_irq_notif(irq_h2, test_n, 0x11ULL);
+        int set_budget_alive = ktest_bind_irq_budget_notif(irq_h2, budget_n, 0x55ULL);
+        int bind_h_db = ktest_bind_sched_node_notif(h_sched, h_doorbell, 0xDB01ULL);
+        int bind_h_tcb = oz::sys_tcb_bind_sched_node(h_tcb, h_sched);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_sched, 50000); // h_tcb blocks on test_n
+        int bind_sched_alive = oz::sys_irq_bind_sched_node(irq_h2, h_sched);
+        int ack_alive = oz::sys_irq_ack(irq_h2);
+
         // Relocate boot cap out of CAP_IRQ_CNODE[0x49] via Copy+Delete so deleting irq_h2 + tmp_slot hits refcount == 0
         int copied_boot = static_cast<int>(oz::sys_invoke(
             oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
@@ -2001,18 +2053,43 @@ static void run_capability_lifecycle_new_spec_tests() {
             oz::compose_cptr(oz::CAP_IRQ_CNODE, 0x49, 8)));
         int moved = (copied_boot == 0 && del_boot == 0) ? 0 : -1;
         int del2 = oz::sys_cap_delete(irq_h2);
-        // tmp_slot still holds final reference -> budget update still succeeds
+
+        // tmp_slot still holds final reference -> budget update & trigger still launch V_IRQ -> h_sched
         int upd_last = oz::sys_irq_configure_budget(tmp_slot, 60000, 0);
-        int del_last = oz::sys_cap_delete(tmp_slot);
-        // Final delete triggered unregisterAndReset() -> irq_ep revoked!
-        oz::IPCMessage dummy_msg{};
-        int ep_after_last = oz::sys_recv(irq_ep, &dummy_msg, oz::IPC_FLAG_NONBLOCK);
-        if (test_n != oz::INVALID_CAP_ID) {
-            oz::sys_cap_delete(test_n);
-        }
+        g_4b_last_irq_cap = tmp_slot;
+        oz::sys_irq_trigger(tmp_slot);
+
+        // Deleting final cap inside the active IRQ domain must pop V_IRQ -> h_sched
+        // and reset virtual_sched.bound_notif_cslot before sched_cslot (no budget_n signal).
+        bool entered_and_popped = (g_4b_entered && !g_4b_after_del);
+        oz::SchedNodeStateInfo hs_st{};
+        int hs_st_rc = oz::sys_sched_node_get_state(h_sched, &hs_st);
+        bool hs_ready = (hs_st_rc == 0 &&
+                         hs_st.state == oz::SchedNodeState::WAIT_START &&
+                         hs_st.dispatch_state == oz::SchedNodeDispatchState::Ready);
+        std::uint64_t b_lo = 0;
+        int b_poll = oz::sys_notification_poll(budget_n, &b_lo);
+        std::uint64_t db_lo = 0;
+        int db_poll = oz::sys_notification_poll(h_doorbell, &db_lo);
+
+        // Resume h_sched so h_tcb completes g_4b_del_res store and exits cleanly
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_sched, 50000);
+        bool resumed_ok = (g_4b_del_res == 0 && g_4b_after_del);
+
+        oz::g_slot_allocator.free(tmp_slot);
+        oz::g_slot_allocator.free(irq_h2);
+        oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(h_sched);
+        oz::sys_cap_delete(h_doorbell);
+        oz::sys_cap_delete(budget_n);
+        oz::sys_cap_delete(test_n);
         TEST_REPORT("KTEST", "IRQHandler cap_ref_count_ preserves registration until last delete",
                     created && copied && del1 == 0 && set_notif_alive == 0 &&
-                    moved == 0 && del2 == 0 && upd_last == 0 && del_last == 0 && ep_after_last != 0);
+                    set_budget_alive == 0 && bind_h_db == 0 && bind_h_tcb == 0 &&
+                    bind_sched_alive == 0 && ack_alive == 0 && moved == 0 && del2 == 0 &&
+                    upd_last == 0 && entered_and_popped && hs_ready &&
+                    b_poll == oz::SYS_ERR_WOULDBLOCK && db_poll == 0 && db_lo == 0xDB01ULL &&
+                    resumed_ok);
     }
 
     // 5. IPC Lazy Move on Cancel
@@ -2933,23 +3010,30 @@ void run_invocation_pipeline_tests() {
         TEST_REPORT("KTEST", "sys_invoke SchedNode BindNotif", create_ok && bind_ok);
     }
 
-    // 7. IRQHandler Invocation (ConfigureBudget via r13 & SetNotification via r12)
+    // 7. IRQHandler Invocation (ConfigureBudget, SetNotification, SetBudgetNotif, BindSchedNode, Ack)
     {
         std::uint32_t irq_slot = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x35);
         bool irq_create_ok = (irq_slot != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t bnotif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t snode = oz::sys_sched_node_create(oz::CAP_RAM);
         int ret_set_notif = ktest_bind_irq_notif(irq_slot, notif, 0x555);
-        bool set_notif_ok = (ret_set_notif == 0);
-
-        std::uint32_t ep_slot = oz::sys_irq_configure_budget_ep(irq_slot, 5000);
-        bool cfg_ep_ok = (ep_slot != oz::INVALID_CAP_ID);
+        int ret_set_bnotif = ktest_bind_irq_budget_notif(irq_slot, bnotif, 0x666);
+        int ret_bind_sn = oz::sys_irq_bind_sched_node(irq_slot, snode);
+        int cfg_ok = oz::sys_irq_configure_budget(irq_slot, 5000, 1000);
+        int ack_ok = oz::sys_irq_ack(irq_slot);
         int stop_ok = oz::sys_irq_configure_budget(irq_slot, 0, 0);
+        int ack_zero_ok = oz::sys_irq_ack(irq_slot);
 
+        oz::sys_cap_delete(snode);
+        oz::sys_cap_delete(bnotif);
         oz::sys_cap_delete(notif);
         oz::sys_cap_delete(irq_slot);
-        TEST_REPORT("KTEST", "sys_invoke IRQHandler SetNotification and ConfigureBudget",
-                    irq_create_ok && set_notif_ok && cfg_ep_ok && stop_ok == 0);
+        TEST_REPORT("KTEST", "sys_invoke IRQHandler SetNotification/BudgetNotif/BindSchedNode/ConfigureBudget/Ack",
+                    irq_create_ok && ret_set_notif == 0 && ret_set_bnotif == 0 &&
+                    ret_bind_sn == 0 && cfg_ok == 0 && ack_ok == 0 &&
+                    stop_ok == 0 && ack_zero_ok == 0);
     }
 }
 
@@ -3921,11 +4005,15 @@ static void sm_pf_crash_worker() {
     worker_exit();
 }
 
-static volatile std::uint32_t g_sm_irq_ep = 0;
+static volatile std::uint32_t g_sm_irq_notif = 0;
+static volatile std::uint32_t g_sm_irq_cap = 0;
 static volatile int g_sm_irq_wait_res = 0;
+static volatile std::uint64_t g_sm_irq_wait_lo = 0;
 static void sm_irq_wait_worker() {
-    oz::IPCMessage msg{};
-    g_sm_irq_wait_res = oz::sys_recv(g_sm_irq_ep, &msg);
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_sm_irq_cap);
+    g_sm_irq_wait_res = oz::sys_notification_wait(g_sm_irq_notif, &lo);
+    g_sm_irq_wait_lo = lo;
     worker_exit();
 }
 
@@ -4324,11 +4412,16 @@ static void run_state_machine_and_replyrecv_tests() {
                     blocked_on_pf && fault_exit);
     }
 
-    // 9. IRQ RecvEndpoint auto-revoke unblocks waiting thread
+    // 9. Notification-only IRQ wakes waiting thread via Notification::Wait + Doorbell
     {
         std::uint32_t irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x46);
-        std::uint32_t irq_ep = oz::sys_irq_configure_budget_ep(irq_cap, 50000);
-        g_sm_irq_ep = irq_ep;
+        std::uint32_t ev_notif = oz::sys_notification_create(oz::CAP_RAM);
+        ktest_bind_irq_notif(irq_cap, ev_notif, 0x4600ULL);
+        oz::sys_irq_configure_budget(irq_cap, 50000, 0);
+        g_sm_irq_notif = ev_notif;
+        g_sm_irq_cap = irq_cap;
+        g_sm_irq_wait_res = -1;
+        g_sm_irq_wait_lo = 0;
 
         std::uint32_t iw_tcb = make_worker(sm_irq_wait_worker, 0x700313000000ULL);
         std::uint32_t iw_sched = oz::sys_sched_node_create(oz::CAP_RAM);
@@ -4343,19 +4436,20 @@ static void run_state_machine_and_replyrecv_tests() {
         SchedResult r1 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, iw_sched, 50000);
         bool blocked_irq = (r1.reason == SchedReason::BLOCKED);
 
-        oz::sys_irq_configure_budget(irq_cap, 0, 0);
+        oz::sys_irq_trigger(irq_cap);
         std::uint64_t badge = 0;
-        bool woke_on_del = (oz::sys_notification_poll(iw_notif, &badge) == 0 && badge == IW_BADGE);
+        bool woke_on_irq = (oz::sys_notification_poll(iw_notif, &badge) == 0 && badge == IW_BADGE);
         SchedResult r2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, iw_sched, 50000);
-        bool exited_clean = (r2.reason == SchedReason::ORPHANED && g_sm_irq_wait_res == oz::SYS_ERR_CANCELLED);
+        bool exited_clean = (r2.reason == SchedReason::ORPHANED && g_sm_irq_wait_res == 0 && g_sm_irq_wait_lo == 0x4600ULL);
 
         oz::sys_cap_delete(iw_notif);
         oz::sys_cap_delete(iw_tcb);
         oz::sys_cap_delete(iw_sched);
+        oz::sys_cap_delete(ev_notif);
         oz::sys_cap_delete(irq_cap);
 
-        TEST_REPORT("KTEST", "IRQ ConfigureBudget(0) unblocks waiting thread with SYS_ERR_CANCELLED",
-                    blocked_irq && woke_on_del && exited_clean);
+        TEST_REPORT("KTEST", "Notification-only IRQ wakes waiter & fires Doorbell",
+                    blocked_irq && woke_on_irq && exited_clean);
     }
 
     // 10. VSpace destruction causes target TCB to #PF -> BlockedOnFault
@@ -6018,82 +6112,122 @@ void run_ipc_call_chain_tests() {
 }
 
 // -----------------------------------------------------------------------------
-// Embedded Virtual IRQ SchedNode & RecvEndpoint Tests (§3.2)
+// IRQHandler Notification + V_IRQ -> SchedNode Delegation Tests (Issue 0120)
 // -----------------------------------------------------------------------------
-static std::uint32_t g_vi_irq_ep = 0;
+static std::uint32_t g_vi_irq_cap = 0;
+static std::uint32_t g_vi_irq_notif = 0;
 static std::uint32_t g_vi_notif = 0;
-static std::uint32_t g_vi_s1_send = 0;
-static std::uint32_t g_vi_s1_recv = 0;
 static std::uint32_t g_vi_block_notif = 0;
+static std::uint32_t g_vi_target_irq_for_revoke = 0;
+static std::uint32_t g_vi_target_s_for_revoke = 0;
 
 static volatile int g_vi_fast_count = 0;
-static volatile int g_vi_s1_count = 0;
-static volatile bool g_vi_demote_mode = false;
-static volatile int g_vi_demote_s1_entered = 0;
-static volatile bool g_vi_h_after_call = false;
-static volatile bool g_vi_h_finished_demoted = false;
 static volatile bool g_vi_spin_entered = false;
 static volatile bool g_vi_spin_stop = false;
+static volatile int g_vi_spin_post_ack = 0;
+static volatile std::uint64_t g_vi_last_mask_lo = 0;
+static volatile int g_vi_gap_step = 0;
+static volatile int g_vi_gap_second_wait_res = -1;
+static volatile std::uint64_t g_vi_gap_second_lo = 0;
+static volatile bool g_vi_revoke_done = false;
+static volatile int g_vi_revoke_res = -1;
+static volatile bool g_vi_sub_t_blocked = false;
+static volatile bool g_vi_sub_s_resumed = false;
+static volatile bool g_vi_sub_s_stop = false;
 
 static void vi_fast_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
-        while (true) {
-            g_vi_fast_count = g_vi_fast_count + 1;
-            ktest_notif_signal(g_vi_notif, static_cast<std::uint64_t>(g_vi_fast_count));
-            if (oz::sys_reply_and_recv(g_vi_irq_ep, &rep, &msg) != 0) {
-                break;
-            }
-        }
-    }
-    worker_exit();
-}
-
-static void vi_s1_server() {
-    oz::IPCMessage req{}, rep{};
-    if (oz::sys_recv(g_vi_s1_recv, &req) == 0) {
-        while (true) {
-            g_vi_s1_count = g_vi_s1_count + 1;
-            if (g_vi_demote_mode) {
-                g_vi_demote_s1_entered = 1;
-                std::uint64_t b = 0;
-                oz::sys_notification_wait(g_vi_block_notif, &b);
-                g_vi_demote_mode = false;
-            }
-            rep.data[0] = req.data[0] + 100;
-            if (oz::sys_reply_and_recv(g_vi_s1_recv, &rep, &req) != 0) {
-                break;
-            }
-        }
-    }
-    worker_exit();
-}
-
-static void vi_call_handler() {
-    oz::IPCMessage msg{}, rep{}, creq{}, crep{};
-    if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
-        while (true) {
-            creq.data[0] = 7;
-            if (oz::sys_call(g_vi_s1_send, &creq, &crep) && crep.data[0] == 107) {
-                if (g_vi_demote_s1_entered) {
-                    g_vi_h_after_call = true;
-                }
-            }
-            if (g_vi_h_after_call) {
-                g_vi_h_finished_demoted = true;
-            }
-            if (oz::sys_reply_and_recv(g_vi_irq_ep, &rep, &msg) != 0) {
-                break;
-            }
-        }
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_vi_irq_cap);
+    while (oz::sys_notification_wait(g_vi_irq_notif, &lo) == 0) {
+        g_vi_last_mask_lo = lo;
+        g_vi_fast_count = g_vi_fast_count + 1;
+        ktest_notif_signal(g_vi_notif, static_cast<std::uint64_t>(g_vi_fast_count));
+        (void)oz::sys_irq_ack(g_vi_irq_cap);
     }
     worker_exit();
 }
 
 static void vi_spin_handler() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_vi_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_vi_irq_cap);
+    if (oz::sys_notification_wait(g_vi_irq_notif, &lo) == 0) {
         g_vi_spin_entered = true;
+        while (!g_vi_spin_stop) {
+            __asm__ volatile("pause");
+        }
+        (void)oz::sys_irq_ack(g_vi_irq_cap);
+        g_vi_spin_post_ack = g_vi_spin_post_ack + 1;
+    }
+    worker_exit();
+}
+
+static void vi_gap_handler() {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_vi_irq_cap);
+    if (oz::sys_notification_wait(g_vi_irq_notif, &lo) == 0) {
+        g_vi_gap_step = 1;
+        // Ack BEFORE calling Wait, then trigger a second IRQ in the Ack->Wait gap
+        (void)oz::sys_irq_ack(g_vi_irq_cap);
+        (void)oz::sys_irq_trigger(g_vi_irq_cap);
+        std::uint64_t lo2 = 0;
+        g_vi_gap_second_wait_res = oz::sys_notification_wait(g_vi_irq_notif, &lo2);
+        g_vi_gap_second_lo = lo2;
+        g_vi_gap_step = 2;
+    }
+    worker_exit();
+}
+
+static void vi_base_share_handler() {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_vi_irq_cap);
+    // Spin on Base Domain while triggering IRQ once -> must NOT push V_IRQ while S is active
+    g_vi_spin_entered = true;
+    (void)oz::sys_irq_trigger(g_vi_irq_cap);
+    for (int i = 0; i < 50000; ++i) {
+        __asm__ volatile("pause");
+    }
+    // Wait consumes accumulated bit immediately without blocking
+    if (oz::sys_notification_wait(g_vi_irq_notif, &lo) == 0) {
+        g_vi_last_mask_lo = lo;
+        g_vi_fast_count = g_vi_fast_count + 1;
+        (void)oz::sys_irq_ack(g_vi_irq_cap);
+    }
+    // Now enter Wait and block (S becomes WAIT_START), next IRQ launches V_IRQ -> S
+    if (oz::sys_notification_wait(g_vi_irq_notif, &lo) == 0) {
+        g_vi_fast_count = g_vi_fast_count + 1;
+        (void)oz::sys_irq_ack(g_vi_irq_cap);
+    }
+    worker_exit();
+}
+
+static void vi_subchain_s_worker() {
+    while (!g_vi_sub_s_stop) {
+        if (g_vi_sub_t_blocked) {
+            g_vi_sub_s_resumed = true;
+        }
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static void vi_subchain_t_worker() {
+    std::uint64_t lo = 0;
+    g_vi_sub_t_blocked = true;
+    (void)oz::sys_notification_wait(g_vi_block_notif, &lo);
+    g_vi_sub_t_blocked = false;
+    while (!g_vi_sub_s_stop) {
+        __asm__ volatile("pause");
+    }
+    worker_exit();
+}
+
+static void vi_nested_revoke_outer_worker() {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_vi_irq_cap);
+    if (oz::sys_notification_wait(g_vi_irq_notif, &lo) == 0) {
+        g_vi_spin_entered = true;
+        // Trigger inner IRQ while running inside outer IRQ domain -> pauses outer IRQ domain!
+        (void)oz::sys_irq_trigger(g_vi_target_irq_for_revoke);
         while (!g_vi_spin_stop) {
             __asm__ volatile("pause");
         }
@@ -6101,56 +6235,92 @@ static void vi_spin_handler() {
     worker_exit();
 }
 
-void run_irq_virtual_sched_tests() {
-    oz::sys_debug_print("\n\r--- 21. IRQ Embedded Virtual SchedNode & RecvEndpoint Tests ---\n\r");
+static void vi_nested_revoke_inner_worker() {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_vi_target_irq_for_revoke);
+    if (oz::sys_notification_wait(g_vi_block_notif, &lo) == 0) {
+        g_vi_revoke_res = oz::sys_cap_revoke(g_vi_target_s_for_revoke);
+        g_vi_revoke_done = true;
+    }
+    worker_exit();
+}
 
-    // 1. ObjectRights::RecvEndpoint separation (IRQ vs Normal RecvEndpoint)
+void run_irq_virtual_sched_tests() {
+    oz::sys_debug_print("\n\r--- 21. IRQ Notification + V_IRQ -> SchedNode Tests (Issue 0120) ---\n\r");
+
+    // 1. Rights separation (including BIND_SCHED_NODE, ACK, SetBudgetNotif) & Ack requires registration
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4A);
-        std::uint32_t irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
-        std::uint32_t norm_ep = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
-        std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t sn = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t irq_ack_only = oz::sys_cap_mint(
+            irq, oz::CapRights::for_irq_handler(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::IRQHandler::ACK).raw());
+        std::uint32_t irq_no_ack = oz::sys_cap_mint(
+            irq, oz::CapRights::for_irq_handler(
+                oz::SlotRights::ALL, oz::CommRights::GRANT,
+                oz::ObjectRights::IRQHandler::CONFIGURE_BUDGET | oz::ObjectRights::IRQHandler::SET_NOTIFICATION |
+                oz::ObjectRights::IRQHandler::BIND_SCHED_NODE | oz::ObjectRights::IRQHandler::TRIGGER).raw());
+        std::uint32_t irq_no_bind = oz::sys_cap_mint(
+            irq, oz::CapRights::for_irq_handler(
+                oz::SlotRights::ALL, oz::CommRights::GRANT,
+                oz::ObjectRights::IRQHandler::CONFIGURE_BUDGET | oz::ObjectRights::IRQHandler::SET_NOTIFICATION |
+                oz::ObjectRights::IRQHandler::ACK).raw());
+        std::uint32_t sn_no_use = oz::sys_cap_mint(
+            sn, oz::CapRights::for_sched_node(oz::SlotRights::ALL, oz::CommRights::GRANT, oz::ObjectRights::SchedNode::READ_STATE).raw());
 
-        std::uint32_t s_bad = oz::g_slot_allocator.allocate_one();
-        std::uint32_t s_ok  = oz::g_slot_allocator.allocate_one();
-        int irq_create_send = oz::sys_recv_endpoint_create_sender(
-            irq_ep, s_bad, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
-        std::int64_t irq_bind_notif = ktest_bind_ep_notif(irq_ep, notif, 0x123);
-        int irq_unbind_notif = oz::sys_recv_endpoint_unbind_notification(oz::to_root_cptr(irq_ep));
-        int norm_create_send = oz::sys_recv_endpoint_create_sender(
-            norm_ep, s_ok, oz::CapRights::ALL, 0, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING));
+        int unreg_ack = oz::sys_irq_ack(irq_ack_only);
+        int bind_denied_irq = oz::sys_irq_bind_sched_node(irq_no_bind, sn);
+        int bind_denied_sn = oz::sys_irq_bind_sched_node(irq, sn_no_use);
+        int bnotif_denied = oz::sys_irq_set_budget_notif(irq_ack_only, ev_n, 1);
+        int bind_ok = oz::sys_irq_bind_sched_node(irq, sn);
+        int ack_denied = oz::sys_irq_ack(irq_no_ack);
+        int ack_ok = oz::sys_irq_ack(irq_ack_only);
 
-        oz::g_slot_allocator.free(s_bad);
-        if (norm_create_send == 0) oz::sys_cap_delete(s_ok);
-        oz::sys_irq_configure_budget(irq, 0, 0);
+        oz::sys_cap_delete(sn_no_use);
+        oz::sys_cap_delete(irq_no_bind);
+        oz::sys_cap_delete(irq_no_ack);
+        oz::sys_cap_delete(irq_ack_only);
+        oz::sys_cap_delete(sn);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
-        oz::sys_cap_delete(norm_ep);
-        oz::sys_cap_delete(notif);
 
-        TEST_REPORT("KTEST", "IRQ RecvEndpoint enforces BIND_NOTIF & forbids CREATE_SEND",
-                    irq_create_send == oz::SYS_ERR_PERM && irq_bind_notif == 0 &&
-                    irq_unbind_notif == 0 && norm_create_send == 0);
+        TEST_REPORT("KTEST", "IRQ rights separation (BIND_SCHED_NODE/ACK/SetBudgetNotif/SchedNode::USE)",
+                    unreg_ack == oz::SYS_ERR_INVALID && bind_denied_irq == oz::SYS_ERR_PERM &&
+                    bind_denied_sn == oz::SYS_ERR_PERM && bnotif_denied == oz::SYS_ERR_PERM &&
+                    bind_ok == 0 && ack_denied == oz::SYS_ERR_PERM && ack_ok == 0);
     }
 
-    // 2. Fast Path IRQ roundtrip + ReplyRecv Auto-Unmask + Signal
+    // 2. Fast Path Notification + V_IRQ -> S roundtrip, explicit Ack, and Deferred Doorbell suppression
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4B);
-        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t s_doorbell = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_irq_cap = irq;
+        g_vi_irq_notif = ev_n;
         g_vi_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_vi_fast_count = 0;
 
         std::uint32_t h_tcb = ktest_make_worker(vi_fast_handler, 0x700450000000ULL);
         std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        ktest_bind_sched_node_notif(b_h, s_doorbell, 0xD001ULL);
         oz::sys_tcb_bind_sched_node(h_tcb, b_h);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // H enters sys_recv(g_vi_irq_ep)
+        std::uint64_t drain = 0;
+        oz::sys_notification_poll(s_doorbell, &drain);
+
+        ktest_bind_irq_notif(irq, ev_n, 0x4B01ULL);
+        oz::sys_irq_bind_sched_node(irq, b_h);
+        oz::sys_irq_configure_budget(irq, 50000, 0);
+
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // H calls Ack and enters Wait(ev_n)
+        oz::sys_notification_poll(s_doorbell, &drain);
 
         oz::sys_irq_trigger(irq);
         for (int i = 0; i < 1000 && g_vi_fast_count < 1; ++i) {
             __asm__ volatile("pause");
         }
-        bool first_ok = (g_vi_fast_count == 1);
+        std::uint64_t db_after1 = 0;
+        bool doorbell_suppressed = (oz::sys_notification_poll(s_doorbell, &db_after1) == oz::SYS_ERR_WOULDBLOCK);
 
-        // Auto-Unmask on ReplyRecv must allow a second Fast Path IRQ without any extra Ack
         oz::sys_irq_trigger(irq);
         for (int i = 0; i < 1000 && g_vi_fast_count < 2; ++i) {
             __asm__ volatile("pause");
@@ -6159,163 +6329,353 @@ void run_irq_virtual_sched_tests() {
         bool sig_ok = (oz::sys_notification_poll(g_vi_notif, &badge) == 0 && (badge & 2));
 
         oz::sys_irq_configure_budget(irq, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(s_doorbell);
         oz::sys_cap_delete(g_vi_notif);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
 
-        TEST_REPORT("KTEST", "IRQ Fast Path roundtrip, Notif signal & ReplyRecv Auto-Unmask",
-                    first_ok && g_vi_fast_count == 2 && sig_ok);
+        TEST_REPORT("KTEST", "IRQ Fast Path V_IRQ->S roundtrip, explicit Ack & Doorbell suppression",
+                    g_vi_fast_count == 2 && sig_ok && doorbell_suppressed);
     }
 
-    // 3. Fast Path Call (R_IRQ -> H -> S1) & Block Demotion -> normal thread -> Auto-Unmask
+    // 3. Two-stage time limit: per_irq_limit_us demotion (V_IRQ > 0) vs cumulative exhaustion (expired == V_IRQ)
     {
+        // 3a: per_irq_limit_us (2000us) < cumulative budget (50000us)
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4C);
-        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
-        oz::sys_endpoint_create(oz::CAP_RAM, &g_vi_s1_send, &g_vi_s1_recv);
-        g_vi_block_notif = oz::sys_notification_create(oz::CAP_RAM);
-
-        g_vi_s1_count = 0;
-        g_vi_demote_mode = false;
-        g_vi_demote_s1_entered = 0;
-        g_vi_h_after_call = false;
-        g_vi_h_finished_demoted = false;
-
-        std::uint32_t s1_tcb = ktest_make_worker(vi_s1_server, 0x700451000000ULL);
-        std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_sched_node(s1_tcb, b_s1);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_s1, 50000); // S1 waiting in recv_waiter
-
-        std::uint32_t h_tcb = ktest_make_worker(vi_call_handler, 0x700452000000ULL);
-        std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
-        std::uint32_t h_ready_notif = oz::sys_notification_create(oz::CAP_RAM);
-        static constexpr std::uint64_t H_READY_BADGE = 0xCAFE;
-        ktest_bind_sched_node_notif(b_h, h_ready_notif, H_READY_BADGE);
-        oz::sys_tcb_bind_sched_node(h_tcb, b_h);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // H waiting in irq recv_waiter
-
-        // 3a. Fast Path Call: R_IRQ -> H -> S1 -> Reply -> ReplyRecv without blocking
-        oz::sys_irq_trigger(irq);
-        for (int i = 0; i < 1000 && g_vi_s1_count < 1; ++i) {
-            __asm__ volatile("pause");
-        }
-        bool fast_call_ok = (g_vi_s1_count == 1 && !g_vi_h_after_call);
-
-        // 3b. Block inside S1 -> demote R_IRQ -> H -> S1 to H->own_sched (b_h), resume ktest!
-        g_vi_demote_mode = true;
-        oz::sys_irq_trigger(irq);
-        for (int i = 0; i < 1000 && g_vi_demote_s1_entered == 0; ++i) {
-            __asm__ volatile("pause");
-        }
-        bool demoted_immediately = (g_vi_s1_count == 2 && g_vi_demote_s1_entered == 1 && !g_vi_h_after_call);
-
-        // Unblock S1, verify H->own_sched Ready notification & resume promoted H -> S1 chain
-        ktest_notif_signal(g_vi_block_notif, 1);
-        std::uint64_t h_badge = 0;
-        bool h_notified = (oz::sys_notification_poll(h_ready_notif, &h_badge) == 0 && h_badge == H_READY_BADGE);
-        SchedResult r_demoted = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
-        bool demoted_finished = (g_vi_h_finished_demoted && r_demoted.reason == SchedReason::BLOCKED);
-
-        // Case B Auto-Unmask on ReplyRecv must let a 3rd Fast Path IRQ fire cleanly!
-        oz::sys_irq_trigger(irq);
-        for (int i = 0; i < 1000 && g_vi_s1_count < 3; ++i) {
-            __asm__ volatile("pause");
-        }
-        bool reunmasked_ok = (g_vi_s1_count == 3);
-
-        oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_cap_delete(g_vi_s1_recv);
-        oz::sys_cap_delete(g_vi_s1_send);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_s1, 50000);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
-        oz::sys_cap_delete(s1_tcb);
-        oz::sys_cap_delete(h_tcb);
-        oz::sys_cap_delete(b_s1);
-        oz::sys_cap_delete(b_h);
-        oz::sys_cap_delete(h_ready_notif);
-        oz::sys_cap_delete(g_vi_block_notif);
-        oz::sys_cap_delete(irq);
-
-        TEST_REPORT("KTEST", "IRQ Fast Path Call, Block Demotion to normal thread & Case B Auto-Unmask",
-                    fast_call_ok && demoted_immediately && h_notified && demoted_finished && reunmasked_ok);
-    }
-
-    // 4. Live budget update, LAPIC timeout auto-Revoke + user badge, & restart
-    {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4D);
-        std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        static constexpr std::uint64_t USER_BADGE = 0x55;
-        ktest_bind_irq_notif(irq, notif, USER_BADGE);
-
-        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
-        std::uint32_t ep_copy = oz::g_slot_allocator.allocate_one();
-        bool copied = (oz::sys_cap_copy(ep_copy, g_vi_irq_ep, oz::CapRights::ALL.raw()) == 0);
-
-        // Live budget update on existing RecvEndpoint
-        std::uint32_t empty_ep_slot = oz::g_slot_allocator.allocate_one();
-        clear_slot(empty_ep_slot);
-        int upd_res = oz::sys_irq_configure_budget(irq, 4000, 0);
-        int dup_ep_err = oz::sys_irq_configure_budget(irq, 4000, empty_ep_slot); // busy since dest!=0 & ep exists
-        oz::g_slot_allocator.free(empty_ep_slot);
-
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t b_notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t s_notif = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_irq_cap = irq;
+        g_vi_irq_notif = ev_n;
         g_vi_spin_entered = false;
         g_vi_spin_stop = false;
-        std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700453000000ULL);
+        g_vi_spin_post_ack = 0;
+
+        std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700451000000ULL);
         std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
+        ktest_bind_sched_node_notif(b_h, s_notif, 0xC101ULL);
         oz::sys_tcb_bind_sched_node(h_tcb, b_h);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // H enters recv(g_vi_irq_ep)
+
+        ktest_bind_irq_notif(irq, ev_n, 0x4C01ULL);
+        ktest_bind_irq_budget_notif(irq, b_notif, 0xB101ULL);
+        oz::sys_irq_bind_sched_node(irq, b_h);
+        oz::sys_irq_configure_budget(irq, 50000, 2000);
+
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
+        std::uint64_t drain = 0;
+        oz::sys_notification_poll(s_notif, &drain);
 
         oz::sys_irq_trigger(irq);
-        std::uint64_t ex_badge = 0;
+        std::uint64_t s_bdg = 0, b_bdg = 0;
         for (int i = 0; i < 500000; ++i) {
-            if (oz::sys_notification_poll(notif, &ex_badge) == 0) {
-                break;
-            }
+            if (oz::sys_notification_poll(s_notif, &s_bdg) == 0) break;
             __asm__ volatile("pause");
         }
-        bool exhausted_notified = (g_vi_spin_entered && ex_badge == USER_BADGE);
-
-        // Both original RecvEndpoint and derived copy must be auto-revoked!
-        oz::IPCMessage dummy{};
-        int ep_dead1 = oz::sys_recv(g_vi_irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
-        int ep_dead2 = oz::sys_recv(ep_copy, &dummy, oz::IPC_FLAG_NONBLOCK);
-
-        // Re-configure & reissue new RecvEndpoint after timeout
-        std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
-        int stop_res = (new_ep != oz::INVALID_CAP_ID) ? oz::sys_irq_configure_budget(irq, 0, 0) : -1;
-        int ep_dead3 = oz::sys_recv(new_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
-
+        bool budget_not_exhausted = (oz::sys_notification_poll(b_notif, &b_bdg) == oz::SYS_ERR_WOULDBLOCK);
+        // Base Domain resumes demoted S to finish & Ack
         g_vi_spin_stop = true;
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // let demoted H finish cleanly on b_h
+        SchedResult r_fin = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
+        bool demote_ok = (g_vi_spin_entered && s_bdg == 0xC101ULL && budget_not_exhausted &&
+                          g_vi_spin_post_ack == 1 && r_fin.reason == SchedReason::ORPHANED);
 
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_h);
-        oz::sys_cap_delete(notif);
+        oz::sys_cap_delete(s_notif);
+        oz::sys_cap_delete(b_notif);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
-        oz::g_slot_allocator.free(ep_copy);
 
-        TEST_REPORT("KTEST", "IRQ budget update, timeout auto-Revoke (incl. children) & restart",
-                    copied && upd_res == 0 && dup_ep_err == oz::SYS_ERR_BUSY &&
-                    exhausted_notified && ep_dead1 != 0 && ep_dead2 != 0 &&
-                    new_ep != oz::INVALID_CAP_ID && stop_res == 0 && ep_dead3 != 0);
+        // 3b: cumulative exhaustion (per_irq_limit_us == 0 and per_irq_limit_us >= budget)
+        auto run_exhaust_case = [](std::uint8_t vec, std::uint64_t budget, std::uint64_t per_limit) -> bool {
+            std::uint32_t iq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, vec);
+            std::uint32_t en = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t sn = oz::sys_notification_create(oz::CAP_RAM);
+            g_vi_irq_cap = iq;
+            g_vi_irq_notif = en;
+            g_vi_spin_entered = false;
+            g_vi_spin_stop = false;
+            g_vi_spin_post_ack = 0;
+
+            std::uint32_t ht = ktest_make_worker(vi_spin_handler, 0x700452000000ULL);
+            std::uint32_t bh = oz::sys_sched_node_create(oz::CAP_RAM);
+            ktest_bind_sched_node_notif(bh, sn, 0xC202ULL);
+            oz::sys_tcb_bind_sched_node(ht, bh);
+
+            ktest_bind_irq_notif(iq, en, 0x4D01ULL);
+            ktest_bind_irq_budget_notif(iq, bn, 0xB202ULL);
+            oz::sys_irq_bind_sched_node(iq, bh);
+            oz::sys_irq_configure_budget(iq, budget, per_limit);
+
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, bh, 50000);
+            std::uint64_t dr = 0;
+            oz::sys_notification_poll(sn, &dr);
+
+            oz::sys_irq_trigger(iq);
+            std::uint64_t bb = 0, sb = 0;
+            for (int i = 0; i < 500000; ++i) {
+                if (oz::sys_notification_poll(bn, &bb) == 0) break;
+                __asm__ volatile("pause");
+            }
+            bool s_ready_notif = (oz::sys_notification_poll(sn, &sb) == 0 && sb == 0xC202ULL);
+            // Trigger while masked must NOT deliver
+            oz::sys_irq_trigger(iq);
+            std::uint64_t en_lo = 0;
+            bool stayed_masked = (oz::sys_notification_poll(en, &en_lo) == oz::SYS_ERR_WOULDBLOCK);
+
+            g_vi_spin_stop = true;
+            SchedResult rf = ktest_switch(oz::CAP_ROOT_SCHED_NODE, bh, 50000);
+
+            oz::sys_cap_delete(ht);
+            oz::sys_cap_delete(bh);
+            oz::sys_cap_delete(sn);
+            oz::sys_cap_delete(bn);
+            oz::sys_cap_delete(en);
+            oz::sys_cap_delete(iq);
+            return g_vi_spin_entered && bb == 0xB202ULL && s_ready_notif &&
+                   stayed_masked && g_vi_spin_post_ack == 1 && rf.reason == SchedReason::ORPHANED;
+        };
+
+        bool ex0_ok = run_exhaust_case(0x4D, 3000, 0);
+        bool ex_ge_ok = run_exhaust_case(0x4E, 3000, 8000);
+
+        TEST_REPORT("KTEST", "IRQ 2-stage limit: per_irq_limit demotion & cumulative V_IRQ exhaustion (0/>=)",
+                    demote_ok && ex0_ok && ex_ge_ok);
     }
 
-    // 5. Minted Notification Cap with IRQOp::SetNotification emits exact mint badge without bit 61 pollution
+    // 4. Base Domain sharing, multi-IRQHandler duplicate registration & Ack->Wait gap re-interrupt
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4E);
+        // 4a: Base Domain sharing
+        std::uint32_t irq_sh = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x36);
+        std::uint32_t en_sh = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_irq_cap = irq_sh;
+        g_vi_irq_notif = en_sh;
+        g_vi_spin_entered = false;
+        g_vi_fast_count = 0;
+        g_vi_last_mask_lo = 0;
+
+        std::uint32_t sh_tcb = ktest_make_worker(vi_base_share_handler, 0x700453000000ULL);
+        std::uint32_t sh_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(sh_tcb, sh_b);
+        ktest_bind_irq_notif(irq_sh, en_sh, 0x101ULL);
+        oz::sys_irq_bind_sched_node(irq_sh, sh_b);
+        oz::sys_irq_configure_budget(irq_sh, 50000, 0);
+        SchedResult r_sh = ktest_switch(oz::CAP_ROOT_SCHED_NODE, sh_b, 50000);
+        bool share_first = (r_sh.reason == SchedReason::BLOCKED && g_vi_fast_count == 1 && g_vi_last_mask_lo == 0x101ULL);
+        oz::sys_irq_trigger(irq_sh);
+        bool share_second = (g_vi_fast_count == 2);
+        oz::sys_cap_delete(sh_tcb);
+        oz::sys_cap_delete(sh_b);
+        oz::sys_cap_delete(en_sh);
+        oz::sys_cap_delete(irq_sh);
+
+        // 4b: Duplicate registration of same S on two IRQHandlers
+        std::uint32_t irq_a = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x37);
+        std::uint32_t irq_b = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x38);
+        std::uint32_t en_dup = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t s_dup = oz::sys_sched_node_create(oz::CAP_RAM);
+        ktest_bind_irq_notif(irq_a, en_dup, 0x1ULL);
+        ktest_bind_irq_notif(irq_b, en_dup, 0x2ULL);
+        int bind_a = oz::sys_irq_bind_sched_node(irq_a, s_dup);
+        int bind_b = oz::sys_irq_bind_sched_node(irq_b, s_dup);
+        oz::sys_irq_configure_budget(irq_a, 50000, 0);
+        oz::sys_irq_configure_budget(irq_b, 50000, 0);
+        oz::sys_irq_ack(irq_a);
+        oz::sys_irq_ack(irq_b);
+        oz::sys_irq_trigger(irq_a);
+        oz::sys_irq_trigger(irq_b);
+        std::uint64_t dup_lo = 0;
+        bool dup_ok = (bind_a == 0 && bind_b == 0 &&
+                       oz::sys_notification_poll(en_dup, &dup_lo) == 0 && dup_lo == 0x3ULL);
+        oz::sys_cap_delete(s_dup);
+        oz::sys_cap_delete(en_dup);
+        oz::sys_cap_delete(irq_b);
+        oz::sys_cap_delete(irq_a);
+
+        // 4c: Ack -> Wait gap re-interrupt (No Lost Wakeup)
+        std::uint32_t irq_gap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x39);
+        std::uint32_t en_gap = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_irq_cap = irq_gap;
+        g_vi_irq_notif = en_gap;
+        g_vi_gap_step = 0;
+        g_vi_gap_second_wait_res = -1;
+        g_vi_gap_second_lo = 0;
+        std::uint32_t gap_tcb = ktest_make_worker(vi_gap_handler, 0x700454000000ULL);
+        std::uint32_t gap_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(gap_tcb, gap_b);
+        ktest_bind_irq_notif(irq_gap, en_gap, 0x99ULL);
+        oz::sys_irq_bind_sched_node(irq_gap, gap_b);
+        oz::sys_irq_configure_budget(irq_gap, 50000, 0);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, gap_b, 50000);
+        oz::sys_irq_trigger(irq_gap);
+        bool gap_ok = (g_vi_gap_step == 2 && g_vi_gap_second_wait_res == 0 && g_vi_gap_second_lo == 0x99ULL);
+        oz::sys_cap_delete(gap_tcb);
+        oz::sys_cap_delete(gap_b);
+        oz::sys_cap_delete(en_gap);
+        oz::sys_cap_delete(irq_gap);
+
+        TEST_REPORT("KTEST", "IRQ Base Domain sharing, duplicate SchedNode binding & Ack->Wait no lost wakeup",
+                    share_first && share_second && dup_ok && gap_ok);
+    }
+
+    // 5. Frozen subchain dispatch (V_IRQ -> S -> T), S revocation & Deferred Doorbell for S2 != S
+    {
+        // 5a: Frozen subchain V_IRQ -> S -> T via spliceFrozenSubchain, T blocks -> resumes S inside IRQ domain
+        std::uint32_t irq_sub = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3A);
+        std::uint32_t en_sub = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t t_blk_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_irq_notif = en_sub;
+        g_vi_block_notif = t_blk_n;
+        g_vi_sub_t_blocked = false;
+        g_vi_sub_s_resumed = false;
+        g_vi_sub_s_stop = false;
+
+        std::uint32_t s_tcb = ktest_make_worker(vi_subchain_s_worker, 0x700455000000ULL);
+        std::uint32_t t_tcb = ktest_make_worker(vi_subchain_t_worker, 0x700456000000ULL);
+        std::uint32_t s_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t t_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s_tcb, s_b);
+        oz::sys_tcb_bind_sched_node(t_tcb, t_b);
+
+        // Build frozen subchain S -> T
+        oz::sys_sched_node_switch(s_b, t_b, 20000);
+        ktest_bind_irq_notif(irq_sub, en_sub, 0x77ULL);
+        oz::sys_irq_bind_sched_node(irq_sub, s_b);
+        oz::sys_irq_configure_budget(irq_sub, 50000, 2000);
+        oz::sys_irq_ack(irq_sub);
+
+        oz::sys_irq_trigger(irq_sub);
+        // S -> T is launched; T blocks on t_blk_n -> unwinds back to S inside IRQ domain -> S sets g_vi_sub_s_resumed!
+        for (int i = 0; i < 500000 && !g_vi_sub_s_resumed; ++i) {
+            __asm__ volatile("pause");
+        }
+        bool sub_ok = (g_vi_sub_t_blocked && g_vi_sub_s_resumed);
+        g_vi_sub_s_stop = true;
+        ktest_notif_signal(t_blk_n, 1ULL);
+        oz::sys_cap_revoke(s_b);
+        oz::sys_cap_delete(t_b);
+        oz::sys_cap_delete(s_b);
+        oz::sys_cap_delete(t_tcb);
+        oz::sys_cap_delete(s_tcb);
+        oz::sys_cap_delete(t_blk_n);
+        oz::sys_cap_delete(en_sub);
+        oz::sys_cap_delete(irq_sub);
+
+        // 5b: Revoke S while V_IRQ -> S is paused under nested IRQ2
+        std::uint32_t irq_outer = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3B);
+        std::uint32_t irq_inner = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3C);
+        std::uint32_t en_out = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t en_in = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t s_out = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t s_in = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t s_out_db = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_target_irq_for_revoke = irq_inner;
+        g_vi_target_s_for_revoke = s_out;
+        g_vi_block_notif = en_in;
+        g_vi_revoke_done = false;
+        g_vi_revoke_res = -1;
+
+        std::uint32_t in_tcb = ktest_make_worker(vi_nested_revoke_inner_worker, 0x700457000000ULL);
+        oz::sys_tcb_bind_sched_node(in_tcb, s_in);
+        ktest_bind_irq_notif(irq_inner, en_in, 0x22ULL);
+        oz::sys_irq_bind_sched_node(irq_inner, s_in);
+        oz::sys_irq_configure_budget(irq_inner, 50000, 0);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, s_in, 50000);
+
+        ktest_bind_sched_node_notif(s_out, s_out_db, 0xE123ULL);
+        std::uint64_t dr = 0;
+        oz::sys_notification_poll(s_out_db, &dr);
+
+        std::uint32_t out_tcb = ktest_make_worker(vi_nested_revoke_outer_worker, 0x700458000000ULL);
+        g_vi_irq_cap = irq_outer;
+        g_vi_irq_notif = en_out;
+        g_vi_spin_entered = false;
+        g_vi_spin_stop = false;
+        oz::sys_tcb_bind_sched_node(out_tcb, s_out);
+        ktest_bind_irq_notif(irq_outer, en_out, 0x11ULL);
+        oz::sys_irq_bind_sched_node(irq_outer, s_out);
+        oz::sys_irq_configure_budget(irq_outer, 50000, 20000);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, s_out, 50000);
+        oz::sys_notification_poll(s_out_db, &dr);
+
+        // Trigger outer -> outer triggers inner -> inner revokes s_out while outer IRQ domain is paused!
+        oz::sys_irq_trigger(irq_outer);
+        std::uint64_t out_db_bdg = 0;
+        bool revoke_ok = (g_vi_spin_entered && g_vi_revoke_done && g_vi_revoke_res == 0 &&
+                          oz::sys_notification_poll(s_out_db, &out_db_bdg) == 0 && out_db_bdg == 0xE123ULL);
+        g_vi_spin_stop = true;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, s_out, 50000);
+
+        oz::sys_cap_delete(out_tcb);
+        oz::sys_cap_delete(in_tcb);
+        oz::sys_cap_delete(s_out_db);
+        oz::sys_cap_delete(s_out);
+        oz::sys_cap_delete(s_in);
+        oz::sys_cap_delete(en_out);
+        oz::sys_cap_delete(en_in);
+        oz::sys_cap_delete(irq_outer);
+        oz::sys_cap_delete(irq_inner);
+
+        // 5c: Deferred Doorbell still fires when woken waiter belongs to S2 != S
+        std::uint32_t irq_dd = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3D);
+        std::uint32_t en_dd = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t s2_db = oz::sys_notification_create(oz::CAP_RAM);
+        g_vi_irq_cap = irq_dd;
+        g_vi_irq_notif = en_dd;
+        g_vi_fast_count = 0;
+
+        std::uint32_t s2_tcb = ktest_make_worker(vi_gap_handler, 0x700459000000ULL);
+        std::uint32_t s2_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        ktest_bind_sched_node_notif(s2_b, s2_db, 0xD222ULL);
+        oz::sys_tcb_bind_sched_node(s2_tcb, s2_b);
+
+        std::uint32_t s1_tcb = ktest_make_worker(vi_spin_handler, 0x70045A000000ULL);
+        std::uint32_t s1_b = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(s1_tcb, s1_b);
+        ktest_bind_irq_notif(irq_dd, en_dd, 0x3DULL);
+        oz::sys_irq_bind_sched_node(irq_dd, s1_b);
+        oz::sys_irq_configure_budget(irq_dd, 50000, 0);
+
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, s2_b, 50000); // s2 waits on en_dd
+        oz::sys_notification_poll(s2_db, &dr);
+        oz::sys_irq_trigger(irq_dd); // wakes s2 (NOT s1) -> s2's Doorbell MUST fire
+        std::uint64_t s2_bdg = 0;
+        bool s2_db_fired = (oz::sys_notification_poll(s2_db, &s2_bdg) == 0 && s2_bdg == 0xD222ULL);
+
+        oz::sys_cap_delete(s2_tcb);
+        oz::sys_cap_delete(s2_b);
+        oz::sys_cap_delete(s1_tcb);
+        oz::sys_cap_delete(s1_b);
+        oz::sys_cap_delete(s2_db);
+        oz::sys_cap_delete(en_dd);
+        oz::sys_cap_delete(irq_dd);
+
+        TEST_REPORT("KTEST", "IRQ frozen subchain, S revocation & Deferred Doorbell for S2 != S",
+                    sub_ok && revoke_ok && s2_db_fired);
+    }
+
+    // 6. Minted Notification Cap with IRQOp::SetBudgetNotif emits exact mint badge
+    {
+        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4F);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t MINT_BADGE = (1ULL << 5);
         std::uint32_t minted_notif = oz::sys_notification_create_sender(
             notif, oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL), MINT_BADGE, 0);
-        oz::sys_irq_set_notification(irq, minted_notif, 0xDEADBEEFULL);
+        oz::sys_irq_set_budget_notif(irq, minted_notif, 0xDEADBEEFULL);
+        ktest_bind_irq_notif(irq, ev_n, 1ULL);
 
-        g_vi_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
+        g_vi_irq_cap = irq;
+        g_vi_irq_notif = ev_n;
         g_vi_spin_entered = false;
         g_vi_spin_stop = false;
-        std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x700454000000ULL);
+        std::uint32_t h_tcb = ktest_make_worker(vi_spin_handler, 0x70045B000000ULL);
         std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_irq_bind_sched_node(irq, b_h);
+        oz::sys_irq_configure_budget(irq, 4000, 0);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
 
         oz::sys_irq_trigger(irq);
@@ -6333,10 +6693,11 @@ void run_irq_virtual_sched_tests() {
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(minted_notif);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(notif);
         oz::sys_cap_delete(irq);
 
-        TEST_REPORT("KTEST", "IRQ SetNotification with Minted Cap emits exact mint badge (no bit 61)",
+        TEST_REPORT("KTEST", "IRQ SetBudgetNotif with Minted Cap emits exact mint badge",
                     mint_badge_exact);
     }
 }
@@ -8309,11 +8670,10 @@ static void run_ipc_cap_transfer_semantics_tests() {
             ep_c, 1, 0, 0, 0, 0, oz::to_root_cptr(irq_cap), oz::to_root_cptr(cli_recv));
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, irq_srv_bat, 50000);
 
-        std::uint32_t irq_ep_check = oz::sys_irq_configure_budget_ep(cli_recv, 50000);
+        int irq_cfg_rc = oz::sys_irq_configure_budget(cli_recv, 50000, 0);
         bool irq_ok = (irq_cap != oz::INVALID_CAP_ID && irq_rep.code == 0 && irq_rep.has_cap &&
-                       irq_ep_check != oz::INVALID_CAP_ID);
+                       irq_cfg_rc == 0);
 
-        if (irq_ep_check != oz::INVALID_CAP_ID) oz::sys_cap_delete(irq_ep_check);
         raw_del(srv_recv);
         raw_del(cli_recv);
         oz::g_slot_allocator.free(srv_recv);
@@ -8882,7 +9242,7 @@ static volatile std::uint32_t g_cr_reg_ph_slot = 0;
 static volatile std::uint32_t g_cr_reg_ep_p = 0;
 static volatile std::uint32_t g_cr_reg_b_child = 0;
 static volatile std::uint32_t g_cr_reg_b_leaf = 0;
-static volatile std::uint32_t g_cr_reg_irq_ep = 0;
+static volatile std::uint32_t g_cr_reg_irq_notif = 0;
 static volatile std::uint32_t g_cr_reg_irq_cap = 0;
 static volatile std::uint32_t g_cr_reg_tmp_cap = 0;
 static volatile std::uint32_t g_cr_reg_ep_c_for_call = 0;
@@ -9069,16 +9429,18 @@ static void cr_3b_leaf_worker() {
 }
 
 static void cr_3c_ud_handler() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_cr_reg_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_cr_reg_irq_cap);
+    if (oz::sys_notification_wait(g_cr_reg_irq_notif, &lo) == 0) {
         __asm__ volatile("ud2");
     }
     worker_exit();
 }
 
 static void cr_3c_pf_handler() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_cr_reg_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_cr_reg_irq_cap);
+    if (oz::sys_notification_wait(g_cr_reg_irq_notif, &lo) == 0) {
         volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(0x555500001000ULL);
         *p = 0xBEEFULL;
     }
@@ -9086,10 +9448,10 @@ static void cr_3c_pf_handler() {
 }
 
 static void cr_3c_selfdel_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_cr_reg_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_cr_reg_irq_cap);
+    if (oz::sys_notification_wait(g_cr_reg_irq_notif, &lo) == 0) {
         oz::sys_cap_delete(g_cr_reg_irq_cap);
-        oz::sys_reply(&rep);
         g_cr_reg_3c_selfdel_ok = true;
     }
     worker_exit();
@@ -9471,46 +9833,51 @@ static void run_code_review_regression_tests() {
                       (r_zero_arg.reason == SchedReason::TIMEOUT ||
                        static_cast<std::int64_t>(r_zero_arg.reason) == oz::SYS_ERR_INVALID_STATE));
 
-        // 3c-1. Critical-11: Unhandled #UD inside IRQ handler demotes cleanly without revoking IRQ EP,
+        // 3c-1. Critical-11: Unhandled #UD inside IRQ handler unwinds V_IRQ -> S cleanly,
         // keeps IRQ masked while BlockedOnFault, and allows ConfigureBudget(0) restart after TCB delete
         std::uint32_t irq_ud = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x50);
-        g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_ud, 50000);
+        std::uint32_t ud_en = oz::sys_notification_create(oz::CAP_RAM);
+        g_cr_reg_irq_cap = irq_ud;
+        g_cr_reg_irq_notif = ud_en;
         std::uint32_t h_ud = ktest_make_worker(cr_3c_ud_handler, 0x70090F000000ULL);
         std::uint32_t b_ud = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t ud_fn = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_tcb_fault_notif(h_ud, ud_fn, 0x3C01ULL);
         oz::sys_tcb_bind_sched_node(h_ud, b_ud);
+        ktest_bind_irq_notif(irq_ud, ud_en, 1ULL);
+        oz::sys_irq_bind_sched_node(irq_ud, b_ud);
+        oz::sys_irq_configure_budget(irq_ud, 50000, 0);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_ud, 50000);
         oz::sys_irq_trigger(irq_ud);
         std::uint64_t ud_fn_badge = 0;
         bool ud_notified = (oz::sys_notification_poll(ud_fn, &ud_fn_badge) == 0 && ud_fn_badge == 0x3C01ULL);
-        oz::IPCMessage tmp_msg{};
-        int ep_ud_recv = oz::sys_recv(g_cr_reg_irq_ep, &tmp_msg, oz::IPC_FLAG_NONBLOCK);
-        // Trigger again while inflight & masked: must stay masked (no second fault notif)
+        // Trigger again while masked: must stay masked (no second fault notif)
         oz::sys_irq_trigger(irq_ud);
         std::uint64_t ud_fn_badge2 = 0;
         bool ud_stayed_masked = (oz::sys_notification_poll(ud_fn, &ud_fn_badge2) == oz::SYS_ERR_WOULDBLOCK);
         oz::sys_cap_delete(h_ud);
         oz::sys_cap_delete(b_ud);
         int cfg_stop = oz::sys_irq_configure_budget(irq_ud, 0, 0);
-        std::uint32_t re_ep_ud = oz::sys_irq_configure_budget_ep(irq_ud, 50000);
-        bool ud_restart_ok = (cfg_stop == 0 && re_ep_ud != oz::INVALID_CAP_ID);
-        if (re_ep_ud != oz::INVALID_CAP_ID) {
-            oz::sys_irq_configure_budget(irq_ud, 0, 0);
-            oz::sys_cap_delete(re_ep_ud);
-        }
+        int cfg_re = oz::sys_irq_configure_budget(irq_ud, 50000, 0);
+        bool ud_restart_ok = (cfg_stop == 0 && cfg_re == 0);
         oz::sys_cap_delete(ud_fn);
+        oz::sys_cap_delete(ud_en);
         oz::sys_cap_delete(irq_ud);
 
         // 3c-2. Critical-10: IRQ #PF with non-waiting Pager demotes cleanly without Cartesian corruption
         std::uint32_t irq_pf = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x51);
-        g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_pf, 50000);
+        std::uint32_t pf_en = oz::sys_notification_create(oz::CAP_RAM);
+        g_cr_reg_irq_cap = irq_pf;
+        g_cr_reg_irq_notif = pf_en;
         std::uint32_t f_c = 0, f_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &f_c, &f_s);
         std::uint32_t h_pf = ktest_make_worker(cr_3c_pf_handler, 0x700910000000ULL);
         std::uint32_t b_pf = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_set_fault_endpoint(h_pf, f_c);
         oz::sys_tcb_bind_sched_node(h_pf, b_pf);
+        ktest_bind_irq_notif(irq_pf, pf_en, 1ULL);
+        oz::sys_irq_bind_sched_node(irq_pf, b_pf);
+        oz::sys_irq_configure_budget(irq_pf, 50000, 0);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_pf, 50000);
         oz::sys_irq_trigger(irq_pf);
         // Cartesian tree must still allow normal sched switches
@@ -9522,23 +9889,28 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(f_c);
         oz::sys_cap_delete(h_pf);
         oz::sys_cap_delete(b_pf);
+        oz::sys_cap_delete(pf_en);
         oz::sys_cap_delete(irq_pf);
 
-        // 3c-3. High-8: Deleting last IRQHandler Cap while inflight cleans up without invariant corruption
+        // 3c-3. High-8: Deleting last IRQHandler Cap while V_IRQ -> S is active cleans up cleanly
         std::uint32_t irq_sd = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x52);
+        std::uint32_t sd_en = oz::sys_notification_create(oz::CAP_RAM);
         g_cr_reg_irq_cap = irq_sd;
-        g_cr_reg_irq_ep = oz::sys_irq_configure_budget_ep(irq_sd, 50000);
+        g_cr_reg_irq_notif = sd_en;
         g_cr_reg_3c_selfdel_ok = false;
         std::uint32_t h_sd = ktest_make_worker(cr_3c_selfdel_handler, 0x700911000000ULL);
         std::uint32_t b_sd = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h_sd, b_sd);
+        ktest_bind_irq_notif(irq_sd, sd_en, 1ULL);
+        oz::sys_irq_bind_sched_node(irq_sd, b_sd);
+        oz::sys_irq_configure_budget(irq_sd, 50000, 0);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_sd, 50000);
         oz::sys_irq_trigger(irq_sd);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_sd, 50000); // finish demoted h_sd
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_sd, 50000);
         oz::sys_cap_delete(h_sd);
         oz::sys_cap_delete(b_sd);
-        bool ok_3c = (ud_notified && ep_ud_recv == oz::SYS_ERR_WOULDBLOCK &&
-                      ud_stayed_masked && ud_restart_ok &&
+        oz::sys_cap_delete(sd_en);
+        bool ok_3c = (ud_notified && ud_stayed_masked && ud_restart_ok &&
                       chk_sw.reason == SchedReason::ORPHANED &&
                       g_cr_reg_3c_selfdel_ok);
 
@@ -9685,17 +10057,14 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(n_tmp);
         oz::g_slot_allocator.free(esc_slot);
 
-        // High-5: TCBOp::SetFaultEp accepts SendEndpoint only (rejects RecvEndpoint & IRQ RecvEndpoint)
+        // High-5: TCBOp::SetFaultEp accepts SendEndpoint only (rejects RecvEndpoint)
         // and dead fault_ep (is_server_alive() == false) falls back to BlockedOnFault + FaultNotif
         std::uint32_t h5_c = 0, h5_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &h5_c, &h5_s);
         std::uint32_t t_h5 = ktest_make_worker(sm_pf_crash_worker, 0x70094D000000ULL);
         int h5_recv_reject = oz::sys_tcb_set_fault_endpoint(t_h5, h5_s);
         std::uint32_t irq_h5 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x54);
-        std::uint32_t irq_h5_ep = oz::sys_irq_configure_budget_ep(irq_h5, 50000);
-        int h5_irq_reject = oz::sys_tcb_set_fault_endpoint(t_h5, irq_h5_ep);
-        oz::sys_irq_configure_budget(irq_h5, 0, 0);
-        oz::sys_cap_delete(irq_h5_ep);
+        int h5_irq_reject = oz::sys_tcb_set_fault_endpoint(t_h5, irq_h5);
         oz::sys_cap_delete(irq_h5);
 
         int h5_send_ok = oz::sys_tcb_set_fault_endpoint(t_h5, h5_c);
@@ -10167,7 +10536,7 @@ alignas(16) static std::uint8_t g_fpu_pat_b[512];
 alignas(16) static std::uint8_t g_fpu_pat_c[512];
 static std::uint32_t g_fpu_ep_srv = 0;
 static std::uint32_t g_fpu_ep_cli = 0;
-static std::uint32_t g_fpu_irq_ep = 0;
+static std::uint32_t g_fpu_irq_notif = 0;
 static std::uint32_t g_fpu_irq_cap = 0;
 static volatile bool g_fpu_irq_handled = false;
 static volatile bool g_fpu_srv_ran = false;
@@ -10213,11 +10582,11 @@ static void fpu_ipc_srv_worker() {
 }
 
 static void fpu_irq_handler_worker() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_fpu_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_fpu_irq_cap);
+    if (oz::sys_notification_wait(g_fpu_irq_notif, &lo) == 0) {
         __asm__ volatile("fxrstor64 (%0)" :: "r"(g_fpu_pat_b));
         g_fpu_irq_handled = true;
-        oz::sys_reply_and_recv(g_fpu_irq_ep, &rep, &msg);
     }
     worker_exit();
 }
@@ -10365,11 +10734,14 @@ static void run_sse_fpu_isolation_tests() {
 
         // (c) IRQ preemption
         g_fpu_irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4F);
-        g_fpu_irq_ep = oz::sys_irq_configure_budget_ep(g_fpu_irq_cap, 50000);
+        g_fpu_irq_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_fpu_irq_handled = false;
         std::uint32_t t_irq = ktest_make_worker(fpu_irq_handler_worker, 0x700933000000ULL);
         std::uint32_t b_irq = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(t_irq, b_irq);
+        ktest_bind_irq_notif(g_fpu_irq_cap, g_fpu_irq_notif, 1ULL);
+        oz::sys_irq_bind_sched_node(g_fpu_irq_cap, b_irq);
+        oz::sys_irq_configure_budget(g_fpu_irq_cap, 50000, 0);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_irq, 50000);
         {
             __builtin_memset(g_fpu_out_fxsave, 0, sizeof(g_fpu_out_fxsave));
@@ -10392,9 +10764,9 @@ static void run_sse_fpu_isolation_tests() {
         }
         bool irq_preserved = g_fpu_irq_handled && verify_fxsave_matches(g_fpu_out_fxsave, g_fpu_pat_c);
         oz::sys_irq_configure_budget(g_fpu_irq_cap, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_irq, 50000);
         oz::sys_cap_delete(b_irq);
         oz::sys_cap_delete(t_irq);
+        oz::sys_cap_delete(g_fpu_irq_notif);
         oz::sys_cap_delete(g_fpu_irq_cap);
 
         TEST_REPORT("KTEST", "Eager FPU/SSE preservation across SchedNodeOp::Switch, IPC Call/Reply & IRQ preemption",
@@ -10490,21 +10862,6 @@ static std::uint32_t g_cdt_fault_ep_srv = 0;
 static volatile std::int64_t g_cdt_fault_recv_res = -1;
 static volatile std::uint64_t g_cdt_fault_recv_badge = 0;
 static volatile std::uint64_t g_cdt_fault_recv_vec = 0;
-
-static std::uint32_t g_cdt_irq_ep = 0;
-static volatile bool g_cdt_irq_entered = false;
-static volatile bool g_cdt_irq_stop = false;
-
-static void cdt_irq_spin_handler() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_cdt_irq_ep, &msg) == 0) {
-        g_cdt_irq_entered = true;
-        while (!g_cdt_irq_stop) {
-            __asm__ volatile("pause");
-        }
-    }
-    worker_exit();
-}
 
 static void cdt_fault_pager_worker() {
     oz::SysInvokeResult r = oz::sys_invoke_ipc(
@@ -10940,75 +11297,43 @@ static void run_cdt_binding_cslot_tests() {
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t ns = oz::sys_notification_create_sender(n);
 
-        auto fire_irq_and_exhaust = [&](bool trigger_in_caller) -> bool {
-            g_cdt_irq_ep = oz::sys_irq_configure_budget_ep(irq, 1500);
-            g_cdt_irq_entered = false;
-            g_cdt_irq_stop = false;
-            std::uint32_t h_tcb = ktest_make_worker(cdt_irq_spin_handler, 0x70094C000000ULL);
-            std::uint32_t h_bat = oz::sys_sched_node_create(oz::CAP_RAM);
-            oz::sys_tcb_bind_sched_node(h_tcb, h_bat);
-            ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_bat, 50000);
-            int trig_res = 0;
-            if (trigger_in_caller) {
-                trig_res = oz::sys_irq_trigger(irq);
-            } else {
-                trig_res = loan_call(8, ns);
-            }
-            for (int i = 0; i < 500000 && !g_cdt_irq_entered; ++i) {
-                __asm__ volatile("pause");
-            }
-            g_cdt_irq_stop = true;
-            oz::sys_irq_configure_budget(irq, 0, 0);
-            ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_bat, 50000);
-            oz::sys_cap_delete(h_bat);
-            oz::sys_cap_delete(h_tcb);
-            return trig_res == 0 && g_cdt_irq_entered;
+        auto fire_irq_and_check = [&](bool trigger_in_caller) -> bool {
+            oz::sys_irq_configure_budget(irq, 50000, 0);
+            oz::sys_irq_ack(irq);
+            int trig_res = trigger_in_caller ? oz::sys_irq_trigger(irq) : loan_call(8, ns);
+            return trig_res == 0;
         };
 
-        // (a) CopyRevoke: configure IRQ budget + waiter BEFORE loan_call(8, ns)
-        // Server binds rslot to irq and fires sys_irq_trigger(irq) BEFORE Reply, then Replies (auto-revoking irq->notif_cslot).
+        // (a) CopyRevoke: server binds rslot to irq and triggers BEFORE Reply, then Replies (auto-revoking irq_notif_cslot).
         g_cdt_target_obj = irq;
         g_cdt_extra_arg = 0x101;
-        g_cdt_irq_ep = oz::sys_irq_configure_budget_ep(irq, 1500);
-        g_cdt_irq_entered = false;
-        g_cdt_irq_stop = false;
-        std::uint32_t h1_tcb = ktest_make_worker(cdt_irq_spin_handler, 0x70094C000000ULL);
-        std::uint32_t h1_bat = oz::sys_sched_node_create(oz::CAP_RAM);
-        oz::sys_tcb_bind_sched_node(h1_tcb, h1_bat);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h1_bat, 50000);
+        oz::sys_irq_configure_budget(irq, 50000, 0);
+        oz::sys_irq_ack(irq);
         int cr = loan_call(8, ns);
         std::uint64_t b1 = 0;
-        for (int i = 0; i < 500000; ++i) {
-            if (oz::sys_notification_poll(n, &b1) == 0) break;
-            __asm__ volatile("pause");
-        }
-        g_cdt_irq_stop = true;
-        oz::sys_irq_configure_budget(irq, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h1_bat, 50000);
-        oz::sys_cap_delete(h1_bat);
-        oz::sys_cap_delete(h1_tcb);
+        int p1 = oz::sys_notification_poll(n, &b1);
 
-        // Now after Reply (notif_cslot auto-revoked), triggering & exhausting MUST NOT signal n!
-        bool fired_after_reply = fire_irq_and_exhaust(true);
+        // Now after Reply (irq_notif_cslot auto-revoked), triggering MUST NOT signal n!
+        bool fired_after_reply = fire_irq_and_check(true);
         std::uint64_t b2 = 0;
         int p2 = oz::sys_notification_poll(n, &b2);
         bool copy_revoke_ok = (irq != oz::INVALID_CAP_ID && cr == 0 && g_cdt_srv_bind_res == 0 &&
-                               g_cdt_srv_mid_check == 0 && b1 == 0x101 &&
+                               g_cdt_srv_mid_check == 0 && p1 == 0 && b1 == 0x101 &&
                                fired_after_reply && p2 == oz::SYS_ERR_WOULDBLOCK);
 
-        // (b) CNodeOp::Revoke on n revokes n_child and irq->notif_cslot
+        // (b) CNodeOp::Revoke on n revokes n_child and irq->irq_notif_cslot
         std::uint32_t n_child = oz::sys_notification_create_sender(n);
         oz::sys_irq_set_notification(irq, n_child, 0x202);
         oz::sys_cap_revoke(n);
-        bool fired_after_rev = fire_irq_and_exhaust(true);
+        bool fired_after_rev = fire_irq_and_check(true);
         int p3 = oz::sys_notification_poll(n, &b2);
         bool revoke_ok = (fired_after_rev && p3 == oz::SYS_ERR_WOULDBLOCK);
 
-        // (c) Delete(n_child2) reparents irq->notif_cslot and preserves signal 0x404
+        // (c) Delete(n_child2) reparents irq->irq_notif_cslot and preserves signal 0x404
         std::uint32_t n_child2 = oz::sys_notification_create_sender(n);
         oz::sys_irq_set_notification(irq, n_child2, 0x404);
         oz::sys_cap_delete(n_child2);
-        bool fired_after_del = fire_irq_and_exhaust(true);
+        bool fired_after_del = fire_irq_and_check(true);
         std::uint64_t b4 = 0;
         int p4 = oz::sys_notification_poll(n, &b4);
         bool delete_reparent_ok = (fired_after_del && p4 == 0 && b4 == 0x404);
@@ -11157,14 +11482,16 @@ static void fhr_chain_srv_worker() {
     worker_exit();
 }
 
-static std::uint32_t g_fhr_irq_ep = 0;
+static std::uint32_t g_fhr_irq_cap = 0;
+static std::uint32_t g_fhr_irq_notif = 0;
 static volatile int g_fhr_irq_count = 0;
 static volatile bool g_fhr_irq_ud_mode = false;
 static volatile bool g_fhr_irq_stop = false;
 
 static void fhr_irq_handler_worker() {
-    oz::IPCMessage msg{};
-    int rr = oz::sys_recv(g_fhr_irq_ep, &msg);
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_fhr_irq_cap);
+    int rr = oz::sys_notification_wait(g_fhr_irq_notif, &lo);
     while (rr == 0 && !g_fhr_irq_stop) {
         if (g_fhr_irq_ud_mode) {
             __asm__ volatile("ud2");
@@ -11172,19 +11499,20 @@ static void fhr_irq_handler_worker() {
             volatile std::uint64_t* p = reinterpret_cast<volatile std::uint64_t*>(g_fhr_pf_va);
             *p = 0x99887766ULL;
             g_fhr_irq_count = g_fhr_irq_count + 1;
-            if (g_fhr_irq_count >= 3) {
+            if (g_fhr_irq_count >= 2) {
                 break;
             }
-            oz::IPCMessage rep{};
-            rr = oz::sys_reply_and_recv(g_fhr_irq_ep, &rep, &msg);
+            (void)oz::sys_irq_ack(g_fhr_irq_cap);
+            rr = oz::sys_notification_wait(g_fhr_irq_notif, &lo);
         }
     }
     worker_exit();
 }
 
 static void fhr_irq_healthy_worker() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_fhr_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_fhr_irq_cap);
+    if (oz::sys_notification_wait(g_fhr_irq_notif, &lo) == 0) {
         g_fhr_irq_count = g_fhr_irq_count + 1;
     }
     worker_exit();
@@ -11748,13 +12076,15 @@ static void run_fault_handling_redesign_tests() {
                     c1_recover_ok && c1_kill_ok);
     }
 
-    // Test 7: Direct IRQ handler demotion + ResumeFault/ReplyRecv unmask recovery + TCB delete restart
+    // Test 7: Direct IRQ handler demotion + ResumeFault/Ack recovery + TCB delete restart
     {
         bool irq_recover_ok = false, irq_restart_ok = false;
-        // (a) Direct IRQ handler #PF demotion, ResumeFault -> ReplyRecv unmask -> second IRQ delivery
+        // (a) Direct IRQ handler #PF demotion, ResumeFault -> Ack -> second IRQ delivery
         {
             std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x60);
-            g_fhr_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_fhr_irq_cap = irq;
+            g_fhr_irq_notif = ev_n;
             g_fhr_pf_va = 0x555600006000ULL;
             g_fhr_irq_count = 0;
             g_fhr_irq_ud_mode = false;
@@ -11767,14 +12097,15 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t h_bn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(h_t, h_fn, 0xA701ULL);
             oz::sys_tcb_bind_sched_node(h_t, h_b);
+            ktest_bind_irq_notif(irq, ev_n, 1ULL);
+            oz::sys_irq_bind_sched_node(irq, h_b);
+            oz::sys_irq_configure_budget(irq, 50000, 0);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_b, 50000);
 
             oz::sys_irq_trigger(irq);
             std::uint64_t bdg = 0;
             bool faulted = (oz::sys_notification_poll(h_fn, &bdg) == 0 && bdg == 0xA701ULL);
-            oz::IPCMessage tmp{};
-            bool ep_kept = (oz::sys_recv(g_fhr_irq_ep, &tmp, oz::IPC_FLAG_NONBLOCK) == oz::SYS_ERR_WOULDBLOCK);
-            oz::sys_irq_trigger(irq); // masked while inflight_handler != nullptr
+            oz::sys_irq_trigger(irq); // masked while BlockedOnFault
             bool stayed_masked = (oz::sys_notification_poll(h_fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
 
             oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, fr, 0x555600006000ULL, 0x03, 4096);
@@ -11782,12 +12113,12 @@ static void run_fault_handling_redesign_tests() {
             int rf = oz::sys_tcb_resume_fault(h_t);
             std::uint64_t hbnb = 0;
             bool bn_ok = (oz::sys_notification_poll(h_bn, &hbnb) == 0 && hbnb == 0xB701ULL);
-            SchedResult r_res = ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_b, 50000); // completes 1st IRQ, ReplyRecv delivers pending 2nd IRQ & unmasks/blocks
-            bool first_two_done = (r_res.reason == SchedReason::BLOCKED && g_fhr_irq_count == 2);
+            SchedResult r_res = ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_b, 50000); // completes 1st IRQ, Ack & Wait
+            bool first_done = (r_res.reason == SchedReason::BLOCKED && g_fhr_irq_count == 1);
 
-            oz::sys_irq_trigger(irq); // 3rd IRQ now unmasked and delivered!
-            irq_recover_ok = (faulted && ep_kept && stayed_masked && rf == 0 &&
-                              bn_ok && first_two_done && g_fhr_irq_count == 3);
+            oz::sys_irq_trigger(irq); // 2nd IRQ now unmasked and delivered!
+            irq_recover_ok = (faulted && stayed_masked && rf == 0 &&
+                              bn_ok && first_done && g_fhr_irq_count == 2);
 
             oz::sys_irq_configure_budget(irq, 0, 0);
             oz::sys_vspace_unmap(oz::CAP_SELF_VSPACE, 0x555600006000ULL);
@@ -11796,12 +12127,15 @@ static void run_fault_handling_redesign_tests() {
             oz::sys_cap_delete(h_fn);
             oz::sys_cap_delete(h_b);
             oz::sys_cap_delete(h_t);
+            oz::sys_cap_delete(ev_n);
             oz::sys_cap_delete(irq);
         }
-        // (b) Direct IRQ handler #UD TCB delete clears inflight_handler & ConfigureBudget(0) restarts
+        // (b) Direct IRQ handler #UD TCB delete & ConfigureBudget/Ack restart
         {
             std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x61);
-            g_fhr_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_fhr_irq_cap = irq;
+            g_fhr_irq_notif = ev_n;
             g_fhr_irq_count = 0;
             g_fhr_irq_ud_mode = true;
 
@@ -11810,35 +12144,38 @@ static void run_fault_handling_redesign_tests() {
             std::uint32_t h_fn = oz::sys_notification_create(oz::CAP_RAM);
             ktest_bind_tcb_fault_notif(h_t, h_fn, 0xA702ULL);
             oz::sys_tcb_bind_sched_node(h_t, h_b);
+            ktest_bind_irq_notif(irq, ev_n, 1ULL);
+            oz::sys_irq_bind_sched_node(irq, h_b);
+            oz::sys_irq_configure_budget(irq, 50000, 0);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_b, 50000);
 
             oz::sys_irq_trigger(irq);
             std::uint64_t bdg = 0;
             bool faulted = (oz::sys_notification_poll(h_fn, &bdg) == 0 && bdg == 0xA702ULL);
 
-            oz::sys_cap_delete(h_t); // ~Thread clears inflight_handler; IRQ remains masked
+            oz::sys_cap_delete(h_t);
             oz::sys_cap_delete(h_b);
             oz::sys_cap_delete(h_fn);
 
             int stop_res = oz::sys_irq_configure_budget(irq, 0, 0);
-            std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
-            g_fhr_irq_ep = new_ep;
+            int re_res = oz::sys_irq_configure_budget(irq, 50000, 0);
             std::uint32_t h2_t = ktest_make_worker(fhr_irq_healthy_worker, 0x700A13000000ULL);
             std::uint32_t h2_b = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(h2_t, h2_b);
+            oz::sys_irq_bind_sched_node(irq, h2_b);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, h2_b, 50000);
 
             oz::sys_irq_trigger(irq);
-            irq_restart_ok = (faulted && stop_res == 0 && new_ep != oz::INVALID_CAP_ID &&
+            irq_restart_ok = (faulted && stop_res == 0 && re_res == 0 &&
                               g_fhr_irq_count == 1);
 
             oz::sys_irq_configure_budget(irq, 0, 0);
-            oz::sys_cap_delete(new_ep);
             oz::sys_cap_delete(h2_b);
             oz::sys_cap_delete(h2_t);
+            oz::sys_cap_delete(ev_n);
             oz::sys_cap_delete(irq);
         }
-        TEST_REPORT("KTEST", "FHR [7/8] IRQ handler fault demotion, ResumeFault+ReplyRecv unmask & restart",
+        TEST_REPORT("KTEST", "FHR [7/8] IRQ handler fault demotion, ResumeFault+Ack & restart",
                     irq_recover_ok && irq_restart_ok);
     }
 
@@ -12176,9 +12513,9 @@ static void run_empty_vspace_execution_tests() {
 // 33. IRQ SchedNode Domain Unification Tests
 // =============================================================================
 static std::uint32_t g_idu_irq_cap = 0;
-static std::uint32_t g_idu_irq_ep = 0;
+static std::uint32_t g_idu_irq_notif = 0;
 static std::uint32_t g_idu_irq2_cap = 0;
-static std::uint32_t g_idu_irq2_ep = 0;
+static std::uint32_t g_idu_irq2_notif = 0;
 static std::uint32_t g_idu_s1_send = 0;
 static std::uint32_t g_idu_s1_recv = 0;
 static std::uint32_t g_idu_target_tcb = 0;
@@ -12214,15 +12551,16 @@ static void idu_spin_s1_worker() {
 }
 
 static void idu_fast_call_loop_handler() {
-    oz::IPCMessage msg{}, rep{}, creq{}, crep{};
-    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    oz::IPCMessage creq{}, crep{};
+    (void)oz::sys_irq_ack(g_idu_irq_cap);
+    if (oz::sys_notification_wait(g_idu_irq_notif, &lo) == 0) {
         while (!g_idu_stop) {
             creq.data[0] = 42;
             if (!oz::sys_call(g_idu_s1_send, &creq, &crep)) {
                 break;
             }
         }
-        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
     }
     worker_exit();
 }
@@ -12243,31 +12581,31 @@ static void idu_s1_cancel_h_worker() {
 }
 
 static void idu_bind_and_cancel_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_idu_irq_cap);
+    if (oz::sys_notification_wait(g_idu_irq_notif, &lo) == 0) {
         g_idu_h_bind_ret = oz::sys_tcb_bind_sched_node(g_idu_target_tcb, g_idu_target_sched);
         g_idu_h_call_ret = static_cast<int>(oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call), g_idu_s1_send).code);
-        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
     }
     worker_exit();
 }
 
 static void idu_nested_outer_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_idu_irq_cap);
+    if (oz::sys_notification_wait(g_idu_irq_notif, &lo) == 0) {
         oz::sys_irq_trigger(g_idu_irq2_cap);
         g_idu_h1_count = g_idu_h1_count + 1;
-        oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg);
     }
     worker_exit();
 }
 
 static void idu_nested_inner_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_idu_irq2_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_idu_irq2_cap);
+    if (oz::sys_notification_wait(g_idu_irq2_notif, &lo) == 0) {
         g_idu_h2_count = g_idu_h2_count + 1;
-        oz::sys_reply_and_recv(g_idu_irq2_ep, &rep, &msg);
     }
     worker_exit();
 }
@@ -12283,45 +12621,39 @@ static void idu_paused_trigger_worker() {
 static volatile bool g_idu_revoke_target = false;
 
 static void idu_kill_paused_target_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
-        while (!g_idu_stop) {
-            if (g_idu_revoke_target) {
-                int r1 = oz::sys_cap_revoke(g_idu_target_tcb);
-                int r2 = oz::sys_cap_delete(g_idu_target_tcb);
-                g_idu_del_ret = (r1 == 0 && r2 == 0) ? 0 : -1;
-            } else {
-                g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
-            }
-            if (oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg) != 0) {
-                break;
-            }
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_idu_irq_cap);
+    while (oz::sys_notification_wait(g_idu_irq_notif, &lo) == 0 && !g_idu_stop) {
+        if (g_idu_revoke_target) {
+            int r1 = oz::sys_cap_revoke(g_idu_target_tcb);
+            int r2 = oz::sys_cap_delete(g_idu_target_tcb);
+            g_idu_del_ret = (r1 == 0 && r2 == 0) ? 0 : -1;
+        } else {
+            g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
         }
+        (void)oz::sys_irq_ack(g_idu_irq_cap);
     }
     worker_exit();
 }
 
 static void idu_kill_outer_h1_inner_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_idu_irq2_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_idu_irq2_cap);
+    if (oz::sys_notification_wait(g_idu_irq2_notif, &lo) == 0) {
         g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
-        oz::sys_reply_and_recv(g_idu_irq2_ep, &rep, &msg);
     }
     worker_exit();
 }
 
 static void idu_heavy_irq_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_idu_irq_ep, &msg) == 0) {
-        while (!g_idu_stop) {
-            g_idu_h1_count = g_idu_h1_count + 1;
-            for (int i = 0; i < 400000; ++i) {
-                __asm__ volatile("" ::: "memory");
-            }
-            if (oz::sys_reply_and_recv(g_idu_irq_ep, &rep, &msg) != 0) {
-                break;
-            }
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_idu_irq_cap);
+    while (oz::sys_notification_wait(g_idu_irq_notif, &lo) == 0 && !g_idu_stop) {
+        g_idu_h1_count = g_idu_h1_count + 1;
+        for (int i = 0; i < 400000; ++i) {
+            __asm__ volatile("" ::: "memory");
         }
+        (void)oz::sys_irq_ack(g_idu_irq_cap);
     }
     worker_exit();
 }
@@ -12344,9 +12676,13 @@ static void run_irq_sched_domain_unification_tests() {
     // 1. IRQ Fast Path Call/Reply budget accounting (no budget evasion across Fast Path)
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x70);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t exhaust_n = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_irq_notif(irq, exhaust_n, 0xBD01ULL);
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 4000);
+        g_idu_irq_cap = irq;
+        g_idu_irq_notif = ev_n;
+        ktest_bind_irq_notif(irq, ev_n, 1ULL);
+        ktest_bind_irq_budget_notif(irq, exhaust_n, 0xBD01ULL);
+        oz::sys_irq_configure_budget(irq, 4000, 0);
         oz::sys_endpoint_create(oz::CAP_RAM, &g_idu_s1_send, &g_idu_s1_recv);
 
         g_idu_stop = false;
@@ -12360,6 +12696,7 @@ static void run_irq_sched_domain_unification_tests() {
         std::uint32_t h_tcb = ktest_make_worker(idu_fast_call_loop_handler, 0x700C01000000ULL);
         std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_irq_bind_sched_node(irq, b_h);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
 
         oz::sys_irq_trigger(irq);
@@ -12370,8 +12707,6 @@ static void run_irq_sched_domain_unification_tests() {
             }
             __asm__ volatile("pause");
         }
-        oz::IPCMessage dummy{};
-        int ep_revoked = oz::sys_recv(g_idu_irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
 
         g_idu_stop = true;
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
@@ -12383,18 +12718,23 @@ static void run_irq_sched_domain_unification_tests() {
         oz::sys_cap_delete(b_s1);
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(exhaust_n);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
 
         TEST_REPORT("KTEST", "IDU [1/7] IRQ Fast Path Call/Reply charges V_IRQ budget accurately",
-                    g_idu_s1_calls > 0 && badge == 0xBD01ULL && ep_revoked != 0);
+                    g_idu_s1_calls > 0 && badge == 0xBD01ULL);
     }
 
     // 2-4 removed: V_IRQ -> B delegation is abolished (Issue 0111)
 
-    // 5. IRQ TCBOp::BindSchedNode & R_IRQ -> H -> S1 TCBOp::CancelIPC(H)
+    // 5. IRQ TCBOp::BindSchedNode & V_IRQ -> H -> S1 TCBOp::CancelIPC(H)
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x76);
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_idu_irq_cap = irq;
+        g_idu_irq_notif = ev_n;
+        ktest_bind_irq_notif(irq, ev_n, 1ULL);
+        oz::sys_irq_configure_budget(irq, 50000, 0);
         oz::sys_endpoint_create(oz::CAP_RAM, &g_idu_s1_send, &g_idu_s1_recv);
 
         g_idu_h_bind_ret = -1;
@@ -12415,6 +12755,7 @@ static void run_irq_sched_domain_unification_tests() {
         g_idu_cancel_target_tcb = h_tcb;
         std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_irq_bind_sched_node(irq, b_h);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
 
         oz::sys_irq_trigger(irq);
@@ -12425,7 +12766,6 @@ static void run_irq_sched_domain_unification_tests() {
                      r_s1.reason == SchedReason::ORPHANED);
 
         oz::sys_irq_configure_budget(irq, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
         oz::sys_cap_delete(dummy_tcb);
         oz::sys_cap_delete(dummy_bat);
         oz::sys_cap_delete(s1_tcb);
@@ -12434,9 +12774,10 @@ static void run_irq_sched_domain_unification_tests() {
         oz::sys_cap_delete(b_h);
         oz::sys_cap_delete(g_idu_s1_recv);
         oz::sys_cap_delete(g_idu_s1_send);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
 
-        TEST_REPORT("KTEST", "IDU [5/7] IRQ TCBOp::BindSchedNode & R_IRQ->H->S1 CancelIPC(H)", ok_5);
+        TEST_REPORT("KTEST", "IDU [5/7] IRQ TCBOp::BindSchedNode & V_IRQ->H->S1 CancelIPC(H)", ok_5);
     }
 
     // 6. Nested IRQ & paused-domain Thread / SchedNode / outer-IRQ-H1 destruction
@@ -12444,20 +12785,29 @@ static void run_irq_sched_domain_unification_tests() {
         // 6a. Nested IRQ: H1 triggers irq2 -> H2 completes -> returns to H1 -> returns to ktest
         std::uint32_t irq1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
         std::uint32_t irq2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x78);
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq1, 50000);
+        std::uint32_t en1 = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t en2 = oz::sys_notification_create(oz::CAP_RAM);
+        g_idu_irq_cap = irq1;
+        g_idu_irq_notif = en1;
         g_idu_irq2_cap = irq2;
-        g_idu_irq2_ep = oz::sys_irq_configure_budget_ep(irq2, 50000);
+        g_idu_irq2_notif = en2;
+        ktest_bind_irq_notif(irq1, en1, 1ULL);
+        ktest_bind_irq_notif(irq2, en2, 1ULL);
+        oz::sys_irq_configure_budget(irq1, 50000, 0);
+        oz::sys_irq_configure_budget(irq2, 50000, 0);
         g_idu_h1_count = 0;
         g_idu_h2_count = 0;
 
         std::uint32_t h2_tcb = ktest_make_worker(idu_nested_inner_handler, 0x700C11000000ULL);
         std::uint32_t b_h2 = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h2_tcb, b_h2);
+        oz::sys_irq_bind_sched_node(irq2, b_h2);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h2, 50000);
 
         std::uint32_t h1_tcb = ktest_make_worker(idu_nested_outer_handler, 0x700C12000000ULL);
         std::uint32_t b_h1 = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h1_tcb, b_h1);
+        oz::sys_irq_bind_sched_node(irq1, b_h1);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h1, 50000);
 
         oz::sys_irq_trigger(irq1);
@@ -12465,24 +12815,28 @@ static void run_irq_sched_domain_unification_tests() {
 
         oz::sys_irq_configure_budget(irq2, 0, 0);
         oz::sys_irq_configure_budget(irq1, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h2, 50000);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h1, 50000);
         oz::sys_cap_delete(h2_tcb);
         oz::sys_cap_delete(h1_tcb);
         oz::sys_cap_delete(b_h2);
         oz::sys_cap_delete(b_h1);
+        oz::sys_cap_delete(en2);
+        oz::sys_cap_delete(en1);
         oz::sys_cap_delete(irq2);
         oz::sys_cap_delete(irq1);
 
         // 6b. Paused-domain Thread & SchedNode destruction by IRQ handler
         std::uint32_t irq_d = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x79);
+        std::uint32_t en_d = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq_d;
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_d, 50000);
+        g_idu_irq_notif = en_d;
+        ktest_bind_irq_notif(irq_d, en_d, 1ULL);
+        oz::sys_irq_configure_budget(irq_d, 50000, 0);
         g_idu_stop = false;
 
         std::uint32_t hd_tcb = ktest_make_worker(idu_kill_paused_target_handler, 0x700C13000000ULL);
         std::uint32_t b_hd = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(hd_tcb, b_hd);
+        oz::sys_irq_bind_sched_node(irq_d, b_hd);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_hd, 50000);
 
         // Destroy paused worker's TCB
@@ -12510,29 +12864,38 @@ static void run_irq_sched_domain_unification_tests() {
 
         g_idu_stop = true;
         oz::sys_irq_configure_budget(irq_d, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_hd, 50000);
         oz::sys_cap_delete(hd_tcb);
         oz::sys_cap_delete(b_hd);
+        oz::sys_cap_delete(en_d);
         oz::sys_cap_delete(irq_d);
 
         // 6c. Nested IRQ2 deletes paused outer IRQ1 handler H1's TCB
         std::uint32_t irq_o = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
         std::uint32_t irq_i = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7A);
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq_o, 50000);
+        std::uint32_t en_o = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t en_i = oz::sys_notification_create(oz::CAP_RAM);
+        g_idu_irq_cap = irq_o;
+        g_idu_irq_notif = en_o;
         g_idu_irq2_cap = irq_i;
-        g_idu_irq2_ep = oz::sys_irq_configure_budget_ep(irq_i, 50000);
+        g_idu_irq2_notif = en_i;
+        ktest_bind_irq_notif(irq_o, en_o, 1ULL);
+        ktest_bind_irq_notif(irq_i, en_i, 1ULL);
+        oz::sys_irq_configure_budget(irq_o, 50000, 0);
+        oz::sys_irq_configure_budget(irq_i, 50000, 0);
         g_idu_h1_count = 0;
         g_idu_del_ret = -1;
 
         std::uint32_t ho_tcb = ktest_make_worker(idu_nested_outer_handler, 0x700C16000000ULL);
         std::uint32_t b_ho = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(ho_tcb, b_ho);
+        oz::sys_irq_bind_sched_node(irq_o, b_ho);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_ho, 50000);
         g_idu_target_tcb = ho_tcb;
 
         std::uint32_t hi_tcb = ktest_make_worker(idu_kill_outer_h1_inner_handler, 0x700C17000000ULL);
         std::uint32_t b_hi = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(hi_tcb, b_hi);
+        oz::sys_irq_bind_sched_node(irq_i, b_hi);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_hi, 50000);
 
         oz::sys_irq_trigger(irq_o);
@@ -12540,10 +12903,11 @@ static void run_irq_sched_domain_unification_tests() {
 
         oz::sys_irq_configure_budget(irq_i, 0, 0);
         oz::sys_irq_configure_budget(irq_o, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_hi, 50000);
         oz::sys_cap_delete(hi_tcb);
         oz::sys_cap_delete(b_hi);
         oz::sys_cap_delete(b_ho);
+        oz::sys_cap_delete(en_i);
+        oz::sys_cap_delete(en_o);
         oz::sys_cap_delete(irq_i);
         oz::sys_cap_delete(irq_o);
 
@@ -12554,14 +12918,18 @@ static void run_irq_sched_domain_unification_tests() {
     // 7. High-frequency IRQ No Time Theft
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7B);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq;
-        g_idu_irq_ep = oz::sys_irq_configure_budget_ep(irq, 250000);
+        g_idu_irq_notif = ev_n;
+        ktest_bind_irq_notif(irq, ev_n, 1ULL);
+        oz::sys_irq_configure_budget(irq, 250000, 0);
         g_idu_stop = false;
         g_idu_h1_count = 0;
 
         std::uint32_t h_tcb = ktest_make_worker(idu_heavy_irq_handler, 0x700C18000000ULL);
         std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h_tcb, b_h);
+        oz::sys_irq_bind_sched_node(irq, b_h);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
 
         std::uint32_t w_tcb = ktest_make_worker(idu_timed_work_worker, 0x700C19000000ULL);
@@ -12593,11 +12961,11 @@ static void run_irq_sched_domain_unification_tests() {
 
         g_idu_stop = true;
         oz::sys_irq_configure_budget(irq, 0, 0);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000);
         oz::sys_cap_delete(w_tcb);
         oz::sys_cap_delete(h_tcb);
         oz::sys_cap_delete(b_w);
         oz::sys_cap_delete(b_h);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
 
         TEST_REPORT("KTEST", "IDU [7/7] High-frequency IRQ No Time Theft & accurate CPU accounting",
@@ -13187,40 +13555,39 @@ static void hard_promo_cli_worker() {
     worker_exit();
 }
 
-static std::uint32_t g_hard_irq_ep = 0;
+static std::uint32_t g_hard_irq_cap = 0;
+static std::uint32_t g_hard_irq_notif = 0;
 static std::uint32_t g_hard_irq_h1_tcb = 0;
 static volatile int g_hard_irq_kill_count = 0;
 
 static void hard_irq_victim_worker() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_hard_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_hard_irq_cap);
+    if (oz::sys_notification_wait(g_hard_irq_notif, &lo) == 0) {
         oz::sys_cap_delete(g_hard_irq_h1_tcb);
     }
     worker_exit();
 }
 
 static void hard_irq_survivor_worker() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_hard_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_hard_irq_cap);
+    if (oz::sys_notification_wait(g_hard_irq_notif, &lo) == 0) {
         g_hard_irq_kill_count = g_hard_irq_kill_count + 1;
-        oz::IPCMessage rep{};
-        oz::sys_reply_and_recv(g_hard_irq_ep, &rep, &msg);
+        (void)oz::sys_irq_ack(g_hard_irq_cap);
     }
     worker_exit();
 }
 
-static std::uint32_t g_hard_pend_ep = 0;
+static std::uint32_t g_hard_pend_notif = 0;
 static volatile int g_hard_pend_step = 0;
-static volatile int g_hard_pend_reply_res = -999;
+static volatile int g_hard_pend_wait_res = -999;
 
 static void hard_pending_irq_reply_worker() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_hard_pend_ep, &msg) == 0) {
-        g_hard_pend_step = 1;
-        oz::IPCMessage rep{};
-        g_hard_pend_reply_res = oz::sys_reply_and_recv(0, &rep, nullptr);
-        g_hard_pend_step = 2;
-    }
+    std::uint64_t lo = 0;
+    g_hard_pend_step = 1;
+    g_hard_pend_wait_res = oz::sys_notification_wait(g_hard_pend_notif, &lo);
+    g_hard_pend_step = 2;
     worker_exit();
 }
 
@@ -13392,75 +13759,69 @@ void run_hardening_regression_tests() {
         oz::sys_cap_delete(g_hard_promo_cli_ep);
     }
 
-    // 4. IRQ handler death while budget > 0 unmasks IRQ for next waiter
+    // 4. IRQ handler death while budget > 0 leaves IRQ cleanly reusable via Ack
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x81);
-        g_hard_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_hard_irq_cap = irq;
+        g_hard_irq_notif = ev_n;
         g_hard_irq_kill_count = 0;
+
+        ktest_bind_irq_notif(irq, ev_n, 1ULL);
+        oz::sys_irq_configure_budget(irq, 50000, 0);
 
         g_hard_irq_h1_tcb = ktest_make_worker(hard_irq_victim_worker, 0x700D03000000ULL);
         std::uint32_t h1_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(g_hard_irq_h1_tcb, h1_sched);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h1_sched, 50000); // H1 enters Recv
+        oz::sys_irq_bind_sched_node(irq, h1_sched);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h1_sched, 50000); // H1 calls Ack and waits
 
         oz::sys_irq_trigger(irq); // H1 gets IRQ -> self-deletes H1 while inside V_IRQ
 
         std::uint32_t h2_tcb = ktest_make_worker(hard_irq_survivor_worker, 0x700D04000000ULL);
         std::uint32_t h2_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(h2_tcb, h2_sched);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h2_sched, 50000); // H2 enters Recv
+        oz::sys_irq_bind_sched_node(irq, h2_sched);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, h2_sched, 50000); // H2 calls Ack and waits
 
-        oz::sys_irq_trigger(irq); // Must be delivered (IRQ unmasked after H1 death!)
+        oz::sys_irq_trigger(irq);
 
-        TEST_REPORT("KTEST", "Hardening [4/8] IRQ handler death w/ remaining budget unmasks for next waiter",
+        TEST_REPORT("KTEST", "Hardening [4/8] IRQ handler death w/ remaining budget cleanly recovers via Ack",
                     g_hard_irq_kill_count == 1);
 
         oz::sys_irq_configure_budget(irq, 0, 0);
         oz::sys_cap_delete(h2_sched);
         oz::sys_cap_delete(h2_tcb);
         oz::sys_cap_delete(h1_sched);
-        oz::sys_cap_delete(g_hard_irq_ep);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
     }
 
-    // 5. Pending IRQ delivered on initial blocking Syscall::Recv + Syscall::Reply completion
+    // 5. Accumulated Notification bit before initial Wait returns immediately (no pending flag needed)
     {
         std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x82);
-        g_hard_pend_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+        std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_hard_pend_notif = ev_n;
         g_hard_pend_step = 0;
-        g_hard_pend_reply_res = -999;
+        g_hard_pend_wait_res = -999;
 
-        // Trigger IRQ before any waiter enters Recv -> sets pending + masks
-        oz::sys_irq_trigger(irq);
+        ktest_bind_irq_notif(irq, ev_n, 0x82ULL);
+        oz::sys_irq_configure_budget(irq, 50000, 0);
+        oz::sys_irq_ack(irq);
+        oz::sys_irq_trigger(irq); // accumulates bit 0x82 in ev_n before any waiter calls Wait
 
         std::uint32_t w_tcb = ktest_make_worker(hard_pending_irq_reply_worker, 0x700D05000000ULL);
         std::uint32_t w_sched = oz::sys_sched_node_create(oz::CAP_RAM);
-        std::uint32_t w_notif = oz::sys_notification_create(oz::CAP_RAM);
-        ktest_bind_sched_node_notif(w_sched, w_notif, 0x8201ULL);
         oz::sys_tcb_bind_sched_node(w_tcb, w_sched);
-        std::uint64_t pre_bdg = 0;
-        oz::sys_notification_poll(w_notif, &pre_bdg);
+        SchedResult r = ktest_switch(oz::CAP_ROOT_SCHED_NODE, w_sched, 50000);
 
-        std::int64_t sw1 = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, w_sched, 50000);
-        oz::SchedNodeStateInfo st1{};
-        int gs1 = oz::sys_sched_node_get_state(w_sched, &st1);
-        std::uint64_t w_bdg = 0;
-        bool notif_ok = (oz::sys_notification_poll(w_notif, &w_bdg) == 0 && w_bdg == 0x8201ULL);
-        SchedResult r2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, w_sched, 50000);
-
-        TEST_REPORT("KTEST", "Hardening [5/8] Pending IRQ on initial Recv & Syscall::Reply domain pop",
-                    sw1 == 0 && gs1 == 0 &&
-                    st1.state == oz::SchedNodeState::WAIT_START &&
-                    st1.dispatch_state == oz::SchedNodeDispatchState::Ready &&
-                    notif_ok &&
-                    r2.reason == SchedReason::ORPHANED &&
-                    g_hard_pend_step == 2 && g_hard_pend_reply_res == 0);
+        TEST_REPORT("KTEST", "Hardening [5/8] Pre-wait IRQ accumulates in Notification & wakes Wait immediately",
+                    r.reason == SchedReason::ORPHANED && g_hard_pend_step == 2 && g_hard_pend_wait_res == 0);
 
         oz::sys_irq_configure_budget(irq, 0, 0);
-        oz::sys_cap_delete(w_notif);
         oz::sys_cap_delete(w_sched);
         oz::sys_cap_delete(w_tcb);
-        oz::sys_cap_delete(g_hard_pend_ep);
+        oz::sys_cap_delete(ev_n);
         oz::sys_cap_delete(irq);
     }
 
@@ -13689,10 +14050,10 @@ static void h2_idle_srv_worker() {
 
 static std::uint32_t g_h2_irq_lo = 0;
 static std::uint32_t g_h2_irq_hi = 0;
-static std::uint32_t g_h2_irq_lo_ep = 0;
-static std::uint32_t g_h2_irq_hi_ep = 0;
+static std::uint32_t g_h2_irq_lo_notif = 0;
+static std::uint32_t g_h2_irq_hi_notif = 0;
 static std::uint32_t g_h2_lo_tcb = 0;
-static std::uint32_t g_h2_hi_action = 0; // 1 = kill lo + retrigger lo, 2 = kill srv_b + trigger lo
+static std::uint32_t g_h2_hi_action = 0; // 1 = kill lo, 2 = kill srv_b
 static std::uint32_t g_h2_srv_b_tcb = 0;
 static std::uint32_t g_h2_call_cli_ep = 0;
 static std::uint32_t g_h2_call_srv_ep = 0;
@@ -13700,40 +14061,38 @@ static volatile int  g_h2_lo_next_got = 0;
 static volatile int  g_h2_bystander_got = 0;
 
 static void h2_irq_lo_victim_worker() {
-    oz::IPCMessage msg{};
-    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_h2_irq_lo);
+    if (oz::sys_notification_wait(g_h2_irq_lo_notif, &lo) == 0) {
         oz::sys_irq_trigger(g_h2_irq_hi);
     }
     worker_exit();
 }
 static void h2_irq_hi_worker() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_h2_irq_hi_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_h2_irq_hi);
+    if (oz::sys_notification_wait(g_h2_irq_hi_notif, &lo) == 0) {
         if (g_h2_hi_action == 1) {
-            oz::sys_irq_trigger(g_h2_irq_lo); // set pending on paused irq_lo
             oz::sys_cap_delete(g_h2_lo_tcb);  // kill H_lo while irq_lo domain is paused
         } else if (g_h2_hi_action == 2) {
-            oz::sys_cap_delete(g_h2_srv_b_tcb); // unwind paused irq_lo while H_lo2 stays BlockedOnCall
+            oz::sys_cap_delete(g_h2_srv_b_tcb); // unwind paused irq_lo while H_lo2 stays BlockedOnFault
         }
-        oz::sys_reply_and_recv(0, &rep, nullptr);
     }
     worker_exit();
 }
 static void h2_irq_lo_next_worker() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_h2_irq_lo);
+    if (oz::sys_notification_wait(g_h2_irq_lo_notif, &lo) == 0) {
         g_h2_lo_next_got = 1;
-        oz::sys_reply_and_recv(0, &rep, nullptr);
     }
     worker_exit();
 }
 static void h2_irq_lo_blocked_caller() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
-        // Trigger user #PF delivered to g_h2_call_cli_ep so caller enters BlockedOnFault
-        // (and remains BlockedOnFault even if callee_srv is killed).
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_h2_irq_lo);
+    if (oz::sys_notification_wait(g_h2_irq_lo_notif, &lo) == 0) {
         *reinterpret_cast<volatile std::uint64_t*>(0x1000ULL) = 0xDEADBEEFULL;
-        oz::sys_reply_and_recv(0, &rep, nullptr);
     }
     worker_exit();
 }
@@ -13745,10 +14104,9 @@ static void h2_irq_lo_callee_srv() {
     worker_exit();
 }
 static void h2_irq_lo_bystander_worker() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_h2_irq_lo_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    if (oz::sys_notification_wait(g_h2_irq_lo_notif, &lo) == 0) {
         g_h2_bystander_got = 1;
-        oz::sys_reply_and_recv(0, &rep, nullptr);
     }
     worker_exit();
 }
@@ -13976,66 +14334,75 @@ void run_hardening_suite2_regression_tests() {
                     depth_rejected && idle_revoke_ok && wr_orphaned_ok);
     }
 
-    // [4/6] Paused IRQ domain unwind: dead handler unmasks/re-delivers, blocked handler stays masked
+    // [4/6] Paused IRQ domain unwind: dead handler cleanly unlinks & blocked handler stays masked
     {
         g_h2_irq_lo = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x85);
         g_h2_irq_hi = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x86);
-        g_h2_irq_lo_ep = oz::sys_irq_configure_budget_ep(g_h2_irq_lo, 50000);
-        g_h2_irq_hi_ep = oz::sys_irq_configure_budget_ep(g_h2_irq_hi, 50000);
+        g_h2_irq_lo_notif = oz::sys_notification_create(oz::CAP_RAM);
+        g_h2_irq_hi_notif = oz::sys_notification_create(oz::CAP_RAM);
+        ktest_bind_irq_notif(g_h2_irq_lo, g_h2_irq_lo_notif, 1ULL);
+        ktest_bind_irq_notif(g_h2_irq_hi, g_h2_irq_hi_notif, 1ULL);
+        oz::sys_irq_configure_budget(g_h2_irq_lo, 50000, 0);
+        oz::sys_irq_configure_budget(g_h2_irq_hi, 50000, 0);
 
         std::uint32_t hi_tcb = ktest_make_worker(h2_irq_hi_worker, 0x700E40000000ULL);
         std::uint32_t hi_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(hi_tcb, hi_sched);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, hi_sched, 50000); // hi_tcb waits on irq_hi_ep
+        oz::sys_irq_bind_sched_node(g_h2_irq_hi, hi_sched);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, hi_sched, 50000);
 
         g_h2_lo_next_got = 0;
         g_h2_lo_tcb = ktest_make_worker(h2_irq_lo_victim_worker, 0x700E42000000ULL);
         std::uint32_t lo_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(g_h2_lo_tcb, lo_b);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, lo_b, 50000); // 1st in FIFO on irq_lo_ep
+        oz::sys_irq_bind_sched_node(g_h2_irq_lo, lo_b);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, lo_b, 50000);
+
+        g_h2_hi_action = 1;
+        oz::sys_irq_trigger(g_h2_irq_lo); // lo_victim runs inside V_IRQ -> triggers irq_hi -> pauses irq_lo -> hi kills lo_tcb!
 
         std::uint32_t lo_next_tcb = ktest_make_worker(h2_irq_lo_next_worker, 0x700E41000000ULL);
         std::uint32_t lo_next_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(lo_next_tcb, lo_next_b);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, lo_next_b, 50000); // 2nd in FIFO on irq_lo_ep
-
-        g_h2_hi_action = 1;
-        oz::sys_irq_trigger(g_h2_irq_lo); // lo_victim runs inside V_IRQ -> triggers irq_hi -> pauses irq_lo -> hi kills lo_tcb & triggers irq_lo -> unwindPausedDomain -> re-delivers to lo_next!
-        bool dead_redelivered = (g_h2_lo_next_got == 1);
+        oz::sys_irq_bind_sched_node(g_h2_irq_lo, lo_next_b);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, lo_next_b, 50000); // calls Ack & waits
+        oz::sys_irq_trigger(g_h2_irq_lo);
+        bool dead_recovered = (g_h2_lo_next_got == 1);
 
         oz::sys_cap_delete(lo_next_b);
         oz::sys_cap_delete(lo_next_tcb);
         oz::sys_cap_delete(lo_b);
 
-        // 4b. Blocked handler alive (inflight_handler != nullptr) in paused IRQ domain -> stays masked
+        // 4b. Blocked handler alive in paused IRQ domain -> stays masked until Ack
         g_h2_bystander_got = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &g_h2_call_cli_ep, &g_h2_call_srv_ep);
         std::uint32_t lo2_tcb = ktest_make_worker(h2_irq_lo_blocked_caller, 0x700E44000000ULL);
         oz::sys_tcb_set_fault_endpoint(lo2_tcb, g_h2_call_cli_ep);
         std::uint32_t lo2_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(lo2_tcb, lo2_b);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, lo2_b, 50000); // 1st in FIFO on irq_lo_ep
+        oz::sys_irq_bind_sched_node(g_h2_irq_lo, lo2_b);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, lo2_b, 50000);
 
         std::uint32_t bys_tcb = ktest_make_worker(h2_irq_lo_bystander_worker, 0x700E45000000ULL);
         std::uint32_t bys_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(bys_tcb, bys_b);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, bys_b, 50000); // 2nd in FIFO on irq_lo_ep
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, bys_b, 50000);
 
         g_h2_srv_b_tcb = ktest_make_worker(h2_irq_lo_callee_srv, 0x700E46000000ULL);
         std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(g_h2_srv_b_tcb, srv_b);
-        ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_b, 50000); // waits on g_h2_call_srv_ep
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_b, 50000);
 
-        // Re-arm hi_tcb
         oz::sys_cap_delete(hi_sched);
         oz::sys_cap_delete(hi_tcb);
         hi_tcb = ktest_make_worker(h2_irq_hi_worker, 0x700E40000000ULL);
         hi_sched = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(hi_tcb, hi_sched);
+        oz::sys_irq_bind_sched_node(g_h2_irq_hi, hi_sched);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, hi_sched, 50000);
 
         g_h2_hi_action = 2;
-        oz::sys_irq_trigger(g_h2_irq_lo); // lo2 runs -> faults to srv -> srv triggers irq_hi -> hi kills srv_b -> lo2 stays BlockedOnFault -> irq_lo unwinds with inflight_handler == lo2 != nullptr!
+        oz::sys_irq_trigger(g_h2_irq_lo); // lo2 faults -> srv triggers irq_hi -> hi kills srv_b
         oz::sys_irq_trigger(g_h2_irq_lo); // must remain masked -> bystander does NOT receive
         bool stays_masked = (g_h2_bystander_got == 0);
 
@@ -14050,13 +14417,13 @@ void run_hardening_suite2_regression_tests() {
         oz::sys_cap_delete(hi_tcb);
         oz::sys_cap_delete(g_h2_call_srv_ep);
         oz::sys_cap_delete(g_h2_call_cli_ep);
-        oz::sys_cap_delete(g_h2_irq_hi_ep);
-        oz::sys_cap_delete(g_h2_irq_lo_ep);
+        oz::sys_cap_delete(g_h2_irq_hi_notif);
+        oz::sys_cap_delete(g_h2_irq_lo_notif);
         oz::sys_cap_delete(g_h2_irq_hi);
         oz::sys_cap_delete(g_h2_irq_lo);
 
-        TEST_REPORT("KTEST", "Hardening2 [4/6] Paused IRQ unwind: dead unmasks/re-delivers, live stays masked",
-                    dead_redelivered && stays_masked);
+        TEST_REPORT("KTEST", "Hardening2 [4/6] Paused IRQ unwind: dead recovers via Ack, live stays masked",
+                    dead_recovered && stays_masked);
     }
 
     // [5/6] Notification bind 5 handlers: badge==0 rejected & CapMode::NONE unbind + ChannelMode(1) rejected
@@ -14996,14 +15363,6 @@ static void run_pull_state_query_tests() {
         oz::sys_cap_delete(nr);
         oz::sys_cap_delete(ep_recv);
 
-        // IRQHandler embedded irq_endpoint must still return SYS_ERR_WOULDBLOCK
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 63);
-        std::uint32_t irq_ep = oz::sys_irq_configure_budget_ep(irq, 10000);
-        int r_irq = oz::sys_recv(irq_ep, &dummy, oz::IPC_FLAG_NONBLOCK);
-        oz::sys_irq_configure_budget(irq, 0);
-        oz::sys_cap_delete(irq_ep);
-        oz::sys_cap_delete(irq);
-
         TEST_REPORT("KTEST", "Pull108 [3/5] RecvEndpoint Recv/ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED",
                     r_fresh == oz::SYS_ERR_PEER_CLOSED &&
                     r_open == oz::SYS_ERR_WOULDBLOCK &&
@@ -15020,8 +15379,7 @@ static void run_pull_state_query_tests() {
                     g_p108_srv_rr_res == oz::make_recv_phase_error(oz::SYS_ERR_PEER_CLOSED) &&
                     oz::is_reply_completed_error(g_p108_srv_rr_res) &&
                     oz::unwrap_recv_phase_error(g_p108_srv_rr_res) == oz::SYS_ERR_PEER_CLOSED &&
-                    g_p108_cli_call_res == 0 && g_p108_cli_reply_val == 0xBEEF108ULL &&
-                    r_irq == oz::SYS_ERR_WOULDBLOCK);
+                    g_p108_cli_call_res == 0 && g_p108_cli_reply_val == 0xBEEF108ULL);
     }
 
     // [4/5] TCBOp::GetFaultInfo: #PF, #UD, Fault IPC cancel fallback & SetContext/ResumeFault lifecycle
@@ -15921,7 +16279,7 @@ static volatile int g_i112_order[4]{};
 static std::uint32_t g_i112_ep_c = 0;
 static std::uint32_t g_i112_ep_s = 0;
 static std::uint32_t g_i112_irq = 0;
-static std::uint32_t g_i112_irq_ep = 0;
+static std::uint32_t g_i112_irq_notif = 0;
 static volatile std::int64_t g_i112_rc_ctx_wr = 0;
 static volatile std::int64_t g_i112_rc_vs_wr = 0;
 static volatile std::int64_t g_i112_rc_cs_wr = 0;
@@ -16087,10 +16445,12 @@ static void i112_irq_trigger_worker() {
 }
 
 static void i112_irq_rebind_handler() {
-    oz::IPCMessage msg{}, rep{};
-    if (oz::sys_recv(g_i112_irq_ep, &msg) == 0) {
+    std::uint64_t lo = 0;
+    (void)oz::sys_irq_ack(g_i112_irq);
+    if (oz::sys_notification_wait(g_i112_irq_notif, &lo) == 0) {
         g_i112_op_ret = oz::sys_tcb_bind_sched_node(g_i112_target_tcb, g_i112_target_sched);
-        oz::sys_reply_and_recv(g_i112_irq_ep, &rep, &msg);
+        (void)oz::sys_irq_ack(g_i112_irq);
+        (void)oz::sys_notification_wait(g_i112_irq_notif, &lo);
     }
     worker_exit();
 }
@@ -16507,12 +16867,13 @@ void run_tcb_sched_node_dynamic_rebind_tests() {
                     ok_5a && ok_5b && ok_5c);
     }
 
-    // [6/6] Paused-domain IRQ dynamic rebind/unbind & IRQ ReplyRecv self-rebind safety
+    // [6/6] Paused-domain IRQ dynamic rebind/unbind & self-rebind safety
     {
         auto run_irq_case = [&](std::uint8_t vec, int mode) -> bool {
             std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, vec);
+            std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
             g_i112_irq = irq;
-            g_i112_irq_ep = oz::sys_irq_configure_budget_ep(irq, 50000);
+            g_i112_irq_notif = ev_n;
             g_i112_flag1 = false;
             g_i112_flag2 = false;
             g_i112_op_ret = -999;
@@ -16524,7 +16885,10 @@ void run_tcb_sched_node_dynamic_rebind_tests() {
             std::uint32_t b_h = oz::sys_sched_node_create(oz::CAP_RAM);
 
             oz::sys_tcb_bind_sched_node(h_tcb, b_h);
-            ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // h waits in Recv(irq_ep)
+            ktest_bind_irq_notif(irq, ev_n, 1ULL);
+            oz::sys_irq_bind_sched_node(irq, b_h);
+            oz::sys_irq_configure_budget(irq, 50000, 0);
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h, 50000); // h calls Ack and waits on ev_n
 
             if (mode == 0) {
                 g_i112_target_tcb = t2;
@@ -16558,6 +16922,7 @@ void run_tcb_sched_node_dynamic_rebind_tests() {
             oz::sys_cap_delete(h_tcb);
             oz::sys_cap_delete(t2);
             oz::sys_cap_delete(t1);
+            oz::sys_cap_delete(ev_n);
             oz::sys_cap_delete(irq);
             return ok;
         };
@@ -16566,7 +16931,7 @@ void run_tcb_sched_node_dynamic_rebind_tests() {
         bool ok_6b = run_irq_case(0xA1, 1);
         bool ok_6c = run_irq_case(0xA2, 2);
 
-        TEST_REPORT("KTEST", "Issue112 [6/6] Paused-domain IRQ rebind/unbind & ReplyRecv self-rebind safety",
+        TEST_REPORT("KTEST", "Issue112 [6/6] Paused-domain IRQ rebind/unbind & self-rebind safety",
                     ok_6a && ok_6b && ok_6c);
     }
 }
