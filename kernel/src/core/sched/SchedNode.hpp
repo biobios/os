@@ -22,6 +22,7 @@ enum class UnwindReason : std::uint8_t {
 
 class SchedNode : public ObjectHeader {
     friend class Scheduler;
+    friend class IRQHandler;
     friend struct SchedDomain;
     friend void cartesianPushDown(SchedNode* node);
     friend void cartesianPushDownPathTo(SchedNode* node);
@@ -181,6 +182,23 @@ public:
     }
 
     void cancel() { node_ = nullptr; }
+};
+
+struct DeferredSchedNotify {
+    SchedNode*             target{nullptr};
+    SchedNodeDispatchState before{SchedNodeDispatchState::Unready};
+
+    void commit() {
+        if (!target) return;
+        SchedNode* n = target;
+        target = nullptr;
+        if (before == SchedNodeDispatchState::Unready &&
+            n->dispatch_state() == SchedNodeDispatchState::Ready) {
+            n->signal_bound_notif();
+        }
+    }
+
+    void cancel() { target = nullptr; }
 };
 
 struct SchedNodeChainLocation {

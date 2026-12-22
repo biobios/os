@@ -5,6 +5,7 @@
 namespace oz {
 
 class Thread;
+struct DeferredSchedNotify;
 
 inline constexpr std::size_t MAX_NOTIF_PROPAGATION_HOPS = 16;
 
@@ -28,8 +29,10 @@ public:
     std::uint32_t recv_cap_count() const { return recv_cap_count_; }
     bool has_receivers() const { return recv_cap_count_ > 0; }
 
-    void signal(std::uint64_t lo, std::uint64_t hi = 0);
-    void signal(NotifMask mask) { signal(mask.lo, mask.hi); }
+    void signal(std::uint64_t lo, std::uint64_t hi = 0, DeferredSchedNotify* deferred_notify = nullptr);
+    void signal(NotifMask mask, DeferredSchedNotify* deferred_notify = nullptr) {
+        signal(mask.lo, mask.hi, deferred_notify);
+    }
 
     NotifMask poll();
 

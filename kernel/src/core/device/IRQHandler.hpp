@@ -1,8 +1,6 @@
 #pragma once
 #include "core/cap/Capability.hpp"
-#include "core/ipc/Endpoint.hpp"
 #include "core/ipc/Notification.hpp"
-#include "core/sched/Thread.hpp"
 #include "core/sched/SchedNode.hpp"
 #include "core/sched/SchedDomain.hpp"
 #include "core/device/IRQDispatch.hpp"
@@ -11,19 +9,16 @@
 
 namespace oz {
 
-// IRQHandler: capability-based interrupt handler object
-// Associates an IRQ vector with a Notification or channel endpoint.
-// When the interrupt fires, the kernel signals the Notification (pure notification,
-// no CPU time theft) and temporarily masks the IRQ line until acknowledged.
+// IRQHandler: capability-based interrupt handler object.
+// Signals an event Notification (128-bit mask) and optionally delegates execution
+// temporarily from virtual_sched (V_IRQ) to a bound user SchedNode (S).
 class IRQHandler {
 public:
-    SendNotifSlot notif_cslot{};                // CDT-participating Notification binding (budget exhaustion)
-    Endpoint      irq_endpoint{};               // Embedded RecvEndpoint (ref_count_ >= 1 always)
-    SchedNode     virtual_sched{};              // Embedded virtual IRQ SchedNode
-    CdtRoot       ep_cap_root{};                // Null CDT anchor for issued RecvEndpoint caps
-    Thread*       inflight_handler{nullptr};    // Handler currently processing this IRQ
-    CallNode      virtual_root{};               // Virtual root R_IRQ (virtual_irq_owner = this, own_sched = &virtual_sched)
-    SchedDomain   domain{};                     // Embedded execution domain for this IRQ
+    SchedNode         virtual_sched{};              // Embedded virtual IRQ SchedNode (cumulative budget & exhaustion notif)
+    SchedDomain       domain{};                     // Embedded execution domain for this IRQ
+    SendNotifSlot     irq_notif_cslot{};            // CDT-participating event Notification binding
+    BoundIrqSchedSlot sched_cslot{};                // CDT-participating optional SchedNode binding
+    std::uint64_t     per_irq_limit_us{0};          // Per-interrupt time limit (0 = unlimited, clamped by V_IRQ.remaining_us)
 
 private:
     using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
@@ -31,77 +26,69 @@ private:
     void*       hw_owner_ctx_{nullptr};
     std::size_t hw_owner_idx_{0};
 
-    std::uint32_t cap_ref_count_{0};           // Number of live IRQHandler capabilities
-    bool initialized_{false};
-    bool is_registered_{false};
+    std::uint32_t cap_ref_count_{0};                // Number of live IRQHandler capabilities
+    bool          initialized_{false};
+    bool          is_registered_{false};
 
 public:
     std::uint8_t vector{0};
-    bool         is_masked{true};              // Hardware line mask state
-    bool         pending{false};               // Pending IRQ arrived while masked / zero budget
+    bool         is_masked{true};                   // Hardware line mask state
 
     IRQHandler() {
         initialized_ = true;
-        virtual_root.virtual_irq_owner = this;
-        virtual_root.own_sched = &virtual_sched;
         domain = SchedDomain{};
         domain.root_sched = &virtual_sched;
         domain.owner_irq = this;
-        irq_endpoint.set_owner_irq_handler(this);
     }
 
     ~IRQHandler();
 
     void init(std::uint8_t vec) {
         if (!initialized_) {
-            new (&virtual_root) CallNode{};
             new (&virtual_sched) SchedNode();
-            new (&irq_endpoint) Endpoint();
-            new (&ep_cap_root) CdtRoot{};
-            new (&notif_cslot) SendNotifSlot{};
+            new (&irq_notif_cslot) SendNotifSlot{};
+            new (&sched_cslot) BoundIrqSchedSlot{};
             initialized_ = true;
         } else {
             if (is_registered_ || cap_ref_count_ != 0) {
                 kernel_panic("IRQHandler::init: re-init on active handler");
             }
-            ep_cap_root.reset();
-            if (!notif_cslot.is_clean_null()) {
-                kernel_panic("IRQHandler::init: re-init with active notif_cslot");
+            if (!irq_notif_cslot.is_clean_null()) {
+                kernel_panic("IRQHandler::init: re-init with active irq_notif_cslot");
             }
-            virtual_root = CallNode{};
+            if (!sched_cslot.is_clean_null()) {
+                kernel_panic("IRQHandler::init: re-init with active sched_cslot");
+            }
+            if (!virtual_sched.bound_notif_cslot.is_clean_null()) {
+                kernel_panic("IRQHandler::init: re-init with active virtual_sched.bound_notif_cslot");
+            }
             virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
         }
         vector = vec;
-        inflight_handler = nullptr;
+        per_irq_limit_us = 0;
         is_masked = true;
-        pending = false;
         is_registered_ = false;
         cap_ref_count_ = 0;
         hw_mask_fn_ = nullptr;
         hw_owner_ctx_ = nullptr;
         hw_owner_idx_ = 0;
-        virtual_root.virtual_irq_owner = this;
-        virtual_root.own_sched = &virtual_sched;
         domain = SchedDomain{};
         domain.root_sched = &virtual_sched;
         domain.owner_irq = this;
-        irq_endpoint.set_owner_irq_handler(this);
     }
 
     bool is_domain_active() const {
         return domain.prev_domain != nullptr || virtual_sched.is_in_chain();
     }
 
-    static IRQHandler* from_virtual_root(CallNode* n) {
-        return n ? n->virtual_irq_owner : nullptr;
-    }
-
     std::uint8_t get_vector() const { return vector; }
     bool isRegistered() const { return is_registered_; }
     bool isMasked() const { return is_masked; }
-    bool hasPending() const { return pending; }
-    void setPending(bool p = true) { pending = p; }
-    void clearPending() { pending = false; }
+
+    SchedNode* get_bound_sched() const {
+        const auto* cap = sched_cslot.get();
+        return cap ? cap->sched_node.get() : nullptr;
+    }
 
     void setHwMaskOwner(void* ctx, std::size_t idx, HwMaskFn fn) {
         hw_owner_ctx_ = ctx;
@@ -142,17 +129,28 @@ public:
     }
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
-    // Bind SendNotification and 128-bit mask (for budget-exhaustion signaling)
+    // Bind event SendNotification (128-bit mask)
     [[nodiscard]] bool setNotification(CapSlotPtr notif_slot, NotifMask mask);
+    // Bind cumulative budget-exhaustion SendNotification on virtual_sched (128-bit mask)
+    [[nodiscard]] bool setBudgetNotif(CapSlotPtr notif_slot, NotifMask mask);
+    // Bind optional user SchedNode for immediate V_IRQ -> S delegation
+    [[nodiscard]] bool bindSchedNode(CapSlotPtr sched_slot);
 
-    void notifyBudgetExhausted() {
-        if (const auto* cap = notif_cslot.get()) {
+    void signalEventNotif(DeferredSchedNotify* deferred_notify = nullptr) {
+        if (const auto* cap = irq_notif_cslot.get()) {
             const NotifMask m{cap->mask[0], cap->mask[1]};
             if (cap->notification && m.non_zero()) {
-                cap->notification->signal(m.lo, m.hi);
+                cap->notification->signal(m.lo, m.hi, deferred_notify);
             }
         }
     }
+
+    // Detach temporary V_IRQ -> S delegation link without touching sched_cslot.
+    // Preserves S as a frozen subchain root if S has downstream children.
+    SchedNode* unlink_irq_callee();
+
+    // CDT release hook invoked by ~BoundIrqSchedData()
+    static void on_sched_cslot_released(IRQHandler* owner, SchedNode* target);
 
     // Register / unregister this handler with the kernel interrupt system
     [[nodiscard]] bool registerHandler() {

@@ -4,7 +4,6 @@
 #include "core/ipc/Endpoint.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/sched/SchedNode.hpp"
-#include "core/device/IRQHandler.hpp"
 #include "core/mem/PageTableObject.hpp"
 #include "core/Kernel.hpp"
 #include "core/sched/Scheduler.hpp"
@@ -161,17 +160,6 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
     SchedNode* b = get_call_chain_sched(s);
     Thread* leaf = as_thread(find_call_leaf(s));
 
-    if (s->is_virtual_irq()) {
-        CallNode* child = s->call_next;
-        s->call_next = nullptr;
-        s->call_root = nullptr;
-        if (b) {
-            b->reset_to_wait_start(/*clear_remaining=*/false);
-        }
-        promote_call_subchain(child);
-        return 0;
-    }
-
     bool self_leaf_handback = (cur != nullptr && cur == leaf &&
                                b != nullptr && sched != nullptr &&
                                sched->current_domain->running_sched == b);
@@ -247,34 +235,6 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (t->call_prev != nullptr) {
         CallNode* caller_node = t->call_prev;
         SchedNode* call_b = get_call_chain_sched(t);
-        if (caller_node->is_virtual_irq()) {
-            IRQHandler* irq = IRQHandler::from_virtual_root(caller_node);
-            if (irq && irq->inflight_handler == t) {
-                irq->inflight_handler = nullptr;
-            }
-            if (call_b && call_b->get_state() == SchedNodeState::WAIT_RETURN) {
-                kernel_panic("teardown_call_chain_on_death: V_IRQ must not delegate via Switch");
-            }
-            caller_node->call_next = nullptr;
-            caller_node->call_root = nullptr;
-            t->call_prev = nullptr;
-            t->call_root = nullptr;
-            if (call_b) {
-                LeafDetachResult res = sched
-                    ? sched->detachAndUnwindLeafSchedNode(
-                          call_b, call_b->thread ? call_b->thread : t,
-                          UnwindReason::Orphaned, now,
-                          /*orphan_thread=*/true, set_pending_decision)
-                    : LeafDetachResult{};
-                if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
-                    handled_running_sched = true;
-                } else if (res.status == LeafDetachStatus::NotLeaf) {
-                    call_b->reset_to_wait_start(/*clear_remaining=*/false);
-                }
-            }
-            cleanup_t_if_alive();
-            return handled_running_sched;
-        }
 
         caller_node->call_next = nullptr;
         if (caller_node->call_prev == nullptr) {
@@ -357,12 +317,6 @@ Thread::~Thread() {
     detach_ipc_wait_state();
     while (consume_or_release_recv_placeholder(this)) {}
     cleanup_ipc_send_slot(this);
-
-    for (std::size_t i = 0; i < 256; ++i) {
-        if (g_irq_handlers[i].inflight_handler == this) {
-            g_irq_handlers[i].inflight_handler = nullptr;
-        }
-    }
 
     if (sched) {
         bool chain_handled = teardown_call_chain_on_death(this, true);

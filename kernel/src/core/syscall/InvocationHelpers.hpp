@@ -85,7 +85,9 @@ constexpr bool op_accepts_input_cap(SchedNodeOp op) {
 }
 
 constexpr bool op_accepts_input_cap(IRQOp op) {
-    return op == IRQOp::SetNotification;
+    return op == IRQOp::SetNotification ||
+           op == IRQOp::SetBudgetNotif ||
+           op == IRQOp::BindSchedNode;
 }
 
 constexpr bool op_accepts_input_cap(IommuGroupOp op) {

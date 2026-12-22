@@ -67,7 +67,7 @@ int Notification::unbind_parent() {
     return 0;
 }
 
-void Notification::signal(std::uint64_t lo, std::uint64_t hi) {
+void Notification::signal(std::uint64_t lo, std::uint64_t hi, DeferredSchedNotify* deferred_notify) {
     Notification* cur = this;
     for (std::size_t hop = 0; hop <= MAX_NOTIF_PROPAGATION_HOPS; ++hop) {
         if (!cur || cur->recv_cap_count_ == 0 || (lo | hi) == 0) {
@@ -83,7 +83,14 @@ void Notification::signal(std::uint64_t lo, std::uint64_t hi) {
             cur->value_[0] = 0;
             cur->value_[1] = 0;
             set_invocation_result_words(waiter, 0, d_lo, d_hi);
-            oz::unblock_thread(waiter);
+            if (deferred_notify != nullptr) {
+                SchedNode* target = resolve_notify_sched_node(waiter->get_active_sched());
+                deferred_notify->target = target;
+                deferred_notify->before = target ? target->dispatch_state() : SchedNodeDispatchState::Unready;
+                oz::unblock_thread_raw(waiter);
+            } else {
+                oz::unblock_thread(waiter);
+            }
             break;
         }
 

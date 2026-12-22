@@ -9,7 +9,6 @@ namespace oz {
 // Forward declaration
 class Thread;
 class Notification;
-class IRQHandler;
 
 class Endpoint : public ObjectHeader {
 private:
@@ -21,13 +20,11 @@ private:
     Thread* send_waiter_head{nullptr};
     Thread* send_waiter_tail{nullptr};
 
-    // イベント多重化用バインド通知 (CDT 参加内部 CSlot)
-    IRQHandler*   owner_irq_handler_{nullptr};
-
     // キャパビリティ参照カウント (サーバ側 RecvEndpoint とクライアント側 SendEndpoint)
     std::uint32_t recv_cap_count_{0};
     std::uint32_t send_cap_count_{0};
 
+    // イベント多重化用バインド通知 (CDT 参加内部 CSlot)
     alignas(64) SendNotifSlot bound_notif_cslot{};
 
 public:
@@ -69,10 +66,6 @@ public:
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
     void signal_bound_notif();
-
-    // IRQHandler association (embedded irq_endpoint)
-    void set_owner_irq_handler(IRQHandler* handler) { owner_irq_handler_ = handler; }
-    IRQHandler* owner_irq_handler() const { return owner_irq_handler_; }
 };
 
 static_assert(alignof(Endpoint) >= 8, "Endpoint must be at least 8-byte aligned");

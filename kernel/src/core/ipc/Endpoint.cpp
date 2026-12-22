@@ -1,7 +1,6 @@
 #include "core/ipc/Endpoint.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/ipc/Notification.hpp"
-#include "core/device/IRQHandler.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/cap/CapOperations.hpp"
 
@@ -38,10 +37,6 @@ Endpoint::~Endpoint() {
 void Endpoint::on_recv_cap_destroyed() {
     if (recv_cap_count_ > 0) recv_cap_count_--;
     if (recv_cap_count_ == 0) {
-        if (owner_irq_handler_) {
-            owner_irq_handler_->inflight_handler = nullptr;
-            owner_irq_handler_->mask();
-        }
         while (Thread* t = pop_send_waiter()) {
             t->blocking_ep = nullptr;
             consume_or_release_recv_placeholder(t);

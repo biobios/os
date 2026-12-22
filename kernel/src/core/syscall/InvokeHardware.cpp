@@ -28,79 +28,57 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
-            if (!irq_cap.has_right(ObjectRights::IRQHandler::SET_NOTIFICATION)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!irq_cap.has_right(ObjectRights::IRQHandler::SET_NOTIFICATION)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
             auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
+            const bool was_registered = handler.isRegistered();
+            if (in.slot != nullptr) {
+                if (!oz::irq::isValidUserVector(handler.vector)) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                }
+                if (!was_registered && !handler.registerHandler()) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                }
+            }
             if (!handler.setNotification(in.slot, notif_val.effective_mask)) {
+                if (in.slot != nullptr && !was_registered) {
+                    handler.unregisterHandler();
+                }
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         case IRQOp::ConfigureBudget: {
-            auto out = resolve_invocation_output_slot(ctx, args, false);
-            if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
-
             if (!irq_cap.has_right(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             if (!oz::irq::isValidUserVector(handler.vector)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            std::uint64_t budget_us = args.payload[0];
-
             if (handler.is_domain_active()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
+            const std::uint64_t budget_us = args.payload[0];
+            const std::uint64_t per_irq_limit_us = args.payload[1];
 
             if (budget_us == 0) {
                 handler.virtual_sched.set_remaining_time(0);
+                handler.per_irq_limit_us = per_irq_limit_us;
                 handler.mask();
-                handler.clearPending();
-                cdt_revoke_children(&handler.ep_cap_root);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
 
-            bool created_ep = false;
-            if (handler.ep_cap_root.first_child() == nullptr) {
-                if (out.slot == nullptr) {
-                    return InvocationOutcome::tier1Error(SYS_ERR_INVALID_CPTR);
-                }
-                if (!handler.registerHandler()) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-                }
-
-                CapRights parent_r = resolved.slot->rights();
-                CapRights ep_rights = CapRights::for_recv_endpoint(
-                    parent_r.slot,
-                    parent_r.comm,
-                    ObjectRights::RecvEndpoint::RECV | ObjectRights::RecvEndpoint::BIND_NOTIF
-                );
-                out.slot->emplace_data<RecvEndpointData>(
-                    &handler.ep_cap_root, ep_rights, retain_embedded(&handler.irq_endpoint));
-                created_ep = true;
-
-                handler.virtual_sched.set_remaining_time(budget_us);
-                if (handler.inflight_handler == nullptr) {
-                    handler.unmask();
-                }
-            } else {
-                if (out.slot != nullptr) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-                }
-                handler.virtual_sched.set_remaining_time(budget_us);
+            if (!handler.registerHandler()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
-
-            if (handler.hasPending() && handler.inflight_handler == nullptr &&
-                !handler.is_domain_active() && handler.irq_endpoint.has_recv_waiters()) {
-                handler.clearPending();
-                handler.unmask();
-                oz::x86_64::sendLAPICIPI(handler.vector);
-            }
-
-            return created_ep ? InvocationOutcome::capAttached() : InvocationOutcome::payloadOnly(IpcPayload(0));
+            handler.virtual_sched.set_remaining_time(budget_us);
+            handler.per_irq_limit_us = per_irq_limit_us;
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         case IRQOp::Trigger: {
@@ -111,6 +89,74 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             oz::x86_64::sendLAPICIPI(handler.vector);
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case IRQOp::SetBudgetNotif: {
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+
+            if (!irq_cap.has_right(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
+            if (notif_val.error != 0) {
+                return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
+            }
+            if (!handler.setBudgetNotif(in.slot, notif_val.effective_mask)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case IRQOp::BindSchedNode: {
+            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+
+            if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_SCHED_NODE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (handler.is_domain_active()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            }
+            if (!in.slot) {
+                handler.sched_cslot.reset();
+                return InvocationOutcome::payloadOnly(IpcPayload(0));
+            }
+            auto sched_cap = TypedCap<SchedNodeData>::from(in.slot);
+            if (!sched_cap) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            }
+            if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (!sched_cap->sched_node) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            if (!oz::irq::isValidUserVector(handler.vector)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            const bool was_registered = handler.isRegistered();
+            if (!was_registered && !handler.registerHandler()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            }
+            if (!handler.bindSchedNode(in.slot)) {
+                if (!was_registered) {
+                    handler.unregisterHandler();
+                }
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            return InvocationOutcome::payloadOnly(IpcPayload(0));
+        }
+
+        case IRQOp::Ack: {
+            if (!irq_cap.has_right(ObjectRights::IRQHandler::ACK)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
+            if (!handler.isRegistered()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            handler.unmask();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

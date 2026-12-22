@@ -41,7 +41,7 @@ class Scheduler {
 private:
     std::uint64_t next_thread_id = 1;
 
-    void teardownIrqDomainState(SchedDomain* dom, bool is_timeout);
+    void detachIrqDomainNodes(SchedDomain* dom, SchedNode*& notify_s);
 
 public:
     Scheduler() = default;
@@ -64,7 +64,8 @@ public:
     Thread* unwindDomain(
         SchedDomain* dom,
         SchedNode* caller_s,
-        UnwindReason reason);
+        UnwindReason reason,
+        SchedNode* unwound_callee = nullptr);
     LeafSchedNodeKind classifyLeafSchedNode(SchedNode* node) const;
     LeafDetachResult detachAndUnwindLeafSchedNode(
         SchedNode* node,
@@ -80,9 +81,9 @@ public:
         std::uint64_t now,
         bool orphan_node = false);
 
-    DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, Thread* handler_thread, std::uint64_t now);
-    void popIrqDomainOnReply(SchedNode* v_irq);
-    Thread* finishAndPopIrqDomain(SchedDomain* dom, bool is_timeout);
+    DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, SchedNode* target_sched, std::uint64_t now);
+    Thread* finishAndPopIrqDomain(SchedDomain* dom, SchedNode* notify_s = nullptr);
+    void finishPausedIrqDomain(SchedDomain* dom, SchedNode* notify_s = nullptr);
     void unlinkPausedDomain(SchedDomain* d);
 
     Thread* prepareRootSchedNodeResume(SchedNode* rb);

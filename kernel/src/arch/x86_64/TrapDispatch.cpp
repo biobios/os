@@ -161,13 +161,7 @@ oz::DispatchDecision handleIRQTrap(std::uint8_t vector) {
     oz::Thread* current = oz::get_cpu_local().current_thread;
 
     auto* handler = oz::irq::getHandler(vector);
-    if (!handler) {
-        oz::x86_64::notifyEndOfInterrupt();
-        return {current};
-    }
-
-    if (handler->isMasked()) {
-        handler->setPending(true);
+    if (!handler || handler->isMasked()) {
         oz::x86_64::notifyEndOfInterrupt();
         return {current};
     }
@@ -175,30 +169,29 @@ oz::DispatchDecision handleIRQTrap(std::uint8_t vector) {
     handler->mask();
     oz::x86_64::notifyEndOfInterrupt();
 
-    if (handler->virtual_sched.remaining_us == 0) {
-        handler->setPending(true);
-        oz::cdt_revoke_children(&handler->ep_cap_root);
-        handler->notifyBudgetExhausted();
-        return {current};
+    oz::DeferredSchedNotify deferred_notify{};
+    handler->signalEventNotif(&deferred_notify);
+
+    oz::SchedNode* target_sched = handler->get_bound_sched();
+    if (!handler->is_domain_active() &&
+        handler->virtual_sched.remaining_us > 0 &&
+        handler->virtual_sched.get_lazy_delta() == 0 &&
+        target_sched != nullptr &&
+        target_sched->get_state() == oz::SchedNodeState::WAIT_START &&
+        target_sched->get_caller() == nullptr &&
+        target_sched->is_dispatch_ready()) {
+        oz::DispatchDecision dec = oz::Kernel::instance().getScheduler().pushIrqDomain(
+            handler, current, target_sched, oz::x86_64::rdtsc());
+        if (deferred_notify.target == target_sched) {
+            deferred_notify.cancel();
+        } else {
+            deferred_notify.commit();
+        }
+        return dec;
     }
 
-    if (handler->inflight_handler != nullptr || handler->is_domain_active()) {
-        handler->setPending(true);
-        return {current};
-    }
-
-    oz::Thread* handler_thread = handler->irq_endpoint.pop_recv_waiter();
-    if (!handler_thread) {
-        handler->setPending(true);
-        return {current};
-    }
-
-    handler_thread->blocking_ep = nullptr;
-    consume_or_release_recv_placeholder(handler_thread);
-    handler->inflight_handler = handler_thread;
-
-    return oz::Kernel::instance().getScheduler().pushIrqDomain(
-        handler, current, handler_thread, oz::x86_64::rdtsc());
+    deferred_notify.commit();
+    return {current};
 }
 
 } // namespace

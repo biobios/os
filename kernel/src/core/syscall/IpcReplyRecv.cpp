@@ -2,7 +2,6 @@
 #include "core/sched/CartesianTree.hpp"
 #include "core/sched/CpuLocal.hpp"
 #include "core/ipc/Endpoint.hpp"
-#include "core/device/IRQHandler.hpp"
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/sched/SchedNode.hpp"
@@ -38,62 +37,8 @@ struct ReplyPhaseResult {
     bool early_return{false};
     DispatchDecision decision{};
     bool relinquished{false};
-    bool replied_to_irq{false};
     DispatchDecision next_dec{};
 };
-
-ReplyPhaseResult handle_irq_reply_phase(
-    Thread* cur,
-    CallNode* prev_node,
-    SchedNode* b_sched,
-    IpcSendCapMode cap_mode,
-    std::uint64_t now)
-{
-    ReplyPhaseResult res{};
-    if (cap_mode != IpcSendCapMode::NONE) {
-        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-        res.early_return = true;
-        res.decision = {cur};
-        return res;
-    }
-
-    Scheduler& sched = Kernel::instance().getScheduler();
-    IRQHandler* irq = IRQHandler::from_virtual_root(prev_node);
-
-    sched.chargeAndPause(cur, now);
-    if (b_sched) {
-        cartesianPushDownPathTo(b_sched);
-    }
-
-    prev_node->call_next = nullptr;
-    prev_node->call_root = nullptr;
-    cur->call_prev = nullptr;
-    cur->call_root = nullptr;
-
-    if (irq && irq->inflight_handler == cur) {
-        irq->inflight_handler = nullptr;
-    }
-
-    bool exhausted = (b_sched && b_sched->remaining_us == 0);
-    sched.popIrqDomainOnReply(b_sched);
-
-    if (irq && exhausted) {
-        irq->mask();
-        cdt_revoke_children(&irq->ep_cap_root);
-        irq->notifyBudgetExhausted();
-    } else if (irq) {
-        if (irq->ep_cap_root.first_child() != nullptr && irq->irq_endpoint.is_server_alive()) {
-            irq->unmask();
-        } else {
-            irq->mask();
-        }
-    }
-
-    res.relinquished = true;
-    res.replied_to_irq = true;
-    res.next_dec = sched.resolveCurrentDispatch(nullptr, nullptr, {});
-    return res;
-}
 
 ReplyPhaseResult handle_normal_reply_phase(
     Thread* cur,
@@ -343,22 +288,13 @@ DispatchDecision handle_recv_phase(
         return return_phase2_error(recv_val.tier1_err);
     }
 
-    if (IRQHandler* irq = ep->owner_irq_handler()) {
-        if (irq->inflight_handler == cur) {
-            irq->inflight_handler = nullptr;
-            if (irq->virtual_sched.remaining_us > 0) {
-                irq->unmask();
-            }
-        }
-    }
-
     DispatchDecision rendezvous_dec{};
     if (try_rendezvous_send_waiter(cur, ep, recv_val, p1, now, own_guard, rendezvous_dec)) {
         return rendezvous_dec;
     }
 
     if (nonblock) {
-        if (ep->owner_irq_handler() == nullptr && ep->send_cap_count() == 0) {
+        if (ep->send_cap_count() == 0) {
             return return_phase2_error(SYS_ERR_PEER_CLOSED);
         }
         return return_phase2_error(SYS_ERR_WOULDBLOCK);
@@ -372,14 +308,6 @@ DispatchDecision handle_recv_phase(
     cur->state = ThreadState::BlockedOnRecv;
     cur->blocking_ep = ep;
     ep->add_recv_waiter(cur);
-    if (IRQHandler* irq = ep->owner_irq_handler()) {
-        if (irq->isRegistered() && irq->hasPending() && irq->inflight_handler == nullptr &&
-            !irq->is_domain_active() && irq->virtual_sched.remaining_us > 0) {
-            irq->clearPending();
-            irq->unmask();
-            oz::x86_64::sendLAPICIPI(irq->vector);
-        }
-    }
     if (p1.relinquished) {
         own_guard.commit_if_alive();
         if (p1.next_dec.next == cur) {
@@ -435,12 +363,7 @@ DispatchDecision handle_reply_recv_internal(
             }
         }
 
-        if (prev_node != nullptr && prev_node->is_virtual_irq()) {
-            p1 = handle_irq_reply_phase(cur, prev_node, b_sched, cap_mode, now);
-            if (p1.early_return) {
-                return p1.decision;
-            }
-        } else if (prev_node != nullptr && client != nullptr) {
+        if (prev_node != nullptr && client != nullptr) {
             p1 = handle_normal_reply_phase(
                 cur, prev_node, client, b_sched, cap_mode, send_cptr, in_payload);
             if (p1.early_return) {
