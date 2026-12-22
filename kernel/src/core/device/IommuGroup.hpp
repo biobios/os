@@ -22,8 +22,8 @@ struct BdfKey {
 };
 
 struct IommuGroupEntry {
-    IOPageTableSlot ioas_cslot{};                   // BindingSlotKind::IommuGroupIoas
-    SendNotifSlot   fault_notif_cslot{};            // BindingSlotKind::IommuGroupFaultNotif
+    BoundIoasSlot   ioas_cslot{};                   // CapType::BoundIommuGroupIoas
+    SendNotifSlot   fault_notif_cslot{};            // CapType::SendNotification (CapRights::NONE)
 
     PciDeviceEntry* devices[MAX_GROUP_BDFS]{};      // Endpoints only (exposed to userspace)
     std::size_t     device_count{0};

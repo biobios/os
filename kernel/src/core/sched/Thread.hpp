@@ -114,7 +114,7 @@ public:
 
     inline Endpoint* get_fault_ep() const {
         const auto* cap = fault_ep_cslot.get();
-        return cap ? cap->endpoint : nullptr;
+        return cap ? cap->endpoint.get() : nullptr;
     }
     inline std::uint64_t get_fault_badge() const {
         const auto* cap = fault_ep_cslot.get();
@@ -130,7 +130,7 @@ public:
     }
     inline Notification* get_fault_notif() const {
         const auto* cap = fault_notif_cslot.get();
-        return cap ? cap->notification : nullptr;
+        return cap ? cap->notification.get() : nullptr;
     }
     inline NotifMask get_fault_notif_mask() const {
         const auto* cap = fault_notif_cslot.get();
@@ -188,16 +188,14 @@ public:
     Notification* blocking_notif{nullptr};
     CdtRoot recv_placeholder_root{};
     CapSlot ipc_send_slot{};
-    PageTableSlot vspace_cslot{};
-    SendEpSlot fault_ep_cslot{};
-    SendNotifSlot fault_notif_cslot{};
-    SchedNodeSlot own_sched_cslot{};
+    BoundVSpaceSlot   vspace_cslot{};
+    BoundFaultEpSlot  fault_ep_cslot{};
+    SendNotifSlot     fault_notif_cslot{};
+    BoundOwnSchedSlot own_sched_cslot{};
 
     inline void detach_own_sched_cslot() {
         own_sched = nullptr;
-        if (!own_sched_cslot.is_null()) {
-            cdt_remove_and_reparent(&own_sched_cslot);
-        }
+        own_sched_cslot.reset();
     }
 
     Thread* reg_prev_{nullptr};
@@ -258,14 +256,13 @@ inline CapSlot* consume_or_release_recv_placeholder(Thread* tcb) {
     if (auto ph_data = TypedCap<PlaceholderData>::from(ph)) {
         ph_data->owner_thread = nullptr;
     }
-    cdt_remove_and_reparent(ph);
+    ph->reset();
     return ph;
 }
 
 inline void place_recv_placeholder(Thread* tcb, CapSlot* slot) {
     if (!tcb || !slot) return;
-    init_placeholder_slot(slot, tcb);
-    cdt_insert_child(&tcb->recv_placeholder_root, slot);
+    slot->emplace_data<PlaceholderData>(&tcb->recv_placeholder_root, CapRights::NONE, tcb);
 }
 
 Thread* get_thread_by_id(std::uint64_t id);
@@ -284,9 +281,7 @@ inline void cleanup_ipc_send_slot(Thread* tcb) {
                 return;
             }
         }
-        if (!tcb->ipc_send_slot.is_null()) {
-            cdt_remove_and_reparent(&tcb->ipc_send_slot);
-        }
+        tcb->ipc_send_slot.reset();
     }
 }
 

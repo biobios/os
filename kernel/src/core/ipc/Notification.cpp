@@ -8,9 +8,7 @@ Notification::Notification()
     : ObjectHeader(KernelObjectKind::Notification) {}
 
 Notification::~Notification() {
-    if (!parent_cslot.is_null()) {
-        cdt_remove_and_reparent(&parent_cslot);
-    }
+    parent_cslot.reset();
     cancel_all_waiters();
 }
 
@@ -40,7 +38,7 @@ int Notification::bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, Noti
         return static_cast<int>(SYS_ERR_INVALID_TYPE);
     }
     auto pcap = TypedCap<SendNotificationData>::from(parent_slot);
-    Notification* parent = pcap ? pcap->notification : nullptr;
+    Notification* parent = pcap ? pcap->notification.get() : nullptr;
     if (!parent || mask.is_zero()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
@@ -51,13 +49,11 @@ int Notification::bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, Noti
     cap_derive_temp(self_slot, &self_pin);
     cap_derive_temp(parent_slot, &parent_pin);
 
-    if (!parent_cslot.is_null()) {
-        cdt_remove_and_reparent(&parent_cslot);
-    }
+    parent_cslot.reset();
 
     int err = 0;
     if (self_pin.is_null() || parent_pin.is_null() ||
-        !cap_bind_slot<BindingSlotKind::NotifParent>(&parent_cslot, &parent_pin, this, mask)) {
+        !cap_bind_slot(&parent_cslot, &parent_pin, mask)) {
         err = static_cast<int>(SYS_ERR_INVALID);
     } else if (has_signals() && !has_waiters()) {
         parent->signal(mask.lo, mask.hi);
@@ -67,9 +63,7 @@ int Notification::bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, Noti
 }
 
 int Notification::unbind_parent() {
-    if (!parent_cslot.is_null()) {
-        cdt_remove_and_reparent(&parent_cslot);
-    }
+    parent_cslot.reset();
     return 0;
 }
 
@@ -101,7 +95,7 @@ void Notification::signal(std::uint64_t lo, std::uint64_t hi) {
         if (!pcap || !pcap->notification) {
             break;
         }
-        cur = pcap->notification;
+        cur = pcap->notification.get();
         lo  = pcap->mask[0];
         hi  = pcap->mask[1];
     }

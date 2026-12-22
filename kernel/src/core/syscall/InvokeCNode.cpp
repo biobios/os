@@ -18,7 +18,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
     }
     auto cnode_cap = TypedCap<CNodeData>::from(resolved.slot);
     if (!cnode_cap || !cnode_cap->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto* cnode = cnode_cap->cnode;
+    auto* cnode = cnode_cap->cnode.get();
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
         return resolve_cslot(resolved.slot, cptr, resolved.parent_rights, resolved.cnode_slot);
@@ -127,7 +127,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (!res.slot || res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (!res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            cdt_remove_and_reparent(res.slot);
+            res.slot->reset();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

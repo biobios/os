@@ -18,7 +18,7 @@ DispatchDecision handle_send_endpoint_call(
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
         return {cur};
     }
-    Endpoint* ep = ep_cap->endpoint;
+    Endpoint* ep = ep_cap->endpoint.get();
     if (!ep->is_server_alive()) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
         return {cur};

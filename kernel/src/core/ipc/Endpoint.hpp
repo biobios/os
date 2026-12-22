@@ -62,7 +62,7 @@ public:
     void unbind_notification();
     Notification* get_bound_notification() const {
         const auto* cap = bound_notif_cslot.get();
-        return cap ? cap->notification : nullptr;
+        return cap ? cap->notification.get() : nullptr;
     }
     NotifMask get_bound_mask() const {
         const auto* cap = bound_notif_cslot.get();

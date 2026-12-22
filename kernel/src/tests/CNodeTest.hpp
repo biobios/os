@@ -59,13 +59,15 @@ inline int test_cnode_and_slotref_algorithms() {
     constexpr CapRights cnode_rw = CapRights::for_cnode(
         SlotRights::NONE, CommRights::NONE,
         ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE);
-    mint_object_cap_slot(&root_slot, nullptr, root_cnode, cnode_rw);
+    root_slot.emplace_data<CNodeData>(nullptr, cnode_rw, retain_embedded(root_cnode));
 
     // Initialize slot 7 in root_cnode
     CapSlot* s7 = root_cnode->getSlot(7);
-    init_frame_slot(s7, 0x50000000, 1,
-                    CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
-                                         ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
+    s7->emplace_data<FrameData>(
+        nullptr,
+        CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                             ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
+        0x50000000u, 1u);
 
     std::uint64_t target_cptr = encode_cptr(7, 4);
 

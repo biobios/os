@@ -19,12 +19,23 @@ namespace oz {
     oz::sys_exit(1);
     for (;;) {}
 }
+void RefTraits<CNode>::add_ref(CNode* ptr) { if (ptr) ptr->add_ref(); }
+void RefTraits<CNode>::release(CNode* ptr) { if (ptr) (void)ptr->release_ref(); }
+void RefTraits<PciDeviceEntry>::add_ref(PciDeviceEntry*) {}
+void RefTraits<PciDeviceEntry>::release(PciDeviceEntry*) {}
 void cdt_insert_child(CdtRoot* /*parent*/, CdtLink* /*child*/) {}
 void cdt_insert_child(CdtNode* /*parent*/, CdtLink* /*child*/) {}
 void cdt_remove_and_reparent(CdtLink* target) {
     if (target && !target->is_internal_cdt_node()) {
-        __builtin_memset(reinterpret_cast<std::uint8_t*>(reinterpret_cast<CdtNode*>(target)) + 32, 0, 32);
-        reinterpret_cast<CdtNode*>(target)->reset_node();
+        auto* node = reinterpret_cast<CdtNode*>(target);
+        void* raw = reinterpret_cast<std::uint8_t*>(node) + 32;
+        if (target->type() == CapType::CNode) {
+            std::destroy_at(reinterpret_cast<CNodeData*>(raw));
+        } else if (target->type() == CapType::Frame) {
+            std::destroy_at(reinterpret_cast<FrameData*>(raw));
+        }
+        __builtin_memset(raw, 0, 32);
+        node->reset_node();
     }
 }
 }
@@ -2464,11 +2475,11 @@ alignas(64) static std::uint8_t s_cnode_slots1_buf[16 * sizeof(CapSlot)];
 alignas(32) static std::uint8_t s_cnode_hdr2[sizeof(CNode)];
 alignas(64) static std::uint8_t s_cnode_slots2_buf[8 * sizeof(CapSlot)];
 
-static CNode* make_test_cnode1(std::uint8_t size_bits) {
-    return new (s_cnode_hdr1) CNode(size_bits, reinterpret_cast<CapSlot*>(s_cnode_slots1_buf));
+static RefPtr<CNode> make_test_cnode1(std::uint8_t size_bits) {
+    return make_ref_at<CNode>(s_cnode_hdr1, size_bits, reinterpret_cast<CapSlot*>(s_cnode_slots1_buf));
 }
-static CNode* make_test_cnode2(std::uint8_t size_bits) {
-    return new (s_cnode_hdr2) CNode(size_bits, reinterpret_cast<CapSlot*>(s_cnode_slots2_buf));
+static RefPtr<CNode> make_test_cnode2(std::uint8_t size_bits) {
+    return make_ref_at<CNode>(s_cnode_hdr2, size_bits, reinterpret_cast<CapSlot*>(s_cnode_slots2_buf));
 }
 
 static void run_cnode_and_cptr_tests() {
@@ -2523,7 +2534,7 @@ static void run_cnode_and_cptr_tests() {
 
     // 3. CNode object layout and slot access
     {
-        CNode* cnode = make_test_cnode1(4);
+        RefPtr<CNode> cnode = make_test_cnode1(4);
 
         bool align_ok = (sizeof(CNode) == 32);
         bool meta_ok = (cnode->size_bits() == 4 && cnode->slot_count() == 16);
@@ -2537,10 +2548,10 @@ static void run_cnode_and_cptr_tests() {
 
     // 4. resolve_cslot CPTR_ROOT bypass (defaults to CapRights::NONE, explicit when provided)
     {
-        CNode* cnode = make_test_cnode1(4);
+        RefPtr<CNode> cnode = make_test_cnode1(4);
 
         CapSlot root_slot;
-        adopt_new_object_slot(&root_slot, nullptr, cnode, CapRights::ALL);
+        root_slot.emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(cnode));
 
         ResolvedSlot res_def = resolve_cslot(root_slot, CPTR_ROOT);
         ResolvedSlot res_exp = resolve_cslot(root_slot, CPTR_ROOT, CapRights::ALL);
@@ -2554,15 +2565,18 @@ static void run_cnode_and_cptr_tests() {
 
     // 5. resolve_cslot single-level lookup
     {
-        CNode* cnode = make_test_cnode1(4);
+        RefPtr<CNode> cnode_ref = make_test_cnode1(4);
+        CNode* cnode = cnode_ref.get();
 
         CapSlot root_slot;
-        adopt_new_object_slot(&root_slot, nullptr, cnode, CapRights::ALL);
+        root_slot.emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(cnode_ref));
 
         CapSlot* s5 = cnode->getSlot(5);
-        init_frame_slot(s5, 0x10000, 1,
-                        CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
-                                             ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
+        s5->emplace_data<FrameData>(
+            nullptr,
+            CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
+            0x10000u, 1u);
 
         std::uint64_t cptr = encode_cptr(5, 4);
         ResolvedSlot res = resolve_cslot(root_slot, cptr);
@@ -2578,24 +2592,29 @@ static void run_cnode_and_cptr_tests() {
 
     // 6. resolve_cslot multi-level lookup with Guard (Path compression)
     {
-        CNode* root_cnode = make_test_cnode1(4); // Radix 4 (16 slots)
-        CNode* child_cnode = make_test_cnode2(3); // Radix 3 (8 slots)
+        RefPtr<CNode> root_cnode_ref = make_test_cnode1(4); // Radix 4 (16 slots)
+        RefPtr<CNode> child_cnode_ref = make_test_cnode2(3); // Radix 3 (8 slots)
+        CNode* root_cnode = root_cnode_ref.get();
+        CNode* child_cnode = child_cnode_ref.get();
 
         CapSlot root_slot;
-        adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
+        root_slot.emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(root_cnode_ref));
 
         // Put child CNode at slot 2 of root CNode with Guard: val=5 (0b101), len=3
         CapSlot* s2 = root_cnode->getSlot(2);
-        adopt_new_object_slot(s2, nullptr, child_cnode,
-                              CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
-                                                   ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
-                              0b101, 3);
+        s2->emplace_data<CNodeData>(
+            nullptr,
+            CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+            std::move(child_cnode_ref), 0b101ULL, static_cast<std::uint8_t>(3));
 
         // Put Frame cap at slot 6 of child CNode
         CapSlot* child_s6 = child_cnode->getSlot(6);
-        init_frame_slot(child_s6, 0x20000, 1,
-                        CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
-                                             ObjectRights::Memory::READ | ObjectRights::Memory::WRITE));
+        child_s6->emplace_data<FrameData>(
+            nullptr,
+            CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
+            0x20000u, 1u);
 
         // Construct cptr:
         // Root index = 2 (4 bits: 0b0010)
@@ -2616,17 +2635,19 @@ static void run_cnode_and_cptr_tests() {
 
     // 7. resolve_cslot guard mismatch rejection
     {
-        CNode* root_cnode = make_test_cnode1(4);
-        CNode* child_cnode = make_test_cnode2(3);
+        RefPtr<CNode> root_cnode_ref = make_test_cnode1(4);
+        RefPtr<CNode> child_cnode_ref = make_test_cnode2(3);
+        CNode* root_cnode = root_cnode_ref.get();
 
         CapSlot root_slot;
-        adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
+        root_slot.emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(root_cnode_ref));
 
         CapSlot* s2 = root_cnode->getSlot(2);
-        adopt_new_object_slot(s2, nullptr, child_cnode,
-                              CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
-                                                   ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
-                              0b101, 3);
+        s2->emplace_data<CNodeData>(
+            nullptr,
+            CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+            std::move(child_cnode_ref), 0b101ULL, static_cast<std::uint8_t>(3));
 
         // Address with wrong guard 0b000 instead of 0b101
         // (2 << 6) | (0 << 3) | 6 = 134
@@ -2640,15 +2661,16 @@ static void run_cnode_and_cptr_tests() {
 
     // 8. resolve_cslot intermediate validation & permissions
     {
-        CNode* root_cnode = make_test_cnode1(4);
-        CNode* child_cnode = make_test_cnode2(3);
+        RefPtr<CNode> root_cnode_ref = make_test_cnode1(4);
+        RefPtr<CNode> child_cnode_ref = make_test_cnode2(3);
+        CNode* root_cnode = root_cnode_ref.get();
 
         CapSlot root_slot;
-        adopt_new_object_slot(&root_slot, nullptr, root_cnode, CapRights::ALL);
+        root_slot.emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(root_cnode_ref));
 
         // Slot 5 is a Frame (not a CNode)
         CapSlot* s5 = root_cnode->getSlot(5);
-        init_frame_slot(s5, 0x30000, 1);
+        s5->emplace_data<FrameData>(nullptr, CapRights::ALL, 0x30000u, 1u);
 
         // Traversal requiring further steps through slot 5
         std::uint64_t cptr_not_cnode = encode_cptr((5 << 3) | 1, 7);
@@ -2657,7 +2679,7 @@ static void run_cnode_and_cptr_tests() {
 
         // Slot 3 is a CNode without READ right
         CapSlot* s3 = root_cnode->getSlot(3);
-        adopt_new_object_slot(s3, nullptr, child_cnode, CapRights::NONE);
+        s3->emplace_data<CNodeData>(nullptr, CapRights::NONE, std::move(child_cnode_ref));
 
         std::uint64_t cptr_no_read = encode_cptr((3 << 3) | 1, 7);
         ResolvedSlot res_no_read = resolve_cslot(root_slot, cptr_no_read);

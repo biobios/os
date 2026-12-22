@@ -49,11 +49,13 @@ PageTable* boot_resolve_or_alloc_pt(PageTable* pml4, RamObject& boot_ram, UserVi
     for (std::size_t step = 0; step < 3; ++step) {
         PageTableEntry& entry = (*cur)[indices[step]];
         if (!entry.isPresent()) {
-            auto* child = boot_ram.retype_pagetable(static_cast<std::uint8_t>(3 - step));
-            if (!child) {
+            PhysFrame pt_phys{};
+            void* pt_virt = boot_ram.alloc_back_pages(1, pt_phys, true);
+            if (!pt_virt) {
                 return nullptr;
             }
-            entry.set(child->phys_addr(), PageFlags::Present | PageFlags::Writable | PageFlags::User);
+            std::construct_at(reinterpret_cast<PageTable*>(pt_virt));
+            entry.set(pt_phys, PageFlags::Present | PageFlags::Writable | PageFlags::User);
         } else if (step > 0 && entry.isHuge()) {
             return nullptr;
         }
@@ -147,7 +149,7 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
         return nullptr;
     }
 
-    VSpace* vspace = boot_ram.retype_pagetable(4);
+    RefPtr<VSpace> vspace = boot_ram.retype_pagetable(4);
     if (!vspace) return nullptr;
     PageTable* pml4 = vspace->hw_table();
 
@@ -243,34 +245,36 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
     if (!boot_map_user_page(pml4, boot_ram, stack_va0, stack_phys0, stack_flags)) return nullptr;
     if (!boot_map_user_page(pml4, boot_ram, stack_va1, stack_phys1, stack_flags)) return nullptr;
 
-    CNode* init_root_cnode = boot_ram.retype_cnode(12);
+    RefPtr<CNode> init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
+    CNode* cnode_ptr = init_root_cnode.get();
 
-    Thread* user_thread = boot_ram.retype_tcb();
+    RefPtr<Thread> user_thread = boot_ram.retype_tcb();
     if (!user_thread) return nullptr;
+    Thread* thread_ptr = user_thread.get();
 
-    adopt_new_object_slot(&user_thread->root_cslot, nullptr, init_root_cnode, CapRights::ALL);
-    adopt_new_object_slot(init_root_cnode->getSlot(CAP_SELF_TCB), nullptr, user_thread, CapRights::ALL);
+    thread_ptr->root_cslot.emplace_data(nullptr, CapRights::ALL, std::move(init_root_cnode));
+    cnode_ptr->getSlot(CAP_SELF_TCB)->emplace_data<TcbData>(nullptr, CapRights::ALL, std::move(user_thread));
 
     // Slot 0: VSpace (Level 4 PageTableObject)
-    adopt_new_object_slot(init_root_cnode->getSlot(0), nullptr, vspace, 4, CapRights::ALL);
-    if (!cap_bind_slot<BindingSlotKind::ThreadVSpace>(
-            &user_thread->vspace_cslot, init_root_cnode->getSlot(0), user_thread)) {
+    cnode_ptr->getSlot(0)->emplace_data<PageTableData>(
+        CapType::VSpace, nullptr, CapRights::ALL, std::move(vspace));
+    if (!cap_bind_slot(&thread_ptr->vspace_cslot, cnode_ptr->getSlot(0), thread_ptr)) {
         return nullptr;
     }
 
-    user_thread->trap_frame = TrapFrame{};
-    user_thread->trap_frame.rip = entry_point;
-    user_thread->trap_frame.cs = USER_CS_SELECTOR;
-    user_thread->trap_frame.rflags = USER_RFLAGS_FIXED;
-    user_thread->trap_frame.rsp = 0x700000000000ULL - 8;
-    user_thread->trap_frame.ss = USER_DS_SELECTOR;
-    user_thread->trap_frame.trap_num = TRAP_NUM_SYSCALL;
-    user_thread->user_fs_base = 0;
-    user_thread->user_gs_base = 0;
-    user_thread->state = ThreadState::Runnable;
+    thread_ptr->trap_frame = TrapFrame{};
+    thread_ptr->trap_frame.rip = entry_point;
+    thread_ptr->trap_frame.cs = USER_CS_SELECTOR;
+    thread_ptr->trap_frame.rflags = USER_RFLAGS_FIXED;
+    thread_ptr->trap_frame.rsp = 0x700000000000ULL - 8;
+    thread_ptr->trap_frame.ss = USER_DS_SELECTOR;
+    thread_ptr->trap_frame.trap_num = TRAP_NUM_SYSCALL;
+    thread_ptr->user_fs_base = 0;
+    thread_ptr->user_gs_base = 0;
+    thread_ptr->state = ThreadState::Runnable;
 
-    return user_thread;
+    return thread_ptr;
 }
 
 Thread* load_root_server_from_initrd(RamObject& boot_ram,
@@ -320,7 +324,7 @@ void setup_root_server_caps(Thread* init_thread,
                             const oz_boot::PlatformInfo* platform_info) {
     const auto* root_cap = init_thread->root_cslot.get();
     if (!root_cap || !root_cap->cnode) return;
-    CNode* init_root_cnode = root_cap->cnode;
+    CNode* init_root_cnode = root_cap->cnode.get();
 
     // 2. Setup 64MB RAM for Init (Slot 240 CAP_RAM)
     auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
@@ -332,8 +336,9 @@ void setup_root_server_caps(Thread* init_thread,
     if (!ram_meta) {
         kernel_panic("Kernel: failed to allocate init RamObject metadata");
     }
-    auto* init_ram = new (ram_meta) RamObject(ut_phys, 16384);
-    adopt_new_object_slot(init_root_cnode->getSlot(CAP_RAM), nullptr, init_ram);
+    RefPtr<RamObject> init_ram = make_ref_at<RamObject>(ram_meta, ut_phys, 16384);
+    constexpr CapRights ram_all = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL);
+    init_root_cnode->getSlot(CAP_RAM)->emplace_data<RamData>(nullptr, ram_all, std::move(init_ram));
 
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
@@ -377,8 +382,8 @@ void setup_root_server_caps(Thread* init_thread,
         if (!region_meta) {
             kernel_panic("Kernel: failed to allocate RamObject metadata");
         }
-        auto* region_ram = new (region_meta) RamObject(PhysFrame::from_raw_checked(aligned_base), pages);
-        adopt_new_object_slot(init_root_cnode->getSlot(ram_start_slot + ram_count), nullptr, region_ram);
+        RefPtr<RamObject> region_ram = make_ref_at<RamObject>(region_meta, PhysFrame::from_raw_checked(aligned_base), pages);
+        init_root_cnode->getSlot(ram_start_slot + ram_count)->emplace_data<RamData>(nullptr, ram_all, std::move(region_ram));
         ram_count++;
     };
     fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
@@ -414,12 +419,12 @@ void setup_root_server_caps(Thread* init_thread,
         bootinfo_virt->ram_cap_start = ram_start_slot;
         bootinfo_virt->ram_cap_count = ram_count;
 
-        init_frame_slot(init_root_cnode->getSlot(CAP_BOOTINFO), bootinfo_phys.raw(), 1, CapRights::ALL, 0);
+        init_root_cnode->getSlot(CAP_BOOTINFO)->emplace_data<FrameData>(nullptr, CapRights::ALL, bootinfo_phys.raw(), 1u, 0u);
         dprint("[Kernel] BootInfo capability created.\n\r");
     }
 
     // 3. DeviceControl root capability (Slot 241)
-    init_device_control_slot(init_root_cnode->getSlot(CAP_DEVICE_CONTROL));
+    init_root_cnode->getSlot(CAP_DEVICE_CONTROL)->emplace_data<DeviceControlData>(nullptr, CapRights::ALL);
     dprint("[Kernel] DeviceControl root capability created (Slot 241).\n\r");
 
     // 6. Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
@@ -432,8 +437,8 @@ void setup_root_server_caps(Thread* init_thread,
             SlotRights::ALL,
             CommRights::ALL,
             ObjectRights::Memory::READ | ObjectRights::Memory::CACHED | ObjectRights::Memory::SUB_FRAME);
-        init_frame_slot(init_root_cnode->getSlot(CAP_INITRD), initrd_aligned_phys.raw(),
-                        static_cast<std::uint32_t>(initrd_pages), ro_rights, 0);
+        init_root_cnode->getSlot(CAP_INITRD)->emplace_data<FrameData>(
+            nullptr, ro_rights, initrd_aligned_phys.raw(), static_cast<std::uint32_t>(initrd_pages), 0u);
         dprint("[Kernel] InitRD Frame capability created (Slot 244).\n\r");
     }
 
@@ -450,46 +455,53 @@ void setup_root_server_caps(Thread* init_thread,
     std::uint64_t fb_size = platform_info->frame_buffer_size;
     if (fb_phys != 0 && fb_size != 0) {
         std::size_t fb_pages = (fb_size + 4095) / 4096;
-        init_frame_slot(init_root_cnode->getSlot(CAP_FRAMEBUFFER), fb_phys,
-                        static_cast<std::uint32_t>(fb_pages), CapRights::ALL, FRAME_FLAG_IS_DEVICE);
+        init_root_cnode->getSlot(CAP_FRAMEBUFFER)->emplace_data<FrameData>(
+            nullptr, CapRights::ALL, fb_phys, static_cast<std::uint32_t>(fb_pages), FRAME_FLAG_IS_DEVICE);
         dprint("[Kernel] FrameBuffer Device Frame capability created (Slot 246).\n\r");
     }
 
     // 9. Setup Root IOPort capabilities (Slots 247 & 242), excluding PCI config ports 0xCF8..0xCFF
-    init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT), 0x0000, 0x0CF8);
-    init_ioport_slot(init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH), 0x0D00, 0xF300);
+    constexpr CapRights ioport_rights = CapRights::for_ioport(
+        SlotRights::DUPLICATE | SlotRights::REVOKE,
+        CommRights::ALL,
+        ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
+    init_root_cnode->getSlot(CAP_ROOT_IOPORT)->emplace_data<IOPortData>(nullptr, ioport_rights, 0x0000u, 0x0CF8u);
+    init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH)->emplace_data<IOPortData>(nullptr, ioport_rights, 0x0D00u, 0xF300u);
     dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
 
     // 10. Setup Root SchedNode capability (Slot 248)
-    auto* root_sched = boot_ram.retype_sched_node();
+    RefPtr<SchedNode> root_sched = boot_ram.retype_sched_node();
     if (!root_sched) {
         kernel_panic("Kernel: failed to allocate root sched_node");
     }
-    root_sched->is_infinite = true;
-    root_sched->set_remaining_time(~0ULL);
-    root_sched->thread = init_thread;
-    init_thread->own_sched = root_sched;
+    SchedNode* root_sched_ptr = root_sched.get();
+    root_sched_ptr->is_infinite = true;
+    root_sched_ptr->set_remaining_time(~0ULL);
+    root_sched_ptr->thread = init_thread;
+    init_thread->own_sched = root_sched_ptr;
     scheduler.base_domain = SchedDomain{};
-    scheduler.base_domain.root_sched = root_sched;
+    scheduler.base_domain.root_sched = root_sched_ptr;
     scheduler.current_domain = &scheduler.base_domain;
-    scheduler.base_domain.push_leaf(nullptr, root_sched);
-    adopt_new_object_slot(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE), nullptr, root_sched, CapRights::ALL);
-    if (!cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(
+    scheduler.base_domain.push_leaf(nullptr, root_sched_ptr);
+    init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE)->emplace_data<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
+    if (!cap_bind_slot(
             &init_thread->own_sched_cslot, init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE), init_thread)) {
         kernel_panic("Kernel: failed to bind root sched_node");
     }
     dprint("[Kernel] Root SchedNode capability created (Slot 248).\n\r");
 
     // 11. Setup Root IRQ sub-CNode capability (Slot 249)
-    CNode* irq_cnode = boot_ram.retype_cnode(8);
+    RefPtr<CNode> irq_cnode = boot_ram.retype_cnode(8);
     if (!irq_cnode) {
         kernel_panic("Kernel: failed to allocate root IRQ CNode");
     }
+    CNode* irq_cnode_ptr = irq_cnode.get();
     for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
         g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
-        init_irq_handler_slot(irq_cnode->getSlot(v), static_cast<std::uint8_t>(v), &g_irq_handlers[v]);
+        irq_cnode_ptr->getSlot(v)->emplace_data<IRQHandlerData>(
+            nullptr, CapRights::ALL, static_cast<std::uint64_t>(v), &g_irq_handlers[v]);
     }
-    adopt_new_object_slot(init_root_cnode->getSlot(CAP_IRQ_CNODE), nullptr, irq_cnode, CapRights::ALL);
+    init_root_cnode->getSlot(CAP_IRQ_CNODE)->emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(irq_cnode));
     dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
 }
 

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <new>
 #include "core/cap/Cdt.hpp"
+#include "core/cap/RefPtr.hpp"
 #include "memory/PageTable.hpp"
 #include "memory/Address.hpp"
 
@@ -14,8 +15,8 @@ struct PciDeviceEntry;
 
 class PageTableObject : public ObjectHeader {
 public:
-    using TableShadow = CdtLeaf<PageTableObject*>;
-    using FrameShadow = CdtLeaf<PciDeviceEntry*>;
+    using TableShadow = CdtLeaf<RefPtr<PageTableObject>>;
+    using FrameShadow = CdtLeaf<RefPtr<PciDeviceEntry>>;
     using TableBody   = ShadowedTableBody<PageTable, TableShadow>;
     using FrameBody   = ShadowedTableBody<PageTable, FrameShadow>;
 

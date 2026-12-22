@@ -50,9 +50,7 @@ void SchedNode::detach_callee_link() {
     if (old_callee && old_callee->caller_sched == this) {
         old_callee->caller_sched = nullptr;
     }
-    if (!callee_cslot.is_null()) {
-        cdt_remove_and_reparent(&callee_cslot);
-    }
+    callee_cslot.reset();
 }
 
 void SchedNode::attach_prelinked_callee(SchedNode* child) {
@@ -233,7 +231,7 @@ SchedNode::~SchedNode() {
     }
 
     if (!callee_cslot.is_null()) {
-        cdt_remove_and_reparent(&callee_cslot);
+        callee_cslot.reset();
     } else if (callee_sched != nullptr) {
         on_callee_cslot_released(this, callee_sched);
     }
@@ -245,9 +243,7 @@ SchedNode::~SchedNode() {
             /*orphan_thread=*/true, /*set_pending_decision=*/true);
     }
 
-    if (!bound_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&bound_notif_cslot);
-    }
+    bound_notif_cslot.reset();
 
     reset_to_wait_start(/*clear_remaining=*/false);
 

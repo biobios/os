@@ -139,19 +139,6 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
     }
 }
 
-void init_device_slot(CapSlot* slot, PciDeviceEntry* dev, CapRights rights) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("init_device_slot: target slot is not null");
-    }
-    slot->emplace_data(DeviceData{
-        .device = dev,
-        .segment_bdf = dev ? dev->segment_bdf() : 0,
-        .reserved = {}
-    });
-    if (dev) dev->add_ref();
-    slot->init_header(CapType::Device, rights);
-}
-
 void PciDeviceEntry::add_ref() {
     ++ref_count;
     if (group) group->add_ref();
@@ -164,9 +151,7 @@ void PciDeviceEntry::release_ref() {
             // Synchronous destruction path: clear BME only (no 100ms FLR, no child BAR Frame revoke)
             set_bus_master(false);
             for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-                if (!irq_cslots[i].is_null()) {
-                    cdt_remove_and_reparent(&irq_cslots[i]);
-                }
+                irq_cslots[i].reset();
             }
         }
     }
@@ -307,9 +292,10 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, CapSlotPtr device_slot
         parent_r.slot,
         parent_r.comm,
         ObjectRights::Memory::READ | ObjectRights::Memory::WRITE | ObjectRights::Memory::NOCACHE);
-    init_frame_slot(dst_slot, bar.phys_base, static_cast<std::uint32_t>(page_count),
-                    frame_rights, FRAME_FLAG_IS_DEVICE, this);
-    cdt_insert_child(device_slot, dst_slot);
+    dst_slot->emplace_data<FrameData>(
+        device_slot, frame_rights,
+        bar.phys_base, static_cast<std::uint32_t>(page_count), FRAME_FLAG_IS_DEVICE,
+        retain_embedded(this));
     return 0;
 }
 
@@ -375,9 +361,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlotPtr irq_slot) {
     }
 
     if (!irq_slot || irq_slot->is_null()) {
-        if (!irq_cslots[msi_idx].is_null()) {
-            cdt_remove_and_reparent(&irq_cslots[msi_idx]);
-        }
+        irq_cslots[msi_idx].reset();
         return 0;
     }
 
@@ -444,12 +428,10 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlotPtr irq_slot) {
         if (!cap_derive_temp(irq_slot, &irq_pin)) {
             return SYS_ERR_INVALID;
         }
-        if (!irq_cslots[msi_idx].is_null()) {
-            cdt_remove_and_reparent(&irq_cslots[msi_idx]);
-        }
+        irq_cslots[msi_idx].reset();
 
         if (irq_pin.is_null() ||
-            !cap_bind_slot<BindingSlotKind::DeviceIrq>(&irq_cslots[msi_idx], &irq_pin, this)) {
+            !cap_bind_slot(&irq_cslots[msi_idx], &irq_pin, this)) {
             return SYS_ERR_INVALID;
         }
     }

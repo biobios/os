@@ -82,7 +82,7 @@ int PageTableObject::map_child_table(std::uint64_t idx, CapSlotPtr child_slot) {
     auto child = TypedCap<PageTableData>::from(child_slot);
     if (!child) return static_cast<int>(SYS_ERR_INVALID);
 
-    auto* child_pt = child->self_pt;
+    auto* child_pt = child->self_pt.get();
     if (!child_pt || level_ != child_pt->level() + 1) return static_cast<int>(SYS_ERR_INVALID);
     if (level_ == 4 && idx >= 256) return static_cast<int>(SYS_ERR_INVALID);
     if (idx >= 512) return static_cast<int>(SYS_ERR_INVALID);
@@ -97,10 +97,9 @@ int PageTableObject::map_child_table(std::uint64_t idx, CapSlotPtr child_slot) {
     // effective R/W/X/CacheDisable permissions are enforced solely at L1 leaf frames.
     PageFlags pflags = PageFlags::Present | PageFlags::User | PageFlags::Writable;
 
-    child_pt->add_ref();
     (*hw)[idx].set(child_pt->phys_addr(), pflags);
 
-    shadow->init_leaf(CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child_pt);
+    shadow->init_leaf(CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child->self_pt);
     cdt_insert_child(child_slot, shadow);
 
     return 0;
@@ -155,11 +154,7 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlotPtr frame_slot, std:
     }
     (*hw)[pt_idx].set(target_phys, pflags);
 
-    PciDeviceEntry* owner_dev = frame->owner_device;
-    if (owner_dev != nullptr) {
-        owner_dev->add_ref();
-    }
-    shadow->init_leaf(CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), owner_dev);
+    shadow->init_leaf(CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), frame->owner_device);
     cdt_insert_child(frame_slot, shadow);
 
     return 0;
@@ -188,7 +183,7 @@ void pt_table_shadow_release(CdtLink* link) {
     auto* node = reinterpret_cast<PageTableObject::TableShadow*>(link);
 
     std::size_t idx = node->pt_shadow_index();
-    PageTableObject* child_pt = node->take_data();
+    RefPtr<PageTableObject> child_pt = node->take_data();
 
     if (idx < 512) {
         PageTable* hw = PageTableObject::TableBody::hw_from_shadow_node(node, idx);
@@ -199,10 +194,6 @@ void pt_table_shadow_release(CdtLink* link) {
     }
 
     node->reset_leaf();
-
-    if (child_pt) {
-        child_pt->release();
-    }
 }
 
 void pt_frame_shadow_release(CdtLink* link) {
@@ -210,7 +201,7 @@ void pt_frame_shadow_release(CdtLink* link) {
     auto* node = reinterpret_cast<PageTableObject::FrameShadow*>(link);
 
     std::size_t idx = node->pt_shadow_index();
-    PciDeviceEntry* owner_dev = node->take_data();
+    RefPtr<PciDeviceEntry> owner_dev = node->take_data();
 
     if (idx < 512) {
         PageTable* hw = PageTableObject::FrameBody::hw_from_shadow_node(node, idx);
@@ -221,10 +212,6 @@ void pt_frame_shadow_release(CdtLink* link) {
     }
 
     node->reset_leaf();
-
-    if (owner_dev) {
-        owner_dev->release_ref();
-    }
 }
 
 } // namespace oz

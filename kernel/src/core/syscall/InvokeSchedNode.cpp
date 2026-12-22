@@ -40,8 +40,8 @@ InvocationOutcome sys_sched_node_switch_handler(
         return fail(SYS_ERR_INVALID);
     }
 
-    SchedNode* caller_node = caller_cap->sched_node;
-    SchedNode* callee_node = callee_cap->sched_node;
+    SchedNode* caller_node = caller_cap->sched_node.get();
+    SchedNode* callee_node = callee_cap->sched_node.get();
 
     if (caller_node == callee_node) {
         return fail(SYS_ERR_DEADLK);
@@ -97,7 +97,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     }
 
     // 5. Bind CDT delegation link A -> B
-    if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&caller_node->callee_cslot, callee_slot, caller_node)) {
+    if (!cap_bind_slot(&caller_node->callee_cslot, callee_slot, caller_node)) {
         return fail(SYS_ERR_INVALID);
     }
 
@@ -134,7 +134,7 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlotPtr slot, CapSlotPtr 
         return IpcPayload(SYS_ERR_PERM);
     }
     if (!sched_cap->sched_node) return IpcPayload(SYS_ERR_INVALID);
-    SchedNode* node = sched_cap->sched_node;
+    SchedNode* node = sched_cap->sched_node.get();
 
     auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
     if (notif_val.error != 0) {
@@ -149,14 +149,12 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlotPtr slot, CapSlotPtr 
         cap_derive_temp(notif_slot, &notif_pin);
     }
 
-    if (!node->bound_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&node->bound_notif_cslot);
-    }
+    node->bound_notif_cslot.reset();
 
     bool ok = true;
     if (notif_slot) {
         ok = !sched_pin.is_null() && !notif_pin.is_null() &&
-             cap_bind_slot<BindingSlotKind::SchedNodeBoundNotif>(&node->bound_notif_cslot, &notif_pin, node, mask);
+             cap_bind_slot(&node->bound_notif_cslot, &notif_pin, mask);
         if (ok && node->dispatch_state() == SchedNodeDispatchState::Ready) {
             node->signal_bound_notif();
         }
@@ -200,7 +198,7 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot
             if (args.payload[0] != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            SchedNode* node = sched_cap->sched_node;
+            SchedNode* node = sched_cap->sched_node.get();
             std::uint64_t remaining_us = 0;
             if (node->is_infinite) {
                 remaining_us = ~0ULL;

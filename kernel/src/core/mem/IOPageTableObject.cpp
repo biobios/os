@@ -60,7 +60,7 @@ int IOPageTableObject::map_child_table(std::size_t idx, CapSlotPtr child_slot) {
     auto child = TypedCap<IOPageTableData>::from(child_slot);
     if (!child || !child->table) return SYS_ERR_INVALID;
 
-    IOPageTableObject* child_iopt = child->table;
+    IOPageTableObject* child_iopt = child->table.get();
     if (level_ != child_iopt->level() + 1) return SYS_ERR_INVALID;
 
     IoPageTable* hw = hw_table();
@@ -69,10 +69,9 @@ int IOPageTableObject::map_child_table(std::size_t idx, CapSlotPtr child_slot) {
         return SYS_ERR_BUSY;
     }
 
-    child_iopt->add_ref();
     hw->map_entry(idx, child_iopt->phys_addr(), IoPageTableEntry::READ | IoPageTableEntry::WRITE);
 
-    shadow->init_leaf(CapType::IoPtShadow, static_cast<std::uint16_t>(idx), child_iopt);
+    shadow->init_leaf(CapType::IoPtShadow, static_cast<std::uint16_t>(idx), child->table);
     cdt_insert_child(child_slot, shadow);
     return 0;
 }
@@ -119,7 +118,7 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlotPtr frame_slot, std::ui
     }
     hw->map_entry(idx, target_phys, pte_flags);
 
-    shadow->init_leaf(CapType::IoPtShadow, static_cast<std::uint16_t>(idx), nullptr);
+    shadow->init_leaf(CapType::IoPtShadow, static_cast<std::uint16_t>(idx), RefPtr<IOPageTableObject>{});
     cdt_insert_child(frame_slot, shadow);
     return 0;
 }
@@ -161,7 +160,7 @@ void io_pt_shadow_release(CdtLink* link) {
     auto* node = reinterpret_cast<IOPageTableObject::IoShadow*>(link);
 
     std::size_t idx = node->pt_shadow_index();
-    IOPageTableObject* child = node->take_data();
+    RefPtr<IOPageTableObject> child = node->take_data();
 
     if (idx < 512) {
         IoPageTable* hw = IOPageTableObject::Body::hw_from_shadow_node(node, idx);
@@ -169,10 +168,6 @@ void io_pt_shadow_release(CdtLink* link) {
     }
 
     node->reset_leaf();
-
-    if (child) {
-        child->release();
-    }
 }
 
 } // namespace oz

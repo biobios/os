@@ -50,7 +50,7 @@ public:
     // Hierarchical Radix-128 Notification methods
     Notification* get_parent() const {
         const auto* cap = parent_cslot.get();
-        return cap ? cap->notification : nullptr;
+        return cap ? cap->notification.get() : nullptr;
     }
     NotifMask get_parent_mask() const {
         const auto* cap = parent_cslot.get();

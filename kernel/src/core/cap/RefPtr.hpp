@@ -56,7 +56,9 @@ public:
         }
     }
 
-    RefPtr(RefPtr&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+    RefPtr(RefPtr&& other) noexcept : ptr_(other.ptr_) {
+        other.ptr_ = nullptr;
+    }
 
     RefPtr& operator=(const RefPtr& other) noexcept {
         if (this != &other) {
@@ -75,7 +77,8 @@ public:
     RefPtr& operator=(RefPtr&& other) noexcept {
         if (this != &other) {
             T* old = ptr_;
-            ptr_ = std::exchange(other.ptr_, nullptr);
+            ptr_ = other.ptr_;
+            other.ptr_ = nullptr;
             if (old) {
                 RefTraits<T>::release(old);
             }
@@ -93,7 +96,9 @@ public:
     }
 
     void reset() noexcept {
-        if (T* old = std::exchange(ptr_, nullptr)) {
+        if (ptr_) {
+            T* old = ptr_;
+            ptr_ = nullptr;
             RefTraits<T>::release(old);
         }
     }

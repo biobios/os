@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/cap/BindingTraits.hpp"
+#include "core/cap/Capability.hpp"
 #include <oz/ErrorCodes.hpp>
 
 namespace oz {
@@ -23,11 +23,8 @@ struct NotifBindingValidation {
     const NotifMask cap_mask{notif_cap->mask[0], notif_cap->mask[1]};
     const NotifMask mask = cap_mask.non_zero() ? cap_mask : NotifMask{user_mask_lo, user_mask_hi};
     if (mask.is_zero()) return {nullptr, {}, SYS_ERR_INVALID};
-    return {notif_cap->notification, mask, 0};
+    return {notif_cap->notification.get(), mask, 0};
 }
-
-void acquire_slot_references(CapSlotPtr slot);
-void copy_cap_data(CapSlotPtr dest_slot, ConstCapSlotPtr src_slot);
 
 // 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、型別ポインタの一致検証）
 bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b);
@@ -41,7 +38,8 @@ bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b);
     std::uint64_t badge_hi = 0
 );
 
-[[nodiscard]] inline bool cap_copy_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false, std::uint64_t badge_hi = 0) {
+[[nodiscard]] inline bool cap_copy_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights requested_rights,
+                                        std::uint64_t badge = 0, bool set_badge_flag = false, std::uint64_t badge_hi = 0) {
     if (!src_slot || src_slot->type() == CapType::Placeholder) return false;
     if (requested_rights == CapRights::ALL) {
         requested_rights = src_slot->rights();
@@ -51,8 +49,9 @@ bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b);
 }
 
 template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
-[[nodiscard]] inline bool cap_copy_slot(CapSlotOf<DataType>* dest_slot, CapSlotPtr src_slot, CapRights requested_rights, std::uint64_t badge = 0, bool set_badge_flag = false, std::uint64_t badge_hi = 0) {
+    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+[[nodiscard]] inline bool cap_copy_slot(CapSlotOf<DataType>* dest_slot, CapSlotPtr src_slot, CapRights requested_rights,
+                                        std::uint64_t badge = 0, bool set_badge_flag = false, std::uint64_t badge_hi = 0) {
     if (!dest_slot || !src_slot || src_slot->is_null()) return false;
     if (!CapTraits<DataType>::matches(src_slot->type())) return false;
     return cap_copy_slot(CapSlotPtr(dest_slot), src_slot, requested_rights, badge, set_badge_flag, badge_hi);
@@ -61,93 +60,100 @@ template <ValidCapData DataType>
 // 事前権限検証済みの IPC 転送用内部派生ヘルパー（receiver チェック不要）
 [[nodiscard]] bool cap_ipc_derive_slot(CapSlotPtr src_slot, CapSlotPtr dest_slot);
 
-// 一時ピン留め・退避用のスタック CapSlot 派生ヘルパ（DUPLICATE 権限不要、BindingSlotKind 非継承）
+// 一時ピン留め・退避用のスタック CapSlot 派生ヘルパ（DUPLICATE 権限不要）
 inline bool cap_derive_temp(CapSlotPtr src_slot, CapSlot* dest_slot) {
     return cap_ipc_derive_slot(src_slot, dest_slot);
 }
 
-// 内部バインディング CSlot への CDT 参加バインドヘルパ
-// 親 Cap の SlotRights::DUPLICATE は不要。release hook 付き型は末尾 8B に所有者ポインタを保持する。
-template <BindingSlotKind K>
-    requires (requires { BindingTraits<K>::allow_mask_override; } &&
-              !BindingTraits<K>::allow_mask_override)
-[[nodiscard]] inline bool cap_bind_slot(
-    CapSlotOf<typename BindingTraits<K>::CapData>* dest_slot,
-    CapSlotPtr src_slot,
-    typename BindingTraits<K>::Owner* owner
-) {
-    static_assert(K != BindingSlotKind::None, "BindingSlotKind::None cannot be bound");
-    using Traits  = BindingTraits<K>;
-    using CapData = typename Traits::CapData;
-    static_assert(!Traits::has_release_hook || check_binding_owner_offset<CapData>(),
-                  "CapData::binding_owner must reside at byte offset 24");
+// --- 内部バインディング CSlot への CDT 参加バインドヘルパ（型付きオーバーロード） ---
 
+[[nodiscard]] inline bool cap_bind_slot(
+    BoundVSpaceSlot* dest_slot, CapSlotPtr src_slot, Thread* owner) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    const CapType target_type = src_slot->type();
-    if (!Traits::matches_type(target_type)) {
-        return false;
-    }
-
-    auto src_typed = TypedCap<const CapData>::from(src_slot);
-    if (!src_typed) {
-        return false;
-    }
-    CapData data = *src_typed;
-    if constexpr (Traits::has_release_hook) {
-        data.binding_owner = owner;
-    }
-    dest_slot->set_data(data);
-    dest_slot->init_header(target_type, CapRights::NONE);
-    dest_slot->set_binding_kind(K);
-
-    acquire_slot_references(dest_slot);
-    cdt_insert_child(src_slot, dest_slot);
+    auto src_typed = TypedCap<const PageTableData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(src_slot, CapRights::NONE, src_typed->self_pt, owner);
     return true;
 }
 
-// SendNotification 系バインディング専用: 128-bit mask 上書き付きオーバーロード（binding_owner 不保持）
-template <BindingSlotKind K>
-    requires (requires { BindingTraits<K>::allow_mask_override; } &&
-              BindingTraits<K>::allow_mask_override)
 [[nodiscard]] inline bool cap_bind_slot(
-    CapSlotOf<typename BindingTraits<K>::CapData>* dest_slot,
-    CapSlotPtr src_slot,
-    typename BindingTraits<K>::Owner* owner,
-    NotifMask mask_override
-) {
-    static_assert(K != BindingSlotKind::None, "BindingSlotKind::None cannot be bound");
-    using Traits  = BindingTraits<K>;
-    using CapData = typename Traits::CapData;
-    static_assert(std::is_same_v<CapData, SendNotificationData>,
-                  "mask_override is only supported for SendNotificationData bindings");
-    static_assert(!Traits::has_release_hook,
-                  "SendNotificationData bindings must not require a release hook");
-
+    BoundFaultEpSlot* dest_slot, CapSlotPtr src_slot, Thread* owner) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    const CapType target_type = src_slot->type();
-    if (!Traits::matches_type(target_type)) {
+    auto src_typed = TypedCap<const SendEndpointData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(
+        src_slot, CapRights::NONE, src_typed->endpoint, src_typed->badge, src_typed->mode, owner);
+    return true;
+}
+
+#ifndef OZ_TESTING_KERNEL_CNODE
+[[nodiscard]] inline bool cap_bind_slot(
+    BoundOwnSchedSlot* dest_slot, CapSlotPtr src_slot, Thread* owner) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
+    auto src_typed = TypedCap<const SchedNodeData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(
+        src_slot, CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
+    return true;
+}
 
+[[nodiscard]] inline bool cap_bind_slot(
+    BoundCalleeSchedSlot* dest_slot, CapSlotPtr src_slot, SchedNode* owner) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
+        return false;
+    }
+    auto src_typed = TypedCap<const SchedNodeData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(
+        src_slot, CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
+    return true;
+}
+#endif
+
+[[nodiscard]] inline bool cap_bind_slot(
+    BoundIoasSlot* dest_slot, CapSlotPtr src_slot, IommuGroupEntry* owner) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
+        return false;
+    }
+    auto src_typed = TypedCap<const IOPageTableData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(src_slot, CapRights::NONE, src_typed->table, owner);
+    return true;
+}
+
+[[nodiscard]] inline bool cap_bind_slot(
+    BoundDeviceIrqSlot* dest_slot, CapSlotPtr src_slot, PciDeviceEntry* owner) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
+        return false;
+    }
+    auto src_typed = TypedCap<const IRQHandlerData>::from(src_slot);
+    if (!src_typed) return false;
+    dest_slot->emplace_data(
+        src_slot, CapRights::NONE, src_typed->vector, src_typed->handler, owner);
+    return true;
+}
+
+// SendNotification 系バインディング専用: 128-bit mask 上書き付きオーバーロード
+[[nodiscard]] inline bool cap_bind_slot(
+    SendNotifSlot* dest_slot, CapSlotPtr src_slot, NotifMask mask_override) {
+    if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) {
+        return false;
+    }
     auto src_typed = TypedCap<const SendNotificationData>::from(src_slot);
-    if (!src_typed) {
-        return false;
+    if (!src_typed) return false;
+    std::uint64_t lo = src_typed->mask[0];
+    std::uint64_t hi = src_typed->mask[1];
+    if (lo == 0 && hi == 0) {
+        lo = mask_override.lo;
+        hi = mask_override.hi;
     }
-    SendNotificationData data = *src_typed;
-    if (data.mask[0] == 0 && data.mask[1] == 0) {
-        data.mask[0] = mask_override.lo;
-        data.mask[1] = mask_override.hi;
-    }
-    dest_slot->set_data(data);
-    dest_slot->init_header(target_type, CapRights::NONE);
-    dest_slot->set_binding_kind(K);
-
-    acquire_slot_references(dest_slot);
-    cdt_insert_child(src_slot, dest_slot);
+    dest_slot->emplace_data(src_slot, CapRights::NONE, src_typed->notification, lo, hi);
     return true;
 }
 

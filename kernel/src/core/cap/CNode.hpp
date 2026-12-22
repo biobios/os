@@ -92,7 +92,7 @@ inline ResolvedSlot resolve_cslot(CapSlotPtr root_slot, std::uint64_t packed_cpt
 
     auto root_cap = TypedCap<CNodeData>::from(root_slot);
     if (!root_cap || !root_cap->cnode) return {nullptr, nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
-    auto* root_cnode = root_cap->cnode;
+    auto* root_cnode = root_cap->cnode.get();
 
     ConstCapSlotPtr current_cap = root_slot;
     CNode* current_cnode = root_cnode;
@@ -148,7 +148,7 @@ inline ResolvedSlot resolve_cslot(CapSlotPtr root_slot, std::uint64_t packed_cpt
         current_rights = slot->rights();
         auto next_cap = TypedCap<CNodeData>::from(slot);
         if (!next_cap || !next_cap->cnode) return {nullptr, nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
-        current_cnode = next_cap->cnode;
+        current_cnode = next_cap->cnode.get();
     }
 }
 

@@ -24,22 +24,6 @@ void release_dead_object(ObjectHeader* obj);
 void destroy_dead_object(ObjectHeader* obj);
 bool is_in_destruction_drain();
 
-enum class BindingSlotKind : std::uint8_t {
-    None = 0,
-    ThreadVSpace,
-    ThreadFaultEp,
-    ThreadFaultNotif,
-    ThreadOwnSchedNode,
-    NotifParent,
-    EndpointBoundNotif,
-    SchedNodeBoundNotif,
-    SchedNodeCallee,
-    IrqNotif,
-    IommuGroupIoas,
-    IommuGroupFaultNotif,
-    DeviceIrq,
-};
-
 enum class KernelObjectKind : std::uint8_t {
     RamObject         = 0,
     PageTableObject   = 1,
@@ -80,7 +64,7 @@ static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");
 struct alignas(8) CdtHeader {
     std::uint64_t flags_{0};
     //   [7:0]   CapType (PtTableShadow / RamRoot / IoPtShadow / PtFrameShadow / CdtRoot を含む)
-    //   [15:8]  BindingSlotKind (CapSlot / CapSlotOf のみ使用)
+    //   [15:8]  reserved (未使用)
     //   [31:16] aux (シャドウノードの pt_entry_index 0..511 等)
     //   [63:32] CapRights (CapSlot / CapSlotOf のみ使用)
 
@@ -90,16 +74,6 @@ struct alignas(8) CdtHeader {
     CapType type() const { return static_cast<CapType>(flags_ & 0xFFULL); }
     void set_type(CapType t) {
         flags_ = (flags_ & ~0xFFULL) | static_cast<std::uint8_t>(t);
-    }
-
-    BindingSlotKind binding_kind() const {
-        return static_cast<BindingSlotKind>((flags_ >> 8) & 0xFFULL);
-    }
-    void set_binding_kind(BindingSlotKind kind) {
-        flags_ = (flags_ & ~0x000000000000FF00ULL) | (static_cast<std::uint64_t>(kind) << 8);
-    }
-    bool is_kernel_binding() const {
-        return binding_kind() != BindingSlotKind::None;
     }
 
     std::uint16_t aux() const {
@@ -184,9 +158,6 @@ struct alignas(8) CdtLink {
 
     CapType type() const { return header_.type(); }
     void set_type(CapType t) { header_.set_type(t); }
-    BindingSlotKind binding_kind() const { return header_.binding_kind(); }
-    void set_binding_kind(BindingSlotKind kind) { header_.set_binding_kind(kind); }
-    bool is_kernel_binding() const { return header_.is_kernel_binding(); }
     std::uint16_t aux() const { return header_.aux(); }
     std::size_t pt_shadow_index() const { return header_.pt_shadow_index(); }
     CapRights rights() const { return header_.rights(); }
@@ -280,9 +251,6 @@ struct alignas(8) CdtNode {
     std::uint64_t flags() const { return link_.flags(); }
     void set_flags(std::uint64_t f) { link_.set_flags(f); }
     CapType type() const { return link_.type(); }
-    BindingSlotKind binding_kind() const { return link_.binding_kind(); }
-    void set_binding_kind(BindingSlotKind kind) { link_.set_binding_kind(kind); }
-    bool is_kernel_binding() const { return link_.is_kernel_binding(); }
 
     bool is_ram_root() const { return link_.is_ram_root(); }
     bool is_internal_cdt_node() const { return link_.is_internal_cdt_node(); }

@@ -11,19 +11,6 @@
 
 namespace oz {
 
-void init_iommu_group_slot(CapSlot* slot, IommuGroupEntry* group, CapRights rights) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("init_iommu_group_slot: target slot is not null");
-    }
-    slot->emplace_data(IommuGroupData{
-        .group = group,
-        .group_id = group ? group->group_id : 0,
-        .reserved = {}
-    });
-    if (group) group->add_ref();
-    slot->init_header(CapType::IommuGroup, rights);
-}
-
 void IommuGroupEntry::add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
     for (std::size_t i = 0; i < context_bdf_count; ++i) {
         if (context_bdfs[i] &&
@@ -56,12 +43,8 @@ void IommuGroupEntry::release_ref() {
     if (ref_count > 0) {
         --ref_count;
         if (ref_count == 0) {
-            if (!ioas_cslot.is_null()) {
-                cdt_remove_and_reparent(&ioas_cslot);
-            }
-            if (!fault_notif_cslot.is_null()) {
-                cdt_remove_and_reparent(&fault_notif_cslot);
-            }
+            ioas_cslot.reset();
+            fault_notif_cslot.reset();
         }
     }
 }
@@ -79,7 +62,7 @@ int IommuGroupEntry::bind_ioas(CapSlotPtr iopt_slot) {
         return SYS_ERR_PERM;
     }
     if (!iopt_cap->table) return SYS_ERR_INVALID;
-    IOPageTableObject* iopt = iopt_cap->table;
+    IOPageTableObject* iopt = iopt_cap->table.get();
     if (iopt->level() != iommu::pt_levels()) {
         return SYS_ERR_INVALID;
     }
@@ -125,7 +108,7 @@ int IommuGroupEntry::bind_ioas(CapSlotPtr iopt_slot) {
         alias_done = i + 1;
     }
 
-    if (!cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&ioas_cslot, iopt_slot, this)) {
+    if (!cap_bind_slot(&ioas_cslot, iopt_slot, this)) {
         return SYS_ERR_INVALID;
     }
     ctx_rollback.dismiss();
@@ -137,7 +120,7 @@ int IommuGroupEntry::unbind_ioas() {
     if (ioas_cslot.is_null()) {
         return SYS_ERR_INVALID_STATE;
     }
-    cdt_remove_and_reparent(&ioas_cslot);
+    ioas_cslot.reset();
     return 0;
 }
 
@@ -152,13 +135,11 @@ int IommuGroupEntry::set_fault_notification(CapSlotPtr notif_slot, NotifMask mas
     if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
     }
-    if (!fault_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&fault_notif_cslot);
-    }
+    fault_notif_cslot.reset();
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !notif_pin.is_null() &&
-             cap_bind_slot<BindingSlotKind::IommuGroupFaultNotif>(&fault_notif_cslot, &notif_pin, this, mask);
+             cap_bind_slot(&fault_notif_cslot, &notif_pin, mask);
     }
     return ok ? 0 : SYS_ERR_INVALID;
 }

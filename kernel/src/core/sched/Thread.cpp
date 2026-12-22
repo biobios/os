@@ -395,22 +395,12 @@ Thread::~Thread() {
 
     // 内部 CSlot 解放前にフォールトマスクをクリア
     this->fault_ep_mask = 0;
-    if (!own_sched_cslot.is_null()) {
-        cdt_remove_and_reparent(&own_sched_cslot);
-    }
-    if (!fault_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&fault_notif_cslot);
-    }
-    if (!fault_ep_cslot.is_null()) {
-        cdt_remove_and_reparent(&fault_ep_cslot);
-    }
-    if (!vspace_cslot.is_null()) {
-        cdt_remove_and_reparent(&vspace_cslot);
-    }
+    own_sched_cslot.reset();
+    fault_notif_cslot.reset();
+    fault_ep_cslot.reset();
+    vspace_cslot.reset();
 
-    if (!root_cslot.is_null()) {
-        cdt_remove_and_reparent(&root_cslot);
-    }
+    root_cslot.reset();
 }
 
 void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {

@@ -42,15 +42,15 @@ private:
     }
 
     template <typename PtObj>
-    PtObj* retype_pt_object(std::uint8_t level, std::uint8_t max_level) {
-        if (level < 1 || level > max_level) return nullptr;
+    RefPtr<PtObj> retype_pt_object(std::uint8_t level, std::uint8_t max_level) {
+        if (level < 1 || level > max_level) return {};
         std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(PtObj), hdr_off)) return nullptr;
-        if (hdr_off > tail_offset_ || sizeof(PtObj) > tail_offset_ - hdr_off) return nullptr;
+        if (!align_up_checked(front_offset_, alignof(PtObj), hdr_off)) return {};
+        if (hdr_off > tail_offset_ || sizeof(PtObj) > tail_offset_ - hdr_off) return {};
 
         std::size_t new_front = hdr_off + sizeof(PtObj);
         std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
-        if (PtObj::BODY_PAGES > max_pages) return nullptr;
+        if (PtObj::BODY_PAGES > max_pages) return {};
 
         front_offset_ = new_front;
         std::size_t body_bytes = PtObj::BODY_PAGES * 4096ULL;
@@ -61,7 +61,7 @@ private:
         void* body_virt = phys_to_virt(body_phys);
         __builtin_memset(hdr_virt, 0, sizeof(PtObj));
         __builtin_memset(body_virt, 0, body_bytes);
-        return std::construct_at(reinterpret_cast<PtObj*>(hdr_virt), body_phys, level);
+        return make_ref_at<PtObj>(hdr_virt, body_phys, level);
     }
 
 public:
@@ -131,27 +131,27 @@ public:
         return virt;
     }
 
-    [[nodiscard]] PageTableObject* retype_pagetable(std::uint8_t level) {
+    [[nodiscard]] RefPtr<PageTableObject> retype_pagetable(std::uint8_t level) {
         return retype_pt_object<PageTableObject>(level, 4);
     }
 
-    [[nodiscard]] IOPageTableObject* retype_io_pagetable(std::uint8_t level) {
+    [[nodiscard]] RefPtr<IOPageTableObject> retype_io_pagetable(std::uint8_t level) {
         return retype_pt_object<IOPageTableObject>(level, iommu::pt_levels());
     }
 
-    [[nodiscard]] CNode* retype_cnode(std::uint8_t size_bits) {
-        if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) return nullptr;
+    [[nodiscard]] RefPtr<CNode> retype_cnode(std::uint8_t size_bits) {
+        if (size_bits == 0 || size_bits > MAX_CNODE_SIZE_BITS) return {};
         std::size_t slot_count = 1ULL << size_bits;
-        if (slot_count > (SIZE_MAX / sizeof(CapSlot))) return nullptr;
+        if (slot_count > (SIZE_MAX / sizeof(CapSlot))) return {};
         std::size_t slots_bytes = slot_count * sizeof(CapSlot);
 
         std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(CNode), hdr_off)) return nullptr;
-        if (hdr_off > tail_offset_ || sizeof(CNode) > tail_offset_ - hdr_off) return nullptr;
+        if (!align_up_checked(front_offset_, alignof(CNode), hdr_off)) return {};
+        if (hdr_off > tail_offset_ || sizeof(CNode) > tail_offset_ - hdr_off) return {};
 
         std::size_t arr_off = 0;
-        if (!align_up_checked(hdr_off + sizeof(CNode), alignof(CapSlot), arr_off)) return nullptr;
-        if (arr_off > tail_offset_ || slots_bytes > tail_offset_ - arr_off) return nullptr;
+        if (!align_up_checked(hdr_off + sizeof(CNode), alignof(CapSlot), arr_off)) return {};
+        if (arr_off > tail_offset_ || slots_bytes > tail_offset_ - arr_off) return {};
 
         front_offset_ = arr_off + slots_bytes;
 
@@ -159,45 +159,42 @@ public:
         void* arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
         __builtin_memset(hdr_virt, 0, sizeof(CNode));
         __builtin_memset(arr_virt, 0, slots_bytes);
-        return new (hdr_virt) CNode(size_bits, reinterpret_cast<CapSlot*>(arr_virt));
+        return make_ref_at<CNode>(hdr_virt, size_bits, reinterpret_cast<CapSlot*>(arr_virt));
     }
 
-    [[nodiscard]] Endpoint* retype_endpoint() {
+    [[nodiscard]] RefPtr<Endpoint> retype_endpoint() {
         void* mem = alloc_front(sizeof(Endpoint), alignof(Endpoint), true);
-        if (!mem) return nullptr;
-        return new (mem) Endpoint();
+        if (!mem) return {};
+        return make_ref_at<Endpoint>(mem);
     }
 
-    [[nodiscard]] Notification* retype_notification() {
+    [[nodiscard]] RefPtr<Notification> retype_notification() {
         void* mem = alloc_front(sizeof(Notification), alignof(Notification), true);
-        if (!mem) return nullptr;
-        return new (mem) Notification();
+        if (!mem) return {};
+        return make_ref_at<Notification>(mem);
     }
 
-    [[nodiscard]] SchedNode* retype_sched_node() {
+    [[nodiscard]] RefPtr<SchedNode> retype_sched_node() {
         void* mem = alloc_front(sizeof(SchedNode), alignof(SchedNode), true);
-        if (!mem) return nullptr;
-        return new (mem) SchedNode();
+        if (!mem) return {};
+        return make_ref_at<SchedNode>(mem);
     }
 
-    [[nodiscard]] Thread* retype_tcb() {
+    [[nodiscard]] RefPtr<Thread> retype_tcb() {
         void* mem = alloc_front(sizeof(Thread), alignof(Thread), true);
-        if (!mem) return nullptr;
-        return new (mem) Thread(Kernel::instance().getScheduler().allocateThreadId());
+        if (!mem) return {};
+        return make_ref_at<Thread>(mem, Kernel::instance().getScheduler().allocateThreadId());
     }
 
-    [[nodiscard]] RamObject* slice(std::size_t req_pages, CapSlot* dest_slot,
-                                   CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL)) {
-        if (!dest_slot || !dest_slot->is_null()) return nullptr;
-
+    [[nodiscard]] RefPtr<RamObject> slice(std::size_t req_pages) {
         std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(RamObject), hdr_off)) return nullptr;
-        if (hdr_off > tail_offset_ || sizeof(RamObject) > tail_offset_ - hdr_off) return nullptr;
+        if (!align_up_checked(front_offset_, alignof(RamObject), hdr_off)) return {};
+        if (hdr_off > tail_offset_ || sizeof(RamObject) > tail_offset_ - hdr_off) return {};
 
         std::size_t new_front = hdr_off + sizeof(RamObject);
         std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
         std::size_t actual_pages = (req_pages == 0) ? max_pages : req_pages;
-        if (actual_pages == 0 || actual_pages > max_pages) return nullptr;
+        if (actual_pages == 0 || actual_pages > max_pages) return {};
 
         front_offset_ = new_front;
         tail_offset_ -= actual_pages * 4096ULL;
@@ -205,9 +202,8 @@ public:
         PhysFrame child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
         void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
-        auto* child = new (hdr_virt) RamObject(child_phys, actual_pages);
+        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages);
         cdt_insert_child(&children_root_, child->children_root_ptr());
-        adopt_new_object_slot(dest_slot, &children_root_, child, rights);
         return child;
     }
 
@@ -215,11 +211,10 @@ public:
         if (is_in_destruction_drain()) {
             kernel_panic("RamObject::reset called during drain");
         }
-        add_ref();
+        auto self_pin = ref_from_this(this);
         cdt_revoke_children(&children_root_);
         front_offset_ = 0;
         tail_offset_  = total_bytes_;
-        release();
     }
 };
 static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");

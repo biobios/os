@@ -7,26 +7,30 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#include <utility>
 
 namespace oz {
 
-// 空の完全型プライマリテンプレート（CapSlotOf より前に宣言）
-// BindingSlotKind::None 等はメンバ未定義のため呼び出しはコンパイルエラーになりつつ、
-// `requires` ベースの負のコンパイル時テストでも SFINAE フレンドリに評価できる
-template <BindingSlotKind K>
-struct BindingTraits {};
+inline void link_cdt_parent(CdtParentPtr parent, CdtLink* child) {
+    if (!parent || !child) return;
+    if (parent.header->is_cdt_root()) {
+        cdt_insert_child(reinterpret_cast<CdtRoot*>(parent.header), child);
+    } else {
+        cdt_insert_child(reinterpret_cast<CdtNode*>(parent.header), child);
+    }
+}
 
 class CapSlot;
 
 template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
+    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
 class CapSlotOf;
 
 template <typename T>
 struct is_cap_slot_of : std::false_type {};
 
 template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
+    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
 struct is_cap_slot_of<CapSlotOf<DataType>> : std::true_type {};
 
 template <typename T>
@@ -47,7 +51,7 @@ public:
     CapSlot& operator=(const CapSlot&) = delete;
     CapSlot(CapSlot&&) = delete;
     CapSlot& operator=(CapSlot&&) = delete;
-    ~CapSlot();
+    ~CapSlot() { reset(); }
 
     CdtNode* cdt_node() { return &cdt_; }
     const CdtNode* cdt_node() const { return &cdt_; }
@@ -65,10 +69,6 @@ public:
 
     CapType type() const { return cdt_.type(); }
     void set_type(CapType t) { cdt_.link_.set_type(t); }
-
-    BindingSlotKind binding_kind() const { return cdt_.binding_kind(); }
-    void set_binding_kind(BindingSlotKind kind) { cdt_.set_binding_kind(kind); }
-    bool is_kernel_binding() const { return cdt_.is_kernel_binding(); }
 
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
@@ -89,13 +89,34 @@ public:
                   | (static_cast<std::uint64_t>(r.raw()) << 32));
     }
 
-    template <ValidCapData DataType>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
-    DataType* emplace_data(const DataType& value) {
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    DataType* emplace_data(CapType explicit_type, CdtParentPtr parent, CapRights rights, Args&&... args) {
         if (!is_clean_null()) {
             kernel_panic("CapSlot::emplace_data: target slot is not clean null");
         }
-        return std::construct_at(reinterpret_cast<DataType*>(data_), value);
+        if (!CapTraits<DataType>::matches(explicit_type)) {
+            kernel_panic("CapSlot::emplace_data: CapType does not match DataType");
+        }
+        auto* obj = std::construct_at(reinterpret_cast<DataType*>(data_), std::forward<Args>(args)...);
+        init_header(explicit_type, rights);
+        if (parent) {
+            link_cdt_parent(parent, cdt_link());
+        }
+        return obj;
+    }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    DataType* emplace_data(CdtParentPtr parent, CapRights rights, Args&&... args) {
+        return emplace_data<DataType>(
+            CapTraits<DataType>::expected_type, parent, rights, std::forward<Args>(args)...);
+    }
+
+    void reset() {
+        if (!is_null()) {
+            cdt_remove_and_reparent(&cdt_);
+        }
     }
 
     static constexpr bool verify_layout() {
@@ -108,13 +129,13 @@ static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_l
 static_assert(CapSlot::verify_layout(),
               "CapSlot must place cdt_ at offset 0 and data_ at offset 32");
 
-// 特定型 Capability スロット（64B, CdtNode コンポジション）
+// 特定型 Capability スロット（64B, CdtNode コンポジション, 手動寿命管理）
 template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
+    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
 class alignas(64) CapSlotOf {
 private:
-    CdtNode  cdt_{};  // offset 0  (32B)
-    DataType data_{}; // offset 32 (32B)
+    CdtNode cdt_{};                      // offset 0  (32B)
+    alignas(8) std::uint8_t data_[32]{}; // offset 32 (32B)
 
 public:
     using ValueType = DataType;
@@ -124,7 +145,7 @@ public:
     CapSlotOf& operator=(const CapSlotOf&) = delete;
     CapSlotOf(CapSlotOf&&) = delete;
     CapSlotOf& operator=(CapSlotOf&&) = delete;
-    ~CapSlotOf();
+    ~CapSlotOf() { reset(); }
 
     CdtNode* cdt_node() { return &cdt_; }
     const CdtNode* cdt_node() const { return &cdt_; }
@@ -143,10 +164,6 @@ public:
     CapType type() const { return cdt_.type(); }
     void set_type(CapType t) { cdt_.link_.set_type(t); }
 
-    BindingSlotKind binding_kind() const { return cdt_.binding_kind(); }
-    void set_binding_kind(BindingSlotKind kind) { cdt_.set_binding_kind(kind); }
-    bool is_kernel_binding() const { return cdt_.is_kernel_binding(); }
-
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
     bool is_clean_null() const {
@@ -161,25 +178,35 @@ public:
         return is_valid() && rights().has(SlotRights::DUPLICATE);
     }
 
-    DataType* get() { return is_valid() ? &data_ : nullptr; }
-    const DataType* get() const { return is_valid() ? &data_ : nullptr; }
-
-    template <BindingSlotKind K>
-        requires (requires { BindingTraits<K>::has_release_hook; } &&
-                  BindingTraits<K>::has_release_hook &&
-                  std::is_same_v<DataType, typename BindingTraits<K>::CapData>)
-    typename BindingTraits<K>::Owner* binding_owner_as() const;
+    DataType* get() {
+        return is_valid() ? std::launder(reinterpret_cast<DataType*>(data_)) : nullptr;
+    }
+    const DataType* get() const {
+        return is_valid() ? std::launder(reinterpret_cast<const DataType*>(data_)) : nullptr;
+    }
 
     void init_header(CapType t, CapRights r) {
         set_flags(static_cast<std::uint8_t>(t)
                   | (static_cast<std::uint64_t>(r.raw()) << 32));
     }
 
-    void set_data(const DataType& value) {
+    template <typename... Args>
+    DataType* emplace_data(CdtParentPtr parent, CapRights rights, Args&&... args) {
         if (!is_clean_null()) {
-            kernel_panic("CapSlotOf::set_data: target slot is not clean null");
+            kernel_panic("CapSlotOf::emplace_data: target slot is not clean null");
         }
-        data_ = value;
+        auto* obj = std::construct_at(reinterpret_cast<DataType*>(data_), std::forward<Args>(args)...);
+        init_header(CapTraits<DataType>::expected_type, rights);
+        if (parent) {
+            link_cdt_parent(parent, cdt_link());
+        }
+        return obj;
+    }
+
+    void reset() {
+        if (!is_null()) {
+            cdt_remove_and_reparent(&cdt_);
+        }
     }
 
     static constexpr bool verify_layout() {
@@ -188,21 +215,26 @@ public:
     }
 };
 
-using CNodeSlot       = CapSlotOf<CNodeData>;
-using PageTableSlot   = CapSlotOf<PageTableData>;
-using IOPageTableSlot = CapSlotOf<IOPageTableData>;
-using SendEpSlot      = CapSlotOf<SendEndpointData>;
-using SendNotifSlot   = CapSlotOf<SendNotificationData>;
-using SchedNodeSlot   = CapSlotOf<SchedNodeData>;
-using IRQHandlerSlot  = CapSlotOf<IRQHandlerData>;
+using CNodeSlot          = CapSlotOf<CNodeData>;
+using SendNotifSlot      = CapSlotOf<SendNotificationData>;
+using BoundVSpaceSlot    = CapSlotOf<BoundVSpaceData>;
+using BoundFaultEpSlot   = CapSlotOf<BoundFaultEpData>;
+using BoundIoasSlot      = CapSlotOf<BoundIoasData>;
+using BoundDeviceIrqSlot = CapSlotOf<BoundDeviceIrqData>;
 
 static_assert(sizeof(CNodeSlot) == 64 && alignof(CNodeSlot) == 64 && __is_standard_layout(CNodeSlot) && CNodeSlot::verify_layout());
-static_assert(sizeof(PageTableSlot) == 64 && alignof(PageTableSlot) == 64 && __is_standard_layout(PageTableSlot) && PageTableSlot::verify_layout());
-static_assert(sizeof(IOPageTableSlot) == 64 && alignof(IOPageTableSlot) == 64 && __is_standard_layout(IOPageTableSlot) && IOPageTableSlot::verify_layout());
-static_assert(sizeof(SendEpSlot) == 64 && alignof(SendEpSlot) == 64 && __is_standard_layout(SendEpSlot) && SendEpSlot::verify_layout());
 static_assert(sizeof(SendNotifSlot) == 64 && alignof(SendNotifSlot) == 64 && __is_standard_layout(SendNotifSlot) && SendNotifSlot::verify_layout());
-static_assert(sizeof(SchedNodeSlot) == 64 && alignof(SchedNodeSlot) == 64 && __is_standard_layout(SchedNodeSlot) && SchedNodeSlot::verify_layout());
-static_assert(sizeof(IRQHandlerSlot) == 64 && alignof(IRQHandlerSlot) == 64 && __is_standard_layout(IRQHandlerSlot) && IRQHandlerSlot::verify_layout());
+static_assert(sizeof(BoundVSpaceSlot) == 64 && alignof(BoundVSpaceSlot) == 64 && __is_standard_layout(BoundVSpaceSlot) && BoundVSpaceSlot::verify_layout());
+static_assert(sizeof(BoundFaultEpSlot) == 64 && alignof(BoundFaultEpSlot) == 64 && __is_standard_layout(BoundFaultEpSlot) && BoundFaultEpSlot::verify_layout());
+static_assert(sizeof(BoundIoasSlot) == 64 && alignof(BoundIoasSlot) == 64 && __is_standard_layout(BoundIoasSlot) && BoundIoasSlot::verify_layout());
+static_assert(sizeof(BoundDeviceIrqSlot) == 64 && alignof(BoundDeviceIrqSlot) == 64 && __is_standard_layout(BoundDeviceIrqSlot) && BoundDeviceIrqSlot::verify_layout());
+
+#ifndef OZ_TESTING_KERNEL_CNODE
+using BoundOwnSchedSlot    = CapSlotOf<BoundOwnSchedData>;
+using BoundCalleeSchedSlot = CapSlotOf<BoundCalleeSchedData>;
+static_assert(sizeof(BoundOwnSchedSlot) == 64 && alignof(BoundOwnSchedSlot) == 64 && __is_standard_layout(BoundOwnSchedSlot) && BoundOwnSchedSlot::verify_layout());
+static_assert(sizeof(BoundCalleeSchedSlot) == 64 && alignof(BoundCalleeSchedSlot) == 64 && __is_standard_layout(BoundCalleeSchedSlot) && BoundCalleeSchedSlot::verify_layout());
+#endif
 
 // CapSlot / CapSlotOf<T> の共通非所有ポインタビュー（CdtNode* 経由で strict aliasing UB を回避）
 class CapSlotPtr {
@@ -214,7 +246,7 @@ public:
     constexpr CapSlotPtr(std::nullptr_t) : node_(nullptr) {}
     CapSlotPtr(CapSlot* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
     template <ValidCapData DataType>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
     CapSlotPtr(CapSlotOf<DataType>* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
 
     explicit constexpr operator bool() const { return node_ != nullptr; }
@@ -237,9 +269,6 @@ public:
     void set_flags(std::uint64_t f) const { node_->set_flags(f); }
     CapType type() const { return node_->type(); }
     void set_type(CapType t) const { node_->link_.set_type(t); }
-    BindingSlotKind binding_kind() const { return node_->binding_kind(); }
-    void set_binding_kind(BindingSlotKind kind) const { node_->set_binding_kind(kind); }
-    bool is_kernel_binding() const { return node_->is_kernel_binding(); }
 
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
@@ -259,6 +288,36 @@ public:
         set_flags(static_cast<std::uint8_t>(t)
                   | (static_cast<std::uint64_t>(r.raw()) << 32));
     }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    DataType* emplace_data(CapType explicit_type, CdtParentPtr parent, CapRights rights, Args&&... args) const {
+        if (!node_ || !is_clean_null()) {
+            kernel_panic("CapSlotPtr::emplace_data: target slot is not clean null");
+        }
+        if (!CapTraits<DataType>::matches(explicit_type)) {
+            kernel_panic("CapSlotPtr::emplace_data: CapType does not match DataType");
+        }
+        auto* obj = std::construct_at(reinterpret_cast<DataType*>(raw_data_bytes()), std::forward<Args>(args)...);
+        init_header(explicit_type, rights);
+        if (parent) {
+            link_cdt_parent(parent, cdt_link());
+        }
+        return obj;
+    }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    DataType* emplace_data(CdtParentPtr parent, CapRights rights, Args&&... args) const {
+        return emplace_data<DataType>(
+            CapTraits<DataType>::expected_type, parent, rights, std::forward<Args>(args)...);
+    }
+
+    void reset() const {
+        if (node_ && !is_null()) {
+            cdt_remove_and_reparent(node_);
+        }
+    }
 };
 
 class ConstCapSlotPtr {
@@ -271,7 +330,7 @@ public:
     ConstCapSlotPtr(CapSlotPtr p) : node_(p.cdt_node()) {}
     ConstCapSlotPtr(const CapSlot* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
     template <ValidCapData DataType>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
     ConstCapSlotPtr(const CapSlotOf<DataType>* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
 
     explicit constexpr operator bool() const { return node_ != nullptr; }
@@ -290,8 +349,6 @@ public:
 
     std::uint64_t flags() const { return node_->flags(); }
     CapType type() const { return node_->type(); }
-    BindingSlotKind binding_kind() const { return node_->binding_kind(); }
-    bool is_kernel_binding() const { return node_->is_kernel_binding(); }
 
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
@@ -400,20 +457,6 @@ inline bool is_descendant_of(const A* node, ConstCapSlotPtr ancestor) {
     return is_descendant_of(node ? node->cdt_link() : nullptr, ancestor.cdt_node());
 }
 
-inline CapSlot::~CapSlot() {
-    if (!is_null()) {
-        cdt_remove_and_reparent(&cdt_);
-    }
-}
-
-template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType) && __is_trivially_copyable(DataType))
-inline CapSlotOf<DataType>::~CapSlotOf() {
-    if (!is_null()) {
-        cdt_remove_and_reparent(&cdt_);
-    }
-}
-
 template <ValidCapData DataType>
 class TypedCap {
 private:
@@ -496,154 +539,5 @@ public:
 
 template <typename DataType>
 using ConstTypedCap = TypedCap<const DataType>;
-
-inline void link_cdt_parent(CdtParentPtr parent, CdtLink* child) {
-    if (!parent || !child) return;
-    if (parent.header->is_cdt_root()) {
-        cdt_insert_child(reinterpret_cast<CdtRoot*>(parent.header), child);
-    } else {
-        cdt_insert_child(reinterpret_cast<CdtNode*>(parent.header), child);
-    }
-}
-
-// Helper functions to initialize capability slots
-#ifdef OZ_TESTING_KERNEL_CNODE
-template <typename CNodeT>
-    requires std::is_same_v<CNodeT, CNode>
-inline void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, CNodeT* cnode,
-                                  CapRights rights = CapRights::ALL,
-                                  std::uint64_t guard_val = 0, std::uint8_t guard_size = 0) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("adopt_new_object_slot: target slot is not null");
-    }
-    if (!cnode || cnode->get_ref_count() != 1) {
-        kernel_panic("adopt_new_object_slot: expected fresh object with ref_count == 1");
-    }
-    slot->emplace_data(CNodeData{
-        .cnode = cnode,
-        .guard_val = guard_val,
-        .guard_size = guard_size,
-        .reserved_pad = {0, 0, 0, 0, 0, 0, 0},
-        .reserved = 0
-    });
-    slot->init_header(CapType::CNode, rights);
-    if (cdt_parent) {
-        link_cdt_parent(cdt_parent, slot->cdt_link());
-    }
-}
-#else
-void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, TCB* tcb,
-                           CapRights rights, std::uint64_t badge = 0);
-void adopt_new_recv_endpoint_slot(CapSlot* slot, CdtParentPtr cdt_parent, Endpoint* ep,
-                                  CapRights rights = CapRights::ALL);
-void adopt_new_recv_notification_slot(CapSlot* slot, CdtParentPtr cdt_parent, Notification* notif,
-                                      CapRights rights = CapRights::ALL);
-void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, SchedNode* sched_node,
-                           CapRights rights, std::uint64_t badge = 0);
-void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, CNode* cnode,
-                           CapRights rights = CapRights::ALL,
-                           std::uint64_t guard_val = 0, std::uint8_t guard_size = 0);
-void adopt_new_object_slot(CNodeSlot* slot, CdtParentPtr cdt_parent, CNode* cnode,
-                           CapRights rights = CapRights::ALL,
-                           std::uint64_t guard_val = 0, std::uint8_t guard_size = 0);
-void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, RamObject* ram,
-                           CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL));
-void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, PageTableObject* pt_obj,
-                           std::uint8_t level,
-                           CapRights rights = CapRights::for_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::PageTable::ALL));
-void adopt_new_object_slot(CapSlot* slot, CdtParentPtr cdt_parent, IOPageTableObject* iopt_obj,
-                           CapRights rights = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL));
-
-void mint_object_cap_slot(CapSlot* slot, CdtParentPtr cdt_parent, TCB* tcb,
-                          CapRights rights, std::uint64_t badge = 0);
-void mint_recv_endpoint_slot(CapSlot* slot, CdtParentPtr cdt_parent, Endpoint* ep,
-                             CapRights rights = CapRights::ALL);
-void mint_send_endpoint_slot(CapSlot* slot, CdtParentPtr cdt_parent, Endpoint* ep,
-                             CapRights rights = CapRights::ALL,
-                             std::uint64_t badge = 0, std::uint64_t mode = 0);
-void mint_recv_notification_slot(CapSlot* slot, CdtParentPtr cdt_parent, Notification* notif,
-                                 CapRights rights = CapRights::ALL);
-void mint_send_notification_slot(CapSlot* slot, CdtParentPtr cdt_parent, Notification* notif,
-                                 CapRights rights = CapRights::ALL,
-                                 std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0);
-void mint_object_cap_slot(CapSlot* slot, CdtParentPtr cdt_parent, SchedNode* sched_node,
-                          CapRights rights, std::uint64_t badge = 0);
-void mint_object_cap_slot(CapSlot* slot, CdtParentPtr cdt_parent, CNode* cnode,
-                          CapRights rights = CapRights::ALL,
-                          std::uint64_t guard_val = 0, std::uint8_t guard_size = 0);
-void mint_object_cap_slot(CapSlot* slot, CdtParentPtr cdt_parent, RamObject* ram,
-                          CapRights rights = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL));
-void mint_object_cap_slot(CapSlot* slot, CdtParentPtr cdt_parent, PageTableObject* pt_obj,
-                          std::uint8_t level,
-                          CapRights rights = CapRights::for_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::PageTable::ALL));
-void mint_object_cap_slot(CapSlot* slot, CdtParentPtr cdt_parent, IOPageTableObject* iopt_obj,
-                          CapRights rights = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL));
-#endif
-
-#ifdef OZ_TESTING_KERNEL_CNODE
-inline void init_frame_slot(CapSlot* slot, std::uintptr_t phys_base, std::uint32_t page_count,
-                            CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0,
-                            PciDeviceEntry* owner_device = nullptr) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("init_frame_slot: target slot is not null");
-    }
-    slot->emplace_data(FrameData{
-        .phys_base = phys_base,
-        .page_count = page_count,
-        .frame_flags = frame_flags,
-        .owner_device = owner_device,
-        .reserved = 0
-    });
-    slot->init_header(CapType::Frame, rights);
-}
-#else
-void init_frame_slot(CapSlot* slot, std::uintptr_t phys_base, std::uint32_t page_count,
-                     CapRights rights = CapRights::ALL, std::uint32_t frame_flags = 0,
-                     PciDeviceEntry* owner_device = nullptr);
-#endif
-
-inline void init_ioport_slot(CapSlot* slot, std::uint16_t base_port, std::uint32_t port_count) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("init_ioport_slot: target slot is not null");
-    }
-    slot->emplace_data(IOPortData{
-        .base_port = base_port,
-        .reserved16 = 0,
-        .port_count = port_count,
-        .reserved64 = {0, 0, 0}
-    });
-    CapRights r = CapRights::for_ioport(
-        SlotRights::DUPLICATE | SlotRights::REVOKE,
-        CommRights::ALL,
-        ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
-    slot->init_header(CapType::IOPort, r);
-}
-
-void init_irq_handler_slot(CapSlot* slot, std::uint8_t vector, IRQHandler* handler);
-void on_irq_handler_cap_created(CapSlotPtr slot);
-
-inline void init_placeholder_slot(CapSlot* slot, Thread* owner_thread) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("init_placeholder_slot: target slot is not null");
-    }
-    slot->emplace_data(PlaceholderData{
-        .owner_thread = owner_thread,
-        .reserved = {0, 0, 0}
-    });
-    slot->init_header(CapType::Placeholder, CapRights::NONE);
-}
-
-inline void init_device_control_slot(CapSlot* slot, CapRights rights = CapRights::ALL) {
-    if (!slot || !slot->is_clean_null()) {
-        kernel_panic("init_device_control_slot: target slot is not null");
-    }
-    slot->emplace_data(DeviceControlData{});
-    slot->init_header(CapType::DeviceControl, rights);
-}
-
-void init_iommu_group_slot(CapSlot* slot, IommuGroupEntry* group,
-                           CapRights rights = CapRights::for_iommu_group(SlotRights::ALL, CommRights::ALL, ObjectRights::IommuGroup::ALL));
-void init_device_slot(CapSlot* slot, PciDeviceEntry* dev,
-                      CapRights rights = CapRights::for_device(SlotRights::ALL, CommRights::ALL, ObjectRights::Device::ALL));
 
 } // namespace oz

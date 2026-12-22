@@ -46,7 +46,7 @@ InvocationOutcome tcb_bind_sched_node(CapSlotPtr target_slot, Thread* target_thr
     if (!sched_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
     if (!sched_cap->sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    SchedNode* new_sched = sched_cap->sched_node;
+    SchedNode* new_sched = sched_cap->sched_node.get();
 
     // Binding own_sched on a call-chain callee (call_prev != nullptr) is permitted;
     // its get_active_sched() remains call_root->own_sched until Reply/CancelIPC, so
@@ -100,7 +100,7 @@ InvocationOutcome tcb_bind_sched_node(CapSlotPtr target_slot, Thread* target_thr
                     ? before_notify_state
                     : (notify_node ? notify_node->dispatch_state()
                                    : SchedNodeDispatchState::Unready);
-            bound = cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(
+            bound = cap_bind_slot(
                 &target_thread->own_sched_cslot, &sched_pin, target_thread);
             if (bound) {
                 target_thread->own_sched = new_sched;
@@ -128,7 +128,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
     }
     auto tcb_cap = TypedCap<TcbData>::from(resolved.slot);
     if (!tcb_cap || !tcb_cap->tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    Thread* target_thread = tcb_cap->tcb;
+    Thread* target_thread = tcb_cap->tcb.get();
 
     auto op = static_cast<TCBOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == TCBOp::Derive) {
@@ -166,9 +166,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cap_derive_temp(resolved.slot, &target_pin);
                 cap_derive_temp(in.slot, &input_pin);
 
-                if (!target_thread->root_cslot.is_null()) {
-                    cdt_remove_and_reparent(&target_thread->root_cslot);
-                }
+                target_thread->root_cslot.reset();
 
                 if (!target_pin.is_null() && !input_pin.is_null()) {
                     copied = cap_copy_slot(&target_thread->root_cslot, &input_pin, req_rights);
@@ -206,12 +204,10 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cap_derive_temp(resolved.slot, &target_pin);
                 cap_derive_temp(in.slot, &input_pin);
 
-                if (!target_thread->vspace_cslot.is_null()) {
-                    cdt_remove_and_reparent(&target_thread->vspace_cslot);
-                }
+                target_thread->vspace_cslot.reset();
 
                 if (!target_pin.is_null() && !input_pin.is_null()) {
-                    bound = cap_bind_slot<BindingSlotKind::ThreadVSpace>(
+                    bound = cap_bind_slot(
                         &target_thread->vspace_cslot, &input_pin, target_thread);
                 }
             }
@@ -271,13 +267,11 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 }
 
                 target_thread->fault_ep_mask = 0;
-                if (!target_thread->fault_ep_cslot.is_null()) {
-                    cdt_remove_and_reparent(&target_thread->fault_ep_cslot);
-                }
+                target_thread->fault_ep_cslot.reset();
 
                 if (in.slot) {
                     ok = !target_pin.is_null() && !input_pin.is_null() &&
-                         cap_bind_slot<BindingSlotKind::ThreadFaultEp>(
+                         cap_bind_slot(
                              &target_thread->fault_ep_cslot, &input_pin, target_thread);
                     if (ok) {
                         target_thread->fault_ep_mask = effective_mask;
@@ -310,14 +304,12 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                     cap_derive_temp(in.slot, &input_pin);
                 }
 
-                if (!target_thread->fault_notif_cslot.is_null()) {
-                    cdt_remove_and_reparent(&target_thread->fault_notif_cslot);
-                }
+                target_thread->fault_notif_cslot.reset();
 
                 if (in.slot) {
                     ok = !target_pin.is_null() && !input_pin.is_null() &&
-                         cap_bind_slot<BindingSlotKind::ThreadFaultNotif>(
-                             &target_thread->fault_notif_cslot, &input_pin, target_thread, effective_mask);
+                         cap_bind_slot(
+                             &target_thread->fault_notif_cslot, &input_pin, effective_mask);
                     if (ok && target_thread->state == ThreadState::BlockedOnFault) {
                         target_thread->signal_fault_notif();
                     }

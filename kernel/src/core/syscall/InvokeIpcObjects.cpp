@@ -12,7 +12,7 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
     if (!notif_cap || !notif_cap->notification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
-    auto* notif = notif_cap->notification;
+    auto* notif = notif_cap->notification.get();
 
     auto op = static_cast<RecvNotificationOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == RecvNotificationOp::Derive) {
@@ -66,7 +66,8 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
             }
             std::uint64_t mask_lo = args.payload[1];
             std::uint64_t mask_hi = args.payload[2];
-            mint_send_notification_slot(out.slot, resolved.slot, notif, req_rights, mask_lo, mask_hi);
+            out.slot->emplace_data<SendNotificationData>(
+                resolved.slot, req_rights, notif_cap->notification, mask_lo, mask_hi);
             return InvocationOutcome::capAttached();
         }
 
@@ -103,7 +104,8 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
 
             const std::uint64_t mask_lo = args.payload[1];
             const std::uint64_t mask_hi = args.payload[2];
-            mint_send_notification_slot(out.slot, in.slot, notif, req_rights, mask_lo, mask_hi);
+            out.slot->emplace_data<SendNotificationData>(
+                in.slot, req_rights, notif_cap->notification, mask_lo, mask_hi);
             return InvocationOutcome::capAttached();
         }
 
@@ -143,7 +145,7 @@ InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, const Resol
     if (!notif_cap || !notif_cap->notification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
-    auto* notif = notif_cap->notification;
+    auto* notif = notif_cap->notification.get();
 
     auto op = static_cast<SendNotificationOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == SendNotificationOp::Derive) {
@@ -177,7 +179,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
     if (!recv_cap || !recv_cap->endpoint) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
-    Endpoint* ep = recv_cap->endpoint;
+    Endpoint* ep = recv_cap->endpoint.get();
 
     if (args.op == GENERIC_OP_DERIVE) {
         return handle_object_derive(ctx, resolved.slot, args);
@@ -212,7 +214,8 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            mint_send_endpoint_slot(out.slot, resolved.slot, ep, req_rights, badge, mode);
+            out.slot->emplace_data<SendEndpointData>(
+                resolved.slot, req_rights, recv_cap->endpoint, badge, mode);
             return InvocationOutcome::capAttached();
         }
 
@@ -247,7 +250,8 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
 
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = parent_send->mode;
-            mint_send_endpoint_slot(out.slot, in.slot, ep, req_rights, badge, mode);
+            out.slot->emplace_data<SendEndpointData>(
+                in.slot, req_rights, recv_cap->endpoint, badge, mode);
             return InvocationOutcome::capAttached();
         }
 

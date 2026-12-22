@@ -38,7 +38,7 @@ struct MsiInfo {
 struct IommuGroupEntry;
 
 struct PciDeviceEntry {
-    IRQHandlerSlot    irq_cslots[MAX_DEVICE_IRQS]{};
+    BoundDeviceIrqSlot irq_cslots[MAX_DEVICE_IRQS]{};
 
     std::uintptr_t    config_virt{0};
     IommuGroupEntry*  group{nullptr};

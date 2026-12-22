@@ -87,7 +87,7 @@ bool Endpoint::bind_notification(CapSlotPtr self_slot, CapSlotPtr notif_slot, No
     unbind_notification();
 
     bool ok = !ep_pin.is_null() && !notif_pin.is_null() &&
-              cap_bind_slot<BindingSlotKind::EndpointBoundNotif>(&bound_notif_cslot, &notif_pin, this, mask);
+              cap_bind_slot(&bound_notif_cslot, &notif_pin, mask);
     if (ok && has_send_waiters()) {
         signal_bound_notif();
     }
@@ -95,9 +95,7 @@ bool Endpoint::bind_notification(CapSlotPtr self_slot, CapSlotPtr notif_slot, No
 }
 
 void Endpoint::unbind_notification() {
-    if (!bound_notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&bound_notif_cslot);
-    }
+    bound_notif_cslot.reset();
 }
 
 void Endpoint::add_recv_waiter(Thread* thread) {

@@ -11,9 +11,7 @@ IRQHandler g_irq_handlers[256];
 IRQHandler::~IRQHandler() {
     unregisterHandler();
     inflight_handler = nullptr;
-    if (!notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&notif_cslot);
-    }
+    notif_cslot.reset();
 }
 
 bool IRQHandler::setNotification(CapSlotPtr notif_slot, NotifMask mask) {
@@ -21,22 +19,18 @@ bool IRQHandler::setNotification(CapSlotPtr notif_slot, NotifMask mask) {
     if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
     }
-    if (!notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&notif_cslot);
-    }
+    notif_cslot.reset();
     bool ok = true;
     if (notif_slot != nullptr) {
         ok = !notif_pin.is_null() &&
-             cap_bind_slot<BindingSlotKind::IrqNotif>(&notif_cslot, &notif_pin, this, mask);
+             cap_bind_slot(&notif_cslot, &notif_pin, mask);
     }
     return ok;
 }
 
 void IRQHandler::unregisterAndReset() {
     unregisterHandler();
-    if (!notif_cslot.is_null()) {
-        cdt_remove_and_reparent(&notif_cslot);
-    }
+    notif_cslot.reset();
     mask();
     pending = false;
     cap_ref_count_ = 0;

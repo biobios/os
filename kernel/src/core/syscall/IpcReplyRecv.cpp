@@ -336,7 +336,7 @@ DispatchDecision handle_recv_phase(
     if (!ep_cap->endpoint) {
         return return_phase2_error(SYS_ERR_INVALID);
     }
-    ep = ep_cap->endpoint;
+    ep = ep_cap->endpoint.get();
 
     OutputSlotResult recv_val = validate_recv_slot(cur, recv_cptr);
     if (recv_val.tier1_err != 0) {

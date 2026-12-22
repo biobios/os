@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/cap/Capability.hpp"
-#include "core/cap/BindingTraits.hpp"
 #include "core/mem/PageTableObject.hpp"
 #include "core/mem/IOPageTableObject.hpp"
 #include "core/mem/RamObject.hpp"
@@ -37,9 +36,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
     static_assert(sizeof(CdtRoot) == 16 && alignof(CdtRoot) == 8 && __is_standard_layout(CdtRoot));
     static_assert(sizeof(CdtLink) == 24 && alignof(CdtLink) == 8 && __is_standard_layout(CdtLink));
-    static_assert(sizeof(CdtLeaf<PageTableObject*>) == 32 && __is_standard_layout(CdtLeaf<PageTableObject*>));
-    static_assert(sizeof(CdtLeaf<PciDeviceEntry*>) == 32 && __is_standard_layout(CdtLeaf<PciDeviceEntry*>));
-    static_assert(sizeof(CdtLeaf<IOPageTableObject*>) == 32 && __is_standard_layout(CdtLeaf<IOPageTableObject*>));
+    static_assert(sizeof(PageTableObject::TableShadow) == 32 && __is_standard_layout(PageTableObject::TableShadow));
+    static_assert(sizeof(PageTableObject::FrameShadow) == 32 && __is_standard_layout(PageTableObject::FrameShadow));
+    static_assert(sizeof(IOPageTableObject::IoShadow) == 32 && __is_standard_layout(IOPageTableObject::IoShadow));
     static_assert(sizeof(CdtNode) == 32 && __is_standard_layout(CdtNode));
     static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_layout(CapSlot));
     static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be exactly 16 bytes");
@@ -77,14 +76,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
     // Verify CdtHeader / CdtRoot / CdtLeaf / CdtNode layout & CapType rules
     {
-        CdtLeaf<PageTableObject*> pt_tbl_node{};
-        pt_tbl_node.init_leaf(CapType::PtTableShadow, 313, nullptr);
+        PageTableObject::TableShadow pt_tbl_node{};
+        pt_tbl_node.init_leaf(CapType::PtTableShadow, 313, {});
         if (pt_tbl_node.type() != CapType::PtTableShadow || !pt_tbl_node.is_pt_table_shadow() || pt_tbl_node.is_pt_frame_shadow()) return 180;
         if (!pt_tbl_node.is_internal_cdt_node() || pt_tbl_node.is_null_node() || !pt_tbl_node.is_shadow_node()) return 181;
         if (pt_tbl_node.pt_shadow_index() != 313) return 182;
 
-        CdtLeaf<PciDeviceEntry*> pt_frame_node{};
-        pt_frame_node.init_leaf(CapType::PtFrameShadow, 42, nullptr);
+        PageTableObject::FrameShadow pt_frame_node{};
+        pt_frame_node.init_leaf(CapType::PtFrameShadow, 42, {});
         if (pt_frame_node.type() != CapType::PtFrameShadow || !pt_frame_node.is_pt_frame_shadow() || pt_frame_node.is_pt_table_shadow()) return 182;
         if (!pt_frame_node.is_internal_cdt_node() || !pt_frame_node.is_shadow_node() || pt_frame_node.pt_shadow_index() != 42) return 182;
 
@@ -111,8 +110,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::Ram)) != CapType::Null) return 247;
         if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::SendEndpoint)) != CapType::Null) return 248;
 
-        CdtLeaf<IOPageTableObject*> iopt_node{};
-        iopt_node.init_leaf(CapType::IoPtShadow, 511, nullptr);
+        IOPageTableObject::IoShadow iopt_node{};
+        iopt_node.init_leaf(CapType::IoPtShadow, 511, {});
         if (!iopt_node.is_io_pt_shadow() || !iopt_node.is_shadow_node() || iopt_node.is_pt_table_shadow()) return 245;
         if (iopt_node.pt_shadow_index() != 511) return 246;
 
@@ -126,23 +125,21 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(can_insert_parent(static_cast<CdtRoot*>(nullptr)));
         static_assert(can_insert_parent(static_cast<CdtNode*>(nullptr)));
         static_assert(can_insert_parent(static_cast<CapSlot*>(nullptr)));
-        static_assert(can_insert_parent(static_cast<SchedNodeSlot*>(nullptr)));
+        static_assert(can_insert_parent(static_cast<BoundOwnSchedSlot*>(nullptr)));
         static_assert(!can_insert_parent(static_cast<CdtLink*>(nullptr)));
-        static_assert(!can_insert_parent(static_cast<CdtLeaf<PageTableObject*>*>(nullptr)));
+        static_assert(!can_insert_parent(static_cast<PageTableObject::TableShadow*>(nullptr)));
         static_assert(can_revoke_parent(static_cast<CdtRoot*>(nullptr)));
         static_assert(can_revoke_parent(static_cast<CdtNode*>(nullptr)));
         static_assert(can_revoke_parent(static_cast<CapSlot*>(nullptr)));
         static_assert(!can_revoke_parent(static_cast<CdtLink*>(nullptr)));
-        static_assert(!can_revoke_parent(static_cast<CdtLeaf<PciDeviceEntry*>*>(nullptr)));
+        static_assert(!can_revoke_parent(static_cast<PageTableObject::FrameShadow*>(nullptr)));
 
         // CdtRoot insert, is_descendant_of, and cdt_revoke_children runtime check
         {
             CdtRoot root_anchor{};
             CapSlot f_parent, f_child;
-            init_frame_slot(&f_parent, 0x7000, 1, CapRights::ALL);
-            init_frame_slot(&f_child, 0x8000, 1, CapRights::ALL);
-            cdt_insert_child(&root_anchor, &f_parent);
-            cdt_insert_child(&f_parent, &f_child);
+            f_parent.emplace_data<FrameData>(&root_anchor, CapRights::ALL, 0x7000u, 1u);
+            f_child.emplace_data<FrameData>(&f_parent, CapRights::ALL, 0x8000u, 1u);
             if (root_anchor.first_child() != f_parent.cdt_link()) return 185;
             if (!is_descendant_of(&f_child, &f_parent)) return 185;
             if (is_descendant_of(&f_parent, &f_child)) return 185;
@@ -150,90 +147,71 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (root_anchor.first_child() != nullptr || !f_parent.is_null() || !f_child.is_null()) return 185;
         }
 
-        // cap_bind_slot guard checks: reject non-matching types; verify [15:8] placement and owner
+        // cap_bind_slot guard checks: reject non-matching types; verify Bound* CapType and typed owner
         Thread dummy_thread(0);
         SchedNode dummy_sched;
         CNode dummy_cnode(1, nullptr);
         Endpoint dummy_ep;
         CapSlot src_sched, src_frame, src_cnode, src_ram, src_recv;
-        PageTableSlot dst_pt_bind;
-        SchedNodeSlot dst_sched_bind;
-        SendEpSlot dst_ep_bind;
-        mint_object_cap_slot(&src_sched, nullptr, &dummy_sched, CapRights::ALL);
-        init_frame_slot(&src_frame, 0x1000, 1, CapRights::ALL);
-        mint_object_cap_slot(&src_cnode, nullptr, &dummy_cnode, CapRights::ALL);
-        mint_object_cap_slot(&src_ram, nullptr, &boot_ram);
-        mint_recv_endpoint_slot(&src_recv, nullptr, &dummy_ep);
+        BoundVSpaceSlot dst_pt_bind;
+        BoundOwnSchedSlot dst_sched_bind;
+        BoundFaultEpSlot dst_ep_bind;
+        src_sched.emplace_data<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&dummy_sched));
+        src_frame.emplace_data<FrameData>(nullptr, CapRights::ALL, 0x1000u, 1u);
+        src_cnode.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&dummy_cnode));
+        src_ram.emplace_data<RamData>(nullptr, CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL), retain_embedded(&boot_ram));
+        src_recv.emplace_data<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&dummy_ep));
 
-        // Compile-time BindingTraits / cap_bind_slot / binding_owner_as negative & positive checks
-        auto can_bind_3 = []<BindingSlotKind K, typename DestT, typename OwnerT>(
-            std::integral_constant<BindingSlotKind, K>, DestT*, OwnerT*) consteval -> bool {
+        // Compile-time cap_bind_slot overload negative & positive checks
+        auto can_bind_ptr = []<typename DestT, typename OwnerT>(DestT*, OwnerT*) consteval -> bool {
             return requires(DestT* d, CapSlotPtr s, OwnerT* o) {
-                cap_bind_slot<K>(d, s, o);
+                cap_bind_slot(d, s, o);
             };
         };
-        auto can_bind_4 = []<BindingSlotKind K, typename DestT, typename OwnerT>(
-            std::integral_constant<BindingSlotKind, K>, DestT*, OwnerT*) consteval -> bool {
-            return requires(DestT* d, CapSlotPtr s, OwnerT* o, NotifMask mask) {
-                cap_bind_slot<K>(d, s, o, mask);
+        auto can_bind_mask = []<typename DestT>(DestT*) consteval -> bool {
+            return requires(DestT* d, CapSlotPtr s, NotifMask m) {
+                cap_bind_slot(d, s, m);
             };
         };
-        auto can_get_owner = []<BindingSlotKind K, typename SlotT>(
-            std::integral_constant<BindingSlotKind, K>, SlotT*) consteval -> bool {
-            return requires(const SlotT* c) {
-                c->template binding_owner_as<K>();
-            };
-        };
-
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::None>{}, static_cast<CapSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<CapSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<PageTableSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<SchedNodeSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::None>{}, static_cast<SchedNodeSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}, static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::EndpointBoundNotif>{}, static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeBoundNotif>{}, static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IrqNotif>{}, static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupFaultNotif>{}, static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<SchedNodeSlot*>(nullptr)));
-        static_assert(can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<SchedNodeSlot*>(nullptr)));
-        static_assert(!can_get_owner(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadVSpace>{}, static_cast<SchedNodeSlot*>(nullptr)));
-        static_assert(can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<SchedNodeSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<SchedNodeSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::SchedNodeCallee>{}, static_cast<SchedNodeSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<SchedNodeSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::IommuGroupIoas>{}, static_cast<IOPageTableSlot*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
-        static_assert(!can_bind_3(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<SendNotifSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadVSpace>{}, static_cast<PageTableSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadOwnSchedNode>{}, static_cast<SchedNodeSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::ThreadFaultNotif>{}, static_cast<SendNotifSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_4(std::integral_constant<BindingSlotKind, BindingSlotKind::NotifParent>{}, static_cast<SendNotifSlot*>(nullptr), static_cast<Notification*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<CapSlot*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<BoundVSpaceSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<BoundOwnSchedSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<BoundCalleeSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<BoundIoasSlot*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
+        static_assert(!can_bind_ptr(static_cast<SendNotifSlot*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundVSpaceSlot*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundFaultEpSlot*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundOwnSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundCalleeSchedSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundIoasSlot*>(nullptr), static_cast<IommuGroupEntry*>(nullptr)));
+        static_assert(can_bind_ptr(static_cast<BoundDeviceIrqSlot*>(nullptr), static_cast<PciDeviceEntry*>(nullptr)));
+        static_assert(can_bind_mask(static_cast<SendNotifSlot*>(nullptr)));
+        static_assert(!can_bind_mask(static_cast<BoundVSpaceSlot*>(nullptr)));
+        static_assert(!can_bind_mask(static_cast<BoundOwnSchedSlot*>(nullptr)));
+        static_assert(!can_bind_mask(static_cast<BoundCalleeSchedSlot*>(nullptr)));
 
         // 3-state SchedNodeState enum values
         static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_START) == 0);
         static_assert(static_cast<std::uint8_t>(SchedNodeState::RUNNING) == 1);
         static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_RETURN) == 2);
 
-        if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_pt_bind, &src_sched, &dummy_thread)) return 188;
-        if (cap_bind_slot<BindingSlotKind::ThreadVSpace>(&dst_pt_bind, &src_frame, &dummy_thread)) return 189;
-        if (cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_sched_bind, &src_cnode, &dummy_thread)) return 190;
-        if (cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_sched_bind, &src_ram, &dummy_thread)) return 191;
-        if (cap_bind_slot<BindingSlotKind::ThreadFaultEp>(&dst_ep_bind, &src_recv, &dummy_thread)) return 192;
-        if (cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_sched_bind, &src_sched, static_cast<Thread*>(nullptr))) return 197;
-        if (!cap_bind_slot<BindingSlotKind::ThreadOwnSchedNode>(&dst_sched_bind, &src_sched, &dummy_thread)) return 193;
-        if (!dst_sched_bind.is_kernel_binding() || dst_sched_bind.binding_kind() != BindingSlotKind::ThreadOwnSchedNode) return 194;
-        if (((dst_sched_bind.flags() >> 8) & 0xFFULL) != static_cast<std::uint64_t>(BindingSlotKind::ThreadOwnSchedNode)) return 195;
-        if (dst_sched_bind.binding_owner_as<BindingSlotKind::ThreadOwnSchedNode>() != &dummy_thread) return 196;
-        if (dst_sched_bind.binding_owner_as<BindingSlotKind::SchedNodeCallee>() != nullptr) return 198;
+        if (cap_bind_slot(&dst_pt_bind, &src_sched, &dummy_thread)) return 188;
+        if (cap_bind_slot(&dst_pt_bind, &src_frame, &dummy_thread)) return 189;
+        if (cap_bind_slot(&dst_sched_bind, &src_cnode, &dummy_thread)) return 190;
+        if (cap_bind_slot(&dst_sched_bind, &src_ram, &dummy_thread)) return 191;
+        if (cap_bind_slot(&dst_ep_bind, &src_recv, &dummy_thread)) return 192;
+        if (cap_bind_slot(&dst_sched_bind, &src_sched, static_cast<Thread*>(nullptr))) return 197;
+        if (!cap_bind_slot(&dst_sched_bind, &src_sched, &dummy_thread)) return 193;
+        if (dst_sched_bind.type() != CapType::BoundThreadOwnSched) return 194;
+        if (dst_sched_bind.get()->owner != &dummy_thread) return 196;
 
-        cdt_remove_and_reparent(&dst_sched_bind);
-        cdt_remove_and_reparent(&src_sched);
-        cdt_remove_and_reparent(&src_cnode);
-        cdt_remove_and_reparent(&src_ram);
-        cdt_remove_and_reparent(&src_recv);
+        dst_sched_bind.reset();
+        src_sched.reset();
+        src_cnode.reset();
+        src_ram.reset();
+        src_recv.reset();
 
-        // SchedNodeCallee binding & intermediate CDT Revoke on paused 3-node chain F -> B -> C
+        // BoundCalleeSchedSlot binding & intermediate CDT Revoke on paused 3-node chain F -> B -> C
         {
             SchedNode nf, nb, nc;
             nf.add_ref();
@@ -252,23 +230,23 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root()) return 420;
 
             CapSlot cap_f, cap_b, cap_c, cap_nf, cap_nb;
-            mint_object_cap_slot(&cap_f, nullptr, &nf, CapRights::ALL);
-            mint_object_cap_slot(&cap_b, nullptr, &nb, CapRights::ALL);
-            mint_object_cap_slot(&cap_c, nullptr, &nc, CapRights::ALL);
-            mint_send_notification_slot(&cap_nf, nullptr, &notif_f, CapRights::ALL, 0x1ULL, 0);
-            mint_send_notification_slot(&cap_nb, nullptr, &notif_b, CapRights::ALL, 0x2ULL, 0);
+            cap_f.emplace_data<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&nf));
+            cap_b.emplace_data<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&nb));
+            cap_c.emplace_data<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&nc));
+            cap_nf.emplace_data<SendNotificationData>(nullptr, CapRights::ALL, retain_embedded(&notif_f), 0x1ULL, 0ULL);
+            cap_nb.emplace_data<SendNotificationData>(nullptr, CapRights::ALL, retain_embedded(&notif_b), 0x2ULL, 0ULL);
 
-            if (!cap_bind_slot<BindingSlotKind::SchedNodeBoundNotif>(&nf.bound_notif_cslot, &cap_nf, &nf, NotifMask{0x1ULL, 0})) return 435;
-            if (!cap_bind_slot<BindingSlotKind::SchedNodeBoundNotif>(&nb.bound_notif_cslot, &cap_nb, &nb, NotifMask{0x2ULL, 0})) return 436;
+            if (!cap_bind_slot(&nf.bound_notif_cslot, &cap_nf, NotifMask{0x1ULL, 0})) return 435;
+            if (!cap_bind_slot(&nb.bound_notif_cslot, &cap_nb, NotifMask{0x2ULL, 0})) return 436;
 
             SchedDomain tmp_dom{};
-            if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&nf.callee_cslot, &cap_b, &nf)) return 421;
+            if (!cap_bind_slot(&nf.callee_cslot, &cap_b, &nf)) return 421;
             tmp_dom.push_leaf(nullptr, &nf);
-            if (!cap_bind_slot<BindingSlotKind::SchedNodeCallee>(&nb.callee_cslot, &cap_c, &nb)) return 422;
+            if (!cap_bind_slot(&nb.callee_cslot, &cap_c, &nb)) return 422;
             tmp_dom.push_leaf(&nf, &nb);
             tmp_dom.push_leaf(&nb, &nc);
 
-            if (nf.callee_cslot.binding_owner_as<BindingSlotKind::SchedNodeCallee>() != &nf) return 423;
+            if (nf.callee_cslot.type() != CapType::BoundSchedCallee || nf.callee_cslot.get()->owner != &nf) return 423;
             if (nf.get_bound_callee() != &nb || nb.get_bound_callee() != &nc) return 424;
 
             // Revoke B's CDT children -> revokes nf.callee_cslot while B and C stay alive
@@ -288,13 +266,13 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (nc.get_state() != SchedNodeState::WAIT_START || nc.get_caller() != nullptr) return 433;
             if (!nb.callee_cslot.is_null()) return 434;
 
-            cdt_remove_and_reparent(&nb.bound_notif_cslot);
-            cdt_remove_and_reparent(&nf.bound_notif_cslot);
-            cdt_remove_and_reparent(&cap_nb);
-            cdt_remove_and_reparent(&cap_nf);
-            cdt_remove_and_reparent(&cap_c);
-            cdt_remove_and_reparent(&cap_b);
-            cdt_remove_and_reparent(&cap_f);
+            nb.bound_notif_cslot.reset();
+            nf.bound_notif_cslot.reset();
+            cap_nb.reset();
+            cap_nf.reset();
+            cap_c.reset();
+            cap_b.reset();
+            cap_f.reset();
             // Release extra keep-alive refs without deleting stack objects
             notif_b.on_recv_cap_destroyed();
             notif_f.on_recv_cap_destroyed();
@@ -375,22 +353,30 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             ep.has_comm_right(CommRights::GRANT);
         });
 
+        constexpr CapRights io_init_rights = CapRights::for_ioport(
+            SlotRights::DUPLICATE | SlotRights::REVOKE,
+            CommRights::ALL,
+            ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
         CapSlot io_slot;
-        init_ioport_slot(&io_slot, 0x3F8, 8);
+        io_slot.emplace_data<IOPortData>(nullptr, io_init_rights, 0x3F8u, 8u);
         auto io_cap = TypedCap<IOPortData>::from(&io_slot);
         if (!io_cap) return 328;
         if (!io_cap.has_right(ObjectRights::IOPort::PORT_IN) || !io_cap.has_right(ObjectRights::IOPort::PORT_OUT)) return 329;
         if (!io_cap.has_slot_right(SlotRights::DUPLICATE | SlotRights::REVOKE) || !io_cap.has_comm_right(CommRights::GRANT)) return 330;
         TypedCap<FrameData> empty_frame{};
         if (empty_frame.has_right(ObjectRights::Memory::READ)) return 331;
-        cdt_remove_and_reparent(&io_slot);
+        io_slot.reset();
     }
 
     CapSlot test_ram_slot;
-    CapSlot* slice_slot = &test_ram_slot;
     // Slice 32 pages (128KB) from boot_ram for isolated lifecycle tests
-    RamObject* test_ram = boot_ram.slice(32, slice_slot);
-    if (!test_ram) return 1;
+    RefPtr<RamObject> test_ram_ref = boot_ram.slice(32);
+    if (!test_ram_ref) return 1;
+    RamObject* test_ram = test_ram_ref.get();
+    test_ram_slot.emplace_data<RamData>(
+        boot_ram.children_root_ptr(),
+        CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+        std::move(test_ram_ref));
     if (test_ram_slot.type() != CapType::Ram) return 2;
     if (!test_ram_slot.can_duplicate()) return 3;
 
@@ -398,24 +384,19 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 2: Hierarchical CDT operations & reparenting
     // -------------------------------------------------------------------------
     CapSlot root_slot;
-    init_frame_slot(&root_slot, 0x10000000, 4, CapRights::ALL);
+    root_slot.emplace_data<FrameData>(nullptr, CapRights::ALL, 0x10000000u, 4u);
 
     CapSlot childA, childB, grandA1, grandA2;
-    init_frame_slot(&childA, 0x10000000, 2, CapRights::ALL);
-    init_frame_slot(&childB, 0x10001000, 1, CapRights::ALL);
-    init_frame_slot(&grandA1, 0x10000000, 1, CapRights::ALL);
-    init_frame_slot(&grandA2, 0x10000000, 1, CapRights::ALL);
-
-    cdt_insert_child(&root_slot, &childA);
-    cdt_insert_child(&root_slot, &childB);
-    cdt_insert_child(&childA, &grandA1);
-    cdt_insert_child(&childA, &grandA2);
+    childA.emplace_data<FrameData>(&root_slot, CapRights::ALL, 0x10000000u, 2u);
+    childB.emplace_data<FrameData>(&root_slot, CapRights::ALL, 0x10001000u, 1u);
+    grandA1.emplace_data<FrameData>(&childA, CapRights::ALL, 0x10000000u, 1u);
+    grandA2.emplace_data<FrameData>(&childA, CapRights::ALL, 0x10000000u, 1u);
 
     if (root_slot.first_child() != childB.cdt_link()) return 10;
     if (childB.next_sibling() != childA.cdt_link()) return 11;
     if (childA.parent() != root_slot.cdt_header()) return 12;
 
-    cdt_remove_and_reparent(&childA);
+    childA.reset();
     if (!childA.is_null()) return 16;
     if (grandA1.parent() != root_slot.cdt_header() || grandA2.parent() != root_slot.cdt_header()) return 18;
 
@@ -428,22 +409,26 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // -------------------------------------------------------------------------
     {
         CapSlot sub_cap1, sub_cap2, frame_in_sub;
-        RamObject* sub_ram = test_ram->slice(4, &sub_cap1);
-        if (!sub_ram) return 30;
+        RefPtr<RamObject> sub_ram_ref = test_ram->slice(4);
+        if (!sub_ram_ref) return 30;
+        RamObject* sub_ram = sub_ram_ref.get();
+        sub_cap1.emplace_data<RamData>(
+            test_ram->children_root_ptr(),
+            CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+            std::move(sub_ram_ref));
         if (!cap_copy_slot(&sub_cap2, &sub_cap1, CapRights::ALL)) return 31;
 
         PhysFrame fphys{};
         if (!sub_ram->alloc_back_pages(1, fphys)) return 32;
-        init_frame_slot(&frame_in_sub, fphys.raw(), 1, CapRights::ALL);
-        cdt_insert_child(sub_ram->children_root_ptr(), &frame_in_sub);
+        frame_in_sub.emplace_data<FrameData>(sub_ram->children_root_ptr(), CapRights::ALL, fphys.raw(), 1u);
 
         // Delete original sub_cap1: sub_ram stays alive via sub_cap2
-        cdt_remove_and_reparent(&sub_cap1);
+        sub_cap1.reset();
         if (!sub_cap1.is_null() || sub_cap2.is_null()) return 33;
         if (sub_ram->get_ref_count() != 1) return 34;
 
         // Delete last sub_cap2: sub_ram's surviving children reparent to test_ram
-        cdt_remove_and_reparent(&sub_cap2);
+        sub_cap2.reset();
         if (!sub_cap2.is_null()) return 35;
         if (frame_in_sub.is_null()) return 36;
         if (frame_in_sub.parent() != test_ram->children_root_ptr()->cdt_header()) return 37;
@@ -458,14 +443,16 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 4: Shadow-Slot 32KB PageTableObject + Copy-Delete preservation
     // -------------------------------------------------------------------------
     {
-        PageTableObject* pd = test_ram->retype_pagetable(2);
-        PageTableObject* pt = test_ram->retype_pagetable(1);
-        if (!pd || !pt) return 50;
+        RefPtr<PageTableObject> pd_ref = test_ram->retype_pagetable(2);
+        RefPtr<PageTableObject> pt_ref = test_ram->retype_pagetable(1);
+        if (!pd_ref || !pt_ref) return 50;
+        PageTableObject* pd = pd_ref.get();
+        PageTableObject* pt = pt_ref.get();
         if ((pd->phys_addr().raw() & PAGE_MASK) != 0) return 51;
         if ((pt->phys_addr().raw() & PAGE_MASK) != 0) return 52;
 
         CapSlot pt_cap, pt_cap_copy;
-        adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt, 1, CapRights::ALL);
+        pt_cap.emplace_data<PageTableData>(CapType::PageTable, test_ram->children_root_ptr(), CapRights::ALL, std::move(pt_ref));
 
         if (pd->map_child_table(10, &pt_cap) != 0) return 53;
         if (pt->get_ref_count() != 2) return 54;
@@ -475,15 +462,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         // Copy + Delete original pt_cap: mapping in pd must survive!
         if (!cap_copy_slot(&pt_cap_copy, &pt_cap, CapRights::ALL)) return 56;
-        cdt_remove_and_reparent(&pt_cap);
+        pt_cap.reset();
         if (!pt_cap.is_null() || !(*pd->hw_table())[10].isPresent()) return 57;
 
         // Map a multi-page frame at offset 1
         CapSlot f_orig, f_copy;
         PhysFrame fp{};
         if (!test_ram->alloc_back_pages(2, fp)) return 58;
-        init_frame_slot(&f_orig, fp.raw(), 2, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &f_orig);
+        f_orig.emplace_data<FrameData>(test_ram->children_root_ptr(), CapRights::ALL, fp.raw(), 2u);
 
         if (pt->map_frame(3, &f_orig, 1, 0x01) != 0) return 59;
         if (!(*pt->hw_table())[3].isPresent()) return 60;
@@ -493,10 +479,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         // Copy + Delete f_orig: frame mapping in pt must survive!
         if (!cap_copy_slot(&f_copy, &f_orig, CapRights::ALL)) return 62;
-        cdt_remove_and_reparent(&f_orig);
+        f_orig.reset();
         if (!f_orig.is_null() || !(*pt->hw_table())[3].isPresent()) return 63;
 
-        // Revoke pt_cap_copy (Wait: pd's shadow[10] was reparented to test_ram->children_root_, not under pt_cap_copy)
         // Test explicit Unmap on pd & pt
         if (pt->unmap_entry(3) != 0) return 64;
         if ((*pt->hw_table())[3].isPresent()) return 65;
@@ -508,7 +493,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
         // Destroy pd, pt, f_copy via test_ram->reset()
         CapSlot pd_cap;
-        adopt_new_object_slot(&pd_cap, test_ram->children_root_ptr(), pd, 2, CapRights::ALL);
+        pd_cap.emplace_data<PageTableData>(CapType::PageTable, test_ram->children_root_ptr(), CapRights::ALL, std::move(pd_ref));
         test_ram->reset();
         if (!pd_cap.is_null() || !pt_cap_copy.is_null() || !f_copy.is_null()) return 69;
     }
@@ -517,28 +502,27 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 5: Double-ended RamObject front/back allocation, boundaries & reset
     // -------------------------------------------------------------------------
     {
-        Notification* n1 = test_ram->retype_notification();
-        Endpoint* ep1 = test_ram->retype_endpoint();
-        SchedNode* b1 = test_ram->retype_sched_node();
-        CNode* cn1 = test_ram->retype_cnode(2);
-        TCB* t1 = test_ram->retype_tcb();
-        PageTableObject* pt1 = test_ram->retype_pagetable(1);
+        RefPtr<Notification> n1 = test_ram->retype_notification();
+        RefPtr<Endpoint> ep1 = test_ram->retype_endpoint();
+        RefPtr<SchedNode> b1 = test_ram->retype_sched_node();
+        RefPtr<CNode> cn1 = test_ram->retype_cnode(2);
+        RefPtr<TCB> t1 = test_ram->retype_tcb();
+        RefPtr<PageTableObject> pt1 = test_ram->retype_pagetable(1);
         if (!n1 || !ep1 || !b1 || !cn1 || !t1 || !pt1) return 70;
         if (test_ram->front_offset() == 0) return 71;
 
         CapSlot n_cap, ep_cap, b_cap, cn_cap, t_cap, pt_cap;
-        adopt_new_recv_notification_slot(&n_cap, test_ram->children_root_ptr(), n1, CapRights::ALL);
-        adopt_new_recv_endpoint_slot(&ep_cap, test_ram->children_root_ptr(), ep1, CapRights::ALL);
-        adopt_new_object_slot(&b_cap, test_ram->children_root_ptr(), b1, CapRights::ALL);
-        adopt_new_object_slot(&cn_cap, test_ram->children_root_ptr(), cn1, CapRights::ALL);
-        adopt_new_object_slot(&t_cap, test_ram->children_root_ptr(), t1, CapRights::ALL);
-        adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt1, 1, CapRights::ALL);
+        n_cap.emplace_data<RecvNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(n1));
+        ep_cap.emplace_data<RecvEndpointData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(ep1));
+        b_cap.emplace_data<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(b1));
+        cn_cap.emplace_data<CNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(cn1));
+        t_cap.emplace_data<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(t1));
+        pt_cap.emplace_data<PageTableData>(CapType::PageTable, test_ram->children_root_ptr(), CapRights::ALL, std::move(pt1));
 
         PhysFrame fp{};
         if (!test_ram->alloc_back_pages(1, fp)) return 72;
         CapSlot fr_cap;
-        init_frame_slot(&fr_cap, fp.raw(), 1, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &fr_cap);
+        fr_cap.emplace_data<FrameData>(test_ram->children_root_ptr(), CapRights::ALL, fp.raw(), 1u);
         // front_offset_ < 4096 (1 page), back used 5 (PT) + 1 (Frame) = 6 pages -> remaining = 25 pages
         if (test_ram->remaining_pages() != 25) return 73;
 
@@ -550,14 +534,18 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // Overflow & 1-page Slice(0) non-pollution boundary checks
         PhysFrame dummy_phys{};
         if (test_ram->alloc_back_pages(1ULL << 52, dummy_phys) != nullptr) return 76;
-        CapSlot dummy_slot;
-        if (test_ram->slice(1ULL << 52, &dummy_slot) != nullptr) return 77;
+        if (test_ram->slice(1ULL << 52)) return 77;
         if (test_ram->front_offset() != 0 || test_ram->remaining_pages() != 32) return 78;
 
         CapSlot one_page_cap;
-        RamObject* one_page = test_ram->slice(1, &one_page_cap);
-        if (!one_page) return 79;
-        if (one_page->slice(0, &dummy_slot) != nullptr) return 80;
+        RefPtr<RamObject> one_page_ref = test_ram->slice(1);
+        if (!one_page_ref) return 79;
+        RamObject* one_page = one_page_ref.get();
+        one_page_cap.emplace_data<RamData>(
+            test_ram->children_root_ptr(),
+            CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+            std::move(one_page_ref));
+        if (one_page->slice(0)) return 80;
         if (one_page->front_offset() != 0 || one_page->remaining_pages() != 1) return 81;
         if (!one_page->alloc_back_pages(1, dummy_phys)) return 82;
 
@@ -569,9 +557,11 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 5b: Unified TCB/Thread layout, CallNode multiple inheritance & get_pml4_phys
     // -------------------------------------------------------------------------
     {
-        Thread* t = test_ram->retype_tcb();
-        PageTableObject* pt4 = test_ram->retype_pagetable(4);
-        if (!t || !pt4) return 332;
+        RefPtr<Thread> t_ref = test_ram->retype_tcb();
+        RefPtr<PageTableObject> pt4_ref = test_ram->retype_pagetable(4);
+        if (!t_ref || !pt4_ref) return 332;
+        Thread* t = t_ref.get();
+        PageTableObject* pt4 = pt4_ref.get();
         if (t->kind() != KernelObjectKind::TCB || t->get_ref_count() != 1) return 333;
         if (t->get_pml4_phys() != PhysFrame::null()) return 334;
 
@@ -580,13 +570,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (as_thread(cn) != t || as_thread(static_cast<CallNode*>(nullptr)) != nullptr) return 336;
 
         CapSlot pt_cap, t_cap;
-        adopt_new_object_slot(&pt_cap, test_ram->children_root_ptr(), pt4, 4, CapRights::ALL);
-        adopt_new_object_slot(&t_cap, test_ram->children_root_ptr(), t, CapRights::ALL);
+        pt_cap.emplace_data<PageTableData>(CapType::VSpace, test_ram->children_root_ptr(), CapRights::ALL, std::move(pt4_ref));
+        t_cap.emplace_data<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
 
-        if (!cap_bind_slot<BindingSlotKind::ThreadVSpace>(&t->vspace_cslot, &pt_cap, t)) return 337;
+        if (!cap_bind_slot(&t->vspace_cslot, &pt_cap, t)) return 337;
+        if (t->vspace_cslot.type() != CapType::BoundThreadVSpace) return 337;
         if (t->get_pml4_phys() != pt4->phys_addr()) return 338;
 
-        cdt_remove_and_reparent(&t->vspace_cslot);
+        t->vspace_cslot.reset();
         if (t->get_pml4_phys() != PhysFrame::null()) return 339;
 
         test_ram->reset();
@@ -598,7 +589,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     {
         Endpoint ep;
         CapSlot recv_slot;
-        mint_recv_endpoint_slot(&recv_slot, &root_slot, &ep);
+        recv_slot.emplace_data<RecvEndpointData>(&root_slot, CapRights::ALL, retain_embedded(&ep));
 
         if (ep.recv_cap_count() != 1) return 91;
         if (ep.send_cap_count() != 0) return 92;
@@ -608,7 +599,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (ep.recv_cap_count() != 2) return 94;
 
         CapSlot send_slot1;
-        mint_send_endpoint_slot(&send_slot1, &recv_slot, &ep, CapRights::ALL, 100);
+        send_slot1.emplace_data<SendEndpointData>(&recv_slot, CapRights::ALL, retain_embedded(&ep), 100ULL, 0ULL);
         if (ep.send_cap_count() != 1) return 95;
 
         CapSlot send_child1;
@@ -616,7 +607,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (ep.send_cap_count() != 2) return 97;
 
         CapSlot send_from_replica;
-        mint_send_endpoint_slot(&send_from_replica, &recv_replica, &ep, CapRights::ALL, 200);
+        send_from_replica.emplace_data<SendEndpointData>(&recv_replica, CapRights::ALL, retain_embedded(&ep), 200ULL, 0ULL);
         if (ep.send_cap_count() != 3) return 98;
 
         cdt_revoke_subtree(&recv_replica);
@@ -631,7 +622,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (!send_slot1.is_null() || !recv_replica.is_null()) return 114;
         if (ep.send_cap_count() != 0 || ep.recv_cap_count() != 1) return 116;
 
-        cdt_remove_and_reparent(&recv_slot);
+        recv_slot.reset();
         if (!recv_slot.is_null() || ep.recv_cap_count() != 0) return 118;
     }
 
@@ -647,20 +638,22 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             Endpoint sentinel_ep;
             CapSlot head_slot;
 
-            CNode* prev = test_ram->retype_cnode(1);
-            if (!prev) return 200;
-            adopt_new_object_slot(&head_slot, test_ram->children_root_ptr(), prev, CapRights::ALL);
+            RefPtr<CNode> prev_ref = test_ram->retype_cnode(1);
+            if (!prev_ref) return 200;
+            CNode* prev = prev_ref.get();
+            head_slot.emplace_data<CNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
 
             for (std::size_t i = 1; i < kChainDepth; ++i) {
-                CNode* next = test_ram->retype_cnode(1);
-                if (!next) return 201;
-                adopt_new_object_slot(prev->getSlot(0), nullptr, next, CapRights::ALL);
+                RefPtr<CNode> next_ref = test_ram->retype_cnode(1);
+                if (!next_ref) return 201;
+                CNode* next = next_ref.get();
+                prev->getSlot(0)->emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
                 prev = next;
             }
-            mint_recv_endpoint_slot(prev->getSlot(0), nullptr, &sentinel_ep, CapRights::ALL);
+            prev->getSlot(0)->emplace_data<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
             if (sentinel_ep.recv_cap_count() != 1) return 202;
 
-            cdt_remove_and_reparent(&head_slot);
+            head_slot.reset();
             if (!head_slot.is_null() || sentinel_ep.recv_cap_count() != 0) return 203;
         }
 
@@ -669,19 +662,21 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         {
             Endpoint sentinel_ep;
             CapSlot revoke_root_slot, head_slot;
-            init_frame_slot(&revoke_root_slot, 0x20000000, 1, CapRights::ALL);
+            revoke_root_slot.emplace_data<FrameData>(nullptr, CapRights::ALL, 0x20000000u, 1u);
 
-            CNode* prev = test_ram->retype_cnode(1);
-            if (!prev) return 210;
-            adopt_new_object_slot(&head_slot, &revoke_root_slot, prev, CapRights::ALL);
+            RefPtr<CNode> prev_ref = test_ram->retype_cnode(1);
+            if (!prev_ref) return 210;
+            CNode* prev = prev_ref.get();
+            head_slot.emplace_data<CNodeData>(&revoke_root_slot, CapRights::ALL, std::move(prev_ref));
 
             for (std::size_t i = 1; i < kChainDepth; ++i) {
-                CNode* next = test_ram->retype_cnode(1);
-                if (!next) return 211;
-                adopt_new_object_slot(prev->getSlot(0), nullptr, next, CapRights::ALL);
+                RefPtr<CNode> next_ref = test_ram->retype_cnode(1);
+                if (!next_ref) return 211;
+                CNode* next = next_ref.get();
+                prev->getSlot(0)->emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
                 prev = next;
             }
-            mint_recv_endpoint_slot(prev->getSlot(0), nullptr, &sentinel_ep, CapRights::ALL);
+            prev->getSlot(0)->emplace_data<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
             if (sentinel_ep.recv_cap_count() != 1) return 212;
 
             cdt_revoke_subtree(&revoke_root_slot);
@@ -692,9 +687,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // 7c. 300-deep CDT derivation chain inside a 512-slot CNode
         test_ram->reset();
         {
-            CNode* flat_cn = test_ram->retype_cnode(9); // 512 slots
+            RefPtr<CNode> flat_cn = test_ram->retype_cnode(9); // 512 slots
             if (!flat_cn) return 220;
-            init_frame_slot(flat_cn->getSlot(0), 0x30000000, 1, CapRights::ALL);
+            flat_cn->getSlot(0)->emplace_data<FrameData>(nullptr, CapRights::ALL, 0x30000000u, 1u);
             for (std::size_t i = 1; i < kChainDepth; ++i) {
                 if (!cap_copy_slot(flat_cn->getSlot(i), flat_cn->getSlot(i - 1), CapRights::ALL)) return 221;
             }
@@ -703,8 +698,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             for (std::size_t i = 1; i < kChainDepth; ++i) {
                 if (!flat_cn->getSlot(i)->is_null()) return 223;
             }
-            cdt_remove_and_reparent(flat_cn->getSlot(0));
-            flat_cn->release();
+            flat_cn->getSlot(0)->reset();
         }
     }
 
@@ -713,17 +707,18 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // -------------------------------------------------------------------------
     {
         test_ram->reset();
-        CNode* holder_cn = test_ram->retype_cnode(2);
-        if (!holder_cn) return 230;
+        RefPtr<CNode> holder_cn_ref = test_ram->retype_cnode(2);
+        if (!holder_cn_ref) return 230;
+        CNode* holder_cn = holder_cn_ref.get();
 
         CapSlot* root_in_holder = holder_cn->getSlot(0);
-        init_frame_slot(root_in_holder, 0x40000000, 1, CapRights::ALL);
+        root_in_holder->emplace_data<FrameData>(nullptr, CapRights::ALL, 0x40000000u, 1u);
 
         Endpoint sentinel_ep;
-        mint_recv_endpoint_slot(holder_cn->getSlot(1), nullptr, &sentinel_ep, CapRights::ALL);
+        holder_cn->getSlot(1)->emplace_data<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
 
         CapSlot child_holder_cap;
-        adopt_new_object_slot(&child_holder_cap, root_in_holder, holder_cn, CapRights::ALL);
+        child_holder_cap.emplace_data<CNodeData>(root_in_holder, CapRights::ALL, std::move(holder_cn_ref));
 
         cdt_revoke_subtree(root_in_holder);
         if (!child_holder_cap.is_null()) return 231;
@@ -733,28 +728,35 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         // RamObject::reset() cascade reclamation of 64-deep CNode chain
         test_ram->reset();
         CapSlot sub_cap;
-        RamObject* sub_ram = test_ram->slice(16, &sub_cap);
-        if (!sub_ram) return 234;
+        RefPtr<RamObject> sub_ram_ref = test_ram->slice(16);
+        if (!sub_ram_ref) return 234;
+        RamObject* sub_ram = sub_ram_ref.get();
+        sub_cap.emplace_data<RamData>(
+            test_ram->children_root_ptr(),
+            CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+            std::move(sub_ram_ref));
 
         Endpoint sentinel_ep2;
         CapSlot sub_head_slot;
-        CNode* prev = sub_ram->retype_cnode(1);
-        if (!prev) return 235;
-        adopt_new_object_slot(&sub_head_slot, sub_ram->children_root_ptr(), prev, CapRights::ALL);
+        RefPtr<CNode> prev_ref = sub_ram->retype_cnode(1);
+        if (!prev_ref) return 235;
+        CNode* prev = prev_ref.get();
+        sub_head_slot.emplace_data<CNodeData>(sub_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
         for (std::size_t i = 1; i < 64; ++i) {
-            CNode* next = sub_ram->retype_cnode(1);
-            if (!next) return 236;
-            adopt_new_object_slot(prev->getSlot(0), nullptr, next, CapRights::ALL);
+            RefPtr<CNode> next_ref = sub_ram->retype_cnode(1);
+            if (!next_ref) return 236;
+            CNode* next = next_ref.get();
+            prev->getSlot(0)->emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
             prev = next;
         }
-        mint_recv_endpoint_slot(prev->getSlot(0), nullptr, &sentinel_ep2, CapRights::ALL);
+        prev->getSlot(0)->emplace_data<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep2));
         if (sentinel_ep2.recv_cap_count() != 1) return 237;
 
         sub_ram->reset();
         if (!sub_head_slot.is_null() || sentinel_ep2.recv_cap_count() != 0) return 238;
         if (sub_ram->front_offset() != 0 || sub_ram->remaining_pages() != 16) return 239;
 
-        cdt_remove_and_reparent(&sub_cap);
+        sub_cap.reset();
     }
 
     // -------------------------------------------------------------------------
@@ -764,34 +766,36 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         test_ram->reset();
         IommuGroupEntry dummy_group{};
         CapSlot iopt_root_slot, iopt_l1_slot, dma_frame_slot;
-        IOPageTableSlot bind_iopt_slot;
-        IOPageTableObject* iopt_root = test_ram->retype_io_pagetable(2);
-        IOPageTableObject* iopt_l1   = test_ram->retype_io_pagetable(1);
+        BoundIoasSlot bind_iopt_slot;
+        RefPtr<IOPageTableObject> iopt_root_ref = test_ram->retype_io_pagetable(2);
+        RefPtr<IOPageTableObject> iopt_l1_ref   = test_ram->retype_io_pagetable(1);
         PhysFrame dma_phys{};
-        if (!iopt_root || !iopt_l1 || !test_ram->alloc_back_pages(1, dma_phys, true)) return 250;
+        if (!iopt_root_ref || !iopt_l1_ref || !test_ram->alloc_back_pages(1, dma_phys, true)) return 250;
+        IOPageTableObject* iopt_root = iopt_root_ref.get();
+        IOPageTableObject* iopt_l1   = iopt_l1_ref.get();
 
-        adopt_new_object_slot(&iopt_root_slot, test_ram->children_root_ptr(), iopt_root);
-        adopt_new_object_slot(&iopt_l1_slot, test_ram->children_root_ptr(), iopt_l1);
-        init_frame_slot(&dma_frame_slot, dma_phys.raw(), 1, CapRights::ALL);
-        cdt_insert_child(test_ram->children_root_ptr(), &dma_frame_slot);
+        constexpr CapRights iopt_all = CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL);
+        iopt_root_slot.emplace_data<IOPageTableData>(test_ram->children_root_ptr(), iopt_all, std::move(iopt_root_ref));
+        iopt_l1_slot.emplace_data<IOPageTableData>(test_ram->children_root_ptr(), iopt_all, std::move(iopt_l1_ref));
+        dma_frame_slot.emplace_data<FrameData>(test_ram->children_root_ptr(), CapRights::ALL, dma_phys.raw(), 1u);
 
         if (iopt_root->map_child_table(511, &iopt_l1_slot) != 0) return 251;
         if (iopt_l1->map_frame(511, &dma_frame_slot, 0, IoMapFrameFlags::WRITE) != 0) return 252;
         if (!(*iopt_root->hw_table())[511].isPresent()) return 253;
         if (!(*iopt_l1->hw_table())[511].isPresent()) return 254;
-        if (!cap_bind_slot<BindingSlotKind::IommuGroupIoas>(&bind_iopt_slot, &iopt_root_slot, &dummy_group)) return 255;
-        if (bind_iopt_slot.binding_owner_as<BindingSlotKind::IommuGroupIoas>() != &dummy_group) return 327;
+        if (!cap_bind_slot(&bind_iopt_slot, &iopt_root_slot, &dummy_group)) return 255;
+        if (bind_iopt_slot.type() != CapType::BoundIommuGroupIoas || bind_iopt_slot.get()->owner != &dummy_group) return 327;
 
         cdt_revoke_subtree(&dma_frame_slot);
         if ((*iopt_l1->hw_table())[511].isPresent()) return 256;
-        cdt_remove_and_reparent(&dma_frame_slot);
+        dma_frame_slot.reset();
 
-        cdt_remove_and_reparent(&bind_iopt_slot);
+        bind_iopt_slot.reset();
         cdt_revoke_subtree(&iopt_l1_slot);
         if ((*iopt_root->hw_table())[511].isPresent()) return 257;
-        cdt_remove_and_reparent(&iopt_l1_slot);
+        iopt_l1_slot.reset();
 
-        cdt_remove_and_reparent(&iopt_root_slot);
+        iopt_root_slot.reset();
         test_ram->reset();
     }
 
@@ -846,23 +850,25 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 11: C++20 Result assignment, BAR shadow release & IOMMU/Switch invariants
     // -------------------------------------------------------------------------
     {
-        // 11a. BAR Frame PtFrameShadow release (dedicated CdtLeaf<PciDeviceEntry*>)
+        // 11a. BAR Frame PtFrameShadow release (dedicated CdtLeaf<RefPtr<PciDeviceEntry>>)
         test_ram->reset();
-        PageTableObject* pt_bar = test_ram->retype_pagetable(1);
-        if (!pt_bar) return 290;
+        RefPtr<PageTableObject> pt_bar_ref = test_ram->retype_pagetable(1);
+        if (!pt_bar_ref) return 290;
+        PageTableObject* pt_bar = pt_bar_ref.get();
         PciDeviceEntry dummy_dev{};
         dummy_dev.add_ref(); // ref_count = 1
         CapSlot pt_bar_cap, bar_frame_cap;
-        adopt_new_object_slot(&pt_bar_cap, test_ram->children_root_ptr(), pt_bar, 1, CapRights::ALL);
-        init_frame_slot(&bar_frame_cap, 0xE0000000ULL, 1, CapRights::ALL, FRAME_FLAG_IS_DEVICE, &dummy_dev); // ref = 2
-        cdt_insert_child(test_ram->children_root_ptr(), &bar_frame_cap);
+        pt_bar_cap.emplace_data<PageTableData>(CapType::PageTable, test_ram->children_root_ptr(), CapRights::ALL, std::move(pt_bar_ref));
+        bar_frame_cap.emplace_data<FrameData>(
+            test_ram->children_root_ptr(), CapRights::ALL,
+            0xE0000000ULL, 1u, FRAME_FLAG_IS_DEVICE, retain_embedded(&dummy_dev)); // ref = 2
         if (pt_bar->map_frame(7, &bar_frame_cap, 0, MapFrameFlags::WRITABLE) != 0) return 291; // ref = 3
         if (!pt_bar->frame_shadow_slots()[7].is_pt_frame_shadow() || pt_bar->frame_shadow_slots()[7].data() != &dummy_dev) return 292;
         if (dummy_dev.ref_count != 3) return 293;
         if (pt_bar->unmap_entry(7) != 0) return 294; // ref = 2
         if (dummy_dev.ref_count != 2 || pt_bar->frame_shadow_slots()[7].is_pt_frame_shadow() || pt_bar->frame_shadow_slots()[7].data() != nullptr) return 295;
-        cdt_remove_and_reparent(&bar_frame_cap); // ref = 1
-        cdt_remove_and_reparent(&pt_bar_cap);
+        bar_frame_cap.reset(); // ref = 1
+        pt_bar_cap.reset();
         if (dummy_dev.ref_count != 1) return 296;
         test_ram->reset();
 
@@ -962,13 +968,13 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             overlap_dev.bars[0].phys_base = 0xFEE00000ULL;
             overlap_dev.bars[0].size = 4096ULL;
             CapSlot odev_cap, odest_cap;
-            init_device_slot(&odev_cap, &overlap_dev, CapRights::ALL);
+            odev_cap.emplace_data<DeviceData>(nullptr, CapRights::ALL, retain_embedded(&overlap_dev), overlap_dev.segment_bdf());
             if (overlap_dev.derive_bar_frame(0, &odev_cap, &odest_cap) != SYS_ERR_PERM) return 313;
             if (oz::iommu::drhd_count() > 0) {
                 overlap_dev.bars[0].phys_base = oz::iommu::drhd_mmio_base(0) & ~0xFFFULL;
                 if (overlap_dev.derive_bar_frame(0, &odev_cap, &odest_cap) != SYS_ERR_PERM) return 314;
             }
-            cdt_remove_and_reparent(&odev_cap);
+            odev_cap.reset();
         }
 
         // 11f. PciDeviceEntry FLR state machine, ACS re-enable, ATS disable & IRQHandler exclusive MSI bind
@@ -1037,10 +1043,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             other_dev.config_virt = cfg_virt;
             other_dev.msi.present = true;
             CapSlot irq_cap;
-            init_irq_handler_slot(&irq_cap, 120, &excl_irq);
+            irq_cap.emplace_data<IRQHandlerData>(nullptr, CapRights::ALL, 120ULL, &excl_irq);
             if (other_dev.configure_msi(0, &irq_cap) != SYS_ERR_BUSY) return 326;
             excl_irq.clearHwMaskOwner(&flr_dev, 0);
-            cdt_remove_and_reparent(&irq_cap);
+            irq_cap.reset();
             test_ram->reset();
         }
     }
@@ -1049,28 +1055,35 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     // Test 12: Ownership APIs, Notif binding validation, Fault IPC guard, UB/type hardening
     // -------------------------------------------------------------------------
     {
-        // 12a. adopt_new_recv_notification_slot / mint_*_notification_slot / mint_*_endpoint_slot
+        // 12a. RefPtr + emplace_data ownership & refcount symmetry
         test_ram->reset();
-        Notification* n_owned = test_ram->retype_notification();
-        if (!n_owned) return 340;
+        RefPtr<Notification> n_owned_ref = test_ram->retype_notification();
+        if (!n_owned_ref) return 340;
+        Notification* n_owned = n_owned_ref.get();
         CapSlot adopt_slot, send_unmasked, send_masked;
-        adopt_new_recv_notification_slot(&adopt_slot, test_ram->children_root_ptr(), n_owned,
-                                         CapRights::for_recv_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::RecvNotification::ALL));
+        adopt_slot.emplace_data<RecvNotificationData>(
+            test_ram->children_root_ptr(),
+            CapRights::for_recv_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::RecvNotification::ALL),
+            std::move(n_owned_ref));
         if (n_owned->get_ref_count() != 1 || n_owned->recv_cap_count() != 1 || adopt_slot.parent() != test_ram->children_root_ptr()->cdt_header()) return 341;
-        mint_send_notification_slot(&send_unmasked, &adopt_slot, n_owned,
-                                    CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL), 0, 0);
-        mint_send_notification_slot(&send_masked, &adopt_slot, n_owned,
-                                    CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL), 0x10, 0x20);
+        send_unmasked.emplace_data<SendNotificationData>(
+            &adopt_slot,
+            CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
+            retain_embedded(n_owned), 0ULL, 0ULL);
+        send_masked.emplace_data<SendNotificationData>(
+            &adopt_slot,
+            CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
+            retain_embedded(n_owned), 0x10ULL, 0x20ULL);
         if (n_owned->get_ref_count() != 3 || n_owned->recv_cap_count() != 1 || send_unmasked.parent() != adopt_slot.cdt_header()) return 342;
 
         Endpoint ep_owned;
         CapSlot ep_recv_slot, ep_send_slot;
-        mint_recv_endpoint_slot(&ep_recv_slot, &adopt_slot, &ep_owned);
+        ep_recv_slot.emplace_data<RecvEndpointData>(&adopt_slot, CapRights::ALL, retain_embedded(&ep_owned));
         if (ep_owned.get_ref_count() != 2 || ep_owned.recv_cap_count() != 1) return 343;
-        mint_send_endpoint_slot(&ep_send_slot, &ep_recv_slot, &ep_owned, CapRights::ALL, 7);
+        ep_send_slot.emplace_data<SendEndpointData>(&ep_recv_slot, CapRights::ALL, retain_embedded(&ep_owned), 7ULL, 0ULL);
         if (ep_owned.get_ref_count() != 3 || ep_owned.send_cap_count() != 1) return 344;
-        cdt_remove_and_reparent(&ep_send_slot);
-        cdt_remove_and_reparent(&ep_recv_slot);
+        ep_send_slot.reset();
+        ep_recv_slot.reset();
         if (ep_owned.get_ref_count() != 1 || ep_owned.recv_cap_count() != 0 || ep_owned.send_cap_count() != 0) return 345;
 
         // 12b. validate_notification_binding (128-bit SendNotification)
@@ -1078,7 +1091,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (v_null.error != 0 || v_null.notification != nullptr || v_null.effective_mask.non_zero()) return 346;
         CapSlot empty_slot, non_notif_slot;
         if (validate_notification_binding(&empty_slot, 1, 0).error != SYS_ERR_INVALID) return 347;
-        init_frame_slot(&non_notif_slot, 0x5000, 1, CapRights::ALL);
+        non_notif_slot.emplace_data<FrameData>(nullptr, CapRights::ALL, 0x5000u, 1u);
         if (validate_notification_binding(&non_notif_slot, 1, 0).error != SYS_ERR_INVALID_TYPE) return 348;
         if (validate_notification_binding(&adopt_slot, 1, 0).error != SYS_ERR_INVALID_TYPE) return 349;
         if (validate_notification_binding(&send_unmasked, 0, 0).error != SYS_ERR_INVALID) return 350;
@@ -1102,10 +1115,11 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CapSlot rcaps[CHAIN_LEN]{};
             CapSlot scaps[CHAIN_LEN]{};
             for (std::size_t i = 0; i < CHAIN_LEN; ++i) {
-                nodes[i] = test_ram->retype_notification();
-                if (!nodes[i]) return 353;
-                adopt_new_recv_notification_slot(&rcaps[i], test_ram->children_root_ptr(), nodes[i], CapRights::ALL);
-                mint_send_notification_slot(&scaps[i], &rcaps[i], nodes[i], CapRights::ALL, 0, 0);
+                RefPtr<Notification> node_ref = test_ram->retype_notification();
+                if (!node_ref) return 353;
+                nodes[i] = node_ref.get();
+                rcaps[i].emplace_data<RecvNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(node_ref));
+                scaps[i].emplace_data<SendNotificationData>(&rcaps[i], CapRights::ALL, retain_embedded(nodes[i]), 0ULL, 0ULL);
             }
             for (std::size_t i = 0; i + 1 < CHAIN_LEN; ++i) {
                 if (nodes[i]->bind_parent(&rcaps[i], &scaps[i + 1], NotifMask{1ULL << (i % 64), 1ULL << ((i + 1) % 64)}) != 0) {
@@ -1116,20 +1130,22 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (!nodes[MAX_NOTIF_PROPAGATION_HOPS]->has_signals()) return 353;
             if (nodes[MAX_NOTIF_PROPAGATION_HOPS + 1]->has_signals()) return 353;
             for (std::size_t i = 0; i < CHAIN_LEN; ++i) {
-                cdt_remove_and_reparent(&scaps[i]);
-                cdt_remove_and_reparent(&rcaps[i]);
+                scaps[i].reset();
+                rcaps[i].reset();
             }
         }
 
         // Cycle natural termination check (A -> B -> A)
         {
-            Notification* na = test_ram->retype_notification();
-            Notification* nb = test_ram->retype_notification();
+            RefPtr<Notification> na_ref = test_ram->retype_notification();
+            RefPtr<Notification> nb_ref = test_ram->retype_notification();
+            Notification* na = na_ref.get();
+            Notification* nb = nb_ref.get();
             CapSlot ra, rb, sa, sb;
-            adopt_new_recv_notification_slot(&ra, test_ram->children_root_ptr(), na, CapRights::ALL);
-            adopt_new_recv_notification_slot(&rb, test_ram->children_root_ptr(), nb, CapRights::ALL);
-            mint_send_notification_slot(&sa, &ra, na, CapRights::ALL, 0x1, 0x0);
-            mint_send_notification_slot(&sb, &rb, nb, CapRights::ALL, 0x0, 0x1);
+            ra.emplace_data<RecvNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(na_ref));
+            rb.emplace_data<RecvNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(nb_ref));
+            sa.emplace_data<SendNotificationData>(&ra, CapRights::ALL, retain_embedded(na), 0x1ULL, 0x0ULL);
+            sb.emplace_data<SendNotificationData>(&rb, CapRights::ALL, retain_embedded(nb), 0x0ULL, 0x1ULL);
             if (na->bind_parent(&ra, &sb, NotifMask{0x0, 0x1}) != 0) return 353;
             if (nb->bind_parent(&rb, &sa, NotifMask{0x1, 0x0}) != 0) return 353;
             na->signal(0x2, 0x0);
@@ -1138,15 +1154,15 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (ma.lo != 0x3 || ma.hi != 0x0 || mb.lo != 0x0 || mb.hi != 0x1) return 353;
             na->unbind_parent();
             nb->unbind_parent();
-            cdt_remove_and_reparent(&sa);
-            cdt_remove_and_reparent(&sb);
-            cdt_remove_and_reparent(&ra);
-            cdt_remove_and_reparent(&rb);
+            sa.reset();
+            sb.reset();
+            ra.reset();
+            rb.reset();
         }
 
-        cdt_remove_and_reparent(&send_masked);
-        cdt_remove_and_reparent(&send_unmasked);
-        cdt_remove_and_reparent(&adopt_slot);
+        send_masked.reset();
+        send_unmasked.reset();
+        adopt_slot.reset();
         test_ram->reset();
 
         // 12c. Thread::is_in_fault_ipc() & set_invocation_result_words() guard
@@ -1394,18 +1410,18 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             IRQHandler msi_irq;
             msi_irq.init(121);
             CapSlot root_irq_cap, desc_irq_cap;
-            init_irq_handler_slot(&root_irq_cap, 121, &msi_irq);
+            root_irq_cap.emplace_data<IRQHandlerData>(nullptr, CapRights::ALL, 121ULL, &msi_irq);
             if (msi_dev.configure_msi(0, &root_irq_cap) != 0) return 414;
             if (!msi_dev.irq_active[0] || msi_dev.irq_cslots[0].is_null()) return 415;
+            if (msi_dev.irq_cslots[0].type() != CapType::BoundDeviceIrq || msi_dev.irq_cslots[0].get()->owner != &msi_dev) return 415;
 
-            init_irq_handler_slot(&desc_irq_cap, 121, &msi_irq);
-            cdt_insert_child(&msi_dev.irq_cslots[0], &desc_irq_cap);
+            desc_irq_cap.emplace_data<IRQHandlerData>(&msi_dev.irq_cslots[0], CapRights::ALL, 121ULL, &msi_irq);
             if (msi_dev.configure_msi(0, &desc_irq_cap) != SYS_ERR_INVALID) return 416;
             if (!msi_dev.irq_active[0] || msi_dev.irq_cslots[0].is_null()) return 417;
 
-            cdt_remove_and_reparent(&desc_irq_cap);
-            cdt_remove_and_reparent(&msi_dev.irq_cslots[0]);
-            cdt_remove_and_reparent(&root_irq_cap);
+            desc_irq_cap.reset();
+            msi_dev.irq_cslots[0].reset();
+            root_irq_cap.reset();
             iommu::flush_iotlb_if_pending();
             test_ram->reset();
         }
@@ -1423,7 +1439,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     }
 
     // Reclaim test_ram slice cleanly
-    cdt_remove_and_reparent(&test_ram_slot);
+    test_ram_slot.reset();
     return 0;
 }
 

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <new>
 #include "core/cap/Cdt.hpp"
+#include "core/cap/RefPtr.hpp"
 #include "hardware/IOMMU.hpp"
 #include "memory/Address.hpp"
 
@@ -62,7 +63,7 @@ static_assert(alignof(IoPageTable) == 4096, "IoPageTable must be 4096-byte align
 
 class IOPageTableObject : public ObjectHeader {
 public:
-    using IoShadow = CdtLeaf<IOPageTableObject*>;
+    using IoShadow = CdtLeaf<RefPtr<IOPageTableObject>>;
     using Body     = ShadowedTableBody<IoPageTable, IoShadow>;
     static constexpr std::size_t    BODY_PAGES    = Body::BODY_PAGES;
     static constexpr std::uintptr_t BODY_SIZE     = Body::BODY_SIZE;
