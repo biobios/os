@@ -1438,6 +1438,143 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Test 13: RefPtr, CapData RAII, Bound* CapType & CapSlot lifecycle (Issue 0119)
+    // -------------------------------------------------------------------------
+    {
+        // Compile-time RefPtr invariants
+        static_assert(sizeof(RefPtr<PageTableObject>) == 8);
+        static_assert(alignof(RefPtr<PageTableObject>) == 8);
+        static_assert(__is_standard_layout(RefPtr<PageTableObject>));
+        static_assert(!__is_constructible(RefPtr<PageTableObject>, PageTableObject*));
+        static_assert(__is_constructible(RefPtr<PageTableObject>, const RefPtr<PageTableObject>&));
+        static_assert(__is_constructible(RefPtr<PageTableObject>, RefPtr<PageTableObject>&&));
+        static_assert(__is_assignable(RefPtr<PageTableObject>&, const RefPtr<PageTableObject>&));
+        static_assert(__is_assignable(RefPtr<PageTableObject>&, RefPtr<PageTableObject>&&));
+
+        auto check_cloneable = []<typename T>(T*) consteval -> bool {
+            return sizeof(T) == 32 && alignof(T) <= 8 && __is_standard_layout(T) &&
+                   __is_constructible(T, T&&) &&
+                   __is_constructible(T, const T&) &&
+                   !__is_assignable(T&, const T&) &&
+                   !__is_assignable(T&, T&&);
+        };
+        auto check_move_only = []<typename T>(T*) consteval -> bool {
+            return sizeof(T) == 32 && alignof(T) <= 8 && __is_standard_layout(T) &&
+                   __is_constructible(T, T&&) &&
+                   !__is_constructible(T, const T&) &&
+                   !__is_assignable(T&, const T&) &&
+                   !__is_assignable(T&, T&&);
+        };
+
+        // 16 cloneable normal CapData types
+        static_assert(check_cloneable(static_cast<FrameData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<PageTableData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<IOPageTableData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<RamData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<CNodeData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<TcbData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<SchedNodeData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<SendNotificationData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<IommuGroupData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<DeviceData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<IOPortData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<DeviceControlData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<RecvEndpointData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<SendEndpointData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<RecvNotificationData*>(nullptr)));
+        static_assert(check_cloneable(static_cast<IRQHandlerData*>(nullptr)));
+
+        // 7 move-only CapData types (PlaceholderData + 6 Bound*Data)
+        static_assert(check_move_only(static_cast<PlaceholderData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundVSpaceData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundFaultEpData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundOwnSchedData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundCalleeSchedData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundIoasData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundDeviceIrqData*>(nullptr)));
+
+        // Bound* CapTypes must NOT be exposed in to_retype_cap_type() or treated as internal CDT nodes
+        constexpr CapType bound_types[] = {
+            CapType::BoundThreadVSpace,
+            CapType::BoundThreadFaultEp,
+            CapType::BoundThreadOwnSched,
+            CapType::BoundSchedCallee,
+            CapType::BoundIommuGroupIoas,
+            CapType::BoundDeviceIrq,
+        };
+        for (CapType bt : bound_types) {
+            if (to_retype_cap_type(static_cast<std::uint32_t>(bt)) != CapType::Null) return 440;
+            CdtHeader hdr{};
+            hdr.set_type(bt);
+            if (hdr.is_internal_cdt_node()) return 441;
+        }
+
+        // RefPtr copy, move, self-assignment, and reset refcount symmetry
+        {
+            Endpoint ep{};
+            if (ep.get_ref_count() != 1) return 442;
+            {
+                RefPtr<Endpoint> p1 = retain_embedded(&ep);
+                if (ep.get_ref_count() != 2 || p1.get() != &ep) return 443;
+                RefPtr<Endpoint> p2(p1);
+                if (ep.get_ref_count() != 3 || p2 != p1) return 444;
+                RefPtr<Endpoint>& self_ref = p2;
+                p2 = self_ref;
+                if (ep.get_ref_count() != 3 || p2.get() != &ep) return 445;
+                p2 = static_cast<RefPtr<Endpoint>&&>(self_ref);
+                if (ep.get_ref_count() != 3 || p2.get() != &ep) return 446;
+                RefPtr<Endpoint> p3(std::move(p2));
+                if (ep.get_ref_count() != 3 || p3.get() != &ep) return 447;
+                p3.reset();
+                if (ep.get_ref_count() != 2 || p3 != nullptr) return 448;
+            }
+            if (ep.get_ref_count() != 1) return 449;
+        }
+
+        // BoundFaultEpData hook symmetry & CapSlot::reset() idempotency
+        {
+            Thread fault_t(0);
+            Endpoint fault_ep{};
+            CapSlot send_ep_slot;
+            send_ep_slot.emplace_data<SendEndpointData>(
+                nullptr, CapRights::ALL, retain_embedded(&fault_ep), 0xBEEFULL, 0ULL);
+            if (fault_ep.get_ref_count() != 2 || fault_ep.send_cap_count() != 1) return 450;
+
+            fault_t.fault_ep_mask = DEFAULT_FAULT_EP_MASK;
+            if (!cap_bind_slot(&fault_t.fault_ep_cslot, &send_ep_slot, &fault_t)) return 451;
+            if (fault_t.fault_ep_cslot.type() != CapType::BoundThreadFaultEp) return 452;
+            if (fault_t.fault_ep_cslot.get()->owner != &fault_t) return 453;
+            if (fault_ep.get_ref_count() != 3 || fault_ep.send_cap_count() != 2) return 454;
+
+            fault_t.fault_ep_cslot.reset();
+            if (!fault_t.fault_ep_cslot.is_null() || fault_t.fault_ep_mask != 0) return 455;
+            if (fault_ep.get_ref_count() != 2 || fault_ep.send_cap_count() != 1) return 456;
+
+            // Idempotent reset on already-null slot
+            fault_t.fault_ep_cslot.reset();
+            send_ep_slot.reset();
+            send_ep_slot.reset();
+            if (fault_ep.get_ref_count() != 1 || fault_ep.send_cap_count() != 0) return 457;
+        }
+
+        // IRQHandlerData moved-from safety (zero vector must not touch g_irq_handlers[0])
+        {
+            const std::uint32_t g0_before = g_irq_handlers[0].cap_ref_count();
+            IRQHandler local_irq;
+            local_irq.init(122);
+            if (local_irq.cap_ref_count() != 0) return 458;
+            {
+                IRQHandlerData src(0, &local_irq);
+                if (local_irq.cap_ref_count() != 1) return 459;
+                IRQHandlerData dst(std::move(src));
+                if (local_irq.cap_ref_count() != 1 || dst.handler != &local_irq) return 460;
+            }
+            if (local_irq.cap_ref_count() != 0) return 461;
+            if (g_irq_handlers[0].cap_ref_count() != g0_before) return 462;
+        }
+    }
+
     // Reclaim test_ram slice cleanly
     test_ram_slot.reset();
     return 0;
