@@ -93,6 +93,13 @@ bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b) {
         case CapType::Null:
         case CapType::Placeholder:
             return false;
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
+            return false;
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:
@@ -281,6 +288,13 @@ void copy_cap_data(CapSlotPtr dest_slot, ConstCapSlotPtr src_slot) {
             break;
         case CapType::Null:
             break;
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
+            kernel_panic("copy_cap_data: bound CapType cannot be copied");
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:

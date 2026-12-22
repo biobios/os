@@ -401,8 +401,14 @@ enum class CapType : std::uint8_t {
     DeviceControl    = 16,
     IommuGroup       = 17,
     Device           = 18,
-    SendNotification = 19, // 送信専用通知 (Signal・128-bit マスク保持)
-    PtTableShadow   = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
+    SendNotification    = 19, // 送信専用通知 (Signal・128-bit マスク保持)
+    BoundThreadVSpace   = 20, // カーネル内部専用: Thread::vspace_cslot
+    BoundThreadFaultEp  = 21, // カーネル内部専用: Thread::fault_ep_cslot
+    BoundThreadOwnSched = 22, // カーネル内部専用: Thread::own_sched_cslot
+    BoundSchedCallee    = 23, // カーネル内部専用: SchedNode::callee_cslot
+    BoundIommuGroupIoas = 24, // カーネル内部専用: IommuGroupEntry::ioas_cslot
+    BoundDeviceIrq      = 25, // カーネル内部専用: PciDeviceEntry::irq_cslots
+    PtTableShadow       = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()
     PtFrameShadow   = 0xF3, // カーネル内部専用: L1 PageTableObject::frame_shadow_slots()

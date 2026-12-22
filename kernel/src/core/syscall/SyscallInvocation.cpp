@@ -48,6 +48,13 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& re
         case CapType::SendEndpoint:
         case CapType::Placeholder:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
+            kernel_panic("dispatch_kernel_invocation: bound CapType reached invocation");
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:

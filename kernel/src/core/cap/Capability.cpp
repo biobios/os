@@ -126,6 +126,12 @@ void acquire_slot_references(CapSlotPtr slot) {
                 c->cnode->add_ref();
             }
             break;
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:
@@ -382,6 +388,12 @@ void release_cap_slot_node(CdtNode* node) {
         case CapType::CNode:
             obj_to_release = slot_data_at<CNodeData>(node)->cnode;
             break;
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:

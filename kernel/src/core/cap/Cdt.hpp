@@ -125,8 +125,19 @@ struct alignas(8) CdtHeader {
     bool is_shadow_node() const {
         return is_pt_table_shadow() || is_pt_frame_shadow() || is_io_pt_shadow();
     }
+    // 64B の CapSlot レイアウトを持たない CDT 専用ノードかを判定する
+    // （Bound* 6 種は CapSlotOf<Bound*Data> 上に配置され release_cap_slot_node() で解放されるため対象外）
     bool is_internal_cdt_node() const {
-        return (flags_ & 0xFFULL) >= 0xF0ULL;
+        switch (type()) {
+            case CapType::PtTableShadow:
+            case CapType::RamRoot:
+            case CapType::IoPtShadow:
+            case CapType::PtFrameShadow:
+            case CapType::CdtRoot:
+                return true;
+            default:
+                return false;
+        }
     }
 };
 static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
@@ -231,14 +242,14 @@ struct alignas(8) CdtLeaf {
     T& data() { return data_; }
     const T& data() const { return data_; }
     T take_data() {
-        T val = data_;
+        T val = std::move(data_);
         data_ = T{};
         return val;
     }
 
     void init_leaf(CapType node_type, std::uint16_t aux_val, T val) {
         link_.init_internal_link(node_type, aux_val);
-        data_ = val;
+        data_ = std::move(val);
     }
 
     void reset_leaf() {
