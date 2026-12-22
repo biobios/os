@@ -5,7 +5,6 @@
 #include "core/mem/IOPageTableObject.hpp"
 #include "core/mem/RamObject.hpp"
 #include "core/device/DeviceManager.hpp"
-#include "core/mem/VSpace.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/sched/Scheduler.hpp"

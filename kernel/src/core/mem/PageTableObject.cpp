@@ -3,9 +3,6 @@
 #include <oz/SyscallNumbers.hpp>
 #include "core/sched/CpuLocal.hpp"
 #include "core/device/PciDevice.hpp"
-#include "core/ipc/Endpoint.hpp"
-#include "core/ipc/Notification.hpp"
-#include "core/device/IRQHandler.hpp"
 #include "core/Kernel.hpp"
 #include "hardware/x86_64.hpp"
 #include <memory>
