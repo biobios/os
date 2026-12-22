@@ -66,7 +66,33 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
             return;
         case CapType::CdtRoot:
             kernel_panic("release_cdt_node_nonrecursive: CdtRoot cannot be released");
-        default:
+        case CapType::Null:
+            return;
+        case CapType::Ram:
+        case CapType::IOPort:
+        case CapType::IRQHandler:
+        case CapType::Frame:
+        case CapType::PageTable:
+        case CapType::RecvEndpoint:
+        case CapType::SendEndpoint:
+        case CapType::RecvNotification:
+        case CapType::SchedNode:
+        case CapType::TCB:
+        case CapType::VSpace:
+        case CapType::CNode:
+        case CapType::Placeholder:
+        case CapType::IOPageTable:
+        case CapType::DeviceControl:
+        case CapType::IommuGroup:
+        case CapType::Device:
+        case CapType::SendNotification:
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
             release_cap_slot_node(reinterpret_cast<CdtNode*>(node));
             return;
     }

@@ -164,74 +164,107 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             CapRights parent_r = resolved.slot->rights();
             CapRights child_rights = CapRights::from_parts(parent_r.slot, parent_r.comm, CapRights::ALL.object);
 
-            if (type == ObjectType::Frame) {
-                std::uint64_t pages = (arg == 0) ? 1 : arg;
-                if (pages > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                PhysFrame phys{};
-                if (!ram->alloc_back_pages(pages, phys, true)) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+            switch (type) {
+                case CapType::Frame: {
+                    std::uint64_t pages = (arg == 0) ? 1 : arg;
+                    if (pages > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    PhysFrame phys{};
+                    if (!ram->alloc_back_pages(pages, phys, true)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    }
+                    out.slot->emplace_data<FrameData>(
+                        ram->children_root_ptr(), child_rights,
+                        phys.raw(), static_cast<std::uint32_t>(pages), 0u);
+                    return InvocationOutcome::capAttached();
                 }
-                out.slot->emplace_data<FrameData>(
-                    ram->children_root_ptr(), child_rights,
-                    phys.raw(), static_cast<std::uint32_t>(pages), 0u);
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::PageTable || type == ObjectType::VSpace) {
-                if (type == ObjectType::VSpace && arg != 0 && arg != 4) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                case CapType::PageTable:
+                case CapType::VSpace: {
+                    if (type == CapType::VSpace && arg != 0 && arg != 4) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    }
+                    std::uint64_t level = (type == CapType::VSpace && arg == 0) ? 4 : arg;
+                    if (level < 1 || level > 4) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    RefPtr<PageTableObject> pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
+                    if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    const CapType pt_type = (level == 4) ? CapType::VSpace : CapType::PageTable;
+                    out.slot->emplace_data<PageTableData>(
+                        pt_type, ram->children_root_ptr(), child_rights, std::move(pt));
+                    return InvocationOutcome::capAttached();
                 }
-                std::uint64_t level = (type == ObjectType::VSpace && arg == 0) ? 4 : arg;
-                if (level < 1 || level > 4) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                RefPtr<PageTableObject> pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
-                if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                const CapType pt_type = (level == 4) ? CapType::VSpace : CapType::PageTable;
-                out.slot->emplace_data<PageTableData>(
-                    pt_type, ram->children_root_ptr(), child_rights, std::move(pt));
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::IOPageTable) {
-                std::uint64_t level = (arg == 0) ? iommu::pt_levels() : arg;
-                if (level < 1 || level > iommu::pt_levels()) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                case CapType::IOPageTable: {
+                    std::uint64_t level = (arg == 0) ? iommu::pt_levels() : arg;
+                    if (level < 1 || level > iommu::pt_levels()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    }
+                    RefPtr<IOPageTableObject> iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
+                    if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    out.slot->emplace_data<IOPageTableData>(
+                        ram->children_root_ptr(), child_rights, std::move(iopt));
+                    return InvocationOutcome::capAttached();
                 }
-                RefPtr<IOPageTableObject> iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
-                if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                out.slot->emplace_data<IOPageTableData>(
-                    ram->children_root_ptr(), child_rights, std::move(iopt));
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::CNode) {
-                if (arg == 0 || arg > MAX_CNODE_SIZE_BITS) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                RefPtr<CNode> cnode = ram->retype_cnode(static_cast<std::uint8_t>(arg));
-                if (!cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                out.slot->emplace_data<CNodeData>(
-                    ram->children_root_ptr(), child_rights, std::move(cnode));
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::RecvEndpoint) {
-                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                RefPtr<Endpoint> ep = ram->retype_endpoint();
-                if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                out.slot->emplace_data<RecvEndpointData>(
-                    ram->children_root_ptr(), child_rights, std::move(ep));
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::RecvNotification) {
-                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                RefPtr<Notification> notif = ram->retype_notification();
-                if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                out.slot->emplace_data<RecvNotificationData>(
-                    ram->children_root_ptr(), child_rights, std::move(notif));
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::SchedNode) {
-                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                RefPtr<SchedNode> sched_node = ram->retype_sched_node();
-                if (!sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                out.slot->emplace_data<SchedNodeData>(
-                    ram->children_root_ptr(), child_rights, std::move(sched_node));
-                return InvocationOutcome::capAttached();
-            } else if (type == ObjectType::TCB) {
-                if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                RefPtr<Thread> tcb = ram->retype_tcb();
-                if (!tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                out.slot->emplace_data<TcbData>(
-                    ram->children_root_ptr(), child_rights, std::move(tcb));
-                return InvocationOutcome::capAttached();
+                case CapType::CNode: {
+                    if (arg == 0 || arg > MAX_CNODE_SIZE_BITS) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    RefPtr<CNode> cnode = ram->retype_cnode(static_cast<std::uint8_t>(arg));
+                    if (!cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    out.slot->emplace_data<CNodeData>(
+                        ram->children_root_ptr(), child_rights, std::move(cnode));
+                    return InvocationOutcome::capAttached();
+                }
+                case CapType::RecvEndpoint: {
+                    if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    RefPtr<Endpoint> ep = ram->retype_endpoint();
+                    if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    out.slot->emplace_data<RecvEndpointData>(
+                        ram->children_root_ptr(), child_rights, std::move(ep));
+                    return InvocationOutcome::capAttached();
+                }
+                case CapType::RecvNotification: {
+                    if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    RefPtr<Notification> notif = ram->retype_notification();
+                    if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    out.slot->emplace_data<RecvNotificationData>(
+                        ram->children_root_ptr(), child_rights, std::move(notif));
+                    return InvocationOutcome::capAttached();
+                }
+                case CapType::SchedNode: {
+                    if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    RefPtr<SchedNode> sched_node = ram->retype_sched_node();
+                    if (!sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    out.slot->emplace_data<SchedNodeData>(
+                        ram->children_root_ptr(), child_rights, std::move(sched_node));
+                    return InvocationOutcome::capAttached();
+                }
+                case CapType::TCB: {
+                    if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    RefPtr<Thread> tcb = ram->retype_tcb();
+                    if (!tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    out.slot->emplace_data<TcbData>(
+                        ram->children_root_ptr(), child_rights, std::move(tcb));
+                    return InvocationOutcome::capAttached();
+                }
+                case CapType::Null:
+                case CapType::Ram:
+                case CapType::IOPort:
+                case CapType::IRQHandler:
+                case CapType::SendEndpoint:
+                case CapType::Placeholder:
+                case CapType::DeviceControl:
+                case CapType::IommuGroup:
+                case CapType::Device:
+                case CapType::SendNotification:
+                case CapType::BoundThreadVSpace:
+                case CapType::BoundThreadFaultEp:
+                case CapType::BoundThreadOwnSched:
+                case CapType::BoundSchedCallee:
+                case CapType::BoundIommuGroupIoas:
+                case CapType::BoundDeviceIrq:
+                case CapType::BoundIrqSched:
+                case CapType::PtTableShadow:
+                case CapType::RamRoot:
+                case CapType::IoPtShadow:
+                case CapType::PtFrameShadow:
+                case CapType::CdtRoot:
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
         }

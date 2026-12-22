@@ -14,9 +14,33 @@ bool is_bound_cap_type(CapType t) {
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
             return true;
-        default:
+        case CapType::Null:
+        case CapType::Ram:
+        case CapType::IOPort:
+        case CapType::IRQHandler:
+        case CapType::Frame:
+        case CapType::PageTable:
+        case CapType::RecvEndpoint:
+        case CapType::SendEndpoint:
+        case CapType::RecvNotification:
+        case CapType::SchedNode:
+        case CapType::TCB:
+        case CapType::VSpace:
+        case CapType::CNode:
+        case CapType::Placeholder:
+        case CapType::IOPageTable:
+        case CapType::DeviceControl:
+        case CapType::IommuGroup:
+        case CapType::Device:
+        case CapType::SendNotification:
+        case CapType::PtTableShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+        case CapType::PtFrameShadow:
+        case CapType::CdtRoot:
             return false;
     }
+    return false;
 }
 
 void emplace_cloned_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights rights,

@@ -100,7 +100,9 @@ struct alignas(8) CdtHeader {
         return is_pt_table_shadow() || is_pt_frame_shadow() || is_io_pt_shadow();
     }
     // 64B の CapSlot レイアウトを持たない CDT 専用ノードかを判定する
-    // （Bound* 6 種は CapSlotOf<Bound*Data> 上に配置され release_cap_slot_node() で解放されるため対象外）
+    // （Bound* 7 種は CapSlotOf<Bound*Data> 上に配置され release_cap_slot_node() で解放されるため対象外:
+    //   BoundThreadVSpace, BoundThreadFaultEp, BoundThreadOwnSched, BoundSchedCallee,
+    //   BoundIrqSched, BoundIommuGroupIoas, BoundDeviceIrq）
     bool is_internal_cdt_node() const {
         switch (type()) {
             case CapType::PtTableShadow:
@@ -109,9 +111,35 @@ struct alignas(8) CdtHeader {
             case CapType::PtFrameShadow:
             case CapType::CdtRoot:
                 return true;
-            default:
+            case CapType::Null:
+            case CapType::Ram:
+            case CapType::IOPort:
+            case CapType::IRQHandler:
+            case CapType::Frame:
+            case CapType::PageTable:
+            case CapType::RecvEndpoint:
+            case CapType::SendEndpoint:
+            case CapType::RecvNotification:
+            case CapType::SchedNode:
+            case CapType::TCB:
+            case CapType::VSpace:
+            case CapType::CNode:
+            case CapType::Placeholder:
+            case CapType::IOPageTable:
+            case CapType::DeviceControl:
+            case CapType::IommuGroup:
+            case CapType::Device:
+            case CapType::SendNotification:
+            case CapType::BoundThreadVSpace:
+            case CapType::BoundThreadFaultEp:
+            case CapType::BoundThreadOwnSched:
+            case CapType::BoundSchedCallee:
+            case CapType::BoundIommuGroupIoas:
+            case CapType::BoundDeviceIrq:
+            case CapType::BoundIrqSched:
                 return false;
         }
+        return false;
     }
 };
 static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
