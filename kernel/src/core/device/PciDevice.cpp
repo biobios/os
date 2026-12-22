@@ -140,22 +140,26 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
 }
 
 void PciDeviceEntry::add_ref() {
+    if (ref_count == 0xFFFFFFFFu) {
+        kernel_panic("PciDeviceEntry: ref_count overflow");
+    }
     ++ref_count;
     if (group) group->add_ref();
 }
 
-void PciDeviceEntry::release_ref() {
-    if (ref_count > 0) {
-        --ref_count;
-        if (ref_count == 0) {
-            // Synchronous destruction path: clear BME only (no 100ms FLR, no child BAR Frame revoke)
-            set_bus_master(false);
-            for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-                irq_cslots[i].reset();
-            }
+void PciDeviceEntry::release() {
+    if (ref_count == 0) {
+        kernel_panic("PciDeviceEntry: ref_count underflow");
+    }
+    --ref_count;
+    if (ref_count == 0) {
+        // Synchronous destruction path: clear BME only (no 100ms FLR, no child BAR Frame revoke)
+        set_bus_master(false);
+        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+            irq_cslots[i].reset();
         }
     }
-    if (group) group->release_ref();
+    if (group) group->release();
 }
 
 void PciDeviceEntry::set_bus_master(bool enable) {

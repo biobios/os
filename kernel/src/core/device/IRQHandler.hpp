@@ -120,9 +120,17 @@ public:
         }
     }
 
-    void on_cap_created() { ++cap_ref_count_; }
+    void on_cap_created() {
+        if (cap_ref_count_ == 0xFFFFFFFFu) {
+            kernel_panic("IRQHandler: cap_ref_count overflow");
+        }
+        ++cap_ref_count_;
+    }
     void on_cap_destroyed() {
-        if (cap_ref_count_ > 0) --cap_ref_count_;
+        if (cap_ref_count_ == 0) {
+            kernel_panic("IRQHandler: cap_ref_count underflow");
+        }
+        --cap_ref_count_;
         if (cap_ref_count_ == 0) {
             unregisterAndReset();
         }

@@ -36,16 +36,20 @@ void IommuGroupEntry::add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::ui
 }
 
 void IommuGroupEntry::add_ref() {
+    if (ref_count == 0xFFFFFFFFu) {
+        kernel_panic("IommuGroupEntry: ref_count overflow");
+    }
     ++ref_count;
 }
 
-void IommuGroupEntry::release_ref() {
-    if (ref_count > 0) {
-        --ref_count;
-        if (ref_count == 0) {
-            ioas_cslot.reset();
-            fault_notif_cslot.reset();
-        }
+void IommuGroupEntry::release() {
+    if (ref_count == 0) {
+        kernel_panic("IommuGroupEntry: ref_count underflow");
+    }
+    --ref_count;
+    if (ref_count == 0) {
+        ioas_cslot.reset();
+        fault_notif_cslot.reset();
     }
 }
 

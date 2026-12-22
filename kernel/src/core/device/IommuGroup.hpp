@@ -43,7 +43,7 @@ struct IommuGroupEntry {
     void add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
 
     void add_ref();
-    void release_ref();
+    void release();
 
     [[nodiscard]] int bind_ioas(CapSlotPtr iopt_slot);
     int unbind_ioas();

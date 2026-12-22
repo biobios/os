@@ -94,7 +94,7 @@ struct PciDeviceEntry {
     bool is_msix_table_valid() const;
 
     void add_ref();
-    void release_ref();
+    void release();
 
     void set_bus_master(bool enable);
     void restore_cached_bars();

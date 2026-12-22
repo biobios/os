@@ -40,10 +40,10 @@ void RefTraits<Thread>::add_ref(Thread* ptr)                       { ptr->add_re
 void RefTraits<Thread>::release(Thread* ptr)                       { ptr->release(); }
 
 void RefTraits<IommuGroupEntry>::add_ref(IommuGroupEntry* ptr)     { ptr->add_ref(); }
-void RefTraits<IommuGroupEntry>::release(IommuGroupEntry* ptr)     { ptr->release_ref(); }
+void RefTraits<IommuGroupEntry>::release(IommuGroupEntry* ptr)     { ptr->release(); }
 
 void RefTraits<PciDeviceEntry>::add_ref(PciDeviceEntry* ptr)       { ptr->add_ref(); }
-void RefTraits<PciDeviceEntry>::release(PciDeviceEntry* ptr)       { ptr->release_ref(); }
+void RefTraits<PciDeviceEntry>::release(PciDeviceEntry* ptr)       { ptr->release(); }
 
 // --- 固有ライフサイクルフックを持つ通常 *Data ---
 
