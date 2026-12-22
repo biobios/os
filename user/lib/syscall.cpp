@@ -844,14 +844,14 @@ std::int64_t sys_sched_node_switch(std::uint32_t caller_sched_cap, std::uint32_t
     return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
 }
 
-int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot) {
-    std::uint64_t dest_cptr = (dest_slot != 0 && dest_slot != INVALID_CAP_ID) ? root_slot_cptr(dest_slot) : 0;
+int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint64_t per_irq_limit_us) {
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               root_slot_cptr(irq_handler_cap),
                               static_cast<std::uint64_t>(IRQOp::ConfigureBudget),
                               budget_us,
-                              0, 0, 0, 0,
-                              dest_cptr);
+                              per_irq_limit_us,
+                              0, 0, 0,
+                              0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
 }
 
@@ -876,6 +876,33 @@ int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_
                               bind ? root_slot_cptr(notif_cap) : 0,
                               0);
     return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_irq_set_budget_notif(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi) {
+    bool bind = (notif_cap != 0 && notif_cap != INVALID_CAP_ID);
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                              root_slot_cptr(irq_handler_cap),
+                              static_cast<std::uint64_t>(IRQOp::SetBudgetNotif),
+                              mask_lo,
+                              mask_hi, 0, 0,
+                              bind ? root_slot_cptr(notif_cap) : 0,
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_irq_bind_sched_node(std::uint32_t irq_handler_cap, std::uint32_t sched_cap) {
+    bool bind = (sched_cap != 0 && sched_cap != INVALID_CAP_ID);
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                              root_slot_cptr(irq_handler_cap),
+                              static_cast<std::uint64_t>(IRQOp::BindSchedNode),
+                              0, 0, 0, 0,
+                              bind ? root_slot_cptr(sched_cap) : 0,
+                              0);
+    return res.code < 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
+}
+
+int sys_irq_ack(std::uint32_t irq_handler_cap) {
+    return static_cast<int>(sys_invoke(root_slot_cptr(irq_handler_cap), static_cast<std::uint64_t>(IRQOp::Ack)));
 }
 
 int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id) {

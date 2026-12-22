@@ -189,10 +189,13 @@ std::int64_t sys_sched_node_switch(std::uint32_t caller_sched_cap, std::uint32_t
     sys_exit(exit_code);
     while (true) {}
 }
-int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint32_t dest_slot = 0);
+int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint64_t per_irq_limit_us = 0);
 int sys_irq_trigger(std::uint32_t irq_handler_cap);
 int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_irq_set_budget_notif(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
+int sys_irq_bind_sched_node(std::uint32_t irq_handler_cap, std::uint32_t sched_cap);
+int sys_irq_ack(std::uint32_t irq_handler_cap);
 
 int sys_cspace_cap_insert(std::uint32_t cspace_cap, std::uint32_t target_slot,
                           std::uint32_t src_cap, std::uint32_t rights, std::uint8_t child_size_bits = 12);
@@ -447,18 +450,6 @@ inline std::uint32_t sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vecto
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
 
     int res = sys_irq_get(irq_cnode_cap, vector, CAP_SELF_CSPACE, slot);
-    if (res != 0) {
-        g_slot_allocator.free(slot);
-        return INVALID_CAP_ID;
-    }
-    return slot;
-}
-
-inline std::uint32_t sys_irq_configure_budget_ep(std::uint32_t irq_handler_cap, std::uint64_t budget_us) {
-    std::uint32_t slot = g_slot_allocator.allocate_one();
-    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-
-    int res = sys_irq_configure_budget(irq_handler_cap, budget_us, slot);
     if (res != 0) {
         g_slot_allocator.free(slot);
         return INVALID_CAP_ID;

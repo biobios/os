@@ -1158,15 +1158,46 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    std::int64_t configure_budget(std::uint64_t budget_us, std::uint64_t dest_cptr = 0) const {
-        std::uint64_t dest = (dest_cptr != 0 && dest_cptr != INVALID_CAP_ID) ? to_root_cptr(dest_cptr) : 0;
+    std::int64_t set_budget_notif(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
+        bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IRQOp::SetBudgetNotif),
+                                  mask_lo,
+                                  mask_hi, 0, 0,
+                                  bind ? to_root_cptr(notif_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t bind_sched_node(std::uint64_t sched_cptr) const {
+        bool bind = (sched_cptr != 0 && sched_cptr != INVALID_CAP_ID);
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, bind ? IpcSendCapMode::COPY : IpcSendCapMode::NONE),
+                                  cptr_,
+                                  static_cast<std::uint64_t>(IRQOp::BindSchedNode),
+                                  0, 0, 0, 0,
+                                  bind ? to_root_cptr(sched_cptr) : 0,
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t configure_budget(std::uint64_t budget_us, std::uint64_t per_irq_limit_us = 0) const {
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                                   cptr_,
                                   static_cast<std::uint64_t>(IRQOp::ConfigureBudget),
                                   budget_us,
-                                  0, 0, 0, 0,
-                                  dest);
+                                  per_irq_limit_us,
+                                  0, 0, 0,
+                                  0);
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+
+    std::int64_t ack() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::Ack));
+    }
+
+    std::int64_t trigger() const {
+        return sys_invoke(cptr_, static_cast<std::uint64_t>(IRQOp::Trigger));
     }
 };
 static_assert(sizeof(IRQHandler) == sizeof(CapHandle), "Derived handle must not add members");

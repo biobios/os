@@ -72,36 +72,26 @@ static void onHIDReport(const std::uint8_t* report) {
 // (Controller is ~290KB due to devices_[256], stack is only 8KB)
 static xHCIDriver::Controller* g_xhci = nullptr;
 static std::uint32_t g_irq_handler_cap = 0;
-static std::atomic<std::uint32_t> g_irq_recv_ep{0};
+static std::uint32_t g_irq_notif_cap = 0;
 static std::atomic<std::uint32_t> g_irq_worker_tcb{0};
 static constexpr std::uint64_t IRQ_BUDGET_US = 100000;
+static constexpr std::uint64_t BADGE_IRQ_EVENT     = 1ULL << 0;
 static constexpr std::uint64_t BADGE_IRQ_REPLENISH = 1ULL << 12;
 
 static void xhci_irq_worker() {
-    oz::sys_debug_print("[xHCI Worker] IRQ Worker Thread active, entering Recv/ReplyRecv loop...\n\r");
-    oz::IPCMessage irq_msg{};
+    oz::sys_debug_print("[xHCI Worker] IRQ Worker Thread active, entering Notification::Wait + Ack loop...\n\r");
+    if (oz::sys_irq_ack(g_irq_handler_cap) != 0) {
+        oz::sys_debug_print("[xHCI Worker] Initial IRQ Ack failed!\n\r");
+    }
     while (true) {
-        std::uint32_t ep = g_irq_recv_ep.load();
-        if (ep == 0 || ep == oz::INVALID_CAP_ID) {
-            std::uint32_t self_tcb = g_irq_worker_tcb.load();
-            if (self_tcb != 0) {
-                oz::sys_tcb_bind_sched_node(self_tcb, 0);
+        std::uint64_t mask_lo = 0;
+        if (oz::sys_notification_wait(g_irq_notif_cap, &mask_lo) == 0) {
+            if (g_xhci) {
+                g_xhci->processEvents();
+                g_xhci->clearEventInterruptStatus();
             }
-            continue;
-        }
-        if (oz::sys_recv(ep, &irq_msg) == 0) {
-            while (true) {
-                if (g_xhci) {
-                    g_xhci->processEvents();
-                    g_xhci->clearEventInterruptStatus();
-                }
-                oz::IPCMessage dummy_rep{};
-                if (oz::sys_reply_and_recv(ep, &dummy_rep, &irq_msg) != 0) {
-                    break;
-                }
-            }
+            (void)oz::sys_irq_ack(g_irq_handler_cap);
         } else {
-            // If revoked due to budget exhaustion, wait to be re-dispatched after main replenishes EP
             std::uint32_t self_tcb = g_irq_worker_tcb.load();
             if (self_tcb != 0) {
                 oz::sys_tcb_bind_sched_node(self_tcb, 0);
@@ -258,19 +248,25 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
     oz::sys_tcb_bind_sched_node(ithread, own_sched);
     g_irq_worker_tcb.store(ithread);
 
-    std::uint32_t inotif = oz::sys_notification_create(oz::CAP_RAM);
-    std::uint32_t inotif_send = oz::sys_notification_create_sender(inotif);
-    oz::sys_irq_set_notification(g_irq_handler_cap, inotif_send, BADGE_IRQ_REPLENISH);
-    oz::sys_cap_delete(inotif_send);
+    std::uint32_t irq_notif = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t irq_notif_send = oz::sys_notification_create_sender(irq_notif);
+    g_irq_notif_cap = irq_notif;
 
-    std::uint32_t init_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
-    if (init_ep == oz::INVALID_CAP_ID) {
-        oz::sys_debug_print("[xHCI] Failed to configure IRQ budget / RecvEndpoint!\n\r");
+    std::uint32_t budget_notif = oz::sys_notification_create(oz::CAP_RAM);
+    std::uint32_t budget_notif_send = oz::sys_notification_create_sender(budget_notif);
+
+    if (oz::sys_irq_set_notification(g_irq_handler_cap, irq_notif_send, BADGE_IRQ_EVENT) != 0 ||
+        oz::sys_irq_set_budget_notif(g_irq_handler_cap, budget_notif_send, BADGE_IRQ_REPLENISH) != 0 ||
+        oz::sys_sched_node_bind_notification(own_sched, budget_notif_send, BADGE_IRQ_REPLENISH) != 0 ||
+        oz::sys_irq_bind_sched_node(g_irq_handler_cap, own_sched) != 0 ||
+        oz::sys_irq_configure_budget(g_irq_handler_cap, IRQ_BUDGET_US, 0) != 0) {
+        oz::sys_debug_print("[xHCI] Failed to configure IRQ Notification / SchedNode / budget!\n\r");
         oz::sys_exit(1);
     }
-    g_irq_recv_ep.store(init_ep);
+    oz::sys_cap_delete(irq_notif_send);
+    oz::sys_cap_delete(budget_notif_send);
 
-    // Initial hand-off on own_sched to enter Recv(g_irq_recv_ep)
+    // Initial hand-off on own_sched so worker issues initial Ack and enters Notification::Wait
     oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 100000);
 
     // Notify DrivMan that device is online
@@ -283,20 +279,13 @@ extern "C" void oz_main(const oz::ProcessStartupInfo* info) {
 
     oz::sys_debug_print("xHCI ready, waiting for events (Supervisor Loop active)...\n\r");
 
-    // Main Thread Supervisor Loop: Replenish IRQ budget & reissue RecvEndpoint on exhaustion
+    // Main Thread Supervisor Loop: Replenish IRQ budget & resume demoted worker
     while (true) {
         std::uint64_t badge = 0;
-        int wait_res = oz::sys_notification_wait(inotif, &badge);
+        int wait_res = oz::sys_notification_wait(budget_notif, &badge);
         if (wait_res == 0 && (badge & BADGE_IRQ_REPLENISH)) {
             oz::sys_debug_print("[xHCI Main] IRQ Thread budget replenishment / resume\n\r");
-            std::uint32_t old_ep = g_irq_recv_ep.exchange(0);
-            if (old_ep != 0 && old_ep != oz::INVALID_CAP_ID) {
-                oz::sys_cap_delete(old_ep);
-                oz::g_slot_allocator.free(old_ep);
-            }
-            std::uint32_t new_ep = oz::sys_irq_configure_budget_ep(g_irq_handler_cap, IRQ_BUDGET_US);
-            g_irq_recv_ep.store(new_ep);
-            oz::sys_tcb_bind_sched_node(ithread, own_sched);
+            (void)oz::sys_irq_configure_budget(g_irq_handler_cap, IRQ_BUDGET_US, 0);
             oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, own_sched, 100000);
         }
     }
