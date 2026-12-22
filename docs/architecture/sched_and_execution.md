@@ -66,14 +66,13 @@ SMP 環境では、各 CPU コアが自身の `SchedDomain` スタック上で�
 
 ### 2.2 IRQ Domain の駆動と終了手順
 
-割り込み処理は、割り込み専用の実行主体（`IRQ CallNode`）の `own_sched` に `IRQ SchedNode` がバインドされ、待機中の割り込みハンドラ TCB と IPC 呼び出し連鎖を形成することで駆動される（IRQHandler の設定やデバイス管理の詳細は [device_and_iommu.md](./device_and_iommu.md) を参照）。`IRQ SchedNode` から別の `SchedNode` へのサブチェーン委譲（`Switch`）は行わない。
+割り込み処理は、`IRQHandler` にバインドされた `Notification` への非同期通知と、`IRQHandler` 内の仮想ルート `SchedNode`（`IRQ SchedNode`）から登録済みユーザ `SchedNode` への一時委譲によって駆動される（`IRQHandler` の設定・マスキング・デバイス管理の詳細は [device_and_iommu.md](./device_and_iommu.md) を参照）。
 
-- **起動と保留**: ハードウェア割り込み発生時、ハンドラ TCB が受信待機中であり、かつ `IRQ SchedNode` に `RemainingTime` が残っている場合、現在ドメインの上に IRQ Domain を積んで即座にディスパッチする。ハンドラが待機中でない場合や既に処理中である場合は、割り込みを保留する。
-- **正常完了**: ハンドラが `Reply` または `ReplyRecv` で処理を完了した場合、呼び出し連鎖を通常終了して IRQ Domain を 1 段巻き戻し、下位ドメインへ復帰する。
-- **非正常終了**: `IRQ SchedNode` へ `TIMEOUT`、`BLOCKED`、または `ORPHANED` でアンワインドされた場合は、以下の手順で終了する。
-  1. `IRQ CallNode` に対して `CancelIPC` 相当の切断を行う。
-  2. `RemainingTime` が `0` に達した枯渇時に限り、該当割り込みをマスクして枯渇を通知する（枯渇時の具体的な保護手段は [device_and_iommu.md](./device_and_iommu.md) に委ねる）。
-  3. IRQ Domain を 1 段巻き戻して下位ドメインへ復帰する。
+- **起動と 2 段の時間制限**: ハードウェア割り込み発生時、カーネルは対象割り込みをマスクしたうえでバインド済みの `Notification` へ非同期シグナルを送出する。さらに `IRQ SchedNode` に累積 `RemainingTime` が残っており、登録済み `SchedNode`（`S`）が `WAIT_START` かつディスパッチ可能（`Ready`）である場合に限り、現在ドメインの上に IRQ Domain を積んで `IRQ SchedNode → S` の一時委譲リンクを構築し、`S`（凍結サブチェーンであればその末端）へ即座にディスパッチする。このとき `S` には累積 `RemainingTime` と 1 回あたり上限の小さい方を `TimeLimit` として設定し、デカルト木の同時減算により 1 回上限と累積予算の 2 段で実行時間を制御する。
+- **共有とフォールバック**: 同一の `SchedNode` を Base Domain や複数の `IRQHandler` と共有できる。割り込み発生時に `S` が未登録であるか既に他ドメインで実行中である場合、または累積 `RemainingTime` が枯渇している場合は、`Notification` へのシグナル蓄積のみを行い、通常のスケジューリングへ委ねる。
+- **終了とアンワインド**: `S`（またはその配下）が `Notification` 待機による `BLOCKED`、1 回上限や累積予算の `TIMEOUT`、`ORPHANED`、あるいは登録解除・失効により `IRQ SchedNode` までアンワインドされると、一時委譲リンクを解除して IRQ Domain を 1 段巻き戻し、下位ドメインへ復帰する。
+  1. **1 回上限超過（`S` の `TIMEOUT`）**: `S` を `WAIT_START`（配下に子チェーンがあれば凍結サブチェーンルート）へ戻し、ディスパッチ可能（`Ready`）であれば `S` にバインドされた `Notification` へ通知することで、Base Domain 側のユーザ空間スケジューラが通常優先度で残り処理を引き継げるようにする。
+  2. **累積予算枯渇（`IRQ SchedNode` の `RemainingTime == 0`）**: `S` 側で委譲チェーンを分断・保持したうえで IRQ Domain を巻き戻し、`IRQ SchedNode` にバインドされた枯渇通知先 `Notification` へ通知する。
 
 ### 2.3 アイドルループ
 
@@ -101,7 +100,7 @@ TCB にバインドされた `SchedNode` は、ルートか否かや実行中・
 
 ### 3.3 IPC 呼び出し連鎖における駆動原則
 
-同期 IPC の `Call` により呼び出し連鎖（Call Chain）が形成されている間（サーバが `Recv` してから `Reply` するまでの間）、呼び出し先の TCB は呼び出し連鎖のルートに位置する TCB（または `IRQ CallNode`）に紐づく `SchedNode` によって駆動される。TCB の破棄や `CancelIPC` が行われた場合は呼び出し連鎖を安全に切断し、必要なアンワインドを行う（Endpoint や IPC の詳細は [ipc_and_sync.md](./ipc_and_sync.md) を参照）。
+同期 IPC の `Call` により呼び出し連鎖（Call Chain）が形成されている間（サーバが `Recv` してから `Reply` するまでの間）、呼び出し先の TCB は呼び出し連鎖のルートに位置する TCB に紐づく `SchedNode` によって駆動される。TCB の破棄や `CancelIPC` が行われた場合は呼び出し連鎖を安全に切断し、必要なアンワインドを行う（Endpoint や IPC の詳細は [ipc_and_sync.md](./ipc_and_sync.md) を参照）。
 
 ## 4. Per-CPU 単一カーネルスタックと統一ディスパッチ／アンワインド
 
