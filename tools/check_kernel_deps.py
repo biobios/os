@@ -10,6 +10,11 @@ import sys
 from pathlib import Path
 
 SOURCE_EXTENSIONS = {".hpp", ".h", ".cpp", ".c", ".S", ".s"}
+CORE_BOOT_ALLOWED_FILES = frozenset({
+    "core/Kernel.hpp",
+    "core/Kernel.cpp",
+    "core/main.cpp",
+})
 KNOWN_TOP_DIRS = (
     "utils",
     "boot",
@@ -80,6 +85,8 @@ def classify_layer(src_rel: str) -> str | None:
         return "arch/x86_64"
     if src_rel.startswith("core/syscall/"):
         return "core/syscall"
+    if src_rel.startswith("core/cap/") and src_rel.endswith((".hpp", ".h")):
+        return "core/cap(header)"
     if src_rel.startswith("core/"):
         return "core"
     if src_rel.startswith("tests/"):
@@ -138,9 +145,22 @@ def check_edge(src_rel: str, inc_rel: str) -> tuple[str, str | None]:
             return (layer, None)
         return (layer, "arch/x86_64 may only include arch/*, utils/*, memory/*, hardware/*, or core/* (excluding core/syscall/*)")
 
-    if layer == "core":
-        if inc_rel.startswith(("utils/", "boot/", "memory/", "drivers/pci/", "hardware/", "arch/")):
+    if layer == "core/cap(header)":
+        if inc_rel.startswith("core/cap/"):
             return (layer, None)
+        return (
+            layer,
+            "core/cap/*.hpp may only include core/cap/* "
+            "(preserves OZ_TESTING_KERNEL_CNODE and prevents concrete-object header leaks)",
+        )
+
+    if layer == "core":
+        if inc_rel.startswith(("utils/", "memory/", "drivers/pci/", "hardware/", "arch/")):
+            return (layer, None)
+        if inc_rel.startswith("boot/"):
+            if src_rel in CORE_BOOT_ALLOWED_FILES:
+                return (layer, None)
+            return (layer, "only core/Kernel.{hpp,cpp} and core/main.cpp may include boot/*")
         if inc_rel.startswith("core/") and not inc_rel.startswith("core/syscall/"):
             return (layer, None)
         if inc_rel == "tests/KernelTests.hpp":
@@ -164,11 +184,14 @@ def check_edge(src_rel: str, inc_rel: str) -> tuple[str, str | None]:
     return (layer, f"unhandled layer rule for {layer}")
 
 
-def scan_kernel_deps(kernel_src: Path) -> tuple[int, int, list[str]]:
-    """Scan kernel_src and return (file_count, include_count, violation_messages)."""
+def scan_kernel_deps(
+    kernel_src: Path,
+) -> tuple[int, int, list[str], dict[str, list[int]]]:
+    """Scan kernel_src and return (file_count, include_count, violations, layer_stats)."""
     file_count = 0
     include_count = 0
     violations: list[str] = []
+    layer_stats: dict[str, list[int]] = {}
 
     for path in sorted(kernel_src.rglob("*")):
         if not path.is_file() or path.suffix not in SOURCE_EXTENSIONS:
@@ -182,6 +205,8 @@ def scan_kernel_deps(kernel_src: Path) -> tuple[int, int, list[str]]:
                 f"{src_rel}:1: [unknown] file is in an unrecognized layer under kernel/src/"
             )
             continue
+        stats = layer_stats.setdefault(layer, [0, 0])
+        stats[0] += 1
 
         raw_text = path.read_text(encoding="utf-8", errors="replace")
         cleaned = strip_comments(raw_text)
@@ -200,6 +225,7 @@ def scan_kernel_deps(kernel_src: Path) -> tuple[int, int, list[str]]:
                 continue
 
             include_count += 1
+            stats[1] += 1
             layer_name, reason = check_edge(src_rel, inc_rel)
             if reason is not None:
                 violations.append(
@@ -207,7 +233,7 @@ def scan_kernel_deps(kernel_src: Path) -> tuple[int, int, list[str]]:
                     f"(resolved: {inc_rel}) — {reason}"
                 )
 
-    return file_count, include_count, violations
+    return file_count, include_count, violations, layer_stats
 
 
 def main() -> int:
@@ -234,7 +260,7 @@ def main() -> int:
         print(f"Error: kernel source directory not found: {kernel_src}", file=sys.stderr)
         return 1
 
-    file_count, include_count, violations = scan_kernel_deps(kernel_src)
+    file_count, include_count, violations, layer_stats = scan_kernel_deps(kernel_src)
     if violations:
         for v in violations:
             print(v, file=sys.stderr)
@@ -250,11 +276,11 @@ def main() -> int:
             f"OK: checked {file_count} files ({include_count} kernel includes), "
             "0 dependency violations."
         )
+        for layer_name in sorted(layer_stats):
+            l_files, l_incs = layer_stats[layer_name]
+            print(f"  - {layer_name}: {l_files} files, {l_incs} includes")
     else:
-        print(
-            f"OK: checked {file_count} files ({include_count} kernel includes), "
-            "0 dependency violations."
-        )
+        print(f"OK ({file_count} files)")
     return 0
 
 
