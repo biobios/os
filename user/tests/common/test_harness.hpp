@@ -100,7 +100,62 @@ inline void exit_qemu() {
     oz::sys_park();
 }
 
+struct alignas(16) TestSuite {
+    const char* name;
+    void (*fn)();
+};
+static_assert(sizeof(TestSuite) == 16 && alignof(TestSuite) == 16,
+              "TestSuite must be 16-byte aligned and sized for ELF section array");
+
+inline bool str_contains(const char* haystack, const char* needle) {
+    if (!needle || needle[0] == '\0') return true;
+    if (!haystack) return false;
+    for (std::size_t i = 0; haystack[i] != '\0'; ++i) {
+        std::size_t j = 0;
+        while (needle[j] != '\0' && haystack[i + j] == needle[j]) {
+            ++j;
+        }
+        if (needle[j] == '\0') return true;
+    }
+    return false;
+}
+
+extern "C" {
+extern const TestSuite __ktest_suites_start[];
+extern const TestSuite __ktest_suites_end[];
+}
+
+inline std::size_t run_registered_suites(const char* filter) {
+    if (filter && filter[0] != '\0') {
+        oz::sys_debug_print(" [KTEST] Filter: ");
+        oz::sys_debug_print(filter);
+        oz::sys_debug_print("\n\r");
+    }
+    auto start_addr = reinterpret_cast<std::uintptr_t>(__ktest_suites_start);
+    auto end_addr = reinterpret_cast<std::uintptr_t>(__ktest_suites_end);
+    std::size_t ran = 0;
+    for (std::uintptr_t addr = start_addr; addr + sizeof(TestSuite) <= end_addr;
+         addr += sizeof(TestSuite)) {
+        const auto* suite = reinterpret_cast<const TestSuite*>(addr);
+        if (suite->name && suite->fn && str_contains(suite->name, filter)) {
+            suite->fn();
+            ++ran;
+        }
+    }
+    return ran;
+}
+
 } // namespace oz::test
+
+#ifndef KTEST_FILTER
+#define KTEST_FILTER ""
+#endif
+
+#define REGISTER_TEST_SUITE(suite_name, suite_fn)                                \
+    [[gnu::section(".ktest_suites"), gnu::used, maybe_unused]]                   \
+    static const ::oz::test::TestSuite ktest_suite_entry_##suite_fn = {          \
+        (suite_name), &(suite_fn)                                                \
+    }
 
 #define TEST_REPORT(suite, name, cond) oz::test::report(suite, name, (cond), __FILE__, __LINE__)
 #define TEST_REPORT_DETAIL(suite, name, cond, detail) oz::test::report(suite, name, (cond), __FILE__, __LINE__, (detail))

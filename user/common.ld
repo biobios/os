@@ -14,7 +14,14 @@ SECTIONS {
     .oz_manifest : {
         KEEP(*(.oz_manifest))
     }
-    
+
+    .ktest_suites : ALIGN(16) {
+        __ktest_suites_start = .;
+        KEEP(*(.ktest_suites))
+        KEEP(*(.ktest_suites.*))
+        __ktest_suites_end = .;
+    }
+
     .data : {
         *(.data .data.*)
     }
