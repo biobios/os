@@ -1744,6 +1744,193 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Test 14: CapSlot / CapSlotOf move, operator CapSlot() && & CapSlotRefOf (Issue 0131)
+    // -------------------------------------------------------------------------
+    {
+        // 14a. Incomplete-type template declaration & CapSlot lacks has_right()
+        struct IncompleteCapData;
+        struct IncompleteDeclCheck {
+            CapSlotOf<IncompleteCapData> make_slot();
+            void take_ref(CapSlotRefOf<IncompleteCapData>&);
+            void take_const_ref(CapSlotRefOf<const IncompleteCapData>&);
+        };
+        static_assert(sizeof(IncompleteDeclCheck*) == sizeof(void*));
+        auto slot_can_has_right = []<typename SlotT, typename RightT>(SlotT*, RightT*) consteval -> bool {
+            return requires(SlotT& s, RightT r) { s.has_right(r); };
+        };
+        static_assert(!slot_can_has_right(static_cast<CapSlot*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!slot_can_has_right(static_cast<const CapSlot*>(nullptr), static_cast<ObjectRights::CNode*>(nullptr)));
+
+        // 14b. CapSlot move constructor (rootless refcount + parent/siblings/children)
+        {
+            PciDeviceEntry dev{};
+            dev.add_ref(); // ref_count = 1
+            {
+                CapSlot rootless = CapSlot::create<FrameData>(
+                    nullptr, CapRights::ALL, 0xA0000ULL, 1u, FRAME_FLAG_IS_DEVICE, retain_embedded(&dev));
+                if (dev.ref_count != 2) return 520;
+                CapSlot moved(std::move(rootless));
+                if (!rootless.is_clean_null()) return 521;
+                if (moved.type() != CapType::Frame || dev.ref_count != 2) return 522;
+                const auto* f = moved.as<FrameData>();
+                if (!f || f->phys_base != 0xA0000ULL || f->owner_device != &dev) return 523;
+            }
+            if (dev.ref_count != 1) return 524;
+
+            CdtRoot root{};
+            CapSlot sib1 = CapSlot::create<FrameData>(&root, CapRights::ALL, 0xB0000ULL, 1u);
+            CapSlot mid  = CapSlot::create<FrameData>(&root, CapRights::ALL, 0xB1000ULL, 1u);
+            CapSlot sib2 = CapSlot::create<FrameData>(&root, CapRights::ALL, 0xB2000ULL, 1u);
+            CapSlot child = mid.create_child<FrameData>(CapRights::ALL, 0xB3000ULL, 1u);
+
+            CapSlot mid_moved(std::move(mid));
+            if (!mid.is_clean_null()) return 525;
+            if (root.first_child() != sib2.cdt().cdt_link() ||
+                sib2.cdt().next_sibling() != mid_moved.cdt().cdt_link() ||
+                mid_moved.cdt().next_sibling() != sib1.cdt().cdt_link()) return 526;
+            if (child.cdt().parent() != mid_moved.cdt().cdt_header() ||
+                !child.is_descendant_of(mid_moved)) return 527;
+
+            mid_moved.revoke_children();
+            if (!child.is_clean_null() || mid_moved.cdt().first_child() != nullptr) return 528;
+            root.revoke_children();
+            if (!sib1.is_clean_null() || !sib2.is_clean_null() || !mid_moved.is_clean_null()) return 529;
+        }
+
+        // 14c. CapSlot move assignment (overwrite w/ reparent, self-move, empty assign, cascade nullify)
+        {
+            PciDeviceEntry dev_old{}, dev_new{};
+            dev_old.add_ref();
+            dev_new.add_ref();
+            {
+                CdtRoot root{};
+                CapSlot dst = CapSlot::create<FrameData>(
+                    &root, CapRights::ALL, 0xC0000ULL, 1u, FRAME_FLAG_IS_DEVICE, retain_embedded(&dev_old));
+                CapSlot child = dst.create_child<FrameData>(CapRights::ALL, 0xC1000ULL, 1u);
+                CapSlot src = CapSlot::create<FrameData>(
+                    &root, CapRights::ALL, 0xC2000ULL, 2u, FRAME_FLAG_IS_DEVICE, retain_embedded(&dev_new));
+
+                dst = std::move(src);
+                if (!src.is_clean_null()) return 530;
+                if (dev_old.ref_count != 1 || dev_new.ref_count != 2) return 531;
+                if (child.cdt().parent() != root.cdt_header()) return 532;
+                const auto* f = dst.as<FrameData>();
+                if (!f || f->phys_base != 0xC2000ULL || f->page_count != 2u) return 533;
+
+                // Self move-assignment must be a safe no-op
+                CapSlot& self = dst;
+                dst = static_cast<CapSlot&&>(self);
+                if (!dst.is_valid() || dev_new.ref_count != 2 || dst.as<FrameData>() == nullptr) return 534;
+
+                // Assigning an empty slot releases dst cleanly
+                CapSlot empty_src{};
+                dst = std::move(empty_src);
+                if (!dst.is_clean_null() || dev_new.ref_count != 1) return 535;
+            }
+            if (dev_old.ref_count != 1 || dev_new.ref_count != 1) return 536;
+
+            // Cascade reset during move-assignment: this->reset() nullifies live `other`
+            // (IRQHandler::on_cap_destroyed() -> unregisterAndReset() -> irq_notif_cslot.reset())
+            {
+                Notification cascade_n{}; // ObjectHeader starts at ref_count = 1
+                IRQHandler local_irq;
+                local_irq.init(123);
+                CapSlot notif_src = CapSlot::create<SendNotificationData>(
+                    nullptr, CapRights::ALL, retain_embedded(&cascade_n), 0x1ULL, 0ULL); // ref = 2
+                if (!cap_bind_slot(&local_irq.irq_notif_cslot, &notif_src, NotifMask{0x1ULL, 0})) return 537; // ref = 3
+                CapSlot irq_owner = CapSlot::create<IRQHandlerData>(
+                    nullptr, CapRights::ALL, 123ULL, &local_irq);
+                if (local_irq.cap_ref_count() != 1 || cascade_n.get_ref_count() != 3) return 538;
+
+                irq_owner = std::move(local_irq.irq_notif_cslot.slot());
+                if (!irq_owner.is_clean_null() || !local_irq.irq_notif_cslot.is_clean_null()) return 539;
+                if (local_irq.cap_ref_count() != 0 || cascade_n.get_ref_count() != 2) return 539;
+                notif_src.reset();
+            }
+        }
+
+        // 14d. CapSlotOf<T> composition, move, move-assign & operator CapSlot() &&
+        {
+            static_assert(sizeof(SendNotifSlot) == 64 && alignof(SendNotifSlot) == 64 &&
+                          __is_standard_layout(SendNotifSlot) && SendNotifSlot::verify_layout());
+
+            Notification n{}; // ObjectHeader starts at ref_count = 1
+            {
+                CapSlot parent = CapSlot::create<SendNotificationData>(
+                    nullptr, CapRights::ALL, retain_embedded(&n), 0x1ULL, 0ULL);
+                SendNotifSlot s1 = parent.create_child_of<SendNotificationData>(
+                    CapRights::ALL, retain_embedded(&n), 0x2ULL, 0ULL);
+                if (&s1.slot() != reinterpret_cast<CapSlot*>(&s1)) return 540;
+                if (n.get_ref_count() != 3) return 541;
+                if (s1.cdt().parent() != parent.cdt().cdt_header()) return 542;
+
+                SendNotifSlot s2(std::move(s1));
+                if (!s1.is_clean_null() || !s2.is_valid() || n.get_ref_count() != 3) return 543;
+                if (parent.cdt().first_child() != s2.cdt().cdt_link()) return 544;
+
+                SendNotifSlot s3{};
+                s3 = std::move(s2);
+                if (!s2.is_clean_null() || s3.get() == nullptr || s3.get()->mask[0] != 0x2ULL) return 545;
+
+                // Implicit conversion operator CapSlot() &&
+                CapSlot generic = std::move(s3);
+                if (!s3.is_clean_null() || generic.type() != CapType::SendNotification) return 546;
+                if (generic.as<SendNotificationData>() == nullptr || n.get_ref_count() != 3) return 547;
+                if (parent.cdt().first_child() != generic.cdt().cdt_link()) return 548;
+
+                parent.revoke_children();
+                if (!generic.is_clean_null() || n.get_ref_count() != 2) return 549;
+            }
+            if (n.get_ref_count() != 1) return 550;
+        }
+
+        // 14e. CapSlotRefOf<T>::try_from(), VSpace/PageTable match, const conversion & optional reassign
+        {
+            test_ram->reset();
+            RefPtr<PageTableObject> pt1 = test_ram->retype_pagetable(1);
+            RefPtr<PageTableObject> pt4 = test_ram->retype_pagetable(4);
+            if (!pt1 || !pt4) return 551;
+
+            constexpr CapRights pt_r = CapRights::for_pagetable(
+                SlotRights::DUPLICATE | SlotRights::REVOKE,
+                CommRights::GRANT,
+                ObjectRights::PageTable::MAP | ObjectRights::PageTable::BIND_VSPACE);
+            CapSlot pt_slot = CapSlot::create<PageTableData>(
+                test_ram->children_root_ptr(), CapType::PageTable, pt_r, std::move(pt1));
+            CapSlot vs_slot = CapSlot::create<PageTableData>(
+                test_ram->children_root_ptr(), CapType::VSpace, pt_r, std::move(pt4));
+            CapSlot empty_slot{};
+
+            if (CapSlotRefOf<PageTableData>::try_from(static_cast<CapSlot*>(nullptr)).has_value()) return 552;
+            if (CapSlotRefOf<PageTableData>::try_from(empty_slot).has_value()) return 553;
+            if (CapSlotRefOf<FrameData>::try_from(pt_slot).has_value()) return 554;
+
+            auto ref_opt = CapSlotRefOf<PageTableData>::try_from(pt_slot);
+            if (!ref_opt) return 555;
+            auto ref = *ref_opt;
+            if (&ref.slot() != &pt_slot || &ref.data() != pt_slot.as<PageTableData>()) return 556;
+            if (ref->self_pt.get() != (*ref).self_pt.get()) return 557;
+            if (ref.rights() != pt_r) return 558;
+            if (!ref.has_slot_right(SlotRights::DUPLICATE | SlotRights::REVOKE)) return 559;
+            if (!ref.has_comm_right(CommRights::GRANT) || ref.has_comm_right(CommRights::GRANT_REPLY)) return 560;
+            if (!ref.has_right(ObjectRights::PageTable::MAP) || ref.has_right(ObjectRights::PageTable::UNMAP)) return 561;
+
+            // Implicit non-const -> const conversion and const CapSlot construction
+            CapSlotRefOf<const PageTableData> cref = ref;
+            if (&cref.slot() != &pt_slot || &cref.data() != &ref.data()) return 562;
+            const CapSlot& const_vs = vs_slot;
+            auto cvs_opt = CapSlotRefOf<const PageTableData>::try_from(const_vs);
+            if (!cvs_opt || !(*cvs_opt).has_right(ObjectRights::PageTable::BIND_VSPACE)) return 563;
+
+            // Reassignment of std::optional<CapSlotRefOf<T>> (verifies pointer members allow move-assign)
+            ref_opt = CapSlotRefOf<PageTableData>::try_from(&vs_slot);
+            if (!ref_opt || &(*ref_opt).slot() != &vs_slot) return 564;
+
+            test_ram->reset();
+        }
+    }
+
     // Reclaim test_ram slice cleanly
     test_ram_slot.reset();
     return 0;
