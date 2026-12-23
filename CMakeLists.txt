@@ -38,6 +38,7 @@ set(OVMF_PATH "/usr/share/ovmf/OVMF.fd" CACHE FILEPATH "Path to OVMF bios file")
 set(HDD_IMAGE "${CMAKE_BINARY_DIR}/hdd.img" CACHE FILEPATH "Path to output HDD image")
 set(HDD_SIZE_MB 200 CACHE STRING "Disk image size in MB")
 set(QEMU_MEMORY "4G" CACHE STRING "QEMU memory size")
+set(KTEST_FILTER "" CACHE STRING "Substring filter for ktest suites (empty runs all)")
 
 # Subdirectories
 add_subdirectory(bootloader)

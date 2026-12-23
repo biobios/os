@@ -113,7 +113,24 @@ oz_add_user_executable(sched SOURCES src/sched/main.cpp)
 # =============================================================================
 
 # 1. ktest (Kernel Core Tests)
-oz_add_user_executable(ktest SOURCES tests/ktest/main.cpp)
+oz_add_user_executable(ktest
+    SOURCES
+        tests/ktest/main.cpp
+        tests/ktest/ktest_cap.cpp
+        tests/ktest/ktest_cnode_cptr.cpp
+        tests/ktest/ktest_ipc.cpp
+        tests/ktest/ktest_sched.cpp
+        tests/ktest/ktest_vm_pt.cpp
+        tests/ktest/ktest_fault_irq.cpp
+        tests/ktest/ktest_iommu_device.cpp
+        tests/ktest/ktest_notif.cpp
+        tests/ktest/ktest_regressions.cpp
+)
+if(NOT "${KTEST_FILTER}" STREQUAL "")
+    set_source_files_properties(tests/ktest/main.cpp PROPERTIES
+        COMPILE_DEFINITIONS "KTEST_FILTER=\"${KTEST_FILTER}\""
+    )
+endif()
 add_custom_target(initrd_ktest
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ktest> ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest/init
