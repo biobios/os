@@ -7,12 +7,18 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(COMMON_FLAGS "-Wall -Wextra -ffreestanding -fno-builtin -fno-stack-protector -nostdlib -mno-red-zone")
-if(OZ_WERROR)
-    set(COMMON_FLAGS "${COMMON_FLAGS} -Werror")
-endif()
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COMMON_FLAGS}")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_FLAGS} -fno-exceptions -fno-rtti")
+add_compile_options(
+    -Wall
+    -Wextra
+    $<$<BOOL:${OZ_WERROR}>:-Werror>
+    -ffreestanding
+    -fno-builtin
+    -fno-stack-protector
+    -nostdlib
+    -mno-red-zone
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+)
 
 include_directories(lib)
 if(DEFINED ozlib_SOURCE_DIR)
@@ -112,8 +118,31 @@ oz_add_user_executable(sched SOURCES src/sched/main.cpp)
 # Standalone Subsystem Test Runners
 # =============================================================================
 
+function(oz_add_test_initrd NAME)
+    cmake_parse_arguments(ARG "" "" "SOURCES;EXTRA_BINS" ${ARGN})
+    oz_add_user_executable(${NAME} SOURCES ${ARG_SOURCES})
+    set(PACK_DIR "${CMAKE_CURRENT_BINARY_DIR}/pack_${NAME}")
+    set(COPY_CMDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${NAME}> ${PACK_DIR}/init)
+    set(TAR_FILES init)
+    set(DEPS ${NAME})
+    foreach(BIN ${ARG_EXTRA_BINS})
+        list(APPEND COPY_CMDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${BIN}> ${PACK_DIR}/${BIN})
+        list(APPEND TAR_FILES ${BIN})
+        list(APPEND DEPS ${BIN})
+    endforeach()
+    add_custom_target(initrd_${NAME}
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${PACK_DIR}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${PACK_DIR}
+        ${COPY_CMDS}
+        COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_${NAME}.tar -C ${PACK_DIR} ${TAR_FILES}
+        DEPENDS ${DEPS}
+        COMMENT "Building test initrd for ${NAME}"
+        VERBATIM
+    )
+endfunction()
+
 # 1. ktest (Kernel Core Tests)
-oz_add_user_executable(ktest
+oz_add_test_initrd(ktest
     SOURCES
         tests/ktest/main.cpp
         tests/ktest/ktest_cap.cpp
@@ -131,96 +160,59 @@ if(NOT "${KTEST_FILTER}" STREQUAL "")
         COMPILE_DEFINITIONS "KTEST_FILTER=\"${KTEST_FILTER}\""
     )
 endif()
-add_custom_target(initrd_ktest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ktest> ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest/init
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_ktest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_ktest init
-    DEPENDS ktest
-    COMMENT "Building test initrd for ktest"
-    VERBATIM
-)
 
 # 2. stest (Scheduler & Radix-64 Notification Tests)
-oz_add_user_executable(stest SOURCES tests/stest/main.cpp)
-add_custom_target(initrd_stest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_stest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:stest> ${CMAKE_CURRENT_BINARY_DIR}/pack_stest/init
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sched> ${CMAKE_CURRENT_BINARY_DIR}/pack_stest/sched
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_stest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_stest init sched
-    DEPENDS stest sched
-    COMMENT "Building test initrd for stest"
-    VERBATIM
+oz_add_test_initrd(stest
+    SOURCES tests/stest/main.cpp
+    EXTRA_BINS sched
 )
 
 # 3. vtest (VFS & Storage Tests)
-oz_add_user_executable(vtest SOURCES tests/vtest/main.cpp)
-add_custom_target(initrd_vtest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_vtest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vtest> ${CMAKE_CURRENT_BINARY_DIR}/pack_vtest/init
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ahci> ${CMAKE_CURRENT_BINARY_DIR}/pack_vtest/ahci
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vfs> ${CMAKE_CURRENT_BINARY_DIR}/pack_vtest/vfs
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_vtest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_vtest init ahci vfs
-    DEPENDS vtest ahci vfs
-    COMMENT "Building test initrd for vtest"
-    VERBATIM
+oz_add_test_initrd(vtest
+    SOURCES tests/vtest/main.cpp
+    EXTRA_BINS ahci vfs
 )
 
 # 4. guitest (Display & WM GUI Tests)
-oz_add_user_executable(guitest SOURCES tests/guitest/main.cpp)
-add_custom_target(initrd_guitest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_guitest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guitest> ${CMAKE_CURRENT_BINARY_DIR}/pack_guitest/init
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:display> ${CMAKE_CURRENT_BINARY_DIR}/pack_guitest/display
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:wm> ${CMAKE_CURRENT_BINARY_DIR}/pack_guitest/wm
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_guitest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_guitest init display wm
-    DEPENDS guitest display wm
-    COMMENT "Building test initrd for guitest"
-    VERBATIM
+oz_add_test_initrd(guitest
+    SOURCES tests/guitest/main.cpp
+    EXTRA_BINS display wm
 )
 
 # 5. xhcitest (xHCI Driver & Keyboard Tests)
-oz_add_user_executable(xhcitest SOURCES tests/xhcitest/main.cpp)
-add_custom_target(initrd_xhcitest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_xhcitest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:xhcitest> ${CMAKE_CURRENT_BINARY_DIR}/pack_xhcitest/init
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:xhci> ${CMAKE_CURRENT_BINARY_DIR}/pack_xhcitest/xhci
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_xhcitest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_xhcitest init xhci
-    DEPENDS xhcitest xhci
-    COMMENT "Building test initrd for xhcitest"
-    VERBATIM
+oz_add_test_initrd(xhcitest
+    SOURCES tests/xhcitest/main.cpp
+    EXTRA_BINS xhci
 )
 
 # 6. sandboxtest (Manifest & Sandboxing Tests)
-oz_add_user_executable(sandboxtest SOURCES tests/sandboxtest/main.cpp)
-add_custom_target(initrd_sandboxtest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_sandboxtest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sandboxtest> ${CMAKE_CURRENT_BINARY_DIR}/pack_sandboxtest/init
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:manifest_test> ${CMAKE_CURRENT_BINARY_DIR}/pack_sandboxtest/manifest_test
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:cat> ${CMAKE_CURRENT_BINARY_DIR}/pack_sandboxtest/cat
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_sandboxtest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_sandboxtest init manifest_test cat
-    DEPENDS sandboxtest manifest_test cat
-    COMMENT "Building test initrd for sandboxtest"
-    VERBATIM
+oz_add_test_initrd(sandboxtest
+    SOURCES tests/sandboxtest/main.cpp
+    EXTRA_BINS manifest_test cat
 )
 
 # 7. ptest (Process & Memory Manager Tests)
-oz_add_user_executable(ptest SOURCES tests/ptest/main.cpp)
-add_custom_target(initrd_ptest
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/pack_ptest
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ptest> ${CMAKE_CURRENT_BINARY_DIR}/pack_ptest/init
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:memman> ${CMAKE_CURRENT_BINARY_DIR}/pack_ptest/memman
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:procman> ${CMAKE_CURRENT_BINARY_DIR}/pack_ptest/procman
-    COMMAND tar -cvf ${CMAKE_BINARY_DIR}/initrd_ptest.tar -C ${CMAKE_CURRENT_BINARY_DIR}/pack_ptest init memman procman
-    DEPENDS ptest memman procman
-    COMMENT "Building test initrd for ptest"
-    VERBATIM
+oz_add_test_initrd(ptest
+    SOURCES tests/ptest/main.cpp
+    EXTRA_BINS memman procman
 )
 
 # =============================================================================
 # Full Distribution InitRD Image
 # =============================================================================
+set(BUILD_ASSETS_DIR "${CMAKE_BINARY_DIR}/assets")
 add_custom_target(initrd ALL
-    COMMAND tar -cvf ${CMAKE_SOURCE_DIR}/assets/initrd.tar -C ${CMAKE_CURRENT_BINARY_DIR} init console vfs ahci xhci display shell manifest_test cat head memman drivman procman wm sched
-    COMMAND cp ${CMAKE_CURRENT_BINARY_DIR}/shell ${CMAKE_CURRENT_BINARY_DIR}/manifest_test ${CMAKE_CURRENT_BINARY_DIR}/cat ${CMAKE_CURRENT_BINARY_DIR}/head ${CMAKE_SOURCE_DIR}/assets/
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${BUILD_ASSETS_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${BUILD_ASSETS_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${BUILD_ASSETS_DIR}"
+    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init console vfs ahci xhci display shell manifest_test cat head memman drivman procman wm sched
+    COMMAND ${CMAKE_COMMAND} -E copy
+        $<TARGET_FILE:shell>
+        $<TARGET_FILE:manifest_test>
+        $<TARGET_FILE:cat>
+        $<TARGET_FILE:head>
+        "${BUILD_ASSETS_DIR}/"
     DEPENDS init console vfs ahci xhci display shell manifest_test cat head memman drivman procman wm sched
+    COMMENT "Staging distribution assets and initrd.tar in ${BUILD_ASSETS_DIR}"
+    VERBATIM
 )

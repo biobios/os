@@ -45,8 +45,6 @@ add_subdirectory(bootloader)
 add_subdirectory(kernel)
 add_subdirectory(user)
 
-set(HDD_KTEST_IMAGE "${CMAKE_BINARY_DIR}/hdd_ktest.img" CACHE FILEPATH "Path to kernel test HDD image")
-
 # Custom target: image (creates / updates FAT32 disk image)
 add_custom_target(image
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/create_image.py"
@@ -54,7 +52,7 @@ add_custom_target(image
         --size-mb "${HDD_SIZE_MB}"
         --bootloader "$<TARGET_FILE:bootloader>"
         --kernel "$<TARGET_FILE:kernel>"
-        --assets "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+        --assets "${CMAKE_BINARY_DIR}/assets"
     DEPENDS bootloader kernel initrd "${CMAKE_CURRENT_SOURCE_DIR}/scripts/create_image.py" "${CMAKE_CURRENT_SOURCE_DIR}/assets"
     COMMENT "Generating and populating FAT32 disk image (${HDD_IMAGE})"
     VERBATIM
@@ -103,6 +101,7 @@ function(add_os_test_target NAME INITRD_TARGET)
     set(EXTRA_QEMU_ARGS ${ARGN})
 
     add_custom_target(image-${NAME}
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_BINARY_DIR}/assets_${NAME}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets_${NAME}"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${CMAKE_BINARY_DIR}/assets_${NAME}"
         COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/initrd_${NAME}.tar" "${CMAKE_BINARY_DIR}/assets_${NAME}/initrd.tar"
@@ -134,6 +133,7 @@ function(add_os_test_target NAME INITRD_TARGET)
             COMMENT "Running ${NAME} in QEMU"
             VERBATIM
         )
+        set_property(GLOBAL APPEND PROPERTY OZ_TEST_RUN_TARGETS "run-${NAME}")
     endif()
 endfunction()
 
@@ -146,14 +146,15 @@ add_os_test_target(sandboxtest initrd_sandboxtest)
 add_os_test_target(ptest       initrd_ptest)
 
 if(QEMU_EXECUTABLE)
+    get_property(_oz_test_run_targets GLOBAL PROPERTY OZ_TEST_RUN_TARGETS)
+    set(_test_all_cmds)
+    foreach(_run_target IN LISTS _oz_test_run_targets)
+        list(APPEND _test_all_cmds
+            COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${_run_target}
+        )
+    endforeach()
     add_custom_target(test-all
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-ktest
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-stest
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-vtest
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-guitest
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-xhcitest
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-sandboxtest
-        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target run-ptest
+        ${_test_all_cmds}
         COMMENT "Running all subsystem test suites"
         VERBATIM
     )
