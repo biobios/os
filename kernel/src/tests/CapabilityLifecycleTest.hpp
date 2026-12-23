@@ -1599,6 +1599,181 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Test 12: CdtNode / CdtLeaf move semantics, RAII destruction & CdtParentPtr factories
+    // -------------------------------------------------------------------------
+    {
+        // 12a. CdtNode single move (rootless, under CdtRoot, under CdtNode)
+        {
+            CdtNode rootless_src = CdtNode::create_rootless(CapType::RamRoot);
+            if (!rootless_src.is_ram_root() || rootless_src.parent() != nullptr) return 470;
+            CdtNode rootless_dst(std::move(rootless_src));
+            if (!rootless_dst.is_ram_root() || rootless_dst.parent() != nullptr) return 471;
+            if (!rootless_src.is_null_node() || rootless_src.parent() != nullptr || rootless_src.first_child() != nullptr) return 472;
+
+            CdtRoot root{};
+            CdtNode n1 = root.create_child_node(CapType::RamRoot);
+            if (root.first_child() != n1.cdt_link() || n1.parent() != root.cdt_header()) return 473;
+            CdtNode n1_moved(std::move(n1));
+            if (root.first_child() != n1_moved.cdt_link() || n1_moved.parent() != root.cdt_header()) return 474;
+            if (!n1.is_null_node() || n1.parent() != nullptr || n1.first_child() != nullptr) return 475;
+
+            CdtNode sub = n1_moved.create_child_node(CapType::RamRoot);
+            CdtNode sub_moved(std::move(sub));
+            if (n1_moved.first_child() != sub_moved.cdt_link() || sub_moved.parent() != n1_moved.cdt_header()) return 476;
+            if (!sub.is_null_node() || sub.parent() != nullptr) return 477;
+        }
+
+        // 12b. CdtNode move with siblings (head, middle, tail under CdtRoot)
+        {
+            CdtRoot root{};
+            // List order is LIFO: tail -> mid -> head -> nullptr
+            CdtNode head = root.create_child_node(CapType::RamRoot);
+            CdtNode mid  = root.create_child_node(CapType::RamRoot);
+            CdtNode tail = root.create_child_node(CapType::RamRoot);
+            if (root.first_child() != tail.cdt_link() || tail.next_sibling() != mid.cdt_link() || mid.next_sibling() != head.cdt_link()) return 478;
+
+            CdtNode tail_m(std::move(tail));
+            if (root.first_child() != tail_m.cdt_link() || tail_m.next_sibling() != mid.cdt_link() || tail_m.parent() != root.cdt_header()) return 479;
+            if (!tail.is_null_node()) return 480;
+
+            CdtNode mid_m(std::move(mid));
+            if (tail_m.next_sibling() != mid_m.cdt_link() || mid_m.next_sibling() != head.cdt_link() || mid_m.parent() != root.cdt_header()) return 481;
+            if (!mid.is_null_node()) return 482;
+
+            CdtNode head_m(std::move(head));
+            if (mid_m.next_sibling() != head_m.cdt_link() || head_m.next_sibling() != nullptr || head_m.parent() != root.cdt_header()) return 483;
+            if (!head.is_null_node()) return 484;
+        }
+
+        // 12c. CdtNode move with children & revoke_children
+        {
+            CdtRoot root{};
+            CdtNode parent = root.create_child_node(CapType::RamRoot);
+            CdtNode c1 = parent.create_child_node(CapType::RamRoot);
+            CdtNode c2 = parent.create_child_node(CapType::RamRoot);
+
+            CdtNode parent_m(std::move(parent));
+            if (root.first_child() != parent_m.cdt_link()) return 485;
+            if (!parent.is_null_node() || parent.first_child() != nullptr || parent.parent() != nullptr) return 486;
+            if (parent_m.first_child() != c2.cdt_link() || c2.next_sibling() != c1.cdt_link()) return 487;
+            if (c1.parent() != parent_m.cdt_header() || c2.parent() != parent_m.cdt_header()) return 488;
+            if (!c1.is_descendant_of(parent_m) || !c2.is_descendant_of(parent_m)) return 489;
+
+            root.revoke_children();
+            if (root.first_child() != nullptr) return 490;
+            if (!parent_m.is_null_node() || !c1.is_null_node() || !c2.is_null_node()) return 491;
+        }
+
+        // 12d. CdtNode move assignment (live replace w/ reparent, self-move, null assign)
+        {
+            CdtRoot root{};
+            CdtNode victim = root.create_child_node(CapType::RamRoot);
+            CdtNode reparented = victim.create_child_node(CapType::RamRoot);
+            CdtNode replacement = root.create_child_node(CapType::RamRoot);
+
+            victim = std::move(replacement);
+            if (!replacement.is_null_node() || !victim.is_ram_root()) return 492;
+            if (reparented.parent() != root.cdt_header()) return 493;
+            if (root.first_child() != victim.cdt_link() || victim.next_sibling() != reparented.cdt_link()) return 494;
+
+            CdtNode& self = victim;
+            victim = static_cast<CdtNode&&>(self);
+            if (!victim.is_ram_root() || victim.parent() != root.cdt_header() || root.first_child() != victim.cdt_link()) return 495;
+
+            CdtNode empty_src{};
+            victim = std::move(empty_src);
+            if (!victim.is_null_node() || victim.parent() != nullptr || root.first_child() != reparented.cdt_link()) return 496;
+        }
+
+        // 12e. CdtNode RAII destructor auto-release & reparenting
+        {
+            CdtRoot root{};
+            CdtNode surviving_child{};
+            {
+                CdtNode inner = root.create_child_node(CapType::RamRoot);
+                surviving_child = inner.create_child_node(CapType::RamRoot);
+                if (surviving_child.parent() != inner.cdt_header()) return 497;
+            }
+            if (surviving_child.parent() != root.cdt_header() || root.first_child() != surviving_child.cdt_link()) return 498;
+            surviving_child.reset();
+            if (root.first_child() != nullptr || !surviving_child.is_null_node()) return 499;
+        }
+
+        // 12f. CdtLeaf<RefPtr<PciDeviceEntry>> move, siblings, move-assign, self-move & RAII
+        {
+            PciDeviceEntry dev_a{}, dev_b{};
+            dev_a.add_ref(); // ref_count = 1
+            dev_b.add_ref(); // ref_count = 1
+            {
+                CdtRoot root{};
+                // aux >= 512 keeps shadow release from touching hw_from_shadow_node outside ShadowedTableBody
+                auto leaf1 = root.create_child_leaf<RefPtr<PciDeviceEntry>>(
+                    CapType::PtFrameShadow, 512, retain_embedded(&dev_a));
+                auto leaf2 = root.create_child_leaf<RefPtr<PciDeviceEntry>>(
+                    CapType::PtFrameShadow, 513, retain_embedded(&dev_b));
+                if (dev_a.ref_count != 2 || dev_b.ref_count != 2) return 500;
+                if (root.first_child() != leaf2.cdt_link() || leaf2.next_sibling() != leaf1.cdt_link()) return 501;
+
+                // Single move of head (leaf2) with sibling (leaf1)
+                auto leaf2_m(std::move(leaf2));
+                if (!leaf2.is_null_node() || leaf2.data() != nullptr || leaf2.parent() != nullptr) return 502;
+                if (root.first_child() != leaf2_m.cdt_link() || leaf2_m.next_sibling() != leaf1.cdt_link()) return 503;
+                if (leaf2_m.data() != &dev_b || dev_b.ref_count != 2) return 504;
+
+                // Self move-assignment
+                auto& self_leaf = leaf2_m;
+                leaf2_m = static_cast<PageTableObject::FrameShadow&&>(self_leaf);
+                if (!leaf2_m.is_pt_frame_shadow() || leaf2_m.data() != &dev_b || dev_b.ref_count != 2) return 505;
+
+                // Move-assign leaf1 (dev_a) onto leaf2_m (dev_b): releases dev_b, keeps dev_a
+                leaf2_m = std::move(leaf1);
+                if (dev_b.ref_count != 1 || dev_a.ref_count != 2) return 506;
+                if (!leaf1.is_null_node() || leaf1.data() != nullptr) return 507;
+                if (root.first_child() != leaf2_m.cdt_link() || leaf2_m.next_sibling() != nullptr) return 508;
+                if (leaf2_m.data() != &dev_a || leaf2_m.pt_shadow_index() != 512) return 509;
+            }
+            if (dev_a.ref_count != 1 || dev_b.ref_count != 1) return 510;
+        }
+
+        // 12g. Real PageTableObject RAII destruction without explicit unmap_entry
+        {
+            test_ram->reset();
+            RefPtr<PageTableObject> pt_ref = test_ram->retype_pagetable(1);
+            if (!pt_ref) return 511;
+            PageTableObject* pt = pt_ref.get();
+            PciDeviceEntry bar_dev{};
+            bar_dev.add_ref(); // ref_count = 1
+            CapSlot bar_cap;
+            bar_cap.emplace_data<FrameData>(
+                test_ram->children_root_ptr(), CapRights::ALL,
+                0xE1000000ULL, 1u, FRAME_FLAG_IS_DEVICE, retain_embedded(&bar_dev)); // ref_count = 2
+            if (pt->map_frame(5, &bar_cap, 0, MapFrameFlags::WRITABLE) != 0) return 512; // ref_count = 3
+            if (bar_dev.ref_count != 3 || !(*pt->hw_table())[5].isPresent() || bar_cap.first_child() == nullptr) return 513;
+
+            pt_ref.reset(); // ~PageTableObject() -> std::destroy_at(frame_body()) -> ~CdtLeaf()
+            if (bar_dev.ref_count != 2 || bar_cap.first_child() != nullptr) return 514;
+            bar_cap.reset();
+            if (bar_dev.ref_count != 1) return 515;
+            test_ram->reset();
+        }
+
+        // 12h. CdtParentPtr delegation from CdtRoot* and CdtNode*
+        {
+            CdtRoot root{};
+            CdtParentPtr p_root(&root);
+            CdtNode child = p_root.create_child_node(CapType::RamRoot);
+            if (child.parent() != root.cdt_header() || root.first_child() != child.cdt_link()) return 516;
+
+            CdtParentPtr p_node(&child);
+            auto grandchild = p_node.create_child_node(CapType::RamRoot);
+            auto leaf = p_node.create_child_leaf<RefPtr<PciDeviceEntry>>(CapType::PtFrameShadow, 515, {});
+            if (grandchild.parent() != child.cdt_header() || leaf.parent() != child.cdt_header()) return 517;
+            if (child.first_child() != leaf.cdt_link() || leaf.next_sibling() != grandchild.cdt_link()) return 518;
+            if (leaf.pt_shadow_index() != 515) return 519;
+        }
+    }
+
     // Reclaim test_ram slice cleanly
     test_ram_slot.reset();
     return 0;
