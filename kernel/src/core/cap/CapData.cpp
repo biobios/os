@@ -1,4 +1,5 @@
 #include "core/cap/CapData.hpp"
+#include "core/cap/Capability.hpp"
 #include "core/cap/CNode.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/device/IommuGroup.hpp"
@@ -134,6 +135,83 @@ PlaceholderData::~PlaceholderData() {
     if (owner_thread && owner_thread->state == ThreadState::BlockedOnRecv) {
         owner_thread->cancel_ipc();
     }
+}
+
+// --- *Data 側バインドファクトリ ---
+
+CapSlotOf<BoundVSpaceData> PageTableData::create_bound_vspace(
+    CapSlotRefOf<PageTableData>& self, Thread* owner) {
+    if (!owner) {
+        kernel_panic("PageTableData::create_bound_vspace: null owner");
+    }
+    return self.slot().create_child_of<BoundVSpaceData>(
+        CapRights::NONE, self->self_pt, owner);
+}
+
+CapSlotOf<BoundIoasData> IOPageTableData::create_bound_ioas(
+    CapSlotRefOf<IOPageTableData>& self, IommuGroupEntry* owner) {
+    if (!owner) {
+        kernel_panic("IOPageTableData::create_bound_ioas: null owner");
+    }
+    return self.slot().create_child_of<BoundIoasData>(
+        CapRights::NONE, self->table, owner);
+}
+
+CapSlotOf<SendNotificationData> SendNotificationData::create_bound_notif(
+    CapSlotRefOf<SendNotificationData>& self, NotifMask default_mask) {
+    std::uint64_t lo = self->mask[0];
+    std::uint64_t hi = self->mask[1];
+    if (lo == 0 && hi == 0) {
+        lo = default_mask.lo;
+        hi = default_mask.hi;
+    }
+    return self.slot().create_child_of<SendNotificationData>(
+        CapRights::NONE, self->notification, lo, hi);
+}
+
+CapSlotOf<BoundOwnSchedData> SchedNodeData::create_bound_own_sched(
+    CapSlotRefOf<SchedNodeData>& self, Thread* owner) {
+    if (!owner) {
+        kernel_panic("SchedNodeData::create_bound_own_sched: null owner");
+    }
+    return self.slot().create_child_of<BoundOwnSchedData>(
+        CapRights::NONE, self->sched_node, self->badge, owner);
+}
+
+CapSlotOf<BoundCalleeSchedData> SchedNodeData::create_bound_callee_sched(
+    CapSlotRefOf<SchedNodeData>& self, SchedNode* owner) {
+    if (!owner) {
+        kernel_panic("SchedNodeData::create_bound_callee_sched: null owner");
+    }
+    return self.slot().create_child_of<BoundCalleeSchedData>(
+        CapRights::NONE, self->sched_node, self->badge, owner);
+}
+
+CapSlotOf<BoundIrqSchedData> SchedNodeData::create_bound_irq_sched(
+    CapSlotRefOf<SchedNodeData>& self, IRQHandler* owner) {
+    if (!owner) {
+        kernel_panic("SchedNodeData::create_bound_irq_sched: null owner");
+    }
+    return self.slot().create_child_of<BoundIrqSchedData>(
+        CapRights::NONE, self->sched_node, self->badge, owner);
+}
+
+CapSlotOf<BoundFaultEpData> SendEndpointData::create_bound_fault_ep(
+    CapSlotRefOf<SendEndpointData>& self, Thread* owner) {
+    if (!owner) {
+        kernel_panic("SendEndpointData::create_bound_fault_ep: null owner");
+    }
+    return self.slot().create_child_of<BoundFaultEpData>(
+        CapRights::NONE, self->endpoint, self->badge, self->mode, owner);
+}
+
+CapSlotOf<BoundDeviceIrqData> IRQHandlerData::create_bound_device_irq(
+    CapSlotRefOf<IRQHandlerData>& self, PciDeviceEntry* owner) {
+    if (!owner) {
+        kernel_panic("IRQHandlerData::create_bound_device_irq: null owner");
+    }
+    return self.slot().create_child_of<BoundDeviceIrqData>(
+        CapRights::NONE, self->vector, self->handler, owner);
 }
 
 // --- フック付きバインディング専用 Bound*Data ---

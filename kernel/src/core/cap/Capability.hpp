@@ -21,9 +21,6 @@ constexpr std::uint64_t make_cap_header_flags(CapType t, CapRights r) noexcept {
          | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
-template <typename DataType>
-class CapSlotOf;
-
 // 汎用 Capability スロット（64B, CdtNode コンポジション）
 class alignas(64) CapSlot {
 private:
@@ -90,6 +87,22 @@ public:
     template <ValidCapData DataType, typename... Args>
         requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
     [[nodiscard]] CapSlotOf<DataType> create_child_of(CapRights rights, Args&&... args);
+
+    // 1. 自己派生（requested_rights == CapRights::ALL の場合は自身の rights() を引き継ぐ）
+    [[nodiscard]] std::optional<CapSlot> derive(
+        CapRights requested_rights = CapRights::ALL,
+        std::uint64_t badge = 0,
+        std::uint64_t badge_hi = 0);
+
+    // 2. レシーバ（CNode または同一カーネルオブジェクト Cap）経由の派生
+    [[nodiscard]] std::optional<CapSlot> derive_via(
+        const CapSlot& receiver,
+        CapRights requested_rights,
+        std::uint64_t badge = 0,
+        std::uint64_t badge_hi = 0);
+
+    // 3. 権限チェックなし内部派生（IPC 転送およびスタック一時ピン留め用）
+    [[nodiscard]] std::optional<CapSlot> derive_unchecked();
 
     CapType type() const { return cdt_.type(); }
     CapRights rights() const { return cdt_.link_.rights(); }

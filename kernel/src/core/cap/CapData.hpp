@@ -11,6 +11,19 @@ namespace oz {
 class IRQHandler;
 using TCB = Thread;
 
+template <typename DataType>
+class CapSlotOf;
+template <typename DataType>
+class CapSlotRefOf;
+
+struct BoundVSpaceData;
+struct BoundFaultEpData;
+struct BoundOwnSchedData;
+struct BoundCalleeSchedData;
+struct BoundIrqSchedData;
+struct BoundIoasData;
+struct BoundDeviceIrqData;
+
 constexpr std::uint32_t FRAME_FLAG_IS_DEVICE = 1u << 0;
 
 // ============================================================================
@@ -52,6 +65,9 @@ struct PageTableData {
     PageTableData& operator=(const PageTableData&) = delete;
     PageTableData& operator=(PageTableData&&)      = delete;
     ~PageTableData()                               = default;
+
+    [[nodiscard]] static CapSlotOf<BoundVSpaceData> create_bound_vspace(
+        CapSlotRefOf<PageTableData>& self, Thread* owner);
 };
 
 struct IOPageTableData {
@@ -66,6 +82,9 @@ struct IOPageTableData {
     IOPageTableData& operator=(const IOPageTableData&) = delete;
     IOPageTableData& operator=(IOPageTableData&&)      = delete;
     ~IOPageTableData()                                 = default;
+
+    [[nodiscard]] static CapSlotOf<BoundIoasData> create_bound_ioas(
+        CapSlotRefOf<IOPageTableData>& self, IommuGroupEntry* owner);
 };
 
 struct RamData {
@@ -129,6 +148,9 @@ struct SendNotificationData {
     SendNotificationData& operator=(const SendNotificationData&) = delete;
     SendNotificationData& operator=(SendNotificationData&&)      = delete;
     ~SendNotificationData()                                      = default;
+
+    [[nodiscard]] static CapSlotOf<SendNotificationData> create_bound_notif(
+        CapSlotRefOf<SendNotificationData>& self, NotifMask default_mask);
 };
 
 struct SchedNodeData {
@@ -144,6 +166,13 @@ struct SchedNodeData {
     SchedNodeData& operator=(const SchedNodeData&) = delete;
     SchedNodeData& operator=(SchedNodeData&&)      = delete;
     ~SchedNodeData()                               = default;
+
+    [[nodiscard]] static CapSlotOf<BoundOwnSchedData> create_bound_own_sched(
+        CapSlotRefOf<SchedNodeData>& self, Thread* owner);
+    [[nodiscard]] static CapSlotOf<BoundCalleeSchedData> create_bound_callee_sched(
+        CapSlotRefOf<SchedNodeData>& self, SchedNode* owner);
+    [[nodiscard]] static CapSlotOf<BoundIrqSchedData> create_bound_irq_sched(
+        CapSlotRefOf<SchedNodeData>& self, IRQHandler* owner);
 };
 
 struct IommuGroupData {
@@ -232,6 +261,9 @@ struct SendEndpointData {
     SendEndpointData& operator=(const SendEndpointData&) = delete;
     SendEndpointData& operator=(SendEndpointData&&)      = delete;
     ~SendEndpointData();
+
+    [[nodiscard]] static CapSlotOf<BoundFaultEpData> create_bound_fault_ep(
+        CapSlotRefOf<SendEndpointData>& self, Thread* owner);
 };
 
 using EndpointData = SendEndpointData; // 互換用
@@ -262,6 +294,9 @@ struct IRQHandlerData {
     IRQHandlerData& operator=(const IRQHandlerData&) = delete;
     IRQHandlerData& operator=(IRQHandlerData&&)      = delete;
     ~IRQHandlerData();
+
+    [[nodiscard]] static CapSlotOf<BoundDeviceIrqData> create_bound_device_irq(
+        CapSlotRefOf<IRQHandlerData>& self, PciDeviceEntry* owner);
 };
 
 struct PlaceholderData {
@@ -280,7 +315,7 @@ struct PlaceholderData {
     ~PlaceholderData();
 };
 
-// --- フック付きバインディング専用データ型 (6 種: move-only, 定義は CapData.cpp) ---
+// --- フック付きバインディング専用データ型 (7 種: move-only, 定義は CapData.cpp) ---
 
 struct BoundVSpaceData {
     RefPtr<PageTableObject> self_pt{};
