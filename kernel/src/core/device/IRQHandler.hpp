@@ -138,11 +138,11 @@ public:
     std::uint32_t cap_ref_count() const { return cap_ref_count_; }
 
     // Bind event SendNotification (128-bit mask)
-    [[nodiscard]] bool setNotification(CapSlotPtr notif_slot, NotifMask mask);
+    [[nodiscard]] bool setNotification(CapSlot* notif_slot, NotifMask mask);
     // Bind cumulative budget-exhaustion SendNotification on virtual_sched (128-bit mask)
-    [[nodiscard]] bool setBudgetNotif(CapSlotPtr notif_slot, NotifMask mask);
+    [[nodiscard]] bool setBudgetNotif(CapSlot* notif_slot, NotifMask mask);
     // Bind optional user SchedNode for immediate V_IRQ -> S delegation
-    [[nodiscard]] bool bindSchedNode(CapSlotPtr sched_slot);
+    [[nodiscard]] bool bindSchedNode(CapSlot* sched_slot);
 
     void signalEventNotif(DeferredSchedNotify* deferred_notify = nullptr) {
         if (const auto* cap = irq_notif_cslot.get()) {

@@ -69,7 +69,7 @@ void Endpoint::signal_bound_notif() {
     }
 }
 
-bool Endpoint::bind_notification(CapSlotPtr self_slot, CapSlotPtr notif_slot, NotifMask mask) {
+bool Endpoint::bind_notification(CapSlot* self_slot, CapSlot* notif_slot, NotifMask mask) {
     if (!notif_slot || notif_slot->is_null()) {
         unbind_notification();
         return true;

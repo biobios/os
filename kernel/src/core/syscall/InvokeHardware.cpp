@@ -206,8 +206,8 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            out.slot->emplace_data<IOPortData>(
-                resolved.slot, resolved.slot->rights(), new_base_port, new_port_count);
+            *out.slot = resolved.slot->create_child<IOPortData>(
+                resolved.slot->rights(), new_base_port, new_port_count);
             return InvocationOutcome::capAttached();
         }
 
@@ -329,8 +329,8 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const Resolved
             CapRights parent_r = resolved.slot->rights();
             CapRights child_rights = CapRights::for_iommu_group(
                 parent_r.slot, parent_r.comm, ObjectRights::IommuGroup::ALL);
-            out.slot->emplace_data<IommuGroupData>(
-                resolved.slot, child_rights, retain_embedded(grp), grp->group_id);
+            *out.slot = resolved.slot->create_child<IommuGroupData>(
+                child_rights, retain_embedded(grp), grp->group_id);
             return InvocationOutcome::capAttached();
         }
 
@@ -398,8 +398,8 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
             CapRights parent_r = resolved.slot->rights();
             CapRights child_rights = CapRights::for_device(
                 parent_r.slot, parent_r.comm, ObjectRights::Device::ALL);
-            out.slot->emplace_data<DeviceData>(
-                resolved.slot, child_rights, retain_embedded(target_dev), target_dev->segment_bdf());
+            *out.slot = resolved.slot->create_child<DeviceData>(
+                child_rights, retain_embedded(target_dev), target_dev->segment_bdf());
             return InvocationOutcome::capAttached();
         }
 

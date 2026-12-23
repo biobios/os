@@ -27,7 +27,7 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     return 0;
 }
 
-InvocationOutcome tcb_unbind_sched_node(CapSlotPtr target_slot, Thread* target_thread) {
+InvocationOutcome tcb_unbind_sched_node(CapSlot* target_slot, Thread* target_thread) {
     SchedNode* old_own = target_thread->own_sched;
     if (!old_own && target_thread->own_sched_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -41,7 +41,7 @@ InvocationOutcome tcb_unbind_sched_node(CapSlotPtr target_slot, Thread* target_t
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-InvocationOutcome tcb_bind_sched_node(CapSlotPtr target_slot, Thread* target_thread, CapSlotPtr sched_slot) {
+InvocationOutcome tcb_bind_sched_node(CapSlot* target_slot, Thread* target_thread, CapSlot* sched_slot) {
     auto sched_cap = TypedCap<SchedNodeData>::from(sched_slot);
     if (!sched_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -169,7 +169,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 target_thread->root_cslot.reset();
 
                 if (!target_pin.is_null() && !input_pin.is_null()) {
-                    copied = cap_copy_slot(&target_thread->root_cslot, &input_pin, req_rights);
+                    copied = cap_copy_slot(&target_thread->root_cslot.slot(), &input_pin, req_rights);
                 }
             }
             if (!copied) {

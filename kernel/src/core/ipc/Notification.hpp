@@ -60,7 +60,7 @@ public:
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
 
-    [[nodiscard]] int bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, NotifMask mask);
+    [[nodiscard]] int bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMask mask);
     int unbind_parent();
 
 private:

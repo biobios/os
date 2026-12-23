@@ -21,11 +21,11 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
     auto* cnode = cnode_cap->cnode.get();
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights, resolved.cnode_slot);
+        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights);
     };
 
     auto resolve_src = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights, resolved.cnode_slot);
+        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights);
     };
 
     auto op = static_cast<CNodeOp>(args.op);
@@ -139,7 +139,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (res.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res.slot->rights().has(SlotRights::REVOKE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            cdt_revoke_subtree(res.slot);
+            res.slot->revoke_children();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

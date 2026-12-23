@@ -48,7 +48,7 @@ IOPageTableObject::~IOPageTableObject() {
     std::destroy_at(body());
 }
 
-int IOPageTableObject::map_child_table(std::size_t idx, CapSlotPtr child_slot) {
+int IOPageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
     if (!child_slot || idx >= 512) return SYS_ERR_INVALID;
     auto child = TypedCap<IOPageTableData>::from(child_slot);
     if (!child || !child->table) return SYS_ERR_INVALID;
@@ -64,12 +64,12 @@ int IOPageTableObject::map_child_table(std::size_t idx, CapSlotPtr child_slot) {
 
     hw->map_entry(idx, child_iopt->phys_addr(), IoPageTableEntry::READ | IoPageTableEntry::WRITE);
 
-    *shadow = child_slot->cdt_node()->create_child_leaf<RefPtr<IOPageTableObject>>(
+    *shadow = child_slot->create_child_leaf<RefPtr<IOPageTableObject>>(
         CapType::IoPtShadow, static_cast<std::uint16_t>(idx), child->table);
     return 0;
 }
 
-int IOPageTableObject::map_frame(std::size_t idx, CapSlotPtr frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags) {
+int IOPageTableObject::map_frame(std::size_t idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags) {
     if (level_ != 1 || idx >= 512 || !frame_slot) return SYS_ERR_INVALID;
     auto frame = TypedCap<FrameData>::from(frame_slot);
     if (!frame) return SYS_ERR_INVALID;
@@ -111,7 +111,7 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlotPtr frame_slot, std::ui
     }
     hw->map_entry(idx, target_phys, pte_flags);
 
-    *shadow = frame_slot->cdt_node()->create_child_leaf<RefPtr<IOPageTableObject>>(
+    *shadow = frame_slot->create_child_leaf<RefPtr<IOPageTableObject>>(
         CapType::IoPtShadow, static_cast<std::uint16_t>(idx), RefPtr<IOPageTableObject>{});
     return 0;
 }

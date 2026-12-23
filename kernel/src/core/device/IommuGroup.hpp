@@ -45,9 +45,9 @@ struct IommuGroupEntry {
     void add_ref();
     void release();
 
-    [[nodiscard]] int bind_ioas(CapSlotPtr iopt_slot);
+    [[nodiscard]] int bind_ioas(CapSlot* iopt_slot);
     int unbind_ioas();
-    [[nodiscard]] int set_fault_notification(CapSlotPtr notif_slot, NotifMask mask);
+    [[nodiscard]] int set_fault_notification(CapSlot* notif_slot, NotifMask mask);
     void record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr, std::uint8_t reason, bool is_read);
 
     static void on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt);

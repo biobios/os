@@ -6,6 +6,11 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
 #include <type_traits>
 #include <utility>
 
@@ -16,90 +21,101 @@ constexpr std::uint64_t make_cap_header_flags(CapType t, CapRights r) noexcept {
          | (static_cast<std::uint64_t>(r.raw()) << 32);
 }
 
-class CapSlot;
-
-template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+template <typename DataType>
 class CapSlotOf;
-
-template <typename T>
-struct is_cap_slot_of : std::false_type {};
-
-template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-struct is_cap_slot_of<CapSlotOf<DataType>> : std::true_type {};
-
-template <typename T>
-inline constexpr bool is_cap_slot_of_v = is_cap_slot_of<std::remove_cv_t<T>>::value;
-
-template <typename T>
-concept CapSlotLike = std::is_same_v<std::remove_cv_t<T>, CapSlot> || is_cap_slot_of_v<T>;
 
 // 汎用 Capability スロット（64B, CdtNode コンポジション）
 class alignas(64) CapSlot {
 private:
-    CdtNode cdt_{};                      // offset 0  (32B)
-    alignas(8) std::uint8_t data_[32]{}; // offset 32 (32B)
+    CdtNode cdt_{};                   // offset 0  (32B)
+    alignas(8) std::byte data_[32]{}; // offset 32 (32B)
 
 public:
     CapSlot() = default;
     CapSlot(const CapSlot&) = delete;
     CapSlot& operator=(const CapSlot&) = delete;
-    CapSlot(CapSlot&&) = delete;
-    CapSlot& operator=(CapSlot&&) = delete;
+    CapSlot(CapSlot&& other) noexcept;
+    CapSlot& operator=(CapSlot&& other) noexcept;
     ~CapSlot() { reset(); }
 
-    CdtNode* cdt_node() { return &cdt_; }
-    const CdtNode* cdt_node() const { return &cdt_; }
-    CdtLink* cdt_link() { return cdt_.cdt_link(); }
-    const CdtLink* cdt_link() const { return cdt_.cdt_link(); }
-    CdtHeader* cdt_header() { return cdt_.cdt_header(); }
-    const CdtHeader* cdt_header() const { return cdt_.cdt_header(); }
+    const CdtNode& cdt() const { return cdt_; }
 
-    CdtHeader* parent() const { return cdt_.parent(); }
-    CdtLink* first_child() const { return cdt_.first_child(); }
-    CdtLink* next_sibling() const { return cdt_.next_sibling(); }
+    // CDT 変更操作の安全なラッパー（非 const CdtNode& は外部非公開）
+    void revoke_children() { cdt_.revoke_children(); }
+    bool is_descendant_of(const CapSlot& ancestor) const {
+        return cdt_.is_descendant_of(ancestor.cdt_);
+    }
+    template <typename T>
+        requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+    [[nodiscard]] CdtLeaf<T> create_child_leaf(CapType node_type, std::uint16_t aux_val, T val) {
+        return cdt_.create_child_leaf<T>(node_type, aux_val, std::move(val));
+    }
 
-    std::uint64_t flags() const { return cdt_.flags(); }
-    void set_flags(std::uint64_t f) { cdt_.set_flags(f); }
+    // 任意親（CdtParentPtr: CdtRoot* / CdtNode*）または自身を親とした子 CapSlot 生成
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    [[nodiscard]] static CapSlot create(
+        CdtParentPtr parent, CapType explicit_type, CapRights rights, Args&&... args) {
+        if (!CapTraits<DataType>::matches(explicit_type)) {
+            kernel_panic("CapSlot::create: CapType does not match DataType");
+        }
+        CapSlot slot{};
+        std::construct_at(reinterpret_cast<DataType*>(slot.data_), std::forward<Args>(args)...);
+        const std::uint64_t hdr_flags = make_cap_header_flags(explicit_type, rights);
+        slot.cdt_ = parent ? parent.create_child_node(hdr_flags) : CdtNode::create_rootless(hdr_flags);
+        return slot;
+    }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    [[nodiscard]] static CapSlot create(
+        CdtParentPtr parent, CapRights rights, Args&&... args) {
+        return create<DataType>(
+            parent, CapTraits<DataType>::expected_type, rights, std::forward<Args>(args)...);
+    }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    [[nodiscard]] CapSlot create_child(CapType explicit_type, CapRights rights, Args&&... args) {
+        return create<DataType>(&cdt_, explicit_type, rights, std::forward<Args>(args)...);
+    }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    [[nodiscard]] CapSlot create_child(CapRights rights, Args&&... args) {
+        return create_child<DataType>(
+            CapTraits<DataType>::expected_type, rights, std::forward<Args>(args)...);
+    }
+
+    template <ValidCapData DataType, typename... Args>
+        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+    [[nodiscard]] CapSlotOf<DataType> create_child_of(CapRights rights, Args&&... args);
 
     CapType type() const { return cdt_.type(); }
-    void set_type(CapType t) { cdt_.link_.set_type(t); }
-
+    CapRights rights() const { return cdt_.link_.rights(); }
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
     bool is_clean_null() const {
-        return is_null() && flags() == 0 &&
-               parent() == nullptr && first_child() == nullptr && next_sibling() == nullptr;
+        return is_null() && cdt_.flags() == 0 &&
+               cdt_.parent() == nullptr && cdt_.first_child() == nullptr && cdt_.next_sibling() == nullptr;
     }
 
-    CapRights rights() const { return cdt_.link_.rights(); }
-    void set_rights(CapRights r) { cdt_.link_.set_rights(r); }
     bool has_rights(CapRights r) const { return r.is_subset_of(rights()); }
-    bool can_duplicate() const {
-        return is_valid() && rights().has(SlotRights::DUPLICATE);
+    bool has_slot_right(SlotRights r) const { return is_valid() && rights().has(r); }
+    bool has_comm_right(CommRights r) const { return is_valid() && rights().has(r); }
+
+    template <ValidCapData DataType>
+    DataType* as() {
+        using RawDataType = std::remove_const_t<DataType>;
+        if (is_null() || !CapTraits<RawDataType>::matches(type())) return nullptr;
+        return std::launder(reinterpret_cast<DataType*>(data_));
     }
 
-    template <ValidCapData DataType, typename... Args>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-    DataType* emplace_data(CapType explicit_type, CdtParentPtr parent, CapRights rights, Args&&... args) {
-        if (!is_clean_null()) {
-            kernel_panic("CapSlot::emplace_data: target slot is not clean null");
-        }
-        if (!CapTraits<DataType>::matches(explicit_type)) {
-            kernel_panic("CapSlot::emplace_data: CapType does not match DataType");
-        }
-        auto* obj = std::construct_at(reinterpret_cast<DataType*>(data_), std::forward<Args>(args)...);
-        const std::uint64_t hdr_flags = make_cap_header_flags(explicit_type, rights);
-        cdt_ = parent ? parent.create_child_node(hdr_flags) : CdtNode::create_rootless(hdr_flags);
-        return obj;
-    }
-
-    template <ValidCapData DataType, typename... Args>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-    DataType* emplace_data(CdtParentPtr parent, CapRights rights, Args&&... args) {
-        return emplace_data<DataType>(
-            CapTraits<DataType>::expected_type, parent, rights, std::forward<Args>(args)...);
+    template <ValidCapData DataType>
+    const DataType* as() const {
+        using RawDataType = std::remove_const_t<DataType>;
+        if (is_null() || !CapTraits<RawDataType>::matches(type())) return nullptr;
+        return std::launder(reinterpret_cast<const DataType*>(data_));
     }
 
     void reset() {
@@ -118,84 +134,62 @@ static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_l
 static_assert(CapSlot::verify_layout(),
               "CapSlot must place cdt_ at offset 0 and data_ at offset 32");
 
-// 特定型 Capability スロット（64B, CdtNode コンポジション, 手動寿命管理）
-template <ValidCapData DataType>
-    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+// 特定型 Capability スロット（64B, CapSlot コンポジション）
+template <typename DataType>
 class alignas(64) CapSlotOf {
+    static_assert(ValidCapData<DataType> && sizeof(DataType) == 32 && __is_standard_layout(DataType),
+                  "CapSlotOf<DataType> requires 32-byte standard-layout ValidCapData");
+
 private:
-    CdtNode cdt_{};                      // offset 0  (32B)
-    alignas(8) std::uint8_t data_[32]{}; // offset 32 (32B)
+    CapSlot slot_{}; // offset 0 (64B), standard-layout かつ CdtNode と pointer-interconvertible
 
 public:
     using ValueType = DataType;
 
     CapSlotOf() = default;
+    explicit CapSlotOf(CapSlot&& slot) noexcept : slot_(std::move(slot)) {
+        if (slot_.is_valid() && !CapTraits<DataType>::matches(slot_.type())) {
+            kernel_panic("CapSlotOf: CapType does not match DataType");
+        }
+    }
     CapSlotOf(const CapSlotOf&) = delete;
     CapSlotOf& operator=(const CapSlotOf&) = delete;
-    CapSlotOf(CapSlotOf&&) = delete;
-    CapSlotOf& operator=(CapSlotOf&&) = delete;
-    ~CapSlotOf() { reset(); }
-
-    CdtNode* cdt_node() { return &cdt_; }
-    const CdtNode* cdt_node() const { return &cdt_; }
-    CdtLink* cdt_link() { return cdt_.cdt_link(); }
-    const CdtLink* cdt_link() const { return cdt_.cdt_link(); }
-    CdtHeader* cdt_header() { return cdt_.cdt_header(); }
-    const CdtHeader* cdt_header() const { return cdt_.cdt_header(); }
-
-    CdtHeader* parent() const { return cdt_.parent(); }
-    CdtLink* first_child() const { return cdt_.first_child(); }
-    CdtLink* next_sibling() const { return cdt_.next_sibling(); }
-
-    std::uint64_t flags() const { return cdt_.flags(); }
-    void set_flags(std::uint64_t f) { cdt_.set_flags(f); }
-
-    CapType type() const { return cdt_.type(); }
-    void set_type(CapType t) { cdt_.link_.set_type(t); }
-
-    bool is_null() const { return type() == CapType::Null; }
-    bool is_valid() const { return !is_null(); }
-    bool is_clean_null() const {
-        return is_null() && flags() == 0 &&
-               parent() == nullptr && first_child() == nullptr && next_sibling() == nullptr;
-    }
-
-    CapRights rights() const { return cdt_.link_.rights(); }
-    void set_rights(CapRights r) { cdt_.link_.set_rights(r); }
-    bool has_rights(CapRights r) const { return r.is_subset_of(rights()); }
-    bool can_duplicate() const {
-        return is_valid() && rights().has(SlotRights::DUPLICATE);
-    }
-
-    DataType* get() {
-        return is_valid() ? std::launder(reinterpret_cast<DataType*>(data_)) : nullptr;
-    }
-    const DataType* get() const {
-        return is_valid() ? std::launder(reinterpret_cast<const DataType*>(data_)) : nullptr;
-    }
+    CapSlotOf(CapSlotOf&&) noexcept = default;
+    CapSlotOf& operator=(CapSlotOf&&) noexcept = default;
+    ~CapSlotOf() = default;
 
     template <typename... Args>
-    DataType* emplace_data(CdtParentPtr parent, CapRights rights, Args&&... args) {
-        if (!is_clean_null()) {
-            kernel_panic("CapSlotOf::emplace_data: target slot is not clean null");
-        }
-        auto* obj = std::construct_at(reinterpret_cast<DataType*>(data_), std::forward<Args>(args)...);
-        const std::uint64_t hdr_flags = make_cap_header_flags(CapTraits<DataType>::expected_type, rights);
-        cdt_ = parent ? parent.create_child_node(hdr_flags) : CdtNode::create_rootless(hdr_flags);
-        return obj;
+    [[nodiscard]] static CapSlotOf create(CdtParentPtr parent, CapRights rights, Args&&... args) {
+        return CapSlotOf(CapSlot::create<DataType>(parent, rights, std::forward<Args>(args)...));
     }
 
-    void reset() {
-        if (!is_null()) {
-            cdt_.reset();
-        }
-    }
+    CapSlot& slot() { return slot_; }
+    const CapSlot& slot() const { return slot_; }
+    operator CapSlot() && noexcept { return std::move(slot_); } // 暗黙変換
+
+    const CdtNode& cdt() const { return slot_.cdt(); }
+    void revoke_children() { slot_.revoke_children(); }
+
+    bool is_null() const { return slot_.is_null(); }
+    bool is_valid() const { return slot_.is_valid(); }
+    bool is_clean_null() const { return slot_.is_clean_null(); }
+    CapType type() const { return slot_.type(); }
+    CapRights rights() const { return slot_.rights(); }
+    void reset() { slot_.reset(); }
+
+    DataType* get() { return slot_.as<DataType>(); }
+    const DataType* get() const { return slot_.as<DataType>(); }
 
     static constexpr bool verify_layout() {
-        return __builtin_offsetof(CapSlotOf, cdt_) == 0 &&
-               __builtin_offsetof(CapSlotOf, data_) == 32;
+        return __builtin_offsetof(CapSlotOf, slot_) == 0;
     }
 };
+
+template <ValidCapData DataType, typename... Args>
+    requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
+[[nodiscard]] inline CapSlotOf<DataType> CapSlot::create_child_of(CapRights rights, Args&&... args) {
+    return CapSlotOf<DataType>(create_child<DataType>(rights, std::forward<Args>(args)...));
+}
 
 using CNodeSlot          = CapSlotOf<CNodeData>;
 using SendNotifSlot      = CapSlotOf<SendNotificationData>;
@@ -218,177 +212,12 @@ static_assert(sizeof(BoundOwnSchedSlot) == 64 && alignof(BoundOwnSchedSlot) == 6
 static_assert(sizeof(BoundCalleeSchedSlot) == 64 && alignof(BoundCalleeSchedSlot) == 64 && __is_standard_layout(BoundCalleeSchedSlot) && BoundCalleeSchedSlot::verify_layout());
 static_assert(sizeof(BoundIrqSchedSlot) == 64 && alignof(BoundIrqSchedSlot) == 64 && __is_standard_layout(BoundIrqSchedSlot) && BoundIrqSchedSlot::verify_layout());
 
-// CapSlot / CapSlotOf<T> の共通非所有ポインタビュー（CdtNode* 経由で strict aliasing UB を回避）
-class CapSlotPtr {
-private:
-    CdtNode* node_{nullptr};
-
-public:
-    constexpr CapSlotPtr() = default;
-    constexpr CapSlotPtr(std::nullptr_t) : node_(nullptr) {}
-    CapSlotPtr(CapSlot* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
-    template <ValidCapData DataType>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-    CapSlotPtr(CapSlotOf<DataType>* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
-
-    explicit constexpr operator bool() const { return node_ != nullptr; }
-    constexpr bool operator==(const CapSlotPtr& other) const = default;
-    constexpr bool operator==(std::nullptr_t) const { return node_ == nullptr; }
-
-    operator CdtParentPtr() const { return CdtParentPtr(node_); }
-
-    const CapSlotPtr* operator->() const { return this; }
-
-    CdtNode* cdt_node() const { return node_; }
-    CdtLink* cdt_link() const { return node_ ? node_->cdt_link() : nullptr; }
-    CdtHeader* cdt_header() const { return node_ ? node_->cdt_header() : nullptr; }
-
-    std::uint8_t* raw_data_bytes() const {
-        return reinterpret_cast<std::uint8_t*>(node_) + 32;
-    }
-
-    std::uint64_t flags() const { return node_->flags(); }
-    void set_flags(std::uint64_t f) const { node_->set_flags(f); }
-    CapType type() const { return node_->type(); }
-    void set_type(CapType t) const { node_->link_.set_type(t); }
-
-    bool is_null() const { return type() == CapType::Null; }
-    bool is_valid() const { return !is_null(); }
-    bool is_clean_null() const {
-        return is_null() && flags() == 0 &&
-               node_->parent() == nullptr && node_->first_child() == nullptr && node_->next_sibling() == nullptr;
-    }
-
-    CapRights rights() const { return node_->link_.rights(); }
-    void set_rights(CapRights r) const { node_->link_.set_rights(r); }
-    bool has_rights(CapRights r) const { return r.is_subset_of(rights()); }
-    bool can_duplicate() const {
-        return is_valid() && rights().has(SlotRights::DUPLICATE);
-    }
-
-    template <ValidCapData DataType, typename... Args>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-    DataType* emplace_data(CapType explicit_type, CdtParentPtr parent, CapRights rights, Args&&... args) const {
-        if (!node_ || !is_clean_null()) {
-            kernel_panic("CapSlotPtr::emplace_data: target slot is not clean null");
-        }
-        if (!CapTraits<DataType>::matches(explicit_type)) {
-            kernel_panic("CapSlotPtr::emplace_data: CapType does not match DataType");
-        }
-        auto* obj = std::construct_at(reinterpret_cast<DataType*>(raw_data_bytes()), std::forward<Args>(args)...);
-        const std::uint64_t hdr_flags = make_cap_header_flags(explicit_type, rights);
-        *node_ = parent ? parent.create_child_node(hdr_flags) : CdtNode::create_rootless(hdr_flags);
-        return obj;
-    }
-
-    template <ValidCapData DataType, typename... Args>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-    DataType* emplace_data(CdtParentPtr parent, CapRights rights, Args&&... args) const {
-        return emplace_data<DataType>(
-            CapTraits<DataType>::expected_type, parent, rights, std::forward<Args>(args)...);
-    }
-
-    void reset() const {
-        if (node_ && !is_null()) {
-            node_->reset();
-        }
-    }
-};
-
-class ConstCapSlotPtr {
-private:
-    const CdtNode* node_{nullptr};
-
-public:
-    constexpr ConstCapSlotPtr() = default;
-    constexpr ConstCapSlotPtr(std::nullptr_t) : node_(nullptr) {}
-    ConstCapSlotPtr(CapSlotPtr p) : node_(p.cdt_node()) {}
-    ConstCapSlotPtr(const CapSlot* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
-    template <ValidCapData DataType>
-        requires (sizeof(DataType) == 32 && __is_standard_layout(DataType))
-    ConstCapSlotPtr(const CapSlotOf<DataType>* slot) : node_(slot ? slot->cdt_node() : nullptr) {}
-
-    explicit constexpr operator bool() const { return node_ != nullptr; }
-    constexpr bool operator==(const ConstCapSlotPtr& other) const = default;
-    constexpr bool operator==(std::nullptr_t) const { return node_ == nullptr; }
-
-    const ConstCapSlotPtr* operator->() const { return this; }
-
-    const CdtNode* cdt_node() const { return node_; }
-    const CdtLink* cdt_link() const { return node_ ? node_->cdt_link() : nullptr; }
-    const CdtHeader* cdt_header() const { return node_ ? node_->cdt_header() : nullptr; }
-
-    const std::uint8_t* raw_data_bytes() const {
-        return reinterpret_cast<const std::uint8_t*>(node_) + 32;
-    }
-
-    std::uint64_t flags() const { return node_->flags(); }
-    CapType type() const { return node_->type(); }
-
-    bool is_null() const { return type() == CapType::Null; }
-    bool is_valid() const { return !is_null(); }
-    bool is_clean_null() const {
-        return is_null() && flags() == 0 &&
-               node_->parent() == nullptr && node_->first_child() == nullptr && node_->next_sibling() == nullptr;
-    }
-
-    CapRights rights() const { return node_->link_.rights(); }
-    bool has_rights(CapRights r) const { return r.is_subset_of(rights()); }
-    bool can_duplicate() const {
-        return is_valid() && rights().has(SlotRights::DUPLICATE);
-    }
-};
-
-// 移行互換用スロット CDT ラッパー（0131 で CapSlot メンバ化に伴い廃止予定）
-template <CapSlotLike S>
-inline void cdt_revoke_children(S* root) {
-    if (root) {
-        root->cdt_node()->revoke_children();
-    }
-}
-inline void cdt_revoke_children(CapSlotPtr root) {
-    if (root.cdt_node()) {
-        root.cdt_node()->revoke_children();
-    }
-}
-
-template <CapSlotLike S>
-inline void cdt_revoke_subtree(S* root) {
-    if (root) {
-        root->cdt_node()->revoke_children();
-    }
-}
-inline void cdt_revoke_subtree(CapSlotPtr root) {
-    if (root.cdt_node()) {
-        root.cdt_node()->revoke_children();
-    }
-}
-
-inline bool is_descendant_of(ConstCapSlotPtr node, ConstCapSlotPtr ancestor) {
-    if (!node.cdt_node() || !ancestor.cdt_node()) return false;
-    return node.cdt_node()->is_descendant_of(*ancestor.cdt_node());
-}
-template <CapSlotLike A, CapSlotLike B>
-inline bool is_descendant_of(const A* node, const B* ancestor) {
-    if (!node || !ancestor) return false;
-    return node->cdt_node()->is_descendant_of(*ancestor->cdt_node());
-}
-template <CapSlotLike B>
-inline bool is_descendant_of(ConstCapSlotPtr node, const B* ancestor) {
-    if (!node.cdt_node() || !ancestor) return false;
-    return node.cdt_node()->is_descendant_of(*ancestor->cdt_node());
-}
-template <CapSlotLike A>
-inline bool is_descendant_of(const A* node, ConstCapSlotPtr ancestor) {
-    if (!node || !ancestor.cdt_node()) return false;
-    return node->cdt_node()->is_descendant_of(*ancestor.cdt_node());
-}
-
+// Temporary shim for Commit 1; replaced by CapSlotRefOf<DataType> in Commit 2.
 template <ValidCapData DataType>
 class TypedCap {
 private:
     using RawDataType = std::remove_const_t<DataType>;
-    using SlotPtr = std::conditional_t<std::is_const_v<DataType>, ConstCapSlotPtr, CapSlotPtr>;
+    using SlotPtr = std::conditional_t<std::is_const_v<DataType>, const CapSlot*, CapSlot*>;
     SlotPtr slot_{nullptr};
 
 public:
@@ -397,70 +226,36 @@ public:
     TypedCap() = default;
     explicit TypedCap(SlotPtr slot) : slot_(slot) {}
 
-    // Converting constructor from non-const TypedCap
     template <typename OtherDataType>
         requires (std::is_same_v<std::remove_const_t<OtherDataType>, RawDataType> && std::is_const_v<DataType>)
     TypedCap(const TypedCap<OtherDataType>& other) : slot_(other.raw_slot()) {}
 
-    // 非 const スロットビューからの構築
-    static TypedCap from(CapSlotPtr slot) requires (!std::is_const_v<DataType>) {
-        if (!slot || slot->is_null()) return TypedCap(nullptr);
-        if constexpr (requires { CapTraits<RawDataType>::matches(slot->type()); }) {
-            if (!CapTraits<RawDataType>::matches(slot->type())) {
-                return TypedCap(nullptr);
-            }
-        }
+    static TypedCap from(CapSlot* slot) requires (!std::is_const_v<DataType>) {
+        if (!slot || !slot->template as<RawDataType>()) return TypedCap(nullptr);
         return TypedCap(slot);
     }
 
-    template <CapSlotLike S>
-        requires (!std::is_const_v<DataType> && !std::is_const_v<S>)
-    static TypedCap from(S* slot) {
-        return from(CapSlotPtr(slot));
-    }
-
-    // const スロットビューからの構築
-    static TypedCap<const DataType> from(ConstCapSlotPtr slot) {
-        if (!slot || slot->is_null()) return TypedCap<const DataType>(nullptr);
-        if constexpr (requires { CapTraits<RawDataType>::matches(slot->type()); }) {
-            if (!CapTraits<RawDataType>::matches(slot->type())) {
-                return TypedCap<const DataType>(nullptr);
-            }
-        }
+    static TypedCap<const DataType> from(const CapSlot* slot) {
+        if (!slot || !slot->template as<RawDataType>()) return TypedCap<const DataType>(nullptr);
         return TypedCap<const DataType>(slot);
-    }
-
-    template <CapSlotLike S>
-    static TypedCap<const DataType> from(const S* slot) {
-        return from(ConstCapSlotPtr(slot));
     }
 
     bool is_valid() const { return static_cast<bool>(slot_); }
     explicit operator bool() const { return is_valid(); }
 
-    DataType* operator->() const {
-        return std::launder(reinterpret_cast<DataType*>(
-            const_cast<std::uint8_t*>(slot_.raw_data_bytes())));
-    }
-    DataType& operator*() const {
-        return *std::launder(reinterpret_cast<DataType*>(
-            const_cast<std::uint8_t*>(slot_.raw_data_bytes())));
-    }
+    DataType* operator->() const { return slot_->template as<RawDataType>(); }
+    DataType& operator*() const { return *slot_->template as<RawDataType>(); }
 
     SlotPtr raw_slot() const { return slot_; }
     CapRights rights() const { return slot_->rights(); }
     bool has_rights(CapRights r) const { return slot_->has_rights(r); }
-    bool has_slot_right(SlotRights r) const {
-        return slot_ && slot_->rights().has(r);
-    }
-    bool has_comm_right(CommRights r) const {
-        return slot_ && slot_->rights().has(r);
-    }
+    bool has_slot_right(SlotRights r) const { return slot_ && slot_->has_slot_right(r); }
+    bool has_comm_right(CommRights r) const { return slot_ && slot_->has_comm_right(r); }
 
     template <typename R = ObjectRight>
         requires (!std::is_void_v<R> && std::is_same_v<R, ObjectRight>)
     bool has_right(R r) const {
-        return slot_ && slot_->rights().has_object(r);
+        return slot_ && slot_->is_valid() && slot_->rights().has_object(r);
     }
 };
 

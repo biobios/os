@@ -172,7 +172,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     if (!ram->alloc_back_pages(pages, phys, true)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                     }
-                    out.slot->emplace_data<FrameData>(
+                    *out.slot = CapSlot::create<FrameData>(
                         ram->children_root_ptr(), child_rights,
                         phys.raw(), static_cast<std::uint32_t>(pages), 0u);
                     return InvocationOutcome::capAttached();
@@ -187,8 +187,8 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     RefPtr<PageTableObject> pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
                     if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
                     const CapType pt_type = (level == 4) ? CapType::VSpace : CapType::PageTable;
-                    out.slot->emplace_data<PageTableData>(
-                        pt_type, ram->children_root_ptr(), child_rights, std::move(pt));
+                    *out.slot = CapSlot::create<PageTableData>(
+                        ram->children_root_ptr(), pt_type, child_rights, std::move(pt));
                     return InvocationOutcome::capAttached();
                 }
                 case CapType::IOPageTable: {
@@ -198,7 +198,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     }
                     RefPtr<IOPageTableObject> iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
                     if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                    out.slot->emplace_data<IOPageTableData>(
+                    *out.slot = CapSlot::create<IOPageTableData>(
                         ram->children_root_ptr(), child_rights, std::move(iopt));
                     return InvocationOutcome::capAttached();
                 }
@@ -206,7 +206,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     if (arg == 0 || arg > MAX_CNODE_SIZE_BITS) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<CNode> cnode = ram->retype_cnode(static_cast<std::uint8_t>(arg));
                     if (!cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                    out.slot->emplace_data<CNodeData>(
+                    *out.slot = CapSlot::create<CNodeData>(
                         ram->children_root_ptr(), child_rights, std::move(cnode));
                     return InvocationOutcome::capAttached();
                 }
@@ -214,7 +214,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<Endpoint> ep = ram->retype_endpoint();
                     if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                    out.slot->emplace_data<RecvEndpointData>(
+                    *out.slot = CapSlot::create<RecvEndpointData>(
                         ram->children_root_ptr(), child_rights, std::move(ep));
                     return InvocationOutcome::capAttached();
                 }
@@ -222,7 +222,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<Notification> notif = ram->retype_notification();
                     if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                    out.slot->emplace_data<RecvNotificationData>(
+                    *out.slot = CapSlot::create<RecvNotificationData>(
                         ram->children_root_ptr(), child_rights, std::move(notif));
                     return InvocationOutcome::capAttached();
                 }
@@ -230,7 +230,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<SchedNode> sched_node = ram->retype_sched_node();
                     if (!sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                    out.slot->emplace_data<SchedNodeData>(
+                    *out.slot = CapSlot::create<SchedNodeData>(
                         ram->children_root_ptr(), child_rights, std::move(sched_node));
                     return InvocationOutcome::capAttached();
                 }
@@ -238,7 +238,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<Thread> tcb = ram->retype_tcb();
                     if (!tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
-                    out.slot->emplace_data<TcbData>(
+                    *out.slot = CapSlot::create<TcbData>(
                         ram->children_root_ptr(), child_rights, std::move(tcb));
                     return InvocationOutcome::capAttached();
                 }
@@ -281,7 +281,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!child) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
             }
-            out.slot->emplace_data<RamData>(
+            *out.slot = CapSlot::create<RamData>(
                 ram->children_root_ptr(), resolved.slot->rights(), std::move(child));
             return InvocationOutcome::capAttached();
         }
@@ -357,8 +357,8 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
             }
 
             std::uintptr_t sub_phys = frame->phys_base + offset_pages * 4096ULL;
-            out.slot->emplace_data<FrameData>(
-                resolved.slot, req_rights, sub_phys,
+            *out.slot = resolved.slot->create_child<FrameData>(
+                req_rights, sub_phys,
                 static_cast<std::uint32_t>(count_pages), frame->frame_flags, frame->owner_device);
             return InvocationOutcome::capAttached();
         }

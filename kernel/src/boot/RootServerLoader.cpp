@@ -253,12 +253,12 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
     if (!user_thread) return nullptr;
     Thread* thread_ptr = user_thread.get();
 
-    thread_ptr->root_cslot.emplace_data(nullptr, CapRights::ALL, std::move(init_root_cnode));
-    cnode_ptr->getSlot(CAP_SELF_TCB)->emplace_data<TcbData>(nullptr, CapRights::ALL, std::move(user_thread));
+    thread_ptr->root_cslot = CNodeSlot::create(nullptr, CapRights::ALL, std::move(init_root_cnode));
+    *cnode_ptr->getSlot(CAP_SELF_TCB) = CapSlot::create<TcbData>(nullptr, CapRights::ALL, std::move(user_thread));
 
     // Slot 0: VSpace (Level 4 PageTableObject)
-    cnode_ptr->getSlot(0)->emplace_data<PageTableData>(
-        CapType::VSpace, nullptr, CapRights::ALL, std::move(vspace));
+    *cnode_ptr->getSlot(0) = CapSlot::create<PageTableData>(
+        nullptr, CapType::VSpace, CapRights::ALL, std::move(vspace));
     if (!cap_bind_slot(&thread_ptr->vspace_cslot, cnode_ptr->getSlot(0), thread_ptr)) {
         return nullptr;
     }
@@ -338,7 +338,7 @@ void setup_root_server_caps(Thread* init_thread,
     }
     RefPtr<RamObject> init_ram = make_ref_at<RamObject>(ram_meta, ut_phys, 16384);
     constexpr CapRights ram_all = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL);
-    init_root_cnode->getSlot(CAP_RAM)->emplace_data<RamData>(nullptr, ram_all, std::move(init_ram));
+    *init_root_cnode->getSlot(CAP_RAM) = CapSlot::create<RamData>(nullptr, ram_all, std::move(init_ram));
 
     // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
     std::uint64_t initrd_offset = 0;
@@ -383,7 +383,7 @@ void setup_root_server_caps(Thread* init_thread,
             kernel_panic("Kernel: failed to allocate RamObject metadata");
         }
         RefPtr<RamObject> region_ram = make_ref_at<RamObject>(region_meta, PhysFrame::from_raw_checked(aligned_base), pages);
-        init_root_cnode->getSlot(ram_start_slot + ram_count)->emplace_data<RamData>(nullptr, ram_all, std::move(region_ram));
+        *init_root_cnode->getSlot(ram_start_slot + ram_count) = CapSlot::create<RamData>(nullptr, ram_all, std::move(region_ram));
         ram_count++;
     };
     fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
@@ -419,12 +419,12 @@ void setup_root_server_caps(Thread* init_thread,
         bootinfo_virt->ram_cap_start = ram_start_slot;
         bootinfo_virt->ram_cap_count = ram_count;
 
-        init_root_cnode->getSlot(CAP_BOOTINFO)->emplace_data<FrameData>(nullptr, CapRights::ALL, bootinfo_phys.raw(), 1u, 0u);
+        *init_root_cnode->getSlot(CAP_BOOTINFO) = CapSlot::create<FrameData>(nullptr, CapRights::ALL, bootinfo_phys.raw(), 1u, 0u);
         dprint("[Kernel] BootInfo capability created.\n\r");
     }
 
     // 3. DeviceControl root capability (Slot 241)
-    init_root_cnode->getSlot(CAP_DEVICE_CONTROL)->emplace_data<DeviceControlData>(nullptr, CapRights::ALL);
+    *init_root_cnode->getSlot(CAP_DEVICE_CONTROL) = CapSlot::create<DeviceControlData>(nullptr, CapRights::ALL);
     dprint("[Kernel] DeviceControl root capability created (Slot 241).\n\r");
 
     // 6. Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
@@ -437,13 +437,13 @@ void setup_root_server_caps(Thread* init_thread,
             SlotRights::ALL,
             CommRights::ALL,
             ObjectRights::Memory::READ | ObjectRights::Memory::CACHED | ObjectRights::Memory::SUB_FRAME);
-        init_root_cnode->getSlot(CAP_INITRD)->emplace_data<FrameData>(
+        *init_root_cnode->getSlot(CAP_INITRD) = CapSlot::create<FrameData>(
             nullptr, ro_rights, initrd_aligned_phys.raw(), static_cast<std::uint32_t>(initrd_pages), 0u);
         dprint("[Kernel] InitRD Frame capability created (Slot 244).\n\r");
     }
 
     // 7. Setup Self CNode capability (Slot 245)
-    if (!cap_copy_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), &init_thread->root_cslot, CapRights::ALL)) {
+    if (!cap_copy_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), &init_thread->root_cslot.slot(), CapRights::ALL)) {
         kernel_panic("Kernel: failed to copy CAP_SELF_CNODE");
     }
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
@@ -455,7 +455,7 @@ void setup_root_server_caps(Thread* init_thread,
     std::uint64_t fb_size = platform_info->frame_buffer_size;
     if (fb_phys != 0 && fb_size != 0) {
         std::size_t fb_pages = (fb_size + 4095) / 4096;
-        init_root_cnode->getSlot(CAP_FRAMEBUFFER)->emplace_data<FrameData>(
+        *init_root_cnode->getSlot(CAP_FRAMEBUFFER) = CapSlot::create<FrameData>(
             nullptr, CapRights::ALL, fb_phys, static_cast<std::uint32_t>(fb_pages), FRAME_FLAG_IS_DEVICE);
         dprint("[Kernel] FrameBuffer Device Frame capability created (Slot 246).\n\r");
     }
@@ -465,8 +465,8 @@ void setup_root_server_caps(Thread* init_thread,
         SlotRights::DUPLICATE | SlotRights::REVOKE,
         CommRights::ALL,
         ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
-    init_root_cnode->getSlot(CAP_ROOT_IOPORT)->emplace_data<IOPortData>(nullptr, ioport_rights, 0x0000u, 0x0CF8u);
-    init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH)->emplace_data<IOPortData>(nullptr, ioport_rights, 0x0D00u, 0xF300u);
+    *init_root_cnode->getSlot(CAP_ROOT_IOPORT) = CapSlot::create<IOPortData>(nullptr, ioport_rights, 0x0000u, 0x0CF8u);
+    *init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH) = CapSlot::create<IOPortData>(nullptr, ioport_rights, 0x0D00u, 0xF300u);
     dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
 
     // 10. Setup Root SchedNode capability (Slot 248)
@@ -483,7 +483,7 @@ void setup_root_server_caps(Thread* init_thread,
     scheduler.base_domain.root_sched = root_sched_ptr;
     scheduler.current_domain = &scheduler.base_domain;
     scheduler.base_domain.push_leaf(nullptr, root_sched_ptr);
-    init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE)->emplace_data<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
+    *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
     if (!cap_bind_slot(
             &init_thread->own_sched_cslot, init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE), init_thread)) {
         kernel_panic("Kernel: failed to bind root sched_node");
@@ -498,10 +498,10 @@ void setup_root_server_caps(Thread* init_thread,
     CNode* irq_cnode_ptr = irq_cnode.get();
     for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
         g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
-        irq_cnode_ptr->getSlot(v)->emplace_data<IRQHandlerData>(
+        *irq_cnode_ptr->getSlot(v) = CapSlot::create<IRQHandlerData>(
             nullptr, CapRights::ALL, static_cast<std::uint64_t>(v), &g_irq_handlers[v]);
     }
-    init_root_cnode->getSlot(CAP_IRQ_CNODE)->emplace_data<CNodeData>(nullptr, CapRights::ALL, std::move(irq_cnode));
+    *init_root_cnode->getSlot(CAP_IRQ_CNODE) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(irq_cnode));
     dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
 }
 

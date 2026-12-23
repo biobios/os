@@ -251,7 +251,7 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
     return SYS_ERR_INVALID;
 }
 
-int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, CapSlotPtr device_slot, CapSlot* dst_slot) {
+int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, CapSlot* device_slot, CapSlot* dst_slot) {
     if (bar_idx >= 6 || !device_slot || !dst_slot || !dst_slot->is_null()) {
         return SYS_ERR_INVALID;
     }
@@ -296,8 +296,8 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, CapSlotPtr device_slot
         parent_r.slot,
         parent_r.comm,
         ObjectRights::Memory::READ | ObjectRights::Memory::WRITE | ObjectRights::Memory::NOCACHE);
-    dst_slot->emplace_data<FrameData>(
-        device_slot, frame_rights,
+    *dst_slot = device_slot->create_child<FrameData>(
+        frame_rights,
         bar.phys_base, static_cast<std::uint32_t>(page_count), FRAME_FLAG_IS_DEVICE,
         retain_embedded(this));
     return 0;
@@ -358,7 +358,7 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
     return SYS_ERR_PERM;
 }
 
-int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlotPtr irq_slot) {
+int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
     if (flr_in_progress) return SYS_ERR_BUSY;
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
         return SYS_ERR_INVALID;
@@ -394,7 +394,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlotPtr irq_slot) {
 
     // Reject irq_slot if it is the existing irq_cslot or a CDT descendant of it;
     // otherwise releasing irq_cslots[msi_idx] would invalidate irq_slot before binding.
-    if (!irq_cslots[msi_idx].is_null() && is_descendant_of(irq_slot, &irq_cslots[msi_idx])) {
+    if (!irq_cslots[msi_idx].is_null() && irq_slot->is_descendant_of(irq_cslots[msi_idx].slot())) {
         return SYS_ERR_INVALID;
     }
 

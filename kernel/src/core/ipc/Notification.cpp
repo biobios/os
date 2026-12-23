@@ -30,7 +30,7 @@ void Notification::on_recv_cap_destroyed() {
     }
 }
 
-int Notification::bind_parent(CapSlotPtr self_slot, CapSlotPtr parent_slot, NotifMask mask) {
+int Notification::bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMask mask) {
     if (!self_slot || !parent_slot || parent_slot->is_null()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }

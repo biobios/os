@@ -50,11 +50,11 @@ namespace {
 template <typename DataT>
 inline DataT* slot_data_at(CdtNode* node) {
     return std::launder(reinterpret_cast<DataT*>(
-        reinterpret_cast<std::uint8_t*>(node) + 32));
+        reinterpret_cast<std::byte*>(node) + 32));
 }
 
 inline void clear_cap_slot_node(CdtNode* node) {
-    __builtin_memset(reinterpret_cast<std::uint8_t*>(node) + 32, 0, 32);
+    __builtin_memset(reinterpret_cast<std::byte*>(node) + 32, 0, 32);
     detail::CdtAccess::clear_fields(node);
 }
 
@@ -73,7 +73,122 @@ inline void release_typed_slot_data(CdtNode* node) {
     }
 }
 
+template <typename DataT>
+inline void move_typed_slot_data(std::byte* dst, std::byte* src) noexcept {
+    DataT* src_obj = std::launder(reinterpret_cast<DataT*>(src));
+    std::construct_at(reinterpret_cast<DataT*>(dst), std::move(*src_obj));
+    std::destroy_at(src_obj);
+    __builtin_memset(src, 0, 32);
+}
+
+void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
+    switch (type) {
+        case CapType::Null:
+            return;
+        case CapType::Frame:
+            move_typed_slot_data<FrameData>(dst, src);
+            return;
+        case CapType::IOPort:
+            move_typed_slot_data<IOPortData>(dst, src);
+            return;
+        case CapType::DeviceControl:
+            move_typed_slot_data<DeviceControlData>(dst, src);
+            return;
+        case CapType::IommuGroup:
+            move_typed_slot_data<IommuGroupData>(dst, src);
+            return;
+        case CapType::Device:
+            move_typed_slot_data<DeviceData>(dst, src);
+            return;
+        case CapType::IRQHandler:
+            move_typed_slot_data<IRQHandlerData>(dst, src);
+            return;
+        case CapType::Ram:
+            move_typed_slot_data<RamData>(dst, src);
+            return;
+        case CapType::PageTable:
+        case CapType::VSpace:
+            move_typed_slot_data<PageTableData>(dst, src);
+            return;
+        case CapType::IOPageTable:
+            move_typed_slot_data<IOPageTableData>(dst, src);
+            return;
+        case CapType::RecvEndpoint:
+            move_typed_slot_data<RecvEndpointData>(dst, src);
+            return;
+        case CapType::SendEndpoint:
+            move_typed_slot_data<SendEndpointData>(dst, src);
+            return;
+        case CapType::RecvNotification:
+            move_typed_slot_data<RecvNotificationData>(dst, src);
+            return;
+        case CapType::SendNotification:
+            move_typed_slot_data<SendNotificationData>(dst, src);
+            return;
+        case CapType::SchedNode:
+            move_typed_slot_data<SchedNodeData>(dst, src);
+            return;
+        case CapType::TCB:
+            move_typed_slot_data<TcbData>(dst, src);
+            return;
+        case CapType::CNode:
+            move_typed_slot_data<CNodeData>(dst, src);
+            return;
+        case CapType::Placeholder:
+            move_typed_slot_data<PlaceholderData>(dst, src);
+            return;
+        case CapType::BoundThreadVSpace:
+            move_typed_slot_data<BoundVSpaceData>(dst, src);
+            return;
+        case CapType::BoundThreadFaultEp:
+            move_typed_slot_data<BoundFaultEpData>(dst, src);
+            return;
+        case CapType::BoundThreadOwnSched:
+            move_typed_slot_data<BoundOwnSchedData>(dst, src);
+            return;
+        case CapType::BoundSchedCallee:
+            move_typed_slot_data<BoundCalleeSchedData>(dst, src);
+            return;
+        case CapType::BoundIommuGroupIoas:
+            move_typed_slot_data<BoundIoasData>(dst, src);
+            return;
+        case CapType::BoundDeviceIrq:
+            move_typed_slot_data<BoundDeviceIrqData>(dst, src);
+            return;
+        case CapType::BoundIrqSched:
+            move_typed_slot_data<BoundIrqSchedData>(dst, src);
+            return;
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+        case CapType::CdtRoot:
+            kernel_panic("move_slot_data: internal CDT node reached CapSlot move");
+    }
+}
+
 } // namespace
+
+CapSlot::CapSlot(CapSlot&& other) noexcept {
+    CapType t = other.type();
+    if (t != CapType::Null) {
+        move_slot_data(t, data_, other.data_);
+        cdt_ = std::move(other.cdt_);
+    }
+}
+
+CapSlot& CapSlot::operator=(CapSlot&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    reset();
+    CapType t = other.type();
+    if (t != CapType::Null) {
+        move_slot_data(t, data_, other.data_);
+        cdt_ = std::move(other.cdt_);
+    }
+    return *this;
+}
 
 void release_cap_slot_node(CdtNode* node) {
     if (!node) return;

@@ -16,7 +16,7 @@ IRQHandler::~IRQHandler() {
     virtual_sched.bound_notif_cslot.reset();
 }
 
-bool IRQHandler::setNotification(CapSlotPtr notif_slot, NotifMask mask) {
+bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
     CapSlot notif_pin;
     if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
@@ -30,7 +30,7 @@ bool IRQHandler::setNotification(CapSlotPtr notif_slot, NotifMask mask) {
     return ok;
 }
 
-bool IRQHandler::setBudgetNotif(CapSlotPtr notif_slot, NotifMask mask) {
+bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
     CapSlot notif_pin;
     if (notif_slot) {
         cap_derive_temp(notif_slot, &notif_pin);
@@ -44,7 +44,7 @@ bool IRQHandler::setBudgetNotif(CapSlotPtr notif_slot, NotifMask mask) {
     return ok;
 }
 
-bool IRQHandler::bindSchedNode(CapSlotPtr sched_slot) {
+bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
     CapSlot sched_pin;
     if (sched_slot) {
         cap_derive_temp(sched_slot, &sched_pin);

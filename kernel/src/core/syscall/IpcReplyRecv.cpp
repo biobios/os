@@ -53,7 +53,7 @@ ReplyPhaseResult handle_normal_reply_phase(
     Scheduler& sched = Kernel::instance().getScheduler();
 
     // Step 1: Pre-validation (no side effects)
-    CapSlotPtr src_slot = nullptr;
+    CapSlot* src_slot = nullptr;
     bool is_copy_delete = (cap_mode == IpcSendCapMode::COPY_DELETE);
     if (cap_mode != IpcSendCapMode::NONE) {
         if (send_cptr == CPTR_NULL) {
@@ -90,7 +90,7 @@ ReplyPhaseResult handle_normal_reply_phase(
                 return res;
             }
         }
-        if (!src_res.slot->can_duplicate() ||
+        if (!src_res.slot->has_slot_right(SlotRights::DUPLICATE) ||
             (!src_res.slot->rights().has(CommRights::GRANT) &&
              !src_res.slot->rights().has(CommRights::GRANT_REPLY))) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));

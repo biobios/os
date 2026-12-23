@@ -59,11 +59,11 @@ inline int test_cnode_and_slotref_algorithms() {
     constexpr CapRights cnode_rw = CapRights::for_cnode(
         SlotRights::NONE, CommRights::NONE,
         ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE);
-    root_slot.emplace_data<CNodeData>(nullptr, cnode_rw, retain_embedded(root_cnode));
+    root_slot = CapSlot::create<CNodeData>(nullptr, cnode_rw, retain_embedded(root_cnode));
 
     // Initialize slot 7 in root_cnode
     CapSlot* s7 = root_cnode->getSlot(7);
-    s7->emplace_data<FrameData>(
+    *s7 = CapSlot::create<FrameData>(
         nullptr,
         CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
                              ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
@@ -94,7 +94,7 @@ inline int test_cnode_and_slotref_algorithms() {
         alignas(64) std::uint8_t slots_buf[16 * sizeof(CapSlot)];
         CNode cnode(4, reinterpret_cast<CapSlot*>(slots_buf));
         CapSlot rslot;
-        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&cnode));
+        rslot = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&cnode));
 
         ResolvedSlot res_def = resolve_cslot(rslot, CPTR_ROOT);
         if (res_def.error != 0 || res_def.parent_cnode != nullptr ||
@@ -110,10 +110,10 @@ inline int test_cnode_and_slotref_algorithms() {
         alignas(64) std::uint8_t slots_buf[16 * sizeof(CapSlot)];
         CNode cnode(4, reinterpret_cast<CapSlot*>(slots_buf));
         CapSlot rslot;
-        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&cnode));
+        rslot = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&cnode));
 
         CapSlot* s5 = cnode.getSlot(5);
-        s5->emplace_data<FrameData>(
+        *s5 = CapSlot::create<FrameData>(
             nullptr,
             CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
                                  ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
@@ -134,18 +134,18 @@ inline int test_cnode_and_slotref_algorithms() {
         alignas(64) std::uint8_t root_slots_buf_ml[16 * sizeof(CapSlot)];
         CNode root_cnode_ml(4, reinterpret_cast<CapSlot*>(root_slots_buf_ml));
         CapSlot rslot;
-        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_ml));
+        rslot = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_ml));
 
         constexpr CapRights child_rights = CapRights::for_cnode(
             SlotRights::NONE, CommRights::NONE,
             ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT);
         CapSlot* s2 = root_cnode_ml.getSlot(2);
-        s2->emplace_data<CNodeData>(
+        *s2 = CapSlot::create<CNodeData>(
             nullptr, child_rights, retain_embedded(&child_cnode),
             0b101ULL, static_cast<std::uint8_t>(3));
 
         CapSlot* child_s6 = child_cnode.getSlot(6);
-        child_s6->emplace_data<FrameData>(
+        *child_s6 = CapSlot::create<FrameData>(
             nullptr,
             CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
                                  ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
@@ -165,10 +165,10 @@ inline int test_cnode_and_slotref_algorithms() {
         alignas(64) std::uint8_t root_slots_buf_gm[16 * sizeof(CapSlot)];
         CNode root_cnode_gm(4, reinterpret_cast<CapSlot*>(root_slots_buf_gm));
         CapSlot rslot;
-        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_gm));
+        rslot = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_gm));
 
         CapSlot* s2 = root_cnode_gm.getSlot(2);
-        s2->emplace_data<CNodeData>(
+        *s2 = CapSlot::create<CNodeData>(
             nullptr,
             CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
                                  ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
@@ -186,16 +186,16 @@ inline int test_cnode_and_slotref_algorithms() {
         alignas(64) std::uint8_t root_slots_buf_iv[16 * sizeof(CapSlot)];
         CNode root_cnode_iv(4, reinterpret_cast<CapSlot*>(root_slots_buf_iv));
         CapSlot rslot;
-        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_iv));
+        rslot = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_iv));
 
         CapSlot* s5 = root_cnode_iv.getSlot(5);
-        s5->emplace_data<FrameData>(nullptr, CapRights::ALL, 0x30000u, 1u);
+        *s5 = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x30000u, 1u);
 
         ResolvedSlot r_not_cnode = resolve_cslot(rslot, encode_cptr((5 << 3) | 1, 7));
         if (r_not_cnode.error != SYS_ERR_LOOKUP_NOT_CNODE) return 65;
 
         CapSlot* s3 = root_cnode_iv.getSlot(3);
-        s3->emplace_data<CNodeData>(nullptr, CapRights::NONE, retain_embedded(&child_cnode));
+        *s3 = CapSlot::create<CNodeData>(nullptr, CapRights::NONE, retain_embedded(&child_cnode));
 
         ResolvedSlot r_no_read = resolve_cslot(rslot, encode_cptr((3 << 3) | 1, 7));
         if (r_no_read.error != SYS_ERR_PERM) return 66;

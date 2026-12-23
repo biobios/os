@@ -53,7 +53,7 @@ void IommuGroupEntry::release() {
     }
 }
 
-int IommuGroupEntry::bind_ioas(CapSlotPtr iopt_slot) {
+int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
     auto iopt_cap = TypedCap<IOPageTableData>::from(iopt_slot);
     if (!iopt_cap) {
         return SYS_ERR_INVALID_TYPE;
@@ -128,7 +128,7 @@ int IommuGroupEntry::unbind_ioas() {
     return 0;
 }
 
-int IommuGroupEntry::set_fault_notification(CapSlotPtr notif_slot, NotifMask mask) {
+int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask) {
     auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
     if (notif_val.error != 0) {
         return notif_val.error;

@@ -63,7 +63,7 @@ void PageTableObject::evict_pml4_from_cr3() {
     }
 }
 
-int PageTableObject::map_child_table(std::uint64_t idx, CapSlotPtr child_slot) {
+int PageTableObject::map_child_table(std::uint64_t idx, CapSlot* child_slot) {
     if (level_ == 1 || !child_slot) return static_cast<int>(SYS_ERR_INVALID);
     auto child = TypedCap<PageTableData>::from(child_slot);
     if (!child) return static_cast<int>(SYS_ERR_INVALID);
@@ -85,13 +85,13 @@ int PageTableObject::map_child_table(std::uint64_t idx, CapSlotPtr child_slot) {
 
     (*hw)[idx].set(child_pt->phys_addr(), pflags);
 
-    *shadow = child_slot->cdt_node()->create_child_leaf<RefPtr<PageTableObject>>(
+    *shadow = child_slot->create_child_leaf<RefPtr<PageTableObject>>(
         CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child->self_pt);
 
     return 0;
 }
 
-int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlotPtr frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
+int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
     if (level_ != 1 || pt_idx >= 512 || !frame_slot) return static_cast<int>(SYS_ERR_INVALID);
     if ((req_flags & ~(MapFrameFlags::WRITABLE | MapFrameFlags::EXECUTABLE | MapFrameFlags::NO_CACHE)) != 0) {
         return static_cast<int>(SYS_ERR_INVALID);
@@ -140,7 +140,7 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlotPtr frame_slot, std:
     }
     (*hw)[pt_idx].set(target_phys, pflags);
 
-    *shadow = frame_slot->cdt_node()->create_child_leaf<RefPtr<PciDeviceEntry>>(
+    *shadow = frame_slot->create_child_leaf<RefPtr<PciDeviceEntry>>(
         CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), frame->owner_device);
 
     return 0;

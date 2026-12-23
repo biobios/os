@@ -66,8 +66,8 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
             }
             std::uint64_t mask_lo = args.payload[1];
             std::uint64_t mask_hi = args.payload[2];
-            out.slot->emplace_data<SendNotificationData>(
-                resolved.slot, req_rights, notif_cap->notification, mask_lo, mask_hi);
+            *out.slot = resolved.slot->create_child<SendNotificationData>(
+                req_rights, notif_cap->notification, mask_lo, mask_hi);
             return InvocationOutcome::capAttached();
         }
 
@@ -104,8 +104,8 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
 
             const std::uint64_t mask_lo = args.payload[1];
             const std::uint64_t mask_hi = args.payload[2];
-            out.slot->emplace_data<SendNotificationData>(
-                in.slot, req_rights, notif_cap->notification, mask_lo, mask_hi);
+            *out.slot = in.slot->create_child<SendNotificationData>(
+                req_rights, notif_cap->notification, mask_lo, mask_hi);
             return InvocationOutcome::capAttached();
         }
 
@@ -214,8 +214,8 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            out.slot->emplace_data<SendEndpointData>(
-                resolved.slot, req_rights, recv_cap->endpoint, badge, mode);
+            *out.slot = resolved.slot->create_child<SendEndpointData>(
+                req_rights, recv_cap->endpoint, badge, mode);
             return InvocationOutcome::capAttached();
         }
 
@@ -250,8 +250,8 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
 
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = parent_send->mode;
-            out.slot->emplace_data<SendEndpointData>(
-                in.slot, req_rights, recv_cap->endpoint, badge, mode);
+            *out.slot = in.slot->create_child<SendEndpointData>(
+                req_rights, recv_cap->endpoint, badge, mode);
             return InvocationOutcome::capAttached();
         }
 

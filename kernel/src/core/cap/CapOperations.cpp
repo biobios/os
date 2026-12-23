@@ -43,66 +43,66 @@ bool is_bound_cap_type(CapType t) {
     return false;
 }
 
-void emplace_cloned_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights rights,
+void emplace_cloned_slot(CapSlot* dest_slot, CapSlot* src_slot, CapRights rights,
                          std::uint64_t badge = 0, std::uint64_t badge_hi = 0) {
     if (!dest_slot || !src_slot) return;
     const CapType t = src_slot->type();
     switch (t) {
         case CapType::Frame:
             if (auto s = TypedCap<const FrameData>::from(src_slot)) {
-                dest_slot.emplace_data<FrameData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<FrameData>(rights, *s);
             }
             break;
         case CapType::PageTable:
         case CapType::VSpace:
             if (auto s = TypedCap<const PageTableData>::from(src_slot)) {
-                dest_slot.emplace_data<PageTableData>(t, src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<PageTableData>(t, rights, *s);
             }
             break;
         case CapType::IOPageTable:
             if (auto s = TypedCap<const IOPageTableData>::from(src_slot)) {
-                dest_slot.emplace_data<IOPageTableData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<IOPageTableData>(rights, *s);
             }
             break;
         case CapType::Ram:
             if (auto s = TypedCap<const RamData>::from(src_slot)) {
-                dest_slot.emplace_data<RamData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<RamData>(rights, *s);
             }
             break;
         case CapType::IOPort:
             if (auto s = TypedCap<const IOPortData>::from(src_slot)) {
-                dest_slot.emplace_data<IOPortData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<IOPortData>(rights, *s);
             }
             break;
         case CapType::IRQHandler:
             if (auto s = TypedCap<const IRQHandlerData>::from(src_slot)) {
-                dest_slot.emplace_data<IRQHandlerData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<IRQHandlerData>(rights, *s);
             }
             break;
         case CapType::CNode:
             if (auto s = TypedCap<const CNodeData>::from(src_slot)) {
-                dest_slot.emplace_data<CNodeData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<CNodeData>(rights, *s);
             }
             break;
         case CapType::TCB:
             if (auto s = TypedCap<const TcbData>::from(src_slot)) {
-                dest_slot.emplace_data<TcbData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<TcbData>(rights, *s);
             }
             break;
         case CapType::RecvEndpoint:
             if (auto s = TypedCap<const RecvEndpointData>::from(src_slot)) {
-                dest_slot.emplace_data<RecvEndpointData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<RecvEndpointData>(rights, *s);
             }
             break;
         case CapType::SendEndpoint:
             if (auto s = TypedCap<const SendEndpointData>::from(src_slot)) {
                 const std::uint64_t final_badge = (badge != 0) ? badge : s->badge;
-                dest_slot.emplace_data<SendEndpointData>(src_slot, rights, s->endpoint, final_badge, s->mode);
+                *dest_slot = src_slot->create_child<SendEndpointData>(rights, s->endpoint, final_badge, s->mode);
             }
             break;
         case CapType::RecvNotification:
             if (auto s = TypedCap<const RecvNotificationData>::from(src_slot)) {
-                dest_slot.emplace_data<RecvNotificationData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<RecvNotificationData>(rights, *s);
             }
             break;
         case CapType::SendNotification:
@@ -110,27 +110,27 @@ void emplace_cloned_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights ri
                 const bool override_mask = (badge != 0 || badge_hi != 0);
                 const std::uint64_t lo = override_mask ? badge : s->mask[0];
                 const std::uint64_t hi = override_mask ? badge_hi : s->mask[1];
-                dest_slot.emplace_data<SendNotificationData>(src_slot, rights, s->notification, lo, hi);
+                *dest_slot = src_slot->create_child<SendNotificationData>(rights, s->notification, lo, hi);
             }
             break;
         case CapType::SchedNode:
             if (auto s = TypedCap<const SchedNodeData>::from(src_slot)) {
-                dest_slot.emplace_data<SchedNodeData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<SchedNodeData>(rights, *s);
             }
             break;
         case CapType::DeviceControl:
             if (auto s = TypedCap<const DeviceControlData>::from(src_slot)) {
-                dest_slot.emplace_data<DeviceControlData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<DeviceControlData>(rights, *s);
             }
             break;
         case CapType::IommuGroup:
             if (auto s = TypedCap<const IommuGroupData>::from(src_slot)) {
-                dest_slot.emplace_data<IommuGroupData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<IommuGroupData>(rights, *s);
             }
             break;
         case CapType::Device:
             if (auto s = TypedCap<const DeviceData>::from(src_slot)) {
-                dest_slot.emplace_data<DeviceData>(src_slot, rights, *s);
+                *dest_slot = src_slot->create_child<DeviceData>(rights, *s);
             }
             break;
         case CapType::Placeholder:
@@ -156,9 +156,9 @@ void emplace_cloned_slot(CapSlotPtr dest_slot, CapSlotPtr src_slot, CapRights ri
 
 } // namespace
 
-bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b) {
+bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
     if (!a || !b || a->is_null() || b->is_null()) return false;
-    if (a.cdt_node() == b.cdt_node()) return true; // 同一スロット
+    if (a == b) return true; // 同一スロット
     if (a->type() != b->type()) return false;
 
     switch (a->type()) {
@@ -264,9 +264,9 @@ bool is_same_kernel_object(ConstCapSlotPtr a, ConstCapSlotPtr b) {
 }
 
 bool cap_derive_slot(
-    CapSlotPtr receiver,
-    CapSlotPtr arg1_cap,
-    CapSlotPtr dest_slot,
+    CapSlot* receiver,
+    CapSlot* arg1_cap,
+    CapSlot* dest_slot,
     CapRights requested_rights,
     std::uint64_t badge,
     std::uint64_t badge_hi
@@ -330,7 +330,7 @@ bool cap_derive_slot(
     return true;
 }
 
-bool cap_ipc_derive_slot(CapSlotPtr src_slot, CapSlotPtr dest_slot) {
+bool cap_ipc_derive_slot(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!src_slot || src_slot->is_null()) return false;
     if (!dest_slot || !dest_slot->is_null()) return false;
     if (src_slot->type() == CapType::Placeholder || is_bound_cap_type(src_slot->type())) {

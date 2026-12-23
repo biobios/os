@@ -500,11 +500,6 @@ struct CdtParentPtr {
     constexpr CdtParentPtr(std::nullptr_t) : header(nullptr) {}
     CdtParentPtr(CdtRoot* r) : header(r ? r->cdt_header() : nullptr) {}
     CdtParentPtr(CdtNode* n) : header(n ? n->cdt_header() : nullptr) {}
-    template <typename S>
-        requires (!std::is_same_v<S, CdtRoot> && !std::is_same_v<S, CdtNode> &&
-                  requires(S* s) { s->cdt_node(); } &&
-                  std::is_same_v<decltype(std::declval<S*>()->cdt_node()), CdtNode*>)
-    CdtParentPtr(S* s) : header(s ? s->cdt_node()->cdt_header() : nullptr) {}
 
     explicit constexpr operator bool() const { return header != nullptr; }
 

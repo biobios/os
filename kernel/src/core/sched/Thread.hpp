@@ -222,15 +222,15 @@ public:
 
 inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
     if (!ctx) {
-        return {nullptr, nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
     }
     if (packed_cptr == CPTR_ROOT) {
-        return {nullptr, &ctx->root_cslot, nullptr, CapRights::NONE, 0};
+        return {nullptr, &ctx->root_cslot.slot(), CapRights::NONE, 0};
     }
     if (ctx->root_cslot.type() == CapType::CNode) {
-        return resolve_cslot(ctx->root_cslot, packed_cptr, CapRights::NONE);
+        return resolve_cslot(ctx->root_cslot.slot(), packed_cptr, CapRights::NONE);
     }
-    return {nullptr, nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+    return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
 }
 
 static_assert(alignof(Thread) == 64, "Thread must be 64-byte aligned");
@@ -258,7 +258,7 @@ inline CapSlot* consume_or_release_recv_placeholder(Thread* tcb) {
 
 inline void place_recv_placeholder(Thread* tcb, CapSlot* slot) {
     if (!tcb || !slot) return;
-    slot->emplace_data<PlaceholderData>(&tcb->recv_placeholder_root, CapRights::NONE, tcb);
+    *slot = CapSlot::create<PlaceholderData>(&tcb->recv_placeholder_root, CapRights::NONE, tcb);
 }
 
 Thread* get_thread_by_id(std::uint64_t id);
@@ -272,7 +272,7 @@ inline void cleanup_ipc_send_slot(Thread* tcb) {
     tcb->ipc_send_flags = 0;
     if (!tcb->ipc_send_slot.is_null()) {
         if (auto_revoke) {
-            cdt_revoke_subtree(&tcb->ipc_send_slot);
+            tcb->ipc_send_slot.revoke_children();
             if (was_registered && get_thread_by_id(tid) != tcb) {
                 return;
             }

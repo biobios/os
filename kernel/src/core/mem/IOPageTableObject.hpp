@@ -10,7 +10,7 @@
 
 namespace oz {
 
-class CapSlotPtr;
+class CapSlot;
 
 struct IoPageTableEntry {
 private:
@@ -105,8 +105,8 @@ public:
         return true;
     }
 
-    [[nodiscard]] int map_child_table(std::size_t idx, CapSlotPtr child_slot);
-    [[nodiscard]] int map_frame(std::size_t idx, CapSlotPtr frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags);
+    [[nodiscard]] int map_child_table(std::size_t idx, CapSlot* child_slot);
+    [[nodiscard]] int map_frame(std::size_t idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags);
     [[nodiscard]] int unmap_entry(std::size_t idx);
 
     [[nodiscard]] bool acquire_domain_id_for_bind();

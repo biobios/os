@@ -12,7 +12,7 @@ namespace oz {
 namespace {
 
 DispatchDecision handle_send_endpoint_call(
-    Thread* cur, TrapFrame* tf, CapSlotPtr sender_ep_slot, SchedNode* cur_sched) {
+    Thread* cur, TrapFrame* tf, CapSlot* sender_ep_slot, SchedNode* cur_sched) {
     auto ep_cap = TypedCap<SendEndpointData>::from(sender_ep_slot);
     if (!ep_cap || !ep_cap->endpoint) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
@@ -36,7 +36,7 @@ DispatchDecision handle_send_endpoint_call(
     std::uint64_t send_cptr = (cap_mode != IpcSendCapMode::NONE) ? r12 : CPTR_NULL;
 
     SchedNode* sched_to_lend = cur_sched;
-    CapSlotPtr send_src_slot = nullptr;
+    CapSlot* send_src_slot = nullptr;
 
     if (cap_mode != IpcSendCapMode::NONE) {
         if (!ep_cap.has_comm_right(CommRights::GRANT)) {
@@ -56,7 +56,7 @@ DispatchDecision handle_send_endpoint_call(
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
             return {cur};
         }
-        if (!src_res.slot->can_duplicate() || !src_res.slot->rights().has(CommRights::GRANT)) {
+        if (!src_res.slot->has_slot_right(SlotRights::DUPLICATE) || !src_res.slot->rights().has(CommRights::GRANT)) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             return {cur};
         }
