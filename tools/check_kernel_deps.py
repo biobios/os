@@ -151,7 +151,7 @@ def check_edge(src_rel: str, inc_rel: str) -> tuple[str, str | None]:
         return (
             layer,
             "core/cap/*.hpp may only include core/cap/* "
-            "(preserves OZ_TESTING_KERNEL_CNODE and prevents concrete-object header leaks)",
+            "(prevents concrete-object header leaks)",
         )
 
     if layer == "core":

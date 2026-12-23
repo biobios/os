@@ -1133,9 +1133,7 @@ public:
 };
 static_assert(sizeof(CNodeHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
-#if !defined(OZ_TESTING_KERNEL_CNODE) && !defined(OZ_KERNEL_CNODE_DEFINED)
 using CNode = CNodeHandle;
-#endif
 
 // ============================================================================
 // IRQHandler

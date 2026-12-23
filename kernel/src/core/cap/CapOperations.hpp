@@ -90,7 +90,6 @@ inline bool cap_derive_temp(CapSlotPtr src_slot, CapSlot* dest_slot) {
     return true;
 }
 
-#ifndef OZ_TESTING_KERNEL_CNODE
 [[nodiscard]] inline bool cap_bind_slot(
     BoundOwnSchedSlot* dest_slot, CapSlotPtr src_slot, Thread* owner) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
@@ -126,7 +125,6 @@ inline bool cap_derive_temp(CapSlotPtr src_slot, CapSlot* dest_slot) {
         src_slot, CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
     return true;
 }
-#endif
 
 [[nodiscard]] inline bool cap_bind_slot(
     BoundIoasSlot* dest_slot, CapSlotPtr src_slot, IommuGroupEntry* owner) {

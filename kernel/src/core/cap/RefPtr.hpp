@@ -17,9 +17,7 @@ class Notification;
 class Thread;
 struct IommuGroupEntry;
 struct PciDeviceEntry;
-#ifndef OZ_TESTING_KERNEL_CNODE
 class SchedNode;
-#endif
 
 // 侵入型参照カウント操作トレイト（実体は CapData.cpp に配置し、ヘッダ側は前方宣言で完結）
 template <typename T>
@@ -34,9 +32,7 @@ template <> struct RefTraits<Notification>      { static void add_ref(Notificati
 template <> struct RefTraits<Thread>            { static void add_ref(Thread* ptr);            static void release(Thread* ptr); };
 template <> struct RefTraits<IommuGroupEntry>   { static void add_ref(IommuGroupEntry* ptr);   static void release(IommuGroupEntry* ptr); };
 template <> struct RefTraits<PciDeviceEntry>    { static void add_ref(PciDeviceEntry* ptr);    static void release(PciDeviceEntry* ptr); };
-#ifndef OZ_TESTING_KERNEL_CNODE
 template <> struct RefTraits<SchedNode>         { static void add_ref(SchedNode* ptr);         static void release(SchedNode* ptr); };
-#endif
 
 // 8 バイト侵入型スマートポインタ（公開 adopt / 生ポインタ構築なし）
 template <typename T>

@@ -79,6 +79,128 @@ inline int test_cnode_and_slotref_algorithms() {
     if (!res.slot->rights().has_object(ObjectRights::Memory::READ)) return 7;
     if (res.slot->rights().has(SlotRights::DUPLICATE)) return 7;
 
+    // 4. CNode object layout and slot access
+    {
+        alignas(64) std::uint8_t slots_buf[16 * sizeof(CapSlot)];
+        CNode cnode(4, reinterpret_cast<CapSlot*>(slots_buf));
+        if (cnode.size_bits() != 4 || cnode.slot_count() != 16) return 40;
+        if (!cnode.getSlot(0) || !cnode.getSlot(0)->is_null()) return 41;
+        if (!cnode.getSlot(15) || !cnode.getSlot(15)->is_null()) return 42;
+        if (cnode.getSlot(16) != nullptr) return 43;
+    }
+
+    // 5. resolve_cslot CPTR_ROOT bypass (defaults to CapRights::NONE, explicit when provided)
+    {
+        alignas(64) std::uint8_t slots_buf[16 * sizeof(CapSlot)];
+        CNode cnode(4, reinterpret_cast<CapSlot*>(slots_buf));
+        CapSlot rslot;
+        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&cnode));
+
+        ResolvedSlot res_def = resolve_cslot(rslot, CPTR_ROOT);
+        if (res_def.error != 0 || res_def.parent_cnode != nullptr ||
+            res_def.slot != &rslot || res_def.parent_rights != CapRights::NONE) return 45;
+
+        ResolvedSlot res_exp = resolve_cslot(rslot, CPTR_ROOT, CapRights::ALL);
+        if (res_exp.error != 0 || res_exp.parent_cnode != nullptr ||
+            res_exp.slot != &rslot || res_exp.parent_rights != CapRights::ALL) return 46;
+    }
+
+    // 6. resolve_cslot single-level lookup & invalid depth
+    {
+        alignas(64) std::uint8_t slots_buf[16 * sizeof(CapSlot)];
+        CNode cnode(4, reinterpret_cast<CapSlot*>(slots_buf));
+        CapSlot rslot;
+        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&cnode));
+
+        CapSlot* s5 = cnode.getSlot(5);
+        s5->emplace_data<FrameData>(
+            nullptr,
+            CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
+            0x10000u, 1u);
+
+        ResolvedSlot r_ok = resolve_cslot(rslot, encode_cptr(5, 4));
+        if (r_ok.error != 0 || r_ok.parent_cnode != &cnode ||
+            r_ok.slot != s5 || r_ok.slot->type() != CapType::Frame) return 50;
+
+        ResolvedSlot r_bad_depth = resolve_cslot(rslot, encode_cptr(5, 3));
+        if (r_bad_depth.error != SYS_ERR_INVALID_CPTR) return 51;
+    }
+
+    // 7. resolve_cslot multi-level lookup with Guard (path compression)
+    {
+        alignas(64) std::uint8_t child_slots_buf[8 * sizeof(CapSlot)];
+        CNode child_cnode(3, reinterpret_cast<CapSlot*>(child_slots_buf));
+        alignas(64) std::uint8_t root_slots_buf_ml[16 * sizeof(CapSlot)];
+        CNode root_cnode_ml(4, reinterpret_cast<CapSlot*>(root_slots_buf_ml));
+        CapSlot rslot;
+        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_ml));
+
+        constexpr CapRights child_rights = CapRights::for_cnode(
+            SlotRights::NONE, CommRights::NONE,
+            ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT);
+        CapSlot* s2 = root_cnode_ml.getSlot(2);
+        s2->emplace_data<CNodeData>(
+            nullptr, child_rights, retain_embedded(&child_cnode),
+            0b101ULL, static_cast<std::uint8_t>(3));
+
+        CapSlot* child_s6 = child_cnode.getSlot(6);
+        child_s6->emplace_data<FrameData>(
+            nullptr,
+            CapRights::for_frame(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::Memory::READ | ObjectRights::Memory::WRITE),
+            0x20000u, 1u);
+
+        // Root index = 2 (4b), Guard = 5 (3b), Child index = 6 (3b) -> depth 10, addr 174
+        ResolvedSlot r_ml = resolve_cslot(rslot, encode_cptr(174, 10));
+        if (r_ml.error != 0 || r_ml.parent_cnode != &child_cnode ||
+            r_ml.slot != child_s6 || r_ml.slot->type() != CapType::Frame ||
+            r_ml.parent_rights != child_rights) return 55;
+    }
+
+    // 8. resolve_cslot guard mismatch rejection
+    {
+        alignas(64) std::uint8_t child_slots_buf[8 * sizeof(CapSlot)];
+        CNode child_cnode(3, reinterpret_cast<CapSlot*>(child_slots_buf));
+        alignas(64) std::uint8_t root_slots_buf_gm[16 * sizeof(CapSlot)];
+        CNode root_cnode_gm(4, reinterpret_cast<CapSlot*>(root_slots_buf_gm));
+        CapSlot rslot;
+        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_gm));
+
+        CapSlot* s2 = root_cnode_gm.getSlot(2);
+        s2->emplace_data<CNodeData>(
+            nullptr,
+            CapRights::for_cnode(SlotRights::NONE, CommRights::NONE,
+                                 ObjectRights::CNode::LOOKUP | ObjectRights::CNode::INSERT),
+            retain_embedded(&child_cnode), 0b101ULL, static_cast<std::uint8_t>(3));
+
+        // Wrong guard 0b000 instead of 0b101 -> (2 << 6) | (0 << 3) | 6 = 134
+        ResolvedSlot r_gm = resolve_cslot(rslot, encode_cptr(134, 10));
+        if (r_gm.error != SYS_ERR_LOOKUP_GUARD_MISMATCH) return 60;
+    }
+
+    // 9. resolve_cslot intermediate validation & permissions
+    {
+        alignas(64) std::uint8_t child_slots_buf[8 * sizeof(CapSlot)];
+        CNode child_cnode(3, reinterpret_cast<CapSlot*>(child_slots_buf));
+        alignas(64) std::uint8_t root_slots_buf_iv[16 * sizeof(CapSlot)];
+        CNode root_cnode_iv(4, reinterpret_cast<CapSlot*>(root_slots_buf_iv));
+        CapSlot rslot;
+        rslot.emplace_data<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&root_cnode_iv));
+
+        CapSlot* s5 = root_cnode_iv.getSlot(5);
+        s5->emplace_data<FrameData>(nullptr, CapRights::ALL, 0x30000u, 1u);
+
+        ResolvedSlot r_not_cnode = resolve_cslot(rslot, encode_cptr((5 << 3) | 1, 7));
+        if (r_not_cnode.error != SYS_ERR_LOOKUP_NOT_CNODE) return 65;
+
+        CapSlot* s3 = root_cnode_iv.getSlot(3);
+        s3->emplace_data<CNodeData>(nullptr, CapRights::NONE, retain_embedded(&child_cnode));
+
+        ResolvedSlot r_no_read = resolve_cslot(rslot, encode_cptr((3 << 3) | 1, 7));
+        if (r_no_read.error != SYS_ERR_PERM) return 66;
+    }
+
     return 0;
 }
 

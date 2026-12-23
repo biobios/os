@@ -9,9 +9,7 @@
 namespace oz {
 
 class IRQHandler;
-#ifndef OZ_TESTING_KERNEL_CNODE
 using TCB = Thread;
-#endif
 
 constexpr std::uint32_t FRAME_FLAG_IS_DEVICE = 1u << 0;
 
@@ -133,7 +131,6 @@ struct SendNotificationData {
     ~SendNotificationData()                                      = default;
 };
 
-#ifndef OZ_TESTING_KERNEL_CNODE
 struct SchedNodeData {
     RefPtr<SchedNode> sched_node{};          // 8 bytes
     std::uint64_t     badge{0};              // 8 bytes
@@ -148,7 +145,6 @@ struct SchedNodeData {
     SchedNodeData& operator=(SchedNodeData&&)      = delete;
     ~SchedNodeData()                               = default;
 };
-#endif
 
 struct IommuGroupData {
     RefPtr<IommuGroupEntry> group{};         // [0..7]
@@ -323,7 +319,6 @@ struct BoundFaultEpData {
     ~BoundFaultEpData();
 };
 
-#ifndef OZ_TESTING_KERNEL_CNODE
 struct BoundOwnSchedData {
     RefPtr<SchedNode> sched_node{};
     std::uint64_t     badge{0};
@@ -383,7 +378,6 @@ struct BoundIrqSchedData {
     BoundIrqSchedData& operator=(BoundIrqSchedData&&)      = delete;
     ~BoundIrqSchedData();
 };
-#endif
 
 struct BoundIoasData {
     RefPtr<IOPageTableObject> table{};
@@ -444,12 +438,10 @@ static_assert(sizeof(BoundVSpaceData) == 32 && alignof(BoundVSpaceData) <= 8 && 
 static_assert(sizeof(BoundFaultEpData) == 32 && alignof(BoundFaultEpData) <= 8 && __is_standard_layout(BoundFaultEpData));
 static_assert(sizeof(BoundIoasData) == 32 && alignof(BoundIoasData) <= 8 && __is_standard_layout(BoundIoasData));
 static_assert(sizeof(BoundDeviceIrqData) == 32 && alignof(BoundDeviceIrqData) <= 8 && __is_standard_layout(BoundDeviceIrqData));
-#ifndef OZ_TESTING_KERNEL_CNODE
 static_assert(sizeof(SchedNodeData) == 32 && alignof(SchedNodeData) <= 8 && __is_standard_layout(SchedNodeData));
 static_assert(sizeof(BoundOwnSchedData) == 32 && alignof(BoundOwnSchedData) <= 8 && __is_standard_layout(BoundOwnSchedData));
 static_assert(sizeof(BoundCalleeSchedData) == 32 && alignof(BoundCalleeSchedData) <= 8 && __is_standard_layout(BoundCalleeSchedData));
 static_assert(sizeof(BoundIrqSchedData) == 32 && alignof(BoundIrqSchedData) <= 8 && __is_standard_layout(BoundIrqSchedData));
-#endif
 
 template <typename T>
 concept ValidCapData = (sizeof(std::remove_const_t<T>) <= 32) && (alignof(std::remove_const_t<T>) <= 8);
@@ -487,12 +479,10 @@ template <> struct CapTraits<BoundVSpaceData>      : CapTraitsBase<CapType::Boun
 template <> struct CapTraits<BoundFaultEpData>     : CapTraitsBase<CapType::BoundThreadFaultEp, void> {};
 template <> struct CapTraits<BoundIoasData>        : CapTraitsBase<CapType::BoundIommuGroupIoas, void> {};
 template <> struct CapTraits<BoundDeviceIrqData>   : CapTraitsBase<CapType::BoundDeviceIrq, void> {};
-#ifndef OZ_TESTING_KERNEL_CNODE
 template <> struct CapTraits<SchedNodeData>        : CapTraitsBase<CapType::SchedNode, ObjectRights::SchedNode> {};
 template <> struct CapTraits<BoundOwnSchedData>    : CapTraitsBase<CapType::BoundThreadOwnSched, void> {};
 template <> struct CapTraits<BoundCalleeSchedData> : CapTraitsBase<CapType::BoundSchedCallee, void> {};
 template <> struct CapTraits<BoundIrqSchedData>    : CapTraitsBase<CapType::BoundIrqSched, void> {};
-#endif
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致
 template <>
