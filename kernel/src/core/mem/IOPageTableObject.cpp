@@ -45,13 +45,6 @@ IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
 }
 
 IOPageTableObject::~IOPageTableObject() {
-    IoShadow* shadows = shadow_slots();
-    for (std::size_t i = 0; i < 512; ++i) {
-        if (shadows[i].is_io_pt_shadow()) {
-            cdt_remove_and_reparent(&shadows[i]);
-        }
-    }
-    hw_table()->clear_all();
     std::destroy_at(body());
 }
 
@@ -71,8 +64,8 @@ int IOPageTableObject::map_child_table(std::size_t idx, CapSlotPtr child_slot) {
 
     hw->map_entry(idx, child_iopt->phys_addr(), IoPageTableEntry::READ | IoPageTableEntry::WRITE);
 
-    shadow->init_leaf(CapType::IoPtShadow, static_cast<std::uint16_t>(idx), child->table);
-    cdt_insert_child(child_slot, shadow);
+    *shadow = child_slot->cdt_node()->create_child_leaf<RefPtr<IOPageTableObject>>(
+        CapType::IoPtShadow, static_cast<std::uint16_t>(idx), child->table);
     return 0;
 }
 
@@ -118,8 +111,8 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlotPtr frame_slot, std::ui
     }
     hw->map_entry(idx, target_phys, pte_flags);
 
-    shadow->init_leaf(CapType::IoPtShadow, static_cast<std::uint16_t>(idx), RefPtr<IOPageTableObject>{});
-    cdt_insert_child(frame_slot, shadow);
+    *shadow = frame_slot->cdt_node()->create_child_leaf<RefPtr<IOPageTableObject>>(
+        CapType::IoPtShadow, static_cast<std::uint16_t>(idx), RefPtr<IOPageTableObject>{});
     return 0;
 }
 
@@ -129,7 +122,7 @@ int IOPageTableObject::unmap_entry(std::size_t idx) {
     if (!shadow->is_io_pt_shadow()) {
         return SYS_ERR_INVALID;
     }
-    cdt_remove_and_reparent(shadow);
+    shadow->reset();
     return 0;
 }
 
@@ -167,7 +160,7 @@ void io_pt_shadow_release(CdtLink* link) {
         hw->unmap_entry(idx);
     }
 
-    node->reset_leaf();
+    detail::CdtAccess::clear_fields(node);
 }
 
 } // namespace oz

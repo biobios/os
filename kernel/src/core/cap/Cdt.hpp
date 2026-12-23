@@ -13,7 +13,22 @@ struct CdtHeader;
 struct CdtRoot;
 struct CdtLink;
 struct CdtNode;
+template <typename T>
+    requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+struct CdtLeaf;
 struct ObjectHeader;
+
+namespace detail {
+void cdt_insert_child(CdtHeader* parent, CdtLink* child);
+void cdt_remove_and_reparent(CdtLink* target);
+void cdt_revoke_children(CdtHeader* root);
+struct CdtAccess {
+    static void clear_fields(CdtNode* node) noexcept;
+    template <typename T>
+        requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+    static void clear_fields(CdtLeaf<T>* leaf) noexcept;
+};
+} // namespace detail
 
 [[noreturn]] void kernel_panic(const char* msg);
 void pt_table_shadow_release(CdtLink* link);
@@ -161,10 +176,14 @@ struct alignas(8) CdtRoot {
     CdtLink* first_child() const { return child_; }
     void set_first_child(CdtLink* c) { child_ = c; }
 
-    void reset() {
-        header_.flags_ = static_cast<std::uint64_t>(CapType::CdtRoot);
-        child_ = nullptr;
-    }
+    [[nodiscard]] CdtNode create_child_node(std::uint64_t flags);
+    [[nodiscard]] CdtNode create_child_node(CapType node_type, std::uint16_t aux_val = 0);
+
+    template <typename T>
+        requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+    [[nodiscard]] CdtLeaf<T> create_child_leaf(CapType node_type, std::uint16_t aux_val, T val);
+
+    void revoke_children();
 };
 static_assert(sizeof(CdtRoot) == 16 && alignof(CdtRoot) == 8 &&
               __is_standard_layout(CdtRoot) && __is_trivially_destructible(CdtRoot));
@@ -175,6 +194,24 @@ struct alignas(8) CdtLink {
     CdtHeader  header_{};              // offset 0  (8B)
     CdtHeader* parent_{nullptr};       // offset 8  (8B): CdtRoot または CdtNode の先頭
     CdtLink*   next_sibling_{nullptr}; // offset 16 (8B)
+
+    CdtLink() = default;
+    CdtLink(const CdtLink&) = delete;
+    CdtLink& operator=(const CdtLink&) = delete;
+    CdtLink(CdtLink&& other) noexcept { move_link_from(other); }
+    CdtLink& operator=(CdtLink&& other) noexcept {
+        if (this == &other) return *this;
+        if (!is_null_node() || parent_ != nullptr) {
+            kernel_panic("CdtLink::operator=: target is not null/unlinked");
+        }
+        move_link_from(other);
+        return *this;
+    }
+    ~CdtLink() {
+        if (!is_null_node() || parent_ != nullptr) {
+            kernel_panic("~CdtLink: destroyed while non-null or linked");
+        }
+    }
 
     std::uint64_t flags() const { return header_.flags(); }
     void set_flags(std::uint64_t f) { header_.set_flags(f); }
@@ -200,18 +237,28 @@ struct alignas(8) CdtLink {
     bool is_shadow_node() const { return header_.is_shadow_node(); }
     bool is_internal_cdt_node() const { return header_.is_internal_cdt_node(); }
 
-    void reset_link() {
+private:
+    friend struct CdtRoot;
+    friend struct CdtNode;
+    template <typename T>
+        requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+    friend struct CdtLeaf;
+    friend struct detail::CdtAccess;
+
+    void clear_fields() noexcept {
         header_.flags_ = 0;
         parent_ = nullptr;
         next_sibling_ = nullptr;
     }
 
-    void init_internal_link(CapType node_type, std::uint16_t aux_val = 0) {
+    void init_internal_link(CapType node_type, std::uint16_t aux_val = 0) noexcept {
         parent_ = nullptr;
         next_sibling_ = nullptr;
         header_.flags_ = static_cast<std::uint64_t>(node_type)
                        | (static_cast<std::uint64_t>(aux_val) << 16);
     }
+
+    void move_link_from(CdtLink& other) noexcept;
 };
 static_assert(sizeof(CdtLink) == 24 && alignof(CdtLink) == 8 && __is_standard_layout(CdtLink));
 static_assert(__builtin_offsetof(CdtLink, header_) == 0);
@@ -221,6 +268,30 @@ template <typename T>
 struct alignas(8) CdtLeaf {
     CdtLink link_{}; // offset 0  (24B)
     T       data_{}; // offset 24 (<= 8B)
+
+    CdtLeaf() = default;
+    CdtLeaf(const CdtLeaf&) = delete;
+    CdtLeaf& operator=(const CdtLeaf&) = delete;
+    CdtLeaf(CdtLeaf&& other) noexcept
+        : link_(std::move(other.link_)), data_(std::move(other.data_)) {
+        other.data_ = T{};
+    }
+    CdtLeaf& operator=(CdtLeaf&& other) noexcept {
+        if (this == &other) return *this;
+        if (!is_null_node() || parent() != nullptr) {
+            reset();
+        }
+        if (!other.is_null_node() || other.parent() != nullptr) {
+            data_ = other.take_data();
+            link_ = std::move(other.link_);
+        }
+        return *this;
+    }
+    ~CdtLeaf() {
+        if (!is_null_node() || parent() != nullptr) {
+            reset();
+        }
+    }
 
     CdtLink* cdt_link() { return &link_; }
     const CdtLink* cdt_link() const { return &link_; }
@@ -246,13 +317,17 @@ struct alignas(8) CdtLeaf {
         return val;
     }
 
-    void init_leaf(CapType node_type, std::uint16_t aux_val, T val) {
-        link_.init_internal_link(node_type, aux_val);
-        data_ = std::move(val);
+    void reset() {
+        detail::cdt_remove_and_reparent(&link_);
     }
 
-    void reset_leaf() {
-        link_.reset_link();
+private:
+    friend struct CdtRoot;
+    friend struct CdtNode;
+    friend struct detail::CdtAccess;
+
+    void clear_fields() noexcept {
+        link_.clear_fields();
         data_ = T{};
     }
 };
@@ -263,6 +338,17 @@ static_assert(__builtin_offsetof(CdtLeaf<void*>, link_) == 0);
 struct alignas(8) CdtNode {
     CdtLink  link_{};         // offset 0  (24B)
     CdtLink* child_{nullptr}; // offset 24 (8B)
+
+    CdtNode() = default;
+    CdtNode(const CdtNode&) = delete;
+    CdtNode& operator=(const CdtNode&) = delete;
+    CdtNode(CdtNode&& other) noexcept;
+    CdtNode& operator=(CdtNode&& other) noexcept;
+    ~CdtNode() {
+        if (!is_null_node() || parent() != nullptr) {
+            reset();
+        }
+    }
 
     CdtHeader* cdt_header() { return &link_.header_; }
     const CdtHeader* cdt_header() const { return &link_.header_; }
@@ -284,19 +370,96 @@ struct alignas(8) CdtNode {
     bool is_internal_cdt_node() const { return link_.is_internal_cdt_node(); }
     bool is_null_node() const { return link_.is_null_node(); }
 
-    void reset_node() {
-        link_.reset_link();
+    [[nodiscard]] static CdtNode create_rootless(std::uint64_t flags);
+    [[nodiscard]] static CdtNode create_rootless(CapType node_type, std::uint16_t aux_val = 0);
+
+    [[nodiscard]] CdtNode create_child_node(std::uint64_t flags);
+    [[nodiscard]] CdtNode create_child_node(CapType node_type, std::uint16_t aux_val = 0);
+
+    template <typename T>
+        requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+    [[nodiscard]] CdtLeaf<T> create_child_leaf(CapType node_type, std::uint16_t aux_val, T val);
+
+    void reset();
+    void revoke_children();
+    bool is_descendant_of(const CdtNode& ancestor) const;
+
+private:
+    friend struct CdtRoot;
+    friend struct detail::CdtAccess;
+
+    void clear_fields() noexcept {
+        link_.clear_fields();
         child_ = nullptr;
     }
 
-    void init_internal_node(CapType node_type, std::uint16_t aux_val = 0) {
-        link_.init_internal_link(node_type, aux_val);
-        child_ = nullptr;
-    }
+    void move_node_from(CdtNode& other) noexcept;
 };
 static_assert(sizeof(CdtNode) == 32 && alignof(CdtNode) == 8 && __is_standard_layout(CdtNode));
 static_assert(__builtin_offsetof(CdtNode, link_) == 0 &&
               __builtin_offsetof(CdtNode, child_) == 24);
+
+namespace detail {
+
+inline void CdtAccess::clear_fields(CdtNode* node) noexcept {
+    if (node) {
+        node->clear_fields();
+    }
+}
+
+template <typename T>
+    requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+inline void CdtAccess::clear_fields(CdtLeaf<T>* leaf) noexcept {
+    if (leaf) {
+        leaf->clear_fields();
+    }
+}
+
+} // namespace detail
+
+template <typename T>
+    requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+[[nodiscard]] inline CdtLeaf<T> CdtRoot::create_child_leaf(CapType node_type, std::uint16_t aux_val, T val) {
+    if (node_type == CapType::Null) {
+        kernel_panic("CdtRoot::create_child_leaf: CapType::Null is forbidden");
+    }
+    CdtLeaf<T> leaf{};
+    leaf.link_.init_internal_link(node_type, aux_val);
+    if (!leaf.is_shadow_node()) {
+        kernel_panic("CdtRoot::create_child_leaf: node_type must be a shadow node");
+    }
+    leaf.data_ = std::move(val);
+    detail::cdt_insert_child(cdt_header(), leaf.cdt_link());
+    return leaf;
+}
+
+template <typename T>
+    requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+[[nodiscard]] inline CdtLeaf<T> CdtNode::create_child_leaf(CapType node_type, std::uint16_t aux_val, T val) {
+    if (node_type == CapType::Null) {
+        kernel_panic("CdtNode::create_child_leaf: CapType::Null is forbidden");
+    }
+    CdtLeaf<T> leaf{};
+    leaf.link_.init_internal_link(node_type, aux_val);
+    if (!leaf.is_shadow_node()) {
+        kernel_panic("CdtNode::create_child_leaf: node_type must be a shadow node");
+    }
+    leaf.data_ = std::move(val);
+    detail::cdt_insert_child(cdt_header(), leaf.cdt_link());
+    return leaf;
+}
+
+inline bool CdtNode::is_descendant_of(const CdtNode& ancestor) const {
+    const CdtHeader* anc_hdr = ancestor.cdt_header();
+    if (cdt_header() == anc_hdr) return true;
+    const CdtHeader* cur = parent();
+    while (cur != nullptr) {
+        if (cur == anc_hdr) return true;
+        if (cur->is_cdt_root()) return false;
+        cur = reinterpret_cast<const CdtNode*>(cur)->parent();
+    }
+    return false;
+}
 
 template <typename ShadowLeafT>
 struct ShadowSlotArray {
@@ -344,48 +507,21 @@ struct CdtParentPtr {
     CdtParentPtr(S* s) : header(s ? s->cdt_node()->cdt_header() : nullptr) {}
 
     explicit constexpr operator bool() const { return header != nullptr; }
-};
 
-void cdt_insert_child(CdtRoot* parent, CdtLink* child);
-void cdt_insert_child(CdtNode* parent, CdtLink* child);
-void cdt_remove_and_reparent(CdtLink* target);
-void cdt_revoke_children(CdtRoot* root);
-void cdt_revoke_children(CdtNode* root);
-void cdt_revoke_subtree(CdtNode* root);
+    [[nodiscard]] CdtNode create_child_node(std::uint64_t flags) const;
+    [[nodiscard]] CdtNode create_child_node(CapType node_type, std::uint16_t aux_val = 0) const;
 
-inline bool is_descendant_of(const CdtLink* node, const CdtNode* ancestor) {
-    if (!node || !ancestor) return false;
-    const CdtHeader* anc_hdr = ancestor->cdt_header();
-    if (&node->header_ == anc_hdr) return true;
-    const CdtHeader* cur = node->parent();
-    while (cur != nullptr) {
-        if (cur == anc_hdr) return true;
-        if (cur->is_cdt_root()) return false;
-        cur = reinterpret_cast<const CdtNode*>(cur)->parent();
+    template <typename T>
+        requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
+    [[nodiscard]] CdtLeaf<T> create_child_leaf(CapType node_type, std::uint16_t aux_val, T val) const {
+        if (!header) {
+            kernel_panic("CdtParentPtr::create_child_leaf: null parent");
+        }
+        if (header->is_cdt_root()) {
+            return reinterpret_cast<CdtRoot*>(header)->create_child_leaf<T>(node_type, aux_val, std::move(val));
+        }
+        return reinterpret_cast<CdtNode*>(header)->create_child_leaf<T>(node_type, aux_val, std::move(val));
     }
-    return false;
-}
-
-inline void cdt_insert_child(CdtRoot* parent, CdtNode* child) {
-    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
-}
-inline void cdt_insert_child(CdtNode* parent, CdtNode* child) {
-    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
-}
-template <typename T>
-inline void cdt_insert_child(CdtRoot* parent, CdtLeaf<T>* child) {
-    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
-}
-template <typename T>
-inline void cdt_insert_child(CdtNode* parent, CdtLeaf<T>* child) {
-    cdt_insert_child(parent, child ? child->cdt_link() : nullptr);
-}
-inline void cdt_remove_and_reparent(CdtNode* target) {
-    cdt_remove_and_reparent(target ? target->cdt_link() : nullptr);
-}
-template <typename T>
-inline void cdt_remove_and_reparent(CdtLeaf<T>* target) {
-    cdt_remove_and_reparent(target ? target->cdt_link() : nullptr);
-}
+};
 
 } // namespace oz

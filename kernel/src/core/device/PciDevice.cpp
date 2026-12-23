@@ -208,7 +208,7 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
         set_bus_master(false);
         for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
             if (!irq_cslots[i].is_null()) {
-                cdt_remove_and_reparent(&irq_cslots[i]);
+                irq_cslots[i].reset();
             }
         }
         pci::PciEcamView cfg{config_virt};

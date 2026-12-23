@@ -45,25 +45,14 @@ PageTableObject::PageTableObject(PhysFrame hw_phys, std::uint8_t level)
 PageTableObject::~PageTableObject() {
     if (level_ == 4) {
         evict_pml4_from_cr3();
+        PageTable& hw = table_body()->hw;
+        for (std::size_t i = 256; i < 512; ++i) {
+            hw[i].clear();
+        }
     }
     if (level_ == 1) {
-        FrameShadow* shadows = frame_shadow_slots();
-        for (std::size_t i = 0; i < 512; ++i) {
-            if (shadows[i].is_pt_frame_shadow()) {
-                cdt_remove_and_reparent(&shadows[i]);
-            }
-        }
-        frame_body()->hw.clear();
         std::destroy_at(frame_body());
     } else {
-        std::size_t limit = (level_ == 4) ? 256 : 512;
-        TableShadow* shadows = table_shadow_slots();
-        for (std::size_t i = 0; i < limit; ++i) {
-            if (shadows[i].is_pt_table_shadow()) {
-                cdt_remove_and_reparent(&shadows[i]);
-            }
-        }
-        table_body()->hw.clear();
         std::destroy_at(table_body());
     }
 }
@@ -96,8 +85,8 @@ int PageTableObject::map_child_table(std::uint64_t idx, CapSlotPtr child_slot) {
 
     (*hw)[idx].set(child_pt->phys_addr(), pflags);
 
-    shadow->init_leaf(CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child->self_pt);
-    cdt_insert_child(child_slot, shadow);
+    *shadow = child_slot->cdt_node()->create_child_leaf<RefPtr<PageTableObject>>(
+        CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child->self_pt);
 
     return 0;
 }
@@ -151,8 +140,8 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlotPtr frame_slot, std:
     }
     (*hw)[pt_idx].set(target_phys, pflags);
 
-    shadow->init_leaf(CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), frame->owner_device);
-    cdt_insert_child(frame_slot, shadow);
+    *shadow = frame_slot->cdt_node()->create_child_leaf<RefPtr<PciDeviceEntry>>(
+        CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), frame->owner_device);
 
     return 0;
 }
@@ -164,13 +153,13 @@ int PageTableObject::unmap_entry(std::size_t idx) {
         if (!shadow->is_pt_frame_shadow()) {
             return static_cast<int>(SYS_ERR_INVALID);
         }
-        cdt_remove_and_reparent(shadow);
+        shadow->reset();
     } else {
         TableShadow* shadow = &table_shadow_slots()[idx];
         if (!shadow->is_pt_table_shadow()) {
             return static_cast<int>(SYS_ERR_INVALID);
         }
-        cdt_remove_and_reparent(shadow);
+        shadow->reset();
     }
     return 0;
 }
@@ -190,7 +179,7 @@ void pt_table_shadow_release(CdtLink* link) {
         }
     }
 
-    node->reset_leaf();
+    detail::CdtAccess::clear_fields(node);
 }
 
 void pt_frame_shadow_release(CdtLink* link) {
@@ -208,7 +197,7 @@ void pt_frame_shadow_release(CdtLink* link) {
         }
     }
 
-    node->reset_leaf();
+    detail::CdtAccess::clear_fields(node);
 }
 
 } // namespace oz

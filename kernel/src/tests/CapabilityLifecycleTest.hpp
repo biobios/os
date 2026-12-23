@@ -75,25 +75,25 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
     // Verify CdtHeader / CdtRoot / CdtLeaf / CdtNode layout & CapType rules
     {
-        PageTableObject::TableShadow pt_tbl_node{};
-        pt_tbl_node.init_leaf(CapType::PtTableShadow, 313, {});
-        if (pt_tbl_node.type() != CapType::PtTableShadow || !pt_tbl_node.is_pt_table_shadow() || pt_tbl_node.is_pt_frame_shadow()) return 180;
-        if (!pt_tbl_node.is_internal_cdt_node() || pt_tbl_node.is_null_node() || !pt_tbl_node.is_shadow_node()) return 181;
-        if (pt_tbl_node.pt_shadow_index() != 313) return 182;
-
-        PageTableObject::FrameShadow pt_frame_node{};
-        pt_frame_node.init_leaf(CapType::PtFrameShadow, 42, {});
-        if (pt_frame_node.type() != CapType::PtFrameShadow || !pt_frame_node.is_pt_frame_shadow() || pt_frame_node.is_pt_table_shadow()) return 182;
-        if (!pt_frame_node.is_internal_cdt_node() || !pt_frame_node.is_shadow_node() || pt_frame_node.pt_shadow_index() != 42) return 182;
-
-        CdtNode ram_node{};
-        ram_node.init_internal_node(CapType::RamRoot);
-        if (ram_node.type() != CapType::RamRoot || !ram_node.is_ram_root()) return 183;
-        if (!ram_node.is_internal_cdt_node() || ram_node.is_null_node()) return 184;
-
         CdtRoot anchor{};
         if (!anchor.cdt_header()->is_cdt_root() || !anchor.cdt_header()->is_internal_cdt_node()) return 184;
         if (anchor.first_child() != nullptr) return 184;
+
+        // Use aux >= 512 so RAII shadow release safely skips hw_from_shadow_node outside ShadowedTableBody
+        PageTableObject::TableShadow pt_tbl_node =
+            anchor.create_child_leaf<RefPtr<PageTableObject>>(CapType::PtTableShadow, 512, {});
+        if (pt_tbl_node.type() != CapType::PtTableShadow || !pt_tbl_node.is_pt_table_shadow() || pt_tbl_node.is_pt_frame_shadow()) return 180;
+        if (!pt_tbl_node.is_internal_cdt_node() || pt_tbl_node.is_null_node() || !pt_tbl_node.is_shadow_node()) return 181;
+        if (pt_tbl_node.pt_shadow_index() != 512) return 182;
+
+        PageTableObject::FrameShadow pt_frame_node =
+            anchor.create_child_leaf<RefPtr<PciDeviceEntry>>(CapType::PtFrameShadow, 513, {});
+        if (pt_frame_node.type() != CapType::PtFrameShadow || !pt_frame_node.is_pt_frame_shadow() || pt_frame_node.is_pt_table_shadow()) return 182;
+        if (!pt_frame_node.is_internal_cdt_node() || !pt_frame_node.is_shadow_node() || pt_frame_node.pt_shadow_index() != 513) return 182;
+
+        CdtNode ram_node = CdtNode::create_rootless(CapType::RamRoot);
+        if (ram_node.type() != CapType::RamRoot || !ram_node.is_ram_root()) return 183;
+        if (!ram_node.is_internal_cdt_node() || ram_node.is_null_node()) return 184;
 
         CdtNode null_node{};
         if (!null_node.is_null_node() || null_node.is_internal_cdt_node()) return 185;
@@ -109,40 +109,59 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::Ram)) != CapType::Null) return 247;
         if (to_retype_cap_type(static_cast<std::uint32_t>(CapType::SendEndpoint)) != CapType::Null) return 248;
 
-        IOPageTableObject::IoShadow iopt_node{};
-        iopt_node.init_leaf(CapType::IoPtShadow, 511, {});
+        IOPageTableObject::IoShadow iopt_node =
+            anchor.create_child_leaf<RefPtr<IOPageTableObject>>(CapType::IoPtShadow, 514, {});
         if (!iopt_node.is_io_pt_shadow() || !iopt_node.is_shadow_node() || iopt_node.is_pt_table_shadow()) return 245;
-        if (iopt_node.pt_shadow_index() != 511) return 246;
+        if (iopt_node.pt_shadow_index() != 514) return 246;
 
-        // Compile-time CDT parent safety: CdtLink* / CdtLeaf<T>* must be rejected as parents
-        auto can_insert_parent = []<typename P>(P*) consteval -> bool {
-            return requires(P* p, CdtLink* c) { cdt_insert_child(p, c); };
-        };
-        auto can_revoke_parent = []<typename P>(P*) consteval -> bool {
-            return requires(P* p) { cdt_revoke_children(p); };
-        };
-        static_assert(can_insert_parent(static_cast<CdtRoot*>(nullptr)));
-        static_assert(can_insert_parent(static_cast<CdtNode*>(nullptr)));
-        static_assert(can_insert_parent(static_cast<CapSlot*>(nullptr)));
-        static_assert(can_insert_parent(static_cast<BoundOwnSchedSlot*>(nullptr)));
-        static_assert(!can_insert_parent(static_cast<CdtLink*>(nullptr)));
-        static_assert(!can_insert_parent(static_cast<PageTableObject::TableShadow*>(nullptr)));
-        static_assert(can_revoke_parent(static_cast<CdtRoot*>(nullptr)));
-        static_assert(can_revoke_parent(static_cast<CdtNode*>(nullptr)));
-        static_assert(can_revoke_parent(static_cast<CapSlot*>(nullptr)));
-        static_assert(!can_revoke_parent(static_cast<CdtLink*>(nullptr)));
-        static_assert(!can_revoke_parent(static_cast<PageTableObject::FrameShadow*>(nullptr)));
+        // Compile-time CDT copy/move traits
+        static_assert(!__is_constructible(CdtRoot, const CdtRoot&) && !__is_constructible(CdtRoot, CdtRoot&&));
+        static_assert(!__is_assignable(CdtRoot&, const CdtRoot&) && !__is_assignable(CdtRoot&, CdtRoot&&));
+        static_assert(__is_trivially_destructible(CdtRoot));
+        static_assert(!__is_constructible(CdtLink, const CdtLink&) && __is_constructible(CdtLink, CdtLink&&));
+        static_assert(!__is_assignable(CdtLink&, const CdtLink&) && __is_assignable(CdtLink&, CdtLink&&));
+        static_assert(!__is_constructible(CdtNode, const CdtNode&) && __is_constructible(CdtNode, CdtNode&&));
+        static_assert(!__is_assignable(CdtNode&, const CdtNode&) && __is_assignable(CdtNode&, CdtNode&&));
+        static_assert(!__is_constructible(PageTableObject::TableShadow, const PageTableObject::TableShadow&) &&
+                      __is_constructible(PageTableObject::TableShadow, PageTableObject::TableShadow&&));
+        static_assert(!__is_assignable(PageTableObject::TableShadow&, const PageTableObject::TableShadow&) &&
+                      __is_assignable(PageTableObject::TableShadow&, PageTableObject::TableShadow&&));
 
-        // CdtRoot insert, is_descendant_of, and cdt_revoke_children runtime check
+        // Compile-time CDT parent safety: CdtLink / CdtLeaf<T> must be rejected as parents
+        auto can_create_child_node = []<typename P>(P*) consteval -> bool {
+            return requires(P& p, CapType t) { p.create_child_node(t); };
+        };
+        auto can_create_child_leaf = []<typename P>(P*) consteval -> bool {
+            return requires(P& p, CapType t, std::uint16_t a) { p.template create_child_leaf<void*>(t, a, nullptr); };
+        };
+        auto can_revoke_children = []<typename P>(P*) consteval -> bool {
+            return requires(P& p) { p.revoke_children(); };
+        };
+        static_assert(can_create_child_node(static_cast<CdtRoot*>(nullptr)));
+        static_assert(can_create_child_node(static_cast<CdtNode*>(nullptr)));
+        static_assert(can_create_child_node(static_cast<CdtParentPtr*>(nullptr)));
+        static_assert(!can_create_child_node(static_cast<CdtLink*>(nullptr)));
+        static_assert(!can_create_child_node(static_cast<PageTableObject::TableShadow*>(nullptr)));
+        static_assert(can_create_child_leaf(static_cast<CdtRoot*>(nullptr)));
+        static_assert(can_create_child_leaf(static_cast<CdtNode*>(nullptr)));
+        static_assert(can_create_child_leaf(static_cast<CdtParentPtr*>(nullptr)));
+        static_assert(!can_create_child_leaf(static_cast<CdtLink*>(nullptr)));
+        static_assert(!can_create_child_leaf(static_cast<PageTableObject::FrameShadow*>(nullptr)));
+        static_assert(can_revoke_children(static_cast<CdtRoot*>(nullptr)));
+        static_assert(can_revoke_children(static_cast<CdtNode*>(nullptr)));
+        static_assert(!can_revoke_children(static_cast<CdtLink*>(nullptr)));
+        static_assert(!can_revoke_children(static_cast<PageTableObject::FrameShadow*>(nullptr)));
+
+        // CdtRoot insert, is_descendant_of, and revoke_children runtime check
         {
             CdtRoot root_anchor{};
             CapSlot f_parent, f_child;
             f_parent.emplace_data<FrameData>(&root_anchor, CapRights::ALL, 0x7000u, 1u);
             f_child.emplace_data<FrameData>(&f_parent, CapRights::ALL, 0x8000u, 1u);
             if (root_anchor.first_child() != f_parent.cdt_link()) return 185;
-            if (!is_descendant_of(&f_child, &f_parent)) return 185;
-            if (is_descendant_of(&f_parent, &f_child)) return 185;
-            cdt_revoke_children(&root_anchor);
+            if (!f_child.cdt_node()->is_descendant_of(*f_parent.cdt_node())) return 185;
+            if (f_parent.cdt_node()->is_descendant_of(*f_child.cdt_node())) return 185;
+            root_anchor.revoke_children();
             if (root_anchor.first_child() != nullptr || !f_parent.is_null() || !f_child.is_null()) return 185;
         }
 

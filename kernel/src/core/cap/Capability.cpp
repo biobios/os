@@ -55,7 +55,7 @@ inline DataT* slot_data_at(CdtNode* node) {
 
 inline void clear_cap_slot_node(CdtNode* node) {
     __builtin_memset(reinterpret_cast<std::uint8_t*>(node) + 32, 0, 32);
-    node->reset_node();
+    detail::CdtAccess::clear_fields(node);
 }
 
 // 1. ローカルへ所有権をムーブアウト → 2. スロット上のムーブ済みオブジェクト破棄 & 先行 Null 化

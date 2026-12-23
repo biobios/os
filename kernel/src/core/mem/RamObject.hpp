@@ -65,11 +65,13 @@ private:
     }
 
 public:
-    RamObject() : ObjectHeader(KernelObjectKind::RamObject) {
-        children_root_.init_internal_node(CapType::RamRoot);
-    }
-    RamObject(PhysFrame phys_base, std::size_t page_count)
+    RamObject()
         : ObjectHeader(KernelObjectKind::RamObject),
+          children_root_(CdtNode::create_rootless(CapType::RamRoot)) {}
+    RamObject(PhysFrame phys_base, std::size_t page_count, CdtNode* parent_root = nullptr)
+        : ObjectHeader(KernelObjectKind::RamObject),
+          children_root_(parent_root ? parent_root->create_child_node(CapType::RamRoot)
+                                     : CdtNode::create_rootless(CapType::RamRoot)),
           phys_base_(phys_base),
           total_bytes_((page_count <= SIZE_MAX / PAGE_SIZE) ? (page_count * PAGE_SIZE) : 0),
           front_offset_(0),
@@ -80,14 +82,13 @@ public:
         if (!is_direct_mappable_span(phys_base_.addr(), total_bytes_)) {
             kernel_panic("RamObject: physical span exceeds direct map");
         }
-        children_root_.init_internal_node(CapType::RamRoot);
     }
 
-    ~RamObject() {
-        if (children_root_.is_ram_root()) {
-            cdt_remove_and_reparent(&children_root_);
-        }
-    }
+    RamObject(const RamObject&) = delete;
+    RamObject& operator=(const RamObject&) = delete;
+    RamObject(RamObject&&) = delete;
+    RamObject& operator=(RamObject&&) = delete;
+    ~RamObject() = default;
 
     CdtNode* children_root_ptr() { return &children_root_; }
     PhysFrame phys_base() const noexcept { return phys_base_; }
@@ -202,8 +203,7 @@ public:
         PhysFrame child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
         void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
-        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages);
-        cdt_insert_child(&children_root_, child->children_root_ptr());
+        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages, &children_root_);
         return child;
     }
 
@@ -212,7 +212,7 @@ public:
             kernel_panic("RamObject::reset called during drain");
         }
         auto self_pin = ref_from_this(this);
-        cdt_revoke_children(&children_root_);
+        children_root_.revoke_children();
         front_offset_ = 0;
         tail_offset_  = total_bytes_;
     }

@@ -27,6 +27,14 @@ inline void set_first_child_of(CdtHeader* parent, CdtLink* child) {
     }
 }
 
+void validate_node_factory_flags(std::uint64_t flags) {
+    CapType t = static_cast<CapType>(flags & 0xFFULL);
+    if (t == CapType::Null || t == CapType::CdtRoot ||
+        t == CapType::PtTableShadow || t == CapType::PtFrameShadow || t == CapType::IoPtShadow) {
+        kernel_panic("CdtNode: invalid CapType for node factory");
+    }
+}
+
 void enqueue_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     obj->next_dead_ = nullptr;
@@ -62,7 +70,7 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
             io_pt_shadow_release(node);
             return;
         case CapType::RamRoot:
-            reinterpret_cast<CdtNode*>(node)->reset_node();
+            detail::CdtAccess::clear_fields(reinterpret_cast<CdtNode*>(node));
             return;
         case CapType::CdtRoot:
             kernel_panic("release_cdt_node_nonrecursive: CdtRoot cannot be released");
@@ -130,19 +138,6 @@ void drain_destruction() {
     g_in_drain = false;
 }
 
-void cdt_insert_child_impl(CdtHeader* parent, CdtLink* child) {
-    if (!parent || !child) return;
-    if (child->parent() != nullptr) {
-        kernel_panic("cdt_insert_child: already linked");
-    }
-    child->set_parent(parent);
-    if (!child->is_shadow_node()) {
-        reinterpret_cast<CdtNode*>(child)->set_first_child(nullptr);
-    }
-    child->set_next_sibling(first_child_of(parent));
-    set_first_child_of(parent, child);
-}
-
 void unlink_and_reparent_cdt_node(CdtLink* target) {
     CdtHeader* parent = target->parent();
     CdtLink* first_child = target->is_shadow_node()
@@ -191,7 +186,54 @@ void unlink_and_reparent_cdt_node(CdtLink* target) {
     target->set_next_sibling(nullptr);
 }
 
-void cdt_revoke_children_impl(CdtHeader* root) {
+} // namespace
+
+namespace detail {
+
+void cdt_insert_child(CdtHeader* parent, CdtLink* child) {
+    if (!parent || !child) {
+        kernel_panic("cdt_insert_child: null parent or child");
+    }
+    if (parent->is_null_node()) {
+        kernel_panic("cdt_insert_child: parent is null node");
+    }
+    if (child->is_null_node()) {
+        kernel_panic("cdt_insert_child: child is null node");
+    }
+    if (child->parent() != nullptr) {
+        kernel_panic("cdt_insert_child: already linked");
+    }
+    child->set_parent(parent);
+    if (!child->is_shadow_node()) {
+        reinterpret_cast<CdtNode*>(child)->set_first_child(nullptr);
+    }
+    child->set_next_sibling(first_child_of(parent));
+    set_first_child_of(parent, child);
+}
+
+void cdt_remove_and_reparent(CdtLink* target) {
+    if (!target) return;
+    if (target->is_null_node()) {
+        if (target->parent() != nullptr) {
+            kernel_panic("cdt_remove_and_reparent: null node is still linked");
+        }
+        return;
+    }
+
+    unlink_and_reparent_cdt_node(target);
+
+    if (g_in_drain) {
+        release_cdt_node_nonrecursive(target);
+        return;
+    }
+
+    g_in_drain = true;
+    release_cdt_node_nonrecursive(target);
+    drain_destruction_loop();
+    g_in_drain = false;
+}
+
+void cdt_revoke_children(CdtHeader* root) {
     if (!root) return;
     CdtLink* first = first_child_of(root);
     if (!first) return;
@@ -211,7 +253,7 @@ void cdt_revoke_children_impl(CdtHeader* root) {
     }
 }
 
-} // namespace
+} // namespace detail
 
 void release_dead_object(ObjectHeader* obj) {
     if (!obj) return;
@@ -221,41 +263,123 @@ void release_dead_object(ObjectHeader* obj) {
     }
 }
 
-void cdt_insert_child(CdtRoot* parent, CdtLink* child) {
-    cdt_insert_child_impl(parent ? parent->cdt_header() : nullptr, child);
-}
-
-void cdt_insert_child(CdtNode* parent, CdtLink* child) {
-    cdt_insert_child_impl(parent ? parent->cdt_header() : nullptr, child);
-}
-
-void cdt_remove_and_reparent(CdtLink* target) {
-    if (!target || target->is_null_node()) return;
-
-    unlink_and_reparent_cdt_node(target);
-
-    if (g_in_drain) {
-        release_cdt_node_nonrecursive(target);
+void CdtLink::move_link_from(CdtLink& other) noexcept {
+    if (this == &other) return;
+    if (other.is_null_node() && other.parent_ == nullptr) {
+        clear_fields();
         return;
     }
-
-    g_in_drain = true;
-    release_cdt_node_nonrecursive(target);
-    drain_destruction_loop();
-    g_in_drain = false;
+    if (other.parent_ != nullptr) {
+        CdtHeader* p = other.parent_;
+        if (first_child_of(p) == &other) {
+            set_first_child_of(p, this);
+        } else {
+            CdtLink* prev = first_child_of(p);
+            while (prev && prev->next_sibling() != &other) {
+                prev = prev->next_sibling();
+            }
+            if (!prev) {
+                kernel_panic("CdtLink::move_link_from: source not found in parent child list");
+            }
+            prev->set_next_sibling(this);
+        }
+    }
+    header_ = other.header_;
+    parent_ = other.parent_;
+    next_sibling_ = other.next_sibling_;
+    other.clear_fields();
 }
 
-void cdt_revoke_children(CdtRoot* root) {
-    cdt_revoke_children_impl(root ? root->cdt_header() : nullptr);
+CdtNode::CdtNode(CdtNode&& other) noexcept {
+    move_node_from(other);
 }
 
-void cdt_revoke_children(CdtNode* root) {
-    cdt_revoke_children_impl(root ? root->cdt_header() : nullptr);
+CdtNode& CdtNode::operator=(CdtNode&& other) noexcept {
+    if (this == &other) return *this;
+    if (!is_null_node() || parent() != nullptr) {
+        reset();
+    }
+    move_node_from(other);
+    return *this;
 }
 
-void cdt_revoke_subtree(CdtNode* root) {
-    if (!root || root->is_null_node()) return;
-    cdt_revoke_children(root);
+void CdtNode::move_node_from(CdtNode& other) noexcept {
+    if (other.is_null_node() && other.parent() == nullptr && other.child_ == nullptr) {
+        clear_fields();
+        return;
+    }
+    link_.move_link_from(other.link_);
+    child_ = other.child_;
+    other.child_ = nullptr;
+    for (CdtLink* c = child_; c != nullptr; c = c->next_sibling()) {
+        c->set_parent(cdt_header());
+    }
+}
+
+CdtNode CdtNode::create_rootless(std::uint64_t flags) {
+    validate_node_factory_flags(flags);
+    CdtNode node{};
+    node.set_flags(flags);
+    return node;
+}
+
+CdtNode CdtNode::create_rootless(CapType node_type, std::uint16_t aux_val) {
+    return create_rootless(static_cast<std::uint64_t>(node_type)
+                           | (static_cast<std::uint64_t>(aux_val) << 16));
+}
+
+CdtNode CdtRoot::create_child_node(std::uint64_t flags) {
+    validate_node_factory_flags(flags);
+    CdtNode node{};
+    node.set_flags(flags);
+    detail::cdt_insert_child(cdt_header(), node.cdt_link());
+    return node;
+}
+
+CdtNode CdtRoot::create_child_node(CapType node_type, std::uint16_t aux_val) {
+    return create_child_node(static_cast<std::uint64_t>(node_type)
+                             | (static_cast<std::uint64_t>(aux_val) << 16));
+}
+
+void CdtRoot::revoke_children() {
+    detail::cdt_revoke_children(cdt_header());
+}
+
+CdtNode CdtNode::create_child_node(std::uint64_t flags) {
+    validate_node_factory_flags(flags);
+    CdtNode node{};
+    node.set_flags(flags);
+    detail::cdt_insert_child(cdt_header(), node.cdt_link());
+    return node;
+}
+
+CdtNode CdtNode::create_child_node(CapType node_type, std::uint16_t aux_val) {
+    return create_child_node(static_cast<std::uint64_t>(node_type)
+                             | (static_cast<std::uint64_t>(aux_val) << 16));
+}
+
+void CdtNode::reset() {
+    detail::cdt_remove_and_reparent(&link_);
+}
+
+void CdtNode::revoke_children() {
+    if (is_null_node()) return;
+    detail::cdt_revoke_children(cdt_header());
+}
+
+CdtNode CdtParentPtr::create_child_node(std::uint64_t flags) const {
+    if (!header) {
+        kernel_panic("CdtParentPtr::create_child_node: null parent");
+    }
+    if (header->is_cdt_root()) {
+        return reinterpret_cast<CdtRoot*>(header)->create_child_node(flags);
+    }
+    return reinterpret_cast<CdtNode*>(header)->create_child_node(flags);
+}
+
+CdtNode CdtParentPtr::create_child_node(CapType node_type, std::uint16_t aux_val) const {
+    return create_child_node(static_cast<std::uint64_t>(node_type)
+                             | (static_cast<std::uint64_t>(aux_val) << 16));
 }
 
 } // namespace oz

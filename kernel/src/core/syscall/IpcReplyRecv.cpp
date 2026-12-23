@@ -134,7 +134,7 @@ ReplyPhaseResult handle_normal_reply_phase(
 
         // Step 4: CopyDelete BEFORE cleanup_ipc_send_slot
         if (is_copy_delete && src_slot) {
-            cdt_remove_and_reparent(src_slot);
+            src_slot->reset();
         }
 
         // Step 5: Uniform cleanup_ipc_send_slot, then consume placeholder & transfer cap if alive
