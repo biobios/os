@@ -1974,6 +1974,149 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
             test_ram->reset();
         }
+
+        // 14f. CapSlot::derive / derive_via / derive_unchecked & SendNotificationData::create_bound_notif
+        {
+            test_ram->reset();
+
+            // 1. CapSlot::derive()
+            constexpr CapRights frame_reduced = CapRights::for_frame(
+                SlotRights::DUPLICATE | SlotRights::REVOKE,
+                CommRights::GRANT,
+                ObjectRights::Memory::READ);
+            CapSlot frame_src = CapSlot::create<FrameData>(nullptr, frame_reduced, 0x2000u, 1u);
+            auto frame_dup = frame_src.derive();
+            if (!frame_dup || frame_dup->rights() != frame_reduced) return 565;
+            if (frame_dup->cdt().parent() != frame_src.cdt().cdt_header()) return 566;
+
+            constexpr CapRights frame_sub = CapRights::for_frame(
+                SlotRights::REVOKE, CommRights::NONE, ObjectRights::Memory::READ);
+            auto frame_sub_dup = frame_src.derive(frame_sub);
+            if (!frame_sub_dup || frame_sub_dup->rights() != frame_sub) return 567;
+
+            constexpr CapRights frame_escalated = CapRights::for_frame(
+                SlotRights::DUPLICATE | SlotRights::REVOKE,
+                CommRights::GRANT,
+                ObjectRights::Memory::READ | ObjectRights::Memory::WRITE);
+            if (frame_src.derive(frame_escalated).has_value()) return 568;
+            if (frame_sub_dup->derive().has_value()) return 569; // lacks DUPLICATE
+            if (frame_src.derive(CapRights::ALL, 0x1ULL, 0ULL).has_value()) return 570; // badge on Frame
+
+            CapSlot null_slot{};
+            if (null_slot.derive().has_value()) return 571;
+            Thread dummy_t(0);
+            CapSlot placeholder_slot = CapSlot::create<PlaceholderData>(nullptr, CapRights::ALL, &dummy_t);
+            if (placeholder_slot.derive().has_value()) return 572;
+            placeholder_slot.reset();
+
+            // Bound* slot cannot be derived
+            RefPtr<PageTableObject> pt4_ref = test_ram->retype_pagetable(4);
+            if (!pt4_ref) return 573;
+            CapSlot vs_src = CapSlot::create<PageTableData>(
+                test_ram->children_root_ptr(), CapType::VSpace, CapRights::ALL, std::move(pt4_ref));
+            auto vs_ref = CapSlotRefOf<PageTableData>::try_from(vs_src);
+            if (!vs_ref) return 574;
+            BoundVSpaceSlot bound_vs = PageTableData::create_bound_vspace(*vs_ref, &dummy_t);
+            if (bound_vs.slot().derive().has_value()) return 575;
+            if (bound_vs.slot().derive_unchecked().has_value()) return 576;
+
+            // SendEndpoint badge minting & object rights clearing
+            Endpoint ep{};
+            constexpr CapRights ep_rights = CapRights::from_parts(
+                SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::GRANT, 0xFFu);
+            CapSlot send_ep = CapSlot::create<SendEndpointData>(
+                nullptr, ep_rights, retain_embedded(&ep), 0ULL, 0ULL);
+            auto badged_ep = send_ep.derive(ep_rights, 0x1234ULL, 0ULL);
+            if (!badged_ep || badged_ep->rights().object != 0) return 577;
+            if (const auto* sep = badged_ep->as<SendEndpointData>(); !sep || sep->badge != 0x1234ULL) return 578;
+            if (send_ep.derive(ep_rights, 0x1ULL, 0x2ULL).has_value()) return 579; // badge_hi != 0
+            if (badged_ep->derive(ep_rights, 0x5678ULL, 0ULL).has_value()) return 580; // re-badge denied
+
+            // SendNotification 128-bit mask minting & object rights clearing
+            Notification notif{};
+            constexpr CapRights notif_rights = CapRights::from_parts(
+                SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::GRANT, 0xFFu);
+            CapSlot send_notif = CapSlot::create<SendNotificationData>(
+                nullptr, notif_rights, retain_embedded(&notif), 0ULL, 0ULL);
+            auto masked_notif = send_notif.derive(notif_rights, 0xAAULL, 0xBBULL);
+            if (!masked_notif || masked_notif->rights().object != 0) return 581;
+            if (const auto* sn = masked_notif->as<SendNotificationData>();
+                !sn || sn->mask[0] != 0xAAULL || sn->mask[1] != 0xBBULL) {
+                return 582;
+            }
+            if (masked_notif->derive(notif_rights, 0x1ULL, 0ULL).has_value()) return 583; // re-mask denied
+
+            // 2. CapSlot::derive_via(receiver, ...)
+            // Same kernel object: bounded by both this and receiver rights
+            CapSlot frame_recv = CapSlot::create<FrameData>(nullptr, frame_sub, 0x2000u, 1u);
+            if (frame_src.derive_via(frame_recv, CapRights::ALL).has_value()) return 584;
+            if (frame_src.derive_via(frame_recv, frame_reduced).has_value()) return 585;
+            auto frame_via_same = frame_src.derive_via(frame_recv, frame_sub);
+            if (!frame_via_same || frame_via_same->rights() != frame_sub) return 586;
+
+            // CNode receiver with INSERT: checks slot/comm subset, preserves source object rights
+            RefPtr<CNode> cn_ins_ref = test_ram->retype_cnode(2);
+            RefPtr<CNode> cn_noins_ref = test_ram->retype_cnode(2);
+            if (!cn_ins_ref || !cn_noins_ref) return 587;
+            CapSlot cn_ins = CapSlot::create<CNodeData>(
+                test_ram->children_root_ptr(),
+                CapRights::for_cnode(SlotRights::ALL, CommRights::ALL, ObjectRights::CNode::INSERT),
+                std::move(cn_ins_ref));
+            CapSlot cn_noins = CapSlot::create<CNodeData>(
+                test_ram->children_root_ptr(),
+                CapRights::for_cnode(SlotRights::ALL, CommRights::ALL, ObjectRights::CNode::REMOVE),
+                std::move(cn_noins_ref));
+
+            constexpr CapRights req_slot_comm_only = CapRights::for_frame(
+                SlotRights::REVOKE, CommRights::NONE, ObjectRights::Memory::WRITE);
+            auto frame_via_cn = frame_src.derive_via(cn_ins, req_slot_comm_only);
+            if (!frame_via_cn) return 588;
+            if (frame_via_cn->rights().slot != SlotRights::REVOKE ||
+                frame_via_cn->rights().comm != CommRights::NONE ||
+                frame_via_cn->rights().object != frame_reduced.object) {
+                return 589;
+            }
+            if (frame_src.derive_via(cn_noins, req_slot_comm_only).has_value()) return 590;
+            // Unrelated non-CNode receiver rejected
+            if (frame_src.derive_via(send_ep, frame_sub).has_value()) return 591;
+
+            // 3. CapSlot::derive_unchecked()
+            auto unchecked_dup = frame_sub_dup->derive_unchecked();
+            if (!unchecked_dup || unchecked_dup->rights() != frame_sub) return 592;
+            if (unchecked_dup->cdt().parent() != frame_sub_dup->cdt().cdt_header()) return 593;
+            if (null_slot.derive_unchecked().has_value()) return 594;
+            CapSlot ph2 = CapSlot::create<PlaceholderData>(nullptr, CapRights::ALL, &dummy_t);
+            if (ph2.derive_unchecked().has_value()) return 595;
+            ph2.reset();
+
+            // 4. SendNotificationData::create_bound_notif
+            auto unmasked_ref = CapSlotRefOf<SendNotificationData>::try_from(send_notif);
+            if (!unmasked_ref) return 596;
+            SendNotifSlot bound_default = SendNotificationData::create_bound_notif(
+                *unmasked_ref, NotifMask{0x11ULL, 0x22ULL});
+            if (!bound_default.get() ||
+                bound_default.get()->mask[0] != 0x11ULL ||
+                bound_default.get()->mask[1] != 0x22ULL) {
+                return 597;
+            }
+            if (bound_default.cdt().parent() != send_notif.cdt().cdt_header()) return 598;
+
+            auto masked_ref = CapSlotRefOf<SendNotificationData>::try_from(*masked_notif);
+            if (!masked_ref) return 599;
+            SendNotifSlot bound_preserved = SendNotificationData::create_bound_notif(
+                *masked_ref, NotifMask{0x99ULL, 0x88ULL});
+            if (!bound_preserved.get() ||
+                bound_preserved.get()->mask[0] != 0xAAULL ||
+                bound_preserved.get()->mask[1] != 0xBBULL) {
+                return 600;
+            }
+
+            send_notif.revoke_children();
+            if (!bound_default.is_null() || !bound_preserved.is_null()) return 601;
+
+            bound_vs.reset();
+            test_ram->reset();
+        }
     }
 
     // Reclaim test_ram slice cleanly
