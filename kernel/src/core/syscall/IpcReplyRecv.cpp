@@ -106,9 +106,9 @@ ReplyPhaseResult handle_normal_reply_phase(
 
     {
         // Step 2: Stack temporary derivation (placeholder is consumed uniformly in Step 5)
-        CapSlot reply_cap_temp;
+        std::optional<CapSlot> reply_cap_temp;
         if (cap_mode != IpcSendCapMode::NONE) {
-            cap_derive_temp(src_slot, &reply_cap_temp);
+            reply_cap_temp = src_slot->derive_unchecked();
         }
 
         // Step 3: Commit client TrapFrame (IPC_FLAG_ATTACH_CAP is deferred until Step 5) & return SchedNode
@@ -144,8 +144,9 @@ ReplyPhaseResult handle_normal_reply_phase(
             client_alive = (get_thread_by_id(client_id) == client);
             if (client_alive) {
                 CapSlot* client_recv_slot = consume_or_release_recv_placeholder(client);
-                if (!reply_cap_temp.is_null() && client_recv_slot && client_recv_slot->is_null()) {
-                    if (cap_ipc_derive_slot(&reply_cap_temp, client_recv_slot)) {
+                if (reply_cap_temp && reply_cap_temp->is_valid() && client_recv_slot && client_recv_slot->is_null()) {
+                    if (auto derived = reply_cap_temp->derive_unchecked()) {
+                        *client_recv_slot = std::move(*derived);
                         set_ipc_status_only(client, IPC_FLAG_ATTACH_CAP);
                     }
                 }
@@ -195,7 +196,10 @@ bool try_rendezvous_send_waiter(
         bool cap_transferred = false;
         if (!is_fault_sender && sender->ipc_has_send_cap) {
             if (recv_val.slot != nullptr && recv_val.slot->is_null()) {
-                cap_transferred = cap_ipc_derive_slot(&sender->ipc_send_slot, recv_val.slot);
+                if (auto derived = sender->ipc_send_slot.derive_unchecked()) {
+                    *recv_val.slot = std::move(*derived);
+                    cap_transferred = true;
+                }
             }
         }
 

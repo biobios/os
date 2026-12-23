@@ -79,10 +79,16 @@ DispatchDecision handle_send_endpoint_call(
     cur->ipc_has_send_cap = false;
     cur->ipc_send_flags = 0;
     if (cap_mode != IpcSendCapMode::NONE) {
-        if (!cap_ipc_derive_slot(send_src_slot, &cur->ipc_send_slot)) {
+        if (!cur->ipc_send_slot.is_null()) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             return {cur};
         }
+        auto derived = send_src_slot->derive_unchecked();
+        if (!derived) {
+            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+            return {cur};
+        }
+        cur->ipc_send_slot = std::move(*derived);
         cur->ipc_has_send_cap = true;
         cur->ipc_send_flags = (cap_mode == IpcSendCapMode::COPY_REVOKE) ? IPC_SEND_FLAG_AUTOREVOKE : 0;
     }
@@ -103,7 +109,10 @@ DispatchDecision handle_send_endpoint_call(
         CapSlot* server_recv_slot = consume_or_release_recv_placeholder(receiver);
         bool cap_transferred = false;
         if (cur->ipc_has_send_cap && server_recv_slot != nullptr && server_recv_slot->is_null()) {
-            cap_transferred = cap_ipc_derive_slot(&cur->ipc_send_slot, server_recv_slot);
+            if (auto derived = cur->ipc_send_slot.derive_unchecked()) {
+                *server_recv_slot = std::move(*derived);
+                cap_transferred = true;
+            }
         }
         IpcPayload out_payload{rsi, rdx, r10, r8, r9, (cap_mode == IpcSendCapMode::NONE) ? r12 : 0ULL};
         set_ipc_message_result(receiver, cap_transferred ? IPC_FLAG_ATTACH_CAP : 0, sender_badge, out_payload);

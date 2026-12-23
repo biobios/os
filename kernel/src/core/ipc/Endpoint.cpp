@@ -2,7 +2,6 @@
 #include "core/sched/Thread.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/KernelUtils.hpp"
-#include "core/cap/CapOperations.hpp"
 
 namespace oz {
 
@@ -74,15 +73,21 @@ bool Endpoint::bind_notification(CapSlot* self_slot, CapSlot* notif_slot, NotifM
         unbind_notification();
         return true;
     }
-    CapSlot ep_pin;
-    CapSlot notif_pin;
-    cap_derive_temp(self_slot, &ep_pin);
-    cap_derive_temp(notif_slot, &notif_pin);
+    std::optional<CapSlot> ep_pin;
+    if (self_slot) {
+        ep_pin = self_slot->derive_unchecked();
+    }
+    auto notif_pin = notif_slot->derive_unchecked();
 
     unbind_notification();
 
-    bool ok = !ep_pin.is_null() && !notif_pin.is_null() &&
-              cap_bind_slot(&bound_notif_cslot, &notif_pin, mask);
+    bool ok = false;
+    if (ep_pin && ep_pin->is_valid() && notif_pin) {
+        if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
+            bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
+            ok = true;
+        }
+    }
     if (ok && has_send_waiters()) {
         signal_bound_notif();
     }

@@ -50,9 +50,11 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            if (!cap_derive_slot(resolved.slot, res_src.slot, out.slot, requested_rights, 0)) {
+            auto derived = res_src.slot->derive_via(*resolved.slot, requested_rights, 0);
+            if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            *out.slot = std::move(*derived);
             return InvocationOutcome::capAttached();
         }
 
@@ -73,9 +75,11 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (!parse_cap_rights_arg(args.payload[2], new_rights)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            if (!cap_copy_slot(res_dest.slot, res_src.slot, new_rights, 0, false)) {
+            auto derived = res_src.slot->derive(new_rights, 0, 0);
+            if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            *res_dest.slot = std::move(*derived);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -115,9 +119,12 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 }
             }
 
-            if (!cap_copy_slot(res_dest.slot, res_src.slot, new_rights, badge, has_badge, badge_hi)) {
+            auto derived = res_src.slot->derive(
+                new_rights, has_badge ? badge : 0, has_badge ? badge_hi : 0);
+            if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            *res_dest.slot = std::move(*derived);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

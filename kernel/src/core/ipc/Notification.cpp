@@ -1,6 +1,5 @@
 #include "core/ipc/Notification.hpp"
 #include "core/sched/Thread.hpp"
-#include "core/cap/CapOperations.hpp"
 
 namespace oz {
 
@@ -44,16 +43,20 @@ int Notification::bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMas
     }
 
     // Pin owner and parent via stack CapSlots while releasing existing parent_cslot
-    CapSlot self_pin;
-    CapSlot parent_pin;
-    cap_derive_temp(self_slot, &self_pin);
-    cap_derive_temp(parent_slot, &parent_pin);
+    auto self_pin = self_slot->derive_unchecked();
+    auto parent_pin = parent_slot->derive_unchecked();
 
     parent_cslot.reset();
 
+    bool ok = false;
+    if (self_pin && self_pin->is_valid() && parent_pin) {
+        if (auto parent_ref = CapSlotRefOf<SendNotificationData>::try_from(*parent_pin)) {
+            parent_cslot = SendNotificationData::create_bound_notif(*parent_ref, mask);
+            ok = true;
+        }
+    }
     int err = 0;
-    if (self_pin.is_null() || parent_pin.is_null() ||
-        !cap_bind_slot(&parent_cslot, &parent_pin, mask)) {
+    if (!ok) {
         err = static_cast<int>(SYS_ERR_INVALID);
     } else if (has_signals() && !has_waiters()) {
         parent->signal(mask.lo, mask.hi);

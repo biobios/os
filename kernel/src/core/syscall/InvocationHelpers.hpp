@@ -180,9 +180,11 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot* receiver_slo
     std::uint64_t badge = args.payload[1];
     std::uint64_t badge_hi = args.payload[2];
 
-    if (!cap_derive_slot(receiver_slot, parent_slot, out.slot, requested_rights, badge, badge_hi)) {
+    auto derived = parent_slot->derive_via(*receiver_slot, requested_rights, badge, badge_hi);
+    if (!derived) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
+    *out.slot = std::move(*derived);
     return InvocationOutcome::capAttached();
 }
 

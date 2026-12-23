@@ -109,27 +109,4 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
     return false;
 }
 
-bool cap_derive_slot(
-    CapSlot* receiver,
-    CapSlot* arg1_cap,
-    CapSlot* dest_slot,
-    CapRights requested_rights,
-    std::uint64_t badge,
-    std::uint64_t badge_hi
-) {
-    if (!receiver || !arg1_cap || !dest_slot || !dest_slot->is_null()) return false;
-    auto derived = arg1_cap->derive_via(*receiver, requested_rights, badge, badge_hi);
-    if (!derived) return false;
-    *dest_slot = std::move(*derived);
-    return true;
-}
-
-bool cap_ipc_derive_slot(CapSlot* src_slot, CapSlot* dest_slot) {
-    if (!src_slot || !dest_slot || !dest_slot->is_null()) return false;
-    auto derived = src_slot->derive_unchecked();
-    if (!derived) return false;
-    *dest_slot = std::move(*derived);
-    return true;
-}
-
 } // namespace oz

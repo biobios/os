@@ -164,63 +164,80 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (root_anchor.first_child() != nullptr || !f_parent.is_null() || !f_child.is_null()) return 185;
         }
 
-        // cap_bind_slot guard checks: reject non-matching types; verify Bound* CapType and typed owner
+        // *Data::create_bound_* compile-time & runtime checks
         Thread dummy_thread(0);
         SchedNode dummy_sched;
         CNode dummy_cnode(1, nullptr);
         Endpoint dummy_ep;
-        BoundVSpaceSlot dst_pt_bind;
         BoundOwnSchedSlot dst_sched_bind;
-        BoundFaultEpSlot dst_ep_bind;
         CapSlot src_sched = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&dummy_sched));
         CapSlot src_frame = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x1000u, 1u);
         CapSlot src_cnode = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&dummy_cnode));
         CapSlot src_ram = CapSlot::create<RamData>(nullptr, CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL), retain_embedded(&boot_ram));
         CapSlot src_recv = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&dummy_ep));
 
-        // Compile-time cap_bind_slot overload negative & positive checks
-        auto can_bind_ptr = []<typename DestT, typename OwnerT>(DestT*, OwnerT*) consteval -> bool {
-            return requires(DestT* d, CapSlot* s, OwnerT* o) {
-                cap_bind_slot(d, s, o);
-            };
+        // Compile-time factory signature negative & positive checks
+        static_assert(std::is_same_v<decltype(PageTableData::create_bound_vspace(
+            std::declval<CapSlotRefOf<PageTableData>&>(), static_cast<Thread*>(nullptr))), BoundVSpaceSlot>);
+        static_assert(std::is_same_v<decltype(SendEndpointData::create_bound_fault_ep(
+            std::declval<CapSlotRefOf<SendEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundFaultEpSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_own_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<Thread*>(nullptr))), BoundOwnSchedSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_callee_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<SchedNode*>(nullptr))), BoundCalleeSchedSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_irq_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<IRQHandler*>(nullptr))), BoundIrqSchedSlot>);
+        static_assert(std::is_same_v<decltype(IOPageTableData::create_bound_ioas(
+            std::declval<CapSlotRefOf<IOPageTableData>&>(), static_cast<IommuGroupEntry*>(nullptr))), BoundIoasSlot>);
+        static_assert(std::is_same_v<decltype(IRQHandlerData::create_bound_device_irq(
+            std::declval<CapSlotRefOf<IRQHandlerData>&>(), static_cast<PciDeviceEntry*>(nullptr))), BoundDeviceIrqSlot>);
+        static_assert(std::is_same_v<decltype(SendNotificationData::create_bound_notif(
+            std::declval<CapSlotRefOf<SendNotificationData>&>(), NotifMask{})), SendNotifSlot>);
+
+        auto can_call_vspace = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { PageTableData::create_bound_vspace(s, o); };
         };
-        auto can_bind_mask = []<typename DestT>(DestT*) consteval -> bool {
-            return requires(DestT* d, CapSlot* s, NotifMask m) {
-                cap_bind_slot(d, s, m);
-            };
+        auto can_call_own_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_own_sched(s, o); };
         };
-        static_assert(!can_bind_ptr(static_cast<CapSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_ptr(static_cast<BoundVSpaceSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
-        static_assert(!can_bind_ptr(static_cast<BoundOwnSchedSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
-        static_assert(!can_bind_ptr(static_cast<BoundCalleeSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_ptr(static_cast<BoundIoasSlot*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
-        static_assert(!can_bind_ptr(static_cast<BoundIrqSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(!can_bind_ptr(static_cast<SendNotifSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundVSpaceSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundFaultEpSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundOwnSchedSlot*>(nullptr), static_cast<Thread*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundCalleeSchedSlot*>(nullptr), static_cast<SchedNode*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundIoasSlot*>(nullptr), static_cast<IommuGroupEntry*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundDeviceIrqSlot*>(nullptr), static_cast<PciDeviceEntry*>(nullptr)));
-        static_assert(can_bind_ptr(static_cast<BoundIrqSchedSlot*>(nullptr), static_cast<IRQHandler*>(nullptr)));
-        static_assert(can_bind_mask(static_cast<SendNotifSlot*>(nullptr)));
-        static_assert(!can_bind_mask(static_cast<BoundVSpaceSlot*>(nullptr)));
-        static_assert(!can_bind_mask(static_cast<BoundOwnSchedSlot*>(nullptr)));
-        static_assert(!can_bind_mask(static_cast<BoundCalleeSchedSlot*>(nullptr)));
-        static_assert(!can_bind_mask(static_cast<BoundIrqSchedSlot*>(nullptr)));
+        auto can_call_callee_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_callee_sched(s, o); };
+        };
+        auto can_call_irq_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_irq_sched(s, o); };
+        };
+        auto can_call_ioas = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { IOPageTableData::create_bound_ioas(s, o); };
+        };
+        auto can_call_notif = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SendNotificationData::create_bound_notif(s, o); };
+        };
+        auto can_call_fault_ep = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SendEndpointData::create_bound_fault_ep(s, o); };
+        };
+        static_assert(!can_call_vspace(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_vspace(static_cast<CapSlotRefOf<const PageTableData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_vspace(static_cast<CapSlotRefOf<PageTableData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_own_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_callee_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_irq_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_ioas(static_cast<CapSlotRefOf<IOPageTableData>*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
+        static_assert(!can_call_notif(static_cast<CapSlotRefOf<SendNotificationData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_fault_ep(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
 
         // 3-state SchedNodeState enum values
         static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_START) == 0);
         static_assert(static_cast<std::uint8_t>(SchedNodeState::RUNNING) == 1);
         static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_RETURN) == 2);
 
-        if (cap_bind_slot(&dst_pt_bind, &src_sched, &dummy_thread)) return 188;
-        if (cap_bind_slot(&dst_pt_bind, &src_frame, &dummy_thread)) return 189;
-        if (cap_bind_slot(&dst_sched_bind, &src_cnode, &dummy_thread)) return 190;
-        if (cap_bind_slot(&dst_sched_bind, &src_ram, &dummy_thread)) return 191;
-        if (cap_bind_slot(&dst_ep_bind, &src_recv, &dummy_thread)) return 192;
-        if (cap_bind_slot(&dst_sched_bind, &src_sched, static_cast<Thread*>(nullptr))) return 197;
-        if (!cap_bind_slot(&dst_sched_bind, &src_sched, &dummy_thread)) return 193;
+        if (CapSlotRefOf<PageTableData>::try_from(src_sched).has_value()) return 188;
+        if (CapSlotRefOf<PageTableData>::try_from(src_frame).has_value()) return 189;
+        if (CapSlotRefOf<SchedNodeData>::try_from(src_cnode).has_value()) return 190;
+        if (CapSlotRefOf<SchedNodeData>::try_from(src_ram).has_value()) return 191;
+        if (CapSlotRefOf<SendEndpointData>::try_from(src_recv).has_value()) return 192;
+        auto src_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(src_sched);
+        if (!src_sched_ref) return 193;
+        dst_sched_bind = SchedNodeData::create_bound_own_sched(*src_sched_ref, &dummy_thread);
         if (dst_sched_bind.type() != CapType::BoundThreadOwnSched) return 194;
         if (dst_sched_bind.get()->owner != &dummy_thread) return 196;
 
@@ -254,13 +271,21 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CapSlot cap_nf = CapSlot::create<SendNotificationData>(nullptr, CapRights::ALL, retain_embedded(&notif_f), 0x1ULL, 0ULL);
             CapSlot cap_nb = CapSlot::create<SendNotificationData>(nullptr, CapRights::ALL, retain_embedded(&notif_b), 0x2ULL, 0ULL);
 
-            if (!cap_bind_slot(&nf.bound_notif_cslot, &cap_nf, NotifMask{0x1ULL, 0})) return 435;
-            if (!cap_bind_slot(&nb.bound_notif_cslot, &cap_nb, NotifMask{0x2ULL, 0})) return 436;
+            auto cap_nf_ref = CapSlotRefOf<SendNotificationData>::try_from(cap_nf);
+            auto cap_nb_ref = CapSlotRefOf<SendNotificationData>::try_from(cap_nb);
+            if (!cap_nf_ref) return 435;
+            if (!cap_nb_ref) return 436;
+            nf.bound_notif_cslot = SendNotificationData::create_bound_notif(*cap_nf_ref, NotifMask{0x1ULL, 0});
+            nb.bound_notif_cslot = SendNotificationData::create_bound_notif(*cap_nb_ref, NotifMask{0x2ULL, 0});
 
             SchedDomain tmp_dom{};
-            if (!cap_bind_slot(&nf.callee_cslot, &cap_b, &nf)) return 421;
+            auto cap_b_ref = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
+            auto cap_c_ref = CapSlotRefOf<SchedNodeData>::try_from(cap_c);
+            if (!cap_b_ref) return 421;
+            nf.callee_cslot = SchedNodeData::create_bound_callee_sched(*cap_b_ref, &nf);
             tmp_dom.push_leaf(nullptr, &nf);
-            if (!cap_bind_slot(&nb.callee_cslot, &cap_c, &nb)) return 422;
+            if (!cap_c_ref) return 422;
+            nb.callee_cslot = SchedNodeData::create_bound_callee_sched(*cap_c_ref, &nb);
             tmp_dom.push_leaf(&nf, &nb);
             tmp_dom.push_leaf(&nb, &nc);
 
@@ -431,7 +456,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             test_ram->children_root_ptr(),
             CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
             std::move(sub_ram_ref));
-        if (!cap_copy_slot(&sub_cap2, &sub_cap1, CapRights::ALL)) return 31;
+        auto sub_cap2_opt = sub_cap1.derive();
+        if (!sub_cap2_opt) return 31;
+        sub_cap2 = std::move(*sub_cap2_opt);
 
         PhysFrame fphys{};
         if (!sub_ram->alloc_back_pages(1, fphys)) return 32;
@@ -476,7 +503,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (pd->table_shadow_slots()[10].pt_shadow_index() != 10) return 156;
 
         // Copy + Delete original pt_cap: mapping in pd must survive!
-        if (!cap_copy_slot(&pt_cap_copy, &pt_cap, CapRights::ALL)) return 56;
+        auto pt_cap_copy_opt = pt_cap.derive();
+        if (!pt_cap_copy_opt) return 56;
+        pt_cap_copy = std::move(*pt_cap_copy_opt);
         pt_cap.reset();
         if (!pt_cap.is_null() || !(*pd->hw_table())[10].isPresent()) return 57;
 
@@ -493,7 +522,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (pt->frame_shadow_slots()[3].pt_shadow_index() != 3) return 162;
 
         // Copy + Delete f_orig: frame mapping in pt must survive!
-        if (!cap_copy_slot(&f_copy, &f_orig, CapRights::ALL)) return 62;
+        auto f_copy_opt = f_orig.derive();
+        if (!f_copy_opt) return 62;
+        f_copy = std::move(*f_copy_opt);
         f_orig.reset();
         if (!f_orig.is_null() || !(*pt->hw_table())[3].isPresent()) return 63;
 
@@ -583,7 +614,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         CapSlot pt_cap = CapSlot::create<PageTableData>(test_ram->children_root_ptr(), CapType::VSpace, CapRights::ALL, std::move(pt4_ref));
         CapSlot t_cap = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
 
-        if (!cap_bind_slot(&t->vspace_cslot, &pt_cap, t)) return 337;
+        auto pt_cap_ref = CapSlotRefOf<PageTableData>::try_from(pt_cap);
+        if (!pt_cap_ref) return 337;
+        t->vspace_cslot = PageTableData::create_bound_vspace(*pt_cap_ref, t);
         if (t->vspace_cslot.type() != CapType::BoundThreadVSpace) return 337;
         if (t->get_pml4_phys() != pt4->phys_addr()) return 338;
 
@@ -604,14 +637,18 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (ep.send_cap_count() != 0) return 92;
 
         CapSlot recv_replica;
-        if (!cap_copy_slot(&recv_replica, &recv_slot, CapRights::ALL)) return 93;
+        auto recv_replica_opt = recv_slot.derive();
+        if (!recv_replica_opt) return 93;
+        recv_replica = std::move(*recv_replica_opt);
         if (ep.recv_cap_count() != 2) return 94;
 
         CapSlot send_slot1 = recv_slot.create_child<SendEndpointData>(CapRights::ALL, retain_embedded(&ep), 100ULL, 0ULL);
         if (ep.send_cap_count() != 1) return 95;
 
         CapSlot send_child1;
-        if (!cap_copy_slot(&send_child1, &send_slot1, CapRights::ALL)) return 96;
+        auto send_child1_opt = send_slot1.derive();
+        if (!send_child1_opt) return 96;
+        send_child1 = std::move(*send_child1_opt);
         if (ep.send_cap_count() != 2) return 97;
 
         CapSlot send_from_replica = recv_replica.create_child<SendEndpointData>(CapRights::ALL, retain_embedded(&ep), 200ULL, 0ULL);
@@ -696,7 +733,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (!flat_cn) return 220;
             *flat_cn->getSlot(0) = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x30000000u, 1u);
             for (std::size_t i = 1; i < kChainDepth; ++i) {
-                if (!cap_copy_slot(flat_cn->getSlot(i), flat_cn->getSlot(i - 1), CapRights::ALL)) return 221;
+                auto derived = flat_cn->getSlot(i - 1)->derive();
+                if (!derived) return 221;
+                *flat_cn->getSlot(i) = std::move(*derived);
             }
             flat_cn->getSlot(0)->revoke_children();
             if (flat_cn->getSlot(0)->is_null() || flat_cn->getSlot(0)->cdt().first_child() != nullptr) return 222;
@@ -762,7 +801,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     }
 
     // -------------------------------------------------------------------------
-    // Test 9: IOPageTableObject + IoPtShadow CDT lifecycle & cap_bind_slot
+    // Test 9: IOPageTableObject + IoPtShadow CDT lifecycle & create_bound_ioas
     // -------------------------------------------------------------------------
     {
         test_ram->reset();
@@ -784,7 +823,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         if (iopt_l1->map_frame(511, &dma_frame_slot, 0, IoMapFrameFlags::WRITE) != 0) return 252;
         if (!(*iopt_root->hw_table())[511].isPresent()) return 253;
         if (!(*iopt_l1->hw_table())[511].isPresent()) return 254;
-        if (!cap_bind_slot(&bind_iopt_slot, &iopt_root_slot, &dummy_group)) return 255;
+        auto iopt_root_ref_slot = CapSlotRefOf<IOPageTableData>::try_from(iopt_root_slot);
+        if (!iopt_root_ref_slot) return 255;
+        bind_iopt_slot = IOPageTableData::create_bound_ioas(*iopt_root_ref_slot, &dummy_group);
         if (bind_iopt_slot.type() != CapType::BoundIommuGroupIoas || bind_iopt_slot.get()->owner != &dummy_group) return 327;
 
         dma_frame_slot.revoke_children();
@@ -1537,7 +1578,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (fault_ep.get_ref_count() != 2 || fault_ep.send_cap_count() != 1) return 450;
 
             fault_t.fault_ep_mask = DEFAULT_FAULT_EP_MASK;
-            if (!cap_bind_slot(&fault_t.fault_ep_cslot, &send_ep_slot, &fault_t)) return 451;
+            auto send_ep_ref = CapSlotRefOf<SendEndpointData>::try_from(send_ep_slot);
+            if (!send_ep_ref) return 451;
+            fault_t.fault_ep_cslot = SendEndpointData::create_bound_fault_ep(*send_ep_ref, &fault_t);
             if (fault_t.fault_ep_cslot.type() != CapType::BoundThreadFaultEp) return 452;
             if (fault_t.fault_ep_cslot.get()->owner != &fault_t) return 453;
             if (fault_ep.get_ref_count() != 3 || fault_ep.send_cap_count() != 2) return 454;
@@ -1838,7 +1881,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
                 local_irq.init(123);
                 CapSlot notif_src = CapSlot::create<SendNotificationData>(
                     nullptr, CapRights::ALL, retain_embedded(&cascade_n), 0x1ULL, 0ULL); // ref = 2
-                if (!cap_bind_slot(&local_irq.irq_notif_cslot, &notif_src, NotifMask{0x1ULL, 0})) return 537; // ref = 3
+                auto notif_src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_src);
+                if (!notif_src_ref) return 537;
+                local_irq.irq_notif_cslot = SendNotificationData::create_bound_notif(*notif_src_ref, NotifMask{0x1ULL, 0}); // ref = 3
                 CapSlot irq_owner = CapSlot::create<IRQHandlerData>(
                     nullptr, CapRights::ALL, 123ULL, &local_irq);
                 if (local_irq.cap_ref_count() != 1 || cascade_n.get_ref_count() != 3) return 538;

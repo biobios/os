@@ -2,7 +2,6 @@
 #include "core/sched/CpuLocal.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/sched/CartesianTree.hpp"
-#include "core/cap/CapOperations.hpp"
 #include "core/ipc/IpcPayload.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"

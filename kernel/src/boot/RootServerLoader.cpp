@@ -10,7 +10,7 @@
 #include <oz/ELF.hpp>
 
 #include "core/cap/CNode.hpp"
-#include "core/cap/CapOperations.hpp"
+#include "core/cap/Capability.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/mem/PageTableObject.hpp"
 #include "core/mem/RamObject.hpp"
@@ -259,9 +259,11 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
     // Slot 0: VSpace (Level 4 PageTableObject)
     *cnode_ptr->getSlot(0) = CapSlot::create<PageTableData>(
         nullptr, CapType::VSpace, CapRights::ALL, std::move(vspace));
-    if (!cap_bind_slot(&thread_ptr->vspace_cslot, cnode_ptr->getSlot(0), thread_ptr)) {
+    auto vspace_ref = CapSlotRefOf<PageTableData>::try_from(cnode_ptr->getSlot(0));
+    if (!vspace_ref) {
         return nullptr;
     }
+    thread_ptr->vspace_cslot = PageTableData::create_bound_vspace(*vspace_ref, thread_ptr);
 
     thread_ptr->trap_frame = TrapFrame{};
     thread_ptr->trap_frame.rip = entry_point;
@@ -443,9 +445,11 @@ void setup_root_server_caps(Thread* init_thread,
     }
 
     // 7. Setup Self CNode capability (Slot 245)
-    if (!cap_copy_slot(init_root_cnode->getSlot(CAP_SELF_CNODE), &init_thread->root_cslot.slot(), CapRights::ALL)) {
+    auto self_cnode_cap = init_thread->root_cslot.slot().derive();
+    if (!self_cnode_cap) {
         kernel_panic("Kernel: failed to copy CAP_SELF_CNODE");
     }
+    *init_root_cnode->getSlot(CAP_SELF_CNODE) = std::move(*self_cnode_cap);
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
     // 8. Setup FrameBuffer Multi-page Device Frame capability (Slot 246)
@@ -484,10 +488,11 @@ void setup_root_server_caps(Thread* init_thread,
     scheduler.current_domain = &scheduler.base_domain;
     scheduler.base_domain.push_leaf(nullptr, root_sched_ptr);
     *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
-    if (!cap_bind_slot(
-            &init_thread->own_sched_cslot, init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE), init_thread)) {
+    auto root_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE));
+    if (!root_sched_ref) {
         kernel_panic("Kernel: failed to bind root sched_node");
     }
+    init_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*root_sched_ref, init_thread);
     dprint("[Kernel] Root SchedNode capability created (Slot 248).\n\r");
 
     // 11. Setup Root IRQ sub-CNode capability (Slot 249)

@@ -113,9 +113,7 @@ int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
         alias_done = i + 1;
     }
 
-    if (!cap_bind_slot(&ioas_cslot, iopt_slot, this)) {
-        return SYS_ERR_INVALID;
-    }
+    ioas_cslot = IOPageTableData::create_bound_ioas(iopt_cap, this);
     ctx_rollback.dismiss();
     did_rollback.dismiss();
     return 0;
@@ -136,15 +134,20 @@ int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask)
     }
     mask = notif_val.effective_mask;
 
-    CapSlot notif_pin;
+    std::optional<CapSlot> notif_pin;
     if (notif_slot) {
-        cap_derive_temp(notif_slot, &notif_pin);
+        notif_pin = notif_slot->derive_unchecked();
     }
     fault_notif_cslot.reset();
     bool ok = true;
     if (notif_slot != nullptr) {
-        ok = !notif_pin.is_null() &&
-             cap_bind_slot(&fault_notif_cslot, &notif_pin, mask);
+        ok = false;
+        if (notif_pin) {
+            if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
+                fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
+                ok = true;
+            }
+        }
     }
     return ok ? 0 : SYS_ERR_INVALID;
 }

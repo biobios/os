@@ -3,7 +3,6 @@
 #include <oz/SyscallNumbers.hpp>
 
 #include "arch/x86_64/TrapFrame.hpp"
-#include "core/cap/CapOperations.hpp"
 #include "core/sched/CpuLocal.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/device/IRQDispatch.hpp"

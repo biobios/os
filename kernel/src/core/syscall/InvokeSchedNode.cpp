@@ -99,9 +99,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     }
 
     // 5. Bind CDT delegation link A -> B
-    if (!cap_bind_slot(&caller_node->callee_cslot, callee_slot, caller_node)) {
-        return fail(SYS_ERR_INVALID);
-    }
+    caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
 
     // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
     if (time_limit_us > 0) {
@@ -145,19 +143,23 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlot* slot, CapSlot* noti
     }
     mask = notif_val.effective_mask;
 
-    CapSlot sched_pin;
-    CapSlot notif_pin;
-    cap_derive_temp(slot, &sched_pin);
+    auto sched_pin = slot->derive_unchecked();
+    std::optional<CapSlot> notif_pin;
     if (notif_slot) {
-        cap_derive_temp(notif_slot, &notif_pin);
+        notif_pin = notif_slot->derive_unchecked();
     }
 
     node->bound_notif_cslot.reset();
 
     bool ok = true;
     if (notif_slot) {
-        ok = !sched_pin.is_null() && !notif_pin.is_null() &&
-             cap_bind_slot(&node->bound_notif_cslot, &notif_pin, mask);
+        ok = false;
+        if (sched_pin && sched_pin->is_valid() && notif_pin) {
+            if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
+                node->bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
+                ok = true;
+            }
+        }
         if (ok && node->dispatch_state() == SchedNodeDispatchState::Ready) {
             node->signal_bound_notif();
         }
