@@ -301,7 +301,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             (void)nf.release_ref();
         }
 
-        // Compile-time ObjectRightEnum, CapRights, and TypedCap::has_right checks
+        // Compile-time ObjectRightEnum, CapRights, and CapSlotRefOf::has_right checks
         static_assert(ObjectRightEnum<ObjectRights::Memory>);
         static_assert(ObjectRightEnum<ObjectRights::PageTable>);
         static_assert(ObjectRightEnum<ObjectRights::IOPageTable>);
@@ -355,18 +355,19 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             };
         };
 
-        static_assert(can_has_right(static_cast<TypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
-        static_assert(can_has_right(static_cast<ConstTypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
-        static_assert(can_has_right(static_cast<TypedCap<IOPortData>*>(nullptr), static_cast<ObjectRights::IOPort*>(nullptr)));
-        static_assert(!can_has_right(static_cast<TypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
-        static_assert(!can_has_right(static_cast<TypedCap<FrameData>*>(nullptr), static_cast<std::uint16_t*>(nullptr)));
-        static_assert(!can_has_right(static_cast<ConstTypedCap<FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
-        static_assert(!can_has_right(static_cast<TypedCap<SendEndpointData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
-        static_assert(!can_has_right(static_cast<TypedCap<SendEndpointData>*>(nullptr), static_cast<ObjectRights::RecvEndpoint*>(nullptr)));
-        static_assert(!can_has_right(static_cast<TypedCap<PlaceholderData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
-        static_assert(!can_has_right(static_cast<TypedCap<DeviceControlData>*>(nullptr), static_cast<ObjectRights::Device*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<const FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<IOPortData>*>(nullptr), static_cast<ObjectRights::IOPort*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<FrameData>*>(nullptr), static_cast<std::uint16_t*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<const FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<ObjectRights::RecvEndpoint*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<PlaceholderData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<DeviceControlData>*>(nullptr), static_cast<ObjectRights::Device*>(nullptr)));
+        static_assert(!__is_constructible(CapSlotRefOf<FrameData>));
 
-        static_assert(requires(TypedCap<SendEndpointData> ep) {
+        static_assert(requires(CapSlotRefOf<SendEndpointData> ep) {
             ep.has_slot_right(SlotRights::DUPLICATE);
             ep.has_comm_right(CommRights::GRANT);
         });
@@ -376,12 +377,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CommRights::ALL,
             ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
         CapSlot io_slot = CapSlot::create<IOPortData>(nullptr, io_init_rights, 0x3F8u, 8u);
-        auto io_cap = TypedCap<IOPortData>::from(&io_slot);
-        if (!io_cap) return 328;
+        auto io_opt = CapSlotRefOf<IOPortData>::try_from(io_slot);
+        if (!io_opt) return 328;
+        auto io_cap = *io_opt;
         if (!io_cap.has_right(ObjectRights::IOPort::PORT_IN) || !io_cap.has_right(ObjectRights::IOPort::PORT_OUT)) return 329;
         if (!io_cap.has_slot_right(SlotRights::DUPLICATE | SlotRights::REVOKE) || !io_cap.has_comm_right(CommRights::GRANT)) return 330;
-        TypedCap<FrameData> empty_frame{};
-        if (empty_frame.has_right(ObjectRights::Memory::READ)) return 331;
+        if (CapSlotRefOf<FrameData>::try_from(io_slot).has_value()) return 331;
         io_slot.reset();
     }
 

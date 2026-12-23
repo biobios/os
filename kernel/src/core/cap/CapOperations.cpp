@@ -49,64 +49,64 @@ void emplace_cloned_slot(CapSlot* dest_slot, CapSlot* src_slot, CapRights rights
     const CapType t = src_slot->type();
     switch (t) {
         case CapType::Frame:
-            if (auto s = TypedCap<const FrameData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<FrameData>()) {
                 *dest_slot = src_slot->create_child<FrameData>(rights, *s);
             }
             break;
         case CapType::PageTable:
         case CapType::VSpace:
-            if (auto s = TypedCap<const PageTableData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<PageTableData>()) {
                 *dest_slot = src_slot->create_child<PageTableData>(t, rights, *s);
             }
             break;
         case CapType::IOPageTable:
-            if (auto s = TypedCap<const IOPageTableData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<IOPageTableData>()) {
                 *dest_slot = src_slot->create_child<IOPageTableData>(rights, *s);
             }
             break;
         case CapType::Ram:
-            if (auto s = TypedCap<const RamData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<RamData>()) {
                 *dest_slot = src_slot->create_child<RamData>(rights, *s);
             }
             break;
         case CapType::IOPort:
-            if (auto s = TypedCap<const IOPortData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<IOPortData>()) {
                 *dest_slot = src_slot->create_child<IOPortData>(rights, *s);
             }
             break;
         case CapType::IRQHandler:
-            if (auto s = TypedCap<const IRQHandlerData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<IRQHandlerData>()) {
                 *dest_slot = src_slot->create_child<IRQHandlerData>(rights, *s);
             }
             break;
         case CapType::CNode:
-            if (auto s = TypedCap<const CNodeData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<CNodeData>()) {
                 *dest_slot = src_slot->create_child<CNodeData>(rights, *s);
             }
             break;
         case CapType::TCB:
-            if (auto s = TypedCap<const TcbData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<TcbData>()) {
                 *dest_slot = src_slot->create_child<TcbData>(rights, *s);
             }
             break;
         case CapType::RecvEndpoint:
-            if (auto s = TypedCap<const RecvEndpointData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<RecvEndpointData>()) {
                 *dest_slot = src_slot->create_child<RecvEndpointData>(rights, *s);
             }
             break;
         case CapType::SendEndpoint:
-            if (auto s = TypedCap<const SendEndpointData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<SendEndpointData>()) {
                 const std::uint64_t final_badge = (badge != 0) ? badge : s->badge;
                 *dest_slot = src_slot->create_child<SendEndpointData>(rights, s->endpoint, final_badge, s->mode);
             }
             break;
         case CapType::RecvNotification:
-            if (auto s = TypedCap<const RecvNotificationData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<RecvNotificationData>()) {
                 *dest_slot = src_slot->create_child<RecvNotificationData>(rights, *s);
             }
             break;
         case CapType::SendNotification:
-            if (auto s = TypedCap<const SendNotificationData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<SendNotificationData>()) {
                 const bool override_mask = (badge != 0 || badge_hi != 0);
                 const std::uint64_t lo = override_mask ? badge : s->mask[0];
                 const std::uint64_t hi = override_mask ? badge_hi : s->mask[1];
@@ -114,22 +114,22 @@ void emplace_cloned_slot(CapSlot* dest_slot, CapSlot* src_slot, CapRights rights
             }
             break;
         case CapType::SchedNode:
-            if (auto s = TypedCap<const SchedNodeData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<SchedNodeData>()) {
                 *dest_slot = src_slot->create_child<SchedNodeData>(rights, *s);
             }
             break;
         case CapType::DeviceControl:
-            if (auto s = TypedCap<const DeviceControlData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<DeviceControlData>()) {
                 *dest_slot = src_slot->create_child<DeviceControlData>(rights, *s);
             }
             break;
         case CapType::IommuGroup:
-            if (auto s = TypedCap<const IommuGroupData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<IommuGroupData>()) {
                 *dest_slot = src_slot->create_child<IommuGroupData>(rights, *s);
             }
             break;
         case CapType::Device:
-            if (auto s = TypedCap<const DeviceData>::from(src_slot)) {
+            if (const auto* s = src_slot->as<DeviceData>()) {
                 *dest_slot = src_slot->create_child<DeviceData>(rights, *s);
             }
             break;
@@ -163,84 +163,84 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
 
     switch (a->type()) {
         case CapType::Frame: {
-            auto fa = TypedCap<const FrameData>::from(a);
-            auto fb = TypedCap<const FrameData>::from(b);
+            const auto* fa = a->as<FrameData>();
+            const auto* fb = b->as<FrameData>();
             return fa && fb && (fa->phys_base == fb->phys_base) &&
                    (fa->page_count == fb->page_count) &&
                    (fa->frame_flags == fb->frame_flags) &&
                    (fa->owner_device == fb->owner_device);
         }
         case CapType::IOPort: {
-            auto ia = TypedCap<const IOPortData>::from(a);
-            auto ib = TypedCap<const IOPortData>::from(b);
+            const auto* ia = a->as<IOPortData>();
+            const auto* ib = b->as<IOPortData>();
             return ia && ib && (ia->base_port == ib->base_port) && (ia->port_count == ib->port_count);
         }
         case CapType::IRQHandler: {
-            auto ia = TypedCap<const IRQHandlerData>::from(a);
-            auto ib = TypedCap<const IRQHandlerData>::from(b);
+            const auto* ia = a->as<IRQHandlerData>();
+            const auto* ib = b->as<IRQHandlerData>();
             return ia && ib && (ia->vector == ib->vector) && (ia->handler == ib->handler);
         }
         case CapType::Ram: {
-            auto ra = TypedCap<const RamData>::from(a);
-            auto rb = TypedCap<const RamData>::from(b);
+            const auto* ra = a->as<RamData>();
+            const auto* rb = b->as<RamData>();
             return ra && rb && ra->ram != nullptr && ra->ram == rb->ram;
         }
         case CapType::PageTable:
         case CapType::VSpace: {
-            auto pa = TypedCap<const PageTableData>::from(a);
-            auto pb = TypedCap<const PageTableData>::from(b);
+            const auto* pa = a->as<PageTableData>();
+            const auto* pb = b->as<PageTableData>();
             return pa && pb && pa->self_pt != nullptr && pa->self_pt == pb->self_pt;
         }
         case CapType::IOPageTable: {
-            auto ia = TypedCap<const IOPageTableData>::from(a);
-            auto ib = TypedCap<const IOPageTableData>::from(b);
+            const auto* ia = a->as<IOPageTableData>();
+            const auto* ib = b->as<IOPageTableData>();
             return ia && ib && ia->table != nullptr && ia->table == ib->table;
         }
         case CapType::RecvEndpoint: {
-            auto ea = TypedCap<const RecvEndpointData>::from(a);
-            auto eb = TypedCap<const RecvEndpointData>::from(b);
+            const auto* ea = a->as<RecvEndpointData>();
+            const auto* eb = b->as<RecvEndpointData>();
             return ea && eb && ea->endpoint != nullptr && ea->endpoint == eb->endpoint;
         }
         case CapType::SendEndpoint: {
-            auto ea = TypedCap<const SendEndpointData>::from(a);
-            auto eb = TypedCap<const SendEndpointData>::from(b);
+            const auto* ea = a->as<SendEndpointData>();
+            const auto* eb = b->as<SendEndpointData>();
             return ea && eb && ea->endpoint != nullptr && ea->endpoint == eb->endpoint;
         }
         case CapType::RecvNotification: {
-            auto na = TypedCap<const RecvNotificationData>::from(a);
-            auto nb = TypedCap<const RecvNotificationData>::from(b);
+            const auto* na = a->as<RecvNotificationData>();
+            const auto* nb = b->as<RecvNotificationData>();
             return na && nb && na->notification != nullptr && na->notification == nb->notification;
         }
         case CapType::SendNotification: {
-            auto na = TypedCap<const SendNotificationData>::from(a);
-            auto nb = TypedCap<const SendNotificationData>::from(b);
+            const auto* na = a->as<SendNotificationData>();
+            const auto* nb = b->as<SendNotificationData>();
             return na && nb && na->notification != nullptr && na->notification == nb->notification;
         }
         case CapType::SchedNode: {
-            auto ba = TypedCap<const SchedNodeData>::from(a);
-            auto bb = TypedCap<const SchedNodeData>::from(b);
+            const auto* ba = a->as<SchedNodeData>();
+            const auto* bb = b->as<SchedNodeData>();
             return ba && bb && ba->sched_node != nullptr && ba->sched_node == bb->sched_node;
         }
         case CapType::TCB: {
-            auto ta = TypedCap<const TcbData>::from(a);
-            auto tb = TypedCap<const TcbData>::from(b);
+            const auto* ta = a->as<TcbData>();
+            const auto* tb = b->as<TcbData>();
             return ta && tb && ta->tcb != nullptr && ta->tcb == tb->tcb;
         }
         case CapType::CNode: {
-            auto ca = TypedCap<const CNodeData>::from(a);
-            auto cb = TypedCap<const CNodeData>::from(b);
+            const auto* ca = a->as<CNodeData>();
+            const auto* cb = b->as<CNodeData>();
             return ca && cb && ca->cnode != nullptr && ca->cnode == cb->cnode;
         }
         case CapType::DeviceControl:
             return true;
         case CapType::IommuGroup: {
-            auto ga = TypedCap<const IommuGroupData>::from(a);
-            auto gb = TypedCap<const IommuGroupData>::from(b);
+            const auto* ga = a->as<IommuGroupData>();
+            const auto* gb = b->as<IommuGroupData>();
             return ga && gb && ga->group != nullptr && ga->group == gb->group;
         }
         case CapType::Device: {
-            auto da = TypedCap<const DeviceData>::from(a);
-            auto db = TypedCap<const DeviceData>::from(b);
+            const auto* da = a->as<DeviceData>();
+            const auto* db = b->as<DeviceData>();
             return da && db && da->device != nullptr && da->device == db->device;
         }
         case CapType::Null:
@@ -298,8 +298,8 @@ bool cap_derive_slot(
             return false;
         }
     } else if (receiver->type() == CapType::CNode) {
-        auto recv_cnode = TypedCap<CNodeData>::from(receiver);
-        if (!recv_cnode || !recv_cnode.has_right(ObjectRights::CNode::INSERT)) {
+        auto recv_cnode = CapSlotRefOf<CNodeData>::try_from(receiver);
+        if (!recv_cnode || !(*recv_cnode).has_right(ObjectRights::CNode::INSERT)) {
             return false;
         }
         bool slot_ok = (static_cast<std::uint8_t>(requested_rights.slot) & ~static_cast<std::uint8_t>(arg1_cap->rights().slot)) == 0;
@@ -315,10 +315,10 @@ bool cap_derive_slot(
     if (badge != 0 || badge_hi != 0) {
         if (arg1_cap->type() == CapType::SendEndpoint) {
             if (badge_hi != 0) return false;
-            auto ep = TypedCap<SendEndpointData>::from(arg1_cap);
+            const auto* ep = arg1_cap->as<SendEndpointData>();
             if (!ep || ep->badge != 0) return false;
         } else if (arg1_cap->type() == CapType::SendNotification) {
-            auto notif = TypedCap<SendNotificationData>::from(arg1_cap);
+            const auto* notif = arg1_cap->as<SendNotificationData>();
             if (!notif || notif->mask[0] != 0 || notif->mask[1] != 0) return false;
         } else {
             return false;

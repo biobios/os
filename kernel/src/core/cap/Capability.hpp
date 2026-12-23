@@ -212,54 +212,56 @@ static_assert(sizeof(BoundOwnSchedSlot) == 64 && alignof(BoundOwnSchedSlot) == 6
 static_assert(sizeof(BoundCalleeSchedSlot) == 64 && alignof(BoundCalleeSchedSlot) == 64 && __is_standard_layout(BoundCalleeSchedSlot) && BoundCalleeSchedSlot::verify_layout());
 static_assert(sizeof(BoundIrqSchedSlot) == 64 && alignof(BoundIrqSchedSlot) == 64 && __is_standard_layout(BoundIrqSchedSlot) && BoundIrqSchedSlot::verify_layout());
 
-// Temporary shim for Commit 1; replaced by CapSlotRefOf<DataType> in Commit 2.
-template <ValidCapData DataType>
-class TypedCap {
+// 型一致検証済みの非所有スロット参照
+template <typename DataType>
+class CapSlotRefOf {
+    static_assert(ValidCapData<DataType>, "CapSlotRefOf<DataType> requires ValidCapData");
+
 private:
     using RawDataType = std::remove_const_t<DataType>;
-    using SlotPtr = std::conditional_t<std::is_const_v<DataType>, const CapSlot*, CapSlot*>;
-    SlotPtr slot_{nullptr};
+    using SlotPtr     = std::conditional_t<std::is_const_v<DataType>, const CapSlot*, CapSlot*>;
+
+    SlotPtr   slot_; // 非 null 不変条件
+    DataType* data_; // 非 null 不変条件
+
+    CapSlotRefOf(SlotPtr slot, DataType* data) : slot_(slot), data_(data) {}
 
 public:
     using ObjectRight = typename CapTraits<RawDataType>::ObjectRight;
 
-    TypedCap() = default;
-    explicit TypedCap(SlotPtr slot) : slot_(slot) {}
-
-    template <typename OtherDataType>
-        requires (std::is_same_v<std::remove_const_t<OtherDataType>, RawDataType> && std::is_const_v<DataType>)
-    TypedCap(const TypedCap<OtherDataType>& other) : slot_(other.raw_slot()) {}
-
-    static TypedCap from(CapSlot* slot) requires (!std::is_const_v<DataType>) {
-        if (!slot || !slot->template as<RawDataType>()) return TypedCap(nullptr);
-        return TypedCap(slot);
+    static std::optional<CapSlotRefOf> try_from(
+        std::conditional_t<std::is_const_v<DataType>, const CapSlot&, CapSlot&> slot) {
+        DataType* d = slot.template as<RawDataType>();
+        if (!d) return std::nullopt;
+        return CapSlotRefOf(&slot, d);
     }
 
-    static TypedCap<const DataType> from(const CapSlot* slot) {
-        if (!slot || !slot->template as<RawDataType>()) return TypedCap<const DataType>(nullptr);
-        return TypedCap<const DataType>(slot);
+    static std::optional<CapSlotRefOf> try_from(SlotPtr slot) {
+        return slot ? try_from(*slot) : std::nullopt;
     }
 
-    bool is_valid() const { return static_cast<bool>(slot_); }
-    explicit operator bool() const { return is_valid(); }
+    // non-const → const への暗黙変換
+    template <typename Other>
+        requires (std::is_same_v<std::remove_const_t<Other>, RawDataType> &&
+                  std::is_const_v<DataType> && !std::is_const_v<Other>)
+    CapSlotRefOf(const CapSlotRefOf<Other>& other)
+        : slot_(&other.slot()), data_(&other.data()) {}
 
-    DataType* operator->() const { return slot_->template as<RawDataType>(); }
-    DataType& operator*() const { return *slot_->template as<RawDataType>(); }
+    auto& slot() const { return *slot_; }
+    DataType& data() const { return *data_; }
+    DataType* operator->() const { return data_; }
+    DataType& operator*() const { return *data_; }
 
-    SlotPtr raw_slot() const { return slot_; }
     CapRights rights() const { return slot_->rights(); }
     bool has_rights(CapRights r) const { return slot_->has_rights(r); }
-    bool has_slot_right(SlotRights r) const { return slot_ && slot_->has_slot_right(r); }
-    bool has_comm_right(CommRights r) const { return slot_ && slot_->has_comm_right(r); }
+    bool has_slot_right(SlotRights r) const { return slot_->has_slot_right(r); }
+    bool has_comm_right(CommRights r) const { return slot_->has_comm_right(r); }
 
     template <typename R = ObjectRight>
         requires (!std::is_void_v<R> && std::is_same_v<R, ObjectRight>)
     bool has_right(R r) const {
-        return slot_ && slot_->is_valid() && slot_->rights().has_object(r);
+        return slot_->is_valid() && slot_->rights().has_object(r);
     }
 };
-
-template <typename DataType>
-using ConstTypedCap = TypedCap<const DataType>;
 
 } // namespace oz

@@ -13,11 +13,12 @@ namespace {
 
 DispatchDecision handle_send_endpoint_call(
     Thread* cur, TrapFrame* tf, CapSlot* sender_ep_slot, SchedNode* cur_sched) {
-    auto ep_cap = TypedCap<SendEndpointData>::from(sender_ep_slot);
-    if (!ep_cap || !ep_cap->endpoint) {
+    auto ep_opt = CapSlotRefOf<SendEndpointData>::try_from(sender_ep_slot);
+    if (!ep_opt || !(*ep_opt)->endpoint) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
         return {cur};
     }
+    auto ep_cap = *ep_opt;
     Endpoint* ep = ep_cap->endpoint.get();
     if (!ep->is_server_alive()) {
         set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));

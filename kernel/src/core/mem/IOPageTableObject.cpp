@@ -50,7 +50,7 @@ IOPageTableObject::~IOPageTableObject() {
 
 int IOPageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
     if (!child_slot || idx >= 512) return SYS_ERR_INVALID;
-    auto child = TypedCap<IOPageTableData>::from(child_slot);
+    const auto* child = child_slot->as<IOPageTableData>();
     if (!child || !child->table) return SYS_ERR_INVALID;
 
     IOPageTableObject* child_iopt = child->table.get();
@@ -71,8 +71,9 @@ int IOPageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
 
 int IOPageTableObject::map_frame(std::size_t idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t io_map_flags) {
     if (level_ != 1 || idx >= 512 || !frame_slot) return SYS_ERR_INVALID;
-    auto frame = TypedCap<FrameData>::from(frame_slot);
-    if (!frame) return SYS_ERR_INVALID;
+    auto frame_opt = CapSlotRefOf<FrameData>::try_from(frame_slot);
+    if (!frame_opt) return SYS_ERR_INVALID;
+    auto frame = *frame_opt;
     if (page_offset >= frame->page_count) return SYS_ERR_INVALID;
 
     if (frame->frame_flags & FRAME_FLAG_IS_DEVICE) {

@@ -249,7 +249,7 @@ inline CapSlot* consume_or_release_recv_placeholder(Thread* tcb) {
     CdtLink* node = tcb->recv_placeholder_root.first_child();
     if (!node) return nullptr;
     auto* ph = reinterpret_cast<CapSlot*>(node);
-    if (auto ph_data = TypedCap<PlaceholderData>::from(ph)) {
+    if (auto* ph_data = ph->as<PlaceholderData>()) {
         ph_data->owner_thread = nullptr;
     }
     ph->reset();

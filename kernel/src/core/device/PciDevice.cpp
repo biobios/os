@@ -369,10 +369,11 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
         return 0;
     }
 
-    auto irq_cap = TypedCap<IRQHandlerData>::from(irq_slot);
-    if (!irq_cap) {
+    auto irq_opt = CapSlotRefOf<IRQHandlerData>::try_from(irq_slot);
+    if (!irq_opt) {
         return SYS_ERR_INVALID_TYPE;
     }
+    auto irq_cap = *irq_opt;
     if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_MSI)) {
         return SYS_ERR_PERM;
     }

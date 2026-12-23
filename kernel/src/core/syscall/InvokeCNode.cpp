@@ -16,8 +16,9 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
     if (auto err = require_no_input_cap(args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
-    auto cnode_cap = TypedCap<CNodeData>::from(resolved.slot);
-    if (!cnode_cap || !cnode_cap->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto cnode_opt = CapSlotRefOf<CNodeData>::try_from(resolved.slot);
+    if (!cnode_opt || !(*cnode_opt)->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto cnode_cap = *cnode_opt;
     auto* cnode = cnode_cap->cnode.get();
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
@@ -102,10 +103,10 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             if (has_badge) {
                 if (res_src.slot->type() == CapType::SendEndpoint) {
                     if (badge_hi != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    auto ep = TypedCap<SendEndpointData>::from(res_src.slot);
+                    const auto* ep = res_src.slot->as<SendEndpointData>();
                     if (!ep || ep->badge != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 } else if (res_src.slot->type() == CapType::SendNotification) {
-                    auto notif = TypedCap<SendNotificationData>::from(res_src.slot);
+                    const auto* notif = res_src.slot->as<SendNotificationData>();
                     if (!notif || notif->mask[0] != 0 || notif->mask[1] != 0) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                     }
@@ -158,7 +159,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            if (auto target_cn = TypedCap<CNodeData>::from(res.slot)) {
+            if (auto* target_cn = res.slot->as<CNodeData>()) {
                 target_cn->guard_val  = guard_val;
                 target_cn->guard_size = guard_size;
             }
@@ -178,29 +179,29 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
             std::uint64_t size      = 0;
 
             if (res.slot->type() == CapType::Frame) {
-                if (auto f = TypedCap<FrameData>::from(res.slot)) {
+                if (const auto* f = res.slot->as<FrameData>()) {
                     size = static_cast<std::uint64_t>(f->page_count) * 4096ULL;
                 }
             } else if (res.slot->type() == CapType::PageTable || res.slot->type() == CapType::VSpace) {
-                if (auto pt = TypedCap<PageTableData>::from(res.slot)) {
+                if (const auto* pt = res.slot->as<PageTableData>()) {
                     if (pt->self_pt) level = pt->self_pt->level();
                 }
                 size = 4096;
             } else if (res.slot->type() == CapType::IOPageTable) {
-                if (auto iopt = TypedCap<IOPageTableData>::from(res.slot)) {
+                if (const auto* iopt = res.slot->as<IOPageTableData>()) {
                     if (iopt->table) level = iopt->table->level();
                 }
                 size = 4096;
             } else if (res.slot->type() == CapType::Ram) {
-                if (auto r = TypedCap<RamData>::from(res.slot)) {
+                if (const auto* r = res.slot->as<RamData>()) {
                     if (r->ram) size = r->ram->total_bytes();
                 }
             } else if (res.slot->type() == CapType::IommuGroup) {
-                if (auto g = TypedCap<IommuGroupData>::from(res.slot)) {
+                if (const auto* g = res.slot->as<IommuGroupData>()) {
                     size = g->group_id;
                 }
             } else if (res.slot->type() == CapType::Device) {
-                if (auto d = TypedCap<DeviceData>::from(res.slot)) {
+                if (const auto* d = res.slot->as<DeviceData>()) {
                     size = d->segment_bdf;
                 }
             }

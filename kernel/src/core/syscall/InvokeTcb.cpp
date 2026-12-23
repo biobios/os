@@ -42,8 +42,9 @@ InvocationOutcome tcb_unbind_sched_node(CapSlot* target_slot, Thread* target_thr
 }
 
 InvocationOutcome tcb_bind_sched_node(CapSlot* target_slot, Thread* target_thread, CapSlot* sched_slot) {
-    auto sched_cap = TypedCap<SchedNodeData>::from(sched_slot);
-    if (!sched_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
+    if (!sched_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    auto sched_cap = *sched_opt;
     if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
     if (!sched_cap->sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     SchedNode* new_sched = sched_cap->sched_node.get();
@@ -126,8 +127,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
     if (!resolved.slot || resolved.slot->type() != CapType::TCB) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto tcb_cap = TypedCap<TcbData>::from(resolved.slot);
-    if (!tcb_cap || !tcb_cap->tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto tcb_opt = CapSlotRefOf<TcbData>::try_from(resolved.slot);
+    if (!tcb_opt || !(*tcb_opt)->tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto tcb_cap = *tcb_opt;
     Thread* target_thread = tcb_cap->tcb.get();
 
     auto op = static_cast<TCBOp>(args.op);
@@ -183,10 +185,11 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto pt_cap = TypedCap<PageTableData>::from(in.slot);
-            if (!pt_cap) {
+            auto pt_opt = CapSlotRefOf<PageTableData>::try_from(in.slot);
+            if (!pt_opt) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
+            auto pt_cap = *pt_opt;
             if (!pt_cap.has_right(ObjectRights::PageTable::BIND_VSPACE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -252,7 +255,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 if ((raw_mask & ~USER_FAULT_EXCEPTION_MASK) != 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
-                auto ep_cap = TypedCap<SendEndpointData>::from(in.slot);
+                const auto* ep_cap = in.slot->as<SendEndpointData>();
                 if (!ep_cap || !ep_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 effective_mask = (raw_mask == 0) ? DEFAULT_FAULT_EP_MASK : raw_mask;
             }

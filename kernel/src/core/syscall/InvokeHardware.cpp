@@ -11,8 +11,9 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
     if (!resolved.slot || resolved.slot->type() != CapType::IRQHandler) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto irq_cap = TypedCap<IRQHandlerData>::from(resolved.slot);
-    if (!irq_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    auto irq_opt = CapSlotRefOf<IRQHandlerData>::try_from(resolved.slot);
+    if (!irq_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    auto irq_cap = *irq_opt;
     std::uint8_t vector = static_cast<std::uint8_t>(irq_cap->vector);
     IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vector];
 
@@ -123,10 +124,11 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                 handler.sched_cslot.reset();
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
-            auto sched_cap = TypedCap<SchedNodeData>::from(in.slot);
-            if (!sched_cap) {
+            auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(in.slot);
+            if (!sched_opt) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
+            auto sched_cap = *sched_opt;
             if (!sched_cap.has_right(ObjectRights::SchedNode::USE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
@@ -169,8 +171,9 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
     if (!resolved.slot || resolved.slot->type() != CapType::IOPort) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto io_cap = TypedCap<IOPortData>::from(resolved.slot);
-    if (!io_cap) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    auto io_opt = CapSlotRefOf<IOPortData>::try_from(resolved.slot);
+    if (!io_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    auto io_cap = *io_opt;
 
     std::uint16_t base_port = io_cap->base_port;
     std::uint32_t port_count = io_cap->port_count;
@@ -343,8 +346,9 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
     if (!resolved.slot || resolved.slot->type() != CapType::IommuGroup) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto grp_cap = TypedCap<IommuGroupData>::from(resolved.slot);
-    if (!grp_cap || !grp_cap->group) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto grp_opt = CapSlotRefOf<IommuGroupData>::try_from(resolved.slot);
+    if (!grp_opt || !(*grp_opt)->group) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto grp_cap = *grp_opt;
     IommuGroupEntry* grp = grp_cap->group.get();
 
     auto op = static_cast<IommuGroupOp>(args.op);
@@ -432,8 +436,9 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
     if (!resolved.slot || resolved.slot->type() != CapType::Device) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto dev_cap = TypedCap<DeviceData>::from(resolved.slot);
-    if (!dev_cap || !dev_cap->device) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto dev_opt = CapSlotRefOf<DeviceData>::try_from(resolved.slot);
+    if (!dev_opt || !(*dev_opt)->device) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto dev_cap = *dev_opt;
     PciDeviceEntry* dev = dev_cap->device.get();
 
     auto op = static_cast<DeviceOp>(args.op);

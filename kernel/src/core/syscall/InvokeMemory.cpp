@@ -20,7 +20,7 @@ struct CpuPtTraits {
     static constexpr bool is_valid_cap_type(CapType t) {
         return CapTraits<CapData>::matches(t);
     }
-    static ObjectType* extract_obj(TypedCap<CapData> cap) {
+    static ObjectType* extract_obj(CapSlotRefOf<CapData> cap) {
         return cap->self_pt.get();
     }
 };
@@ -36,7 +36,7 @@ struct IoPtTraits {
     static constexpr bool is_valid_cap_type(CapType t) {
         return CapTraits<CapData>::matches(t);
     }
-    static ObjectType* extract_obj(TypedCap<CapData> cap) {
+    static ObjectType* extract_obj(CapSlotRefOf<CapData> cap) {
         return cap->table.get();
     }
 };
@@ -47,10 +47,11 @@ InvocationOutcome dispatch_table_invocation(
     if (!resolved.slot || !Traits::is_valid_cap_type(resolved.slot->type())) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto cap = TypedCap<typename Traits::CapData>::from(resolved.slot);
-    if (!cap) {
+    auto cap_opt = CapSlotRefOf<typename Traits::CapData>::try_from(resolved.slot);
+    if (!cap_opt) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
+    auto cap = *cap_opt;
     typename Traits::ObjectType* obj = Traits::extract_obj(cap);
     if (!obj) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -71,7 +72,7 @@ InvocationOutcome dispatch_table_invocation(
             if (!cap.has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (!TypedCap<FrameData>::from(in.slot)) {
+            if (!in.slot->as<FrameData>()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
             std::size_t index = 0;
@@ -89,11 +90,11 @@ InvocationOutcome dispatch_table_invocation(
             if (!cap.has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto child_in = TypedCap<typename Traits::CapData>::from(in.slot);
-            if (!child_in) {
+            auto child_opt = CapSlotRefOf<typename Traits::CapData>::try_from(in.slot);
+            if (!child_opt) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            if (!child_in.has_right(Traits::MAP_RIGHT)) {
+            if (!(*child_opt).has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             std::size_t index = 0;
@@ -134,8 +135,9 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
     if (!resolved.slot || resolved.slot->type() != CapType::Ram) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto ram_cap = TypedCap<RamData>::from(resolved.slot);
-    if (!ram_cap || !ram_cap->ram) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto ram_opt = CapSlotRefOf<RamData>::try_from(resolved.slot);
+    if (!ram_opt || !(*ram_opt)->ram) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto ram_cap = *ram_opt;
     RamObject* ram = ram_cap->ram.get();
 
     auto op = static_cast<RamOp>(args.op);
@@ -318,8 +320,9 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
         return InvocationOutcome::tier1Error(err);
     }
 
-    auto frame = TypedCap<FrameData>::from(resolved.slot);
-    if (!frame) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto frame_opt = CapSlotRefOf<FrameData>::try_from(resolved.slot);
+    if (!frame_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto frame = *frame_opt;
     if (!frame.has_right(ObjectRights::Memory::READ) && op != FrameOp::DeriveSubFrame) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
     }

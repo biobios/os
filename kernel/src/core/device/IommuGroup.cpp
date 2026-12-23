@@ -54,10 +54,11 @@ void IommuGroupEntry::release() {
 }
 
 int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
-    auto iopt_cap = TypedCap<IOPageTableData>::from(iopt_slot);
-    if (!iopt_cap) {
+    auto iopt_opt = CapSlotRefOf<IOPageTableData>::try_from(iopt_slot);
+    if (!iopt_opt) {
         return SYS_ERR_INVALID_TYPE;
     }
+    auto iopt_cap = *iopt_opt;
     if (!ioas_cslot.is_null()) {
         // Intel VT-d §6.5.2.3: never overwrite a Present Context Entry directly
         return SYS_ERR_BUSY;

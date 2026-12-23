@@ -65,7 +65,7 @@ void PageTableObject::evict_pml4_from_cr3() {
 
 int PageTableObject::map_child_table(std::uint64_t idx, CapSlot* child_slot) {
     if (level_ == 1 || !child_slot) return static_cast<int>(SYS_ERR_INVALID);
-    auto child = TypedCap<PageTableData>::from(child_slot);
+    const auto* child = child_slot->as<PageTableData>();
     if (!child) return static_cast<int>(SYS_ERR_INVALID);
 
     auto* child_pt = child->self_pt.get();
@@ -96,8 +96,9 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlot* frame_slot, std::u
     if ((req_flags & ~(MapFrameFlags::WRITABLE | MapFrameFlags::EXECUTABLE | MapFrameFlags::NO_CACHE)) != 0) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
-    auto frame = TypedCap<FrameData>::from(frame_slot);
-    if (!frame) return static_cast<int>(SYS_ERR_INVALID);
+    auto frame_opt = CapSlotRefOf<FrameData>::try_from(frame_slot);
+    if (!frame_opt) return static_cast<int>(SYS_ERR_INVALID);
+    auto frame = *frame_opt;
     if (!frame.has_right(ObjectRights::Memory::READ)) {
         return static_cast<int>(SYS_ERR_PERM);
     }

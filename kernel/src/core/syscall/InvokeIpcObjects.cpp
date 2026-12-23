@@ -8,10 +8,11 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
     if (!resolved.slot || resolved.slot->type() != CapType::RecvNotification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto notif_cap = TypedCap<RecvNotificationData>::from(resolved.slot);
-    if (!notif_cap || !notif_cap->notification) {
+    auto notif_opt = CapSlotRefOf<RecvNotificationData>::try_from(resolved.slot);
+    if (!notif_opt || !(*notif_opt)->notification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
+    auto notif_cap = *notif_opt;
     auto* notif = notif_cap->notification.get();
 
     auto op = static_cast<RecvNotificationOp>(args.op);
@@ -84,7 +85,7 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
 
-            auto parent_send = TypedCap<SendNotificationData>::from(in.slot);
+            const auto* parent_send = in.slot->as<SendNotificationData>();
             if (!parent_send || parent_send->notification != notif) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
@@ -141,7 +142,7 @@ InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, const Resol
     if (!resolved.slot || resolved.slot->type() != CapType::SendNotification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto notif_cap = TypedCap<SendNotificationData>::from(resolved.slot);
+    const auto* notif_cap = resolved.slot->as<SendNotificationData>();
     if (!notif_cap || !notif_cap->notification) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
@@ -175,10 +176,11 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
     if (!resolved.slot || resolved.slot->type() != CapType::RecvEndpoint) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto recv_cap = TypedCap<RecvEndpointData>::from(resolved.slot);
-    if (!recv_cap || !recv_cap->endpoint) {
+    auto recv_opt = CapSlotRefOf<RecvEndpointData>::try_from(resolved.slot);
+    if (!recv_opt || !(*recv_opt)->endpoint) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
+    auto recv_cap = *recv_opt;
     Endpoint* ep = recv_cap->endpoint.get();
 
     if (args.op == GENERIC_OP_DERIVE) {
@@ -230,7 +232,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedS
             }
             if (in.slot->type() != CapType::SendEndpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
 
-            auto parent_send = TypedCap<SendEndpointData>::from(in.slot);
+            const auto* parent_send = in.slot->as<SendEndpointData>();
             if (!parent_send || parent_send->endpoint != ep) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }

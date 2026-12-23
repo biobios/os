@@ -271,10 +271,11 @@ DispatchDecision handle_recv_phase(
     if (ep_res.error != 0) {
         return return_phase2_error(ep_res.error);
     }
-    auto ep_cap = TypedCap<RecvEndpointData>::from(ep_res.slot);
-    if (!ep_cap) {
+    auto ep_opt = CapSlotRefOf<RecvEndpointData>::try_from(ep_res.slot);
+    if (!ep_opt) {
         return return_phase2_error(SYS_ERR_INVALID_TYPE);
     }
+    auto ep_cap = *ep_opt;
     if (!ep_cap.has_right(ObjectRights::RecvEndpoint::RECV)) {
         return return_phase2_error(SYS_ERR_PERM);
     }

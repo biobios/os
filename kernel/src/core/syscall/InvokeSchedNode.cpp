@@ -18,10 +18,11 @@ InvocationOutcome sys_sched_node_switch_handler(
     if (!cur) return InvocationOutcome::dispatch(static_cast<Thread*>(nullptr));
     auto& sched = Kernel::instance().getScheduler();
 
-    auto caller_cap = TypedCap<SchedNodeData>::from(caller_slot);
-    if (!caller_cap) {
+    auto caller_opt = CapSlotRefOf<SchedNodeData>::try_from(caller_slot);
+    if (!caller_opt) {
         return fail(SYS_ERR_INVALID_TYPE);
     }
+    auto caller_cap = *caller_opt;
     if (!caller_cap.has_right(ObjectRights::SchedNode::USE)) {
         return fail(SYS_ERR_PERM);
     }
@@ -29,10 +30,11 @@ InvocationOutcome sys_sched_node_switch_handler(
         return fail(SYS_ERR_INVALID);
     }
 
-    auto callee_cap = TypedCap<SchedNodeData>::from(callee_slot);
-    if (!callee_cap) {
+    auto callee_opt = CapSlotRefOf<SchedNodeData>::try_from(callee_slot);
+    if (!callee_opt) {
         return fail(SYS_ERR_INVALID_TYPE);
     }
+    auto callee_cap = *callee_opt;
     if (!callee_cap.has_right(ObjectRights::SchedNode::USE)) {
         return fail(SYS_ERR_PERM);
     }
@@ -126,10 +128,11 @@ InvocationOutcome sys_sched_node_switch_handler(
 }
 
 IpcPayload sys_sched_node_bind_notification_handler(CapSlot* slot, CapSlot* notif_slot, NotifMask mask) {
-    auto sched_cap = TypedCap<SchedNodeData>::from(slot);
-    if (!sched_cap) {
+    auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(slot);
+    if (!sched_opt) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
     }
+    auto sched_cap = *sched_opt;
     if (!sched_cap.has_right(ObjectRights::SchedNode::BIND_NOTIF)) {
         return IpcPayload(SYS_ERR_PERM);
     }
@@ -167,8 +170,9 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot
     if (!resolved.slot || resolved.slot->type() != CapType::SchedNode) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto sched_cap = TypedCap<SchedNodeData>::from(resolved.slot);
-    if (!sched_cap || !sched_cap->sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(resolved.slot);
+    if (!sched_opt || !(*sched_opt)->sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    auto sched_cap = *sched_opt;
 
     auto op = static_cast<SchedNodeOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == SchedNodeOp::Derive) {

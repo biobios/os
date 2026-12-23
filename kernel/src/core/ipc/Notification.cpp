@@ -37,7 +37,7 @@ int Notification::bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMas
     if (parent_slot->type() != CapType::SendNotification) {
         return static_cast<int>(SYS_ERR_INVALID_TYPE);
     }
-    auto pcap = TypedCap<SendNotificationData>::from(parent_slot);
+    const auto* pcap = parent_slot->as<SendNotificationData>();
     Notification* parent = pcap ? pcap->notification.get() : nullptr;
     if (!parent || mask.is_zero()) {
         return static_cast<int>(SYS_ERR_INVALID);

@@ -17,7 +17,7 @@ struct NotifBindingValidation {
     if (!notif_slot) return {nullptr, {}, 0};
     if (notif_slot->is_null()) return {nullptr, {}, SYS_ERR_INVALID};
     if (notif_slot->type() != CapType::SendNotification) return {nullptr, {}, SYS_ERR_INVALID_TYPE};
-    auto notif_cap = TypedCap<const SendNotificationData>::from(notif_slot);
+    const auto* notif_cap = notif_slot->as<SendNotificationData>();
     if (!notif_cap || !notif_cap->notification) return {nullptr, {}, SYS_ERR_INVALID};
 
     const NotifMask cap_mask{notif_cap->mask[0], notif_cap->mask[1]};
@@ -71,7 +71,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const PageTableData>::from(src_slot);
+    const auto* src_typed = src_slot->as<PageTableData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundVSpaceData>(CapRights::NONE, src_typed->self_pt, owner);
     return true;
@@ -82,7 +82,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const SendEndpointData>::from(src_slot);
+    const auto* src_typed = src_slot->as<SendEndpointData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundFaultEpData>(
         CapRights::NONE, src_typed->endpoint, src_typed->badge, src_typed->mode, owner);
@@ -94,7 +94,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const SchedNodeData>::from(src_slot);
+    const auto* src_typed = src_slot->as<SchedNodeData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundOwnSchedData>(
         CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
@@ -106,7 +106,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const SchedNodeData>::from(src_slot);
+    const auto* src_typed = src_slot->as<SchedNodeData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundCalleeSchedData>(
         CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
@@ -118,7 +118,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const SchedNodeData>::from(src_slot);
+    const auto* src_typed = src_slot->as<SchedNodeData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundIrqSchedData>(
         CapRights::NONE, src_typed->sched_node, src_typed->badge, owner);
@@ -130,7 +130,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const IOPageTableData>::from(src_slot);
+    const auto* src_typed = src_slot->as<IOPageTableData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundIoasData>(CapRights::NONE, src_typed->table, owner);
     return true;
@@ -141,7 +141,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null() || !owner) {
         return false;
     }
-    auto src_typed = TypedCap<const IRQHandlerData>::from(src_slot);
+    const auto* src_typed = src_slot->as<IRQHandlerData>();
     if (!src_typed) return false;
     *dest_slot = src_slot->create_child_of<BoundDeviceIrqData>(
         CapRights::NONE, src_typed->vector, src_typed->handler, owner);
@@ -154,7 +154,7 @@ inline bool cap_derive_temp(CapSlot* src_slot, CapSlot* dest_slot) {
     if (!dest_slot || !dest_slot->is_null() || !src_slot || src_slot->is_null()) {
         return false;
     }
-    auto src_typed = TypedCap<const SendNotificationData>::from(src_slot);
+    const auto* src_typed = src_slot->as<SendNotificationData>();
     if (!src_typed) return false;
     std::uint64_t lo = src_typed->mask[0];
     std::uint64_t hi = src_typed->mask[1];
