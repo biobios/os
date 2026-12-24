@@ -98,6 +98,9 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundSendWaiter:
+        case CapType::BoundRecvWaiter:
+        case CapType::BoundNotifWaiter:
             return false;
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:

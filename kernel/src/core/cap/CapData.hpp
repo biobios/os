@@ -23,6 +23,9 @@ struct BoundCalleeSchedData;
 struct BoundIrqSchedData;
 struct BoundIoasData;
 struct BoundDeviceIrqData;
+struct BoundSendWaiterData;
+struct BoundRecvWaiterData;
+struct BoundNotifWaiterData;
 
 constexpr std::uint32_t FRAME_FLAG_IS_DEVICE = 1u << 0;
 
@@ -246,6 +249,9 @@ struct RecvEndpointData {
     RecvEndpointData& operator=(const RecvEndpointData&) = delete;
     RecvEndpointData& operator=(RecvEndpointData&&)      = delete;
     ~RecvEndpointData();
+
+    [[nodiscard]] static CapSlotOf<BoundRecvWaiterData> create_bound_recv_waiter(
+        CapSlotRefOf<RecvEndpointData>& self, Thread* owner);
 };
 
 struct SendEndpointData {
@@ -264,6 +270,8 @@ struct SendEndpointData {
 
     [[nodiscard]] static CapSlotOf<BoundFaultEpData> create_bound_fault_ep(
         CapSlotRefOf<SendEndpointData>& self, Thread* owner);
+    [[nodiscard]] static CapSlotOf<BoundSendWaiterData> create_bound_send_waiter(
+        CapSlotRefOf<SendEndpointData>& self, Thread* owner);
 };
 
 using EndpointData = SendEndpointData; // 互換用
@@ -278,6 +286,9 @@ struct RecvNotificationData {
     RecvNotificationData& operator=(const RecvNotificationData&) = delete;
     RecvNotificationData& operator=(RecvNotificationData&&)      = delete;
     ~RecvNotificationData();
+
+    [[nodiscard]] static CapSlotOf<BoundNotifWaiterData> create_bound_notif_waiter(
+        CapSlotRefOf<RecvNotificationData>& self, Thread* owner);
 };
 
 struct IRQHandlerData {
@@ -451,6 +462,57 @@ struct BoundDeviceIrqData {
     ~BoundDeviceIrqData();
 };
 
+struct BoundSendWaiterData {
+    RefPtr<Endpoint> endpoint{};
+    Thread*          owner{nullptr};
+    std::uint64_t    reserved[2]{};
+
+    BoundSendWaiterData(RefPtr<Endpoint> ep, Thread* own) noexcept
+        : endpoint(std::move(ep)), owner(own) {}
+    BoundSendWaiterData(const BoundSendWaiterData&) = delete;
+    BoundSendWaiterData(BoundSendWaiterData&& other) noexcept
+        : endpoint(std::move(other.endpoint)), owner(other.owner) {
+        other.owner = nullptr;
+    }
+    BoundSendWaiterData& operator=(const BoundSendWaiterData&) = delete;
+    BoundSendWaiterData& operator=(BoundSendWaiterData&&)      = delete;
+    ~BoundSendWaiterData();
+};
+
+struct BoundRecvWaiterData {
+    RefPtr<Endpoint> endpoint{};
+    Thread*          owner{nullptr};
+    std::uint64_t    reserved[2]{};
+
+    BoundRecvWaiterData(RefPtr<Endpoint> ep, Thread* own) noexcept
+        : endpoint(std::move(ep)), owner(own) {}
+    BoundRecvWaiterData(const BoundRecvWaiterData&) = delete;
+    BoundRecvWaiterData(BoundRecvWaiterData&& other) noexcept
+        : endpoint(std::move(other.endpoint)), owner(other.owner) {
+        other.owner = nullptr;
+    }
+    BoundRecvWaiterData& operator=(const BoundRecvWaiterData&) = delete;
+    BoundRecvWaiterData& operator=(BoundRecvWaiterData&&)      = delete;
+    ~BoundRecvWaiterData();
+};
+
+struct BoundNotifWaiterData {
+    RefPtr<Notification> notification{};
+    Thread*              owner{nullptr};
+    std::uint64_t        reserved[2]{};
+
+    BoundNotifWaiterData(RefPtr<Notification> notif, Thread* own) noexcept
+        : notification(std::move(notif)), owner(own) {}
+    BoundNotifWaiterData(const BoundNotifWaiterData&) = delete;
+    BoundNotifWaiterData(BoundNotifWaiterData&& other) noexcept
+        : notification(std::move(other.notification)), owner(other.owner) {
+        other.owner = nullptr;
+    }
+    BoundNotifWaiterData& operator=(const BoundNotifWaiterData&) = delete;
+    BoundNotifWaiterData& operator=(BoundNotifWaiterData&&)      = delete;
+    ~BoundNotifWaiterData();
+};
+
 // --- レイアウト検証 (32B, alignof <= 8, standard-layout) ---
 
 static_assert(sizeof(FrameData) == 32 && alignof(FrameData) <= 8 && __is_standard_layout(FrameData));
@@ -477,6 +539,9 @@ static_assert(sizeof(SchedNodeData) == 32 && alignof(SchedNodeData) <= 8 && __is
 static_assert(sizeof(BoundOwnSchedData) == 32 && alignof(BoundOwnSchedData) <= 8 && __is_standard_layout(BoundOwnSchedData));
 static_assert(sizeof(BoundCalleeSchedData) == 32 && alignof(BoundCalleeSchedData) <= 8 && __is_standard_layout(BoundCalleeSchedData));
 static_assert(sizeof(BoundIrqSchedData) == 32 && alignof(BoundIrqSchedData) <= 8 && __is_standard_layout(BoundIrqSchedData));
+static_assert(sizeof(BoundSendWaiterData) == 32 && alignof(BoundSendWaiterData) <= 8 && __is_standard_layout(BoundSendWaiterData));
+static_assert(sizeof(BoundRecvWaiterData) == 32 && alignof(BoundRecvWaiterData) <= 8 && __is_standard_layout(BoundRecvWaiterData));
+static_assert(sizeof(BoundNotifWaiterData) == 32 && alignof(BoundNotifWaiterData) <= 8 && __is_standard_layout(BoundNotifWaiterData));
 
 template <typename T>
 concept ValidCapData = (sizeof(std::remove_const_t<T>) <= 32) && (alignof(std::remove_const_t<T>) <= 8);
@@ -518,6 +583,9 @@ template <> struct CapTraits<SchedNodeData>        : CapTraitsBase<CapType::Sche
 template <> struct CapTraits<BoundOwnSchedData>    : CapTraitsBase<CapType::BoundThreadOwnSched, void> {};
 template <> struct CapTraits<BoundCalleeSchedData> : CapTraitsBase<CapType::BoundSchedCallee, void> {};
 template <> struct CapTraits<BoundIrqSchedData>    : CapTraitsBase<CapType::BoundIrqSched, void> {};
+template <> struct CapTraits<BoundSendWaiterData>  : CapTraitsBase<CapType::BoundSendWaiter, void> {};
+template <> struct CapTraits<BoundRecvWaiterData>  : CapTraitsBase<CapType::BoundRecvWaiter, void> {};
+template <> struct CapTraits<BoundNotifWaiterData> : CapTraitsBase<CapType::BoundNotifWaiter, void> {};
 
 // PageTableData: PageTable と VSpace (Level 4) の両方に合致
 template <>

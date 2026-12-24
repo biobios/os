@@ -411,6 +411,9 @@ enum class CapType : std::uint8_t {
     BoundIommuGroupIoas = 24, // カーネル内部専用: IommuGroupEntry::ioas_cslot
     BoundDeviceIrq      = 25, // カーネル内部専用: PciDeviceEntry::irq_cslots
     BoundIrqSched       = 26, // カーネル内部専用: IRQHandler::sched_cslot
+    BoundSendWaiter     = 27, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnCall)
+    BoundRecvWaiter     = 28, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnRecv)
+    BoundNotifWaiter    = 29, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnNotif)
     PtTableShadow       = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()

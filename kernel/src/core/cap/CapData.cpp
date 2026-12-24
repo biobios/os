@@ -205,6 +205,33 @@ CapSlotOf<BoundFaultEpData> SendEndpointData::create_bound_fault_ep(
         CapRights::NONE, self->endpoint, self->badge, self->mode, owner);
 }
 
+CapSlotOf<BoundSendWaiterData> SendEndpointData::create_bound_send_waiter(
+    CapSlotRefOf<SendEndpointData>& self, Thread* owner) {
+    if (!owner) {
+        kernel_panic("SendEndpointData::create_bound_send_waiter: null owner");
+    }
+    return self.slot().create_child_of<BoundSendWaiterData>(
+        CapRights::NONE, self->endpoint, owner);
+}
+
+CapSlotOf<BoundRecvWaiterData> RecvEndpointData::create_bound_recv_waiter(
+    CapSlotRefOf<RecvEndpointData>& self, Thread* owner) {
+    if (!owner) {
+        kernel_panic("RecvEndpointData::create_bound_recv_waiter: null owner");
+    }
+    return self.slot().create_child_of<BoundRecvWaiterData>(
+        CapRights::NONE, self->endpoint, owner);
+}
+
+CapSlotOf<BoundNotifWaiterData> RecvNotificationData::create_bound_notif_waiter(
+    CapSlotRefOf<RecvNotificationData>& self, Thread* owner) {
+    if (!owner) {
+        kernel_panic("RecvNotificationData::create_bound_notif_waiter: null owner");
+    }
+    return self.slot().create_child_of<BoundNotifWaiterData>(
+        CapRights::NONE, self->notification, owner);
+}
+
 CapSlotOf<BoundDeviceIrqData> IRQHandlerData::create_bound_device_irq(
     CapSlotRefOf<IRQHandlerData>& self, PciDeviceEntry* owner) {
     if (!owner) {
@@ -278,6 +305,31 @@ BoundDeviceIrqData::~BoundDeviceIrqData() {
     }
     if (handler) {
         handler->on_cap_destroyed();
+    }
+}
+
+BoundSendWaiterData::~BoundSendWaiterData() {
+    if (owner && endpoint &&
+        owner->state == ThreadState::BlockedOnCall &&
+        owner->blocking_ep == endpoint.get() &&
+        !owner->is_in_fault_ipc()) {
+        owner->cancel_ipc();
+    }
+}
+
+BoundRecvWaiterData::~BoundRecvWaiterData() {
+    if (owner && endpoint &&
+        owner->state == ThreadState::BlockedOnRecv &&
+        owner->blocking_ep == endpoint.get()) {
+        owner->cancel_ipc();
+    }
+}
+
+BoundNotifWaiterData::~BoundNotifWaiterData() {
+    if (owner && notification &&
+        owner->state == ThreadState::BlockedOnNotif &&
+        owner->blocking_notif == notification.get()) {
+        owner->cancel_ipc();
     }
 }
 

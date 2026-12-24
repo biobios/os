@@ -221,9 +221,15 @@ static_assert(sizeof(BoundDeviceIrqSlot) == 64 && alignof(BoundDeviceIrqSlot) ==
 using BoundOwnSchedSlot    = CapSlotOf<BoundOwnSchedData>;
 using BoundCalleeSchedSlot = CapSlotOf<BoundCalleeSchedData>;
 using BoundIrqSchedSlot    = CapSlotOf<BoundIrqSchedData>;
+using BoundSendWaiterSlot  = CapSlotOf<BoundSendWaiterData>;
+using BoundRecvWaiterSlot  = CapSlotOf<BoundRecvWaiterData>;
+using BoundNotifWaiterSlot = CapSlotOf<BoundNotifWaiterData>;
 static_assert(sizeof(BoundOwnSchedSlot) == 64 && alignof(BoundOwnSchedSlot) == 64 && __is_standard_layout(BoundOwnSchedSlot) && BoundOwnSchedSlot::verify_layout());
 static_assert(sizeof(BoundCalleeSchedSlot) == 64 && alignof(BoundCalleeSchedSlot) == 64 && __is_standard_layout(BoundCalleeSchedSlot) && BoundCalleeSchedSlot::verify_layout());
 static_assert(sizeof(BoundIrqSchedSlot) == 64 && alignof(BoundIrqSchedSlot) == 64 && __is_standard_layout(BoundIrqSchedSlot) && BoundIrqSchedSlot::verify_layout());
+static_assert(sizeof(BoundSendWaiterSlot) == 64 && alignof(BoundSendWaiterSlot) == 64 && __is_standard_layout(BoundSendWaiterSlot) && BoundSendWaiterSlot::verify_layout());
+static_assert(sizeof(BoundRecvWaiterSlot) == 64 && alignof(BoundRecvWaiterSlot) == 64 && __is_standard_layout(BoundRecvWaiterSlot) && BoundRecvWaiterSlot::verify_layout());
+static_assert(sizeof(BoundNotifWaiterSlot) == 64 && alignof(BoundNotifWaiterSlot) == 64 && __is_standard_layout(BoundNotifWaiterSlot) && BoundNotifWaiterSlot::verify_layout());
 
 // 型一致検証済みの非所有スロット参照
 template <typename DataType>

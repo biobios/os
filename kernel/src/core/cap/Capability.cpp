@@ -159,6 +159,15 @@ void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
         case CapType::BoundIrqSched:
             move_typed_slot_data<BoundIrqSchedData>(dst, src);
             return;
+        case CapType::BoundSendWaiter:
+            move_typed_slot_data<BoundSendWaiterData>(dst, src);
+            return;
+        case CapType::BoundRecvWaiter:
+            move_typed_slot_data<BoundRecvWaiterData>(dst, src);
+            return;
+        case CapType::BoundNotifWaiter:
+            move_typed_slot_data<BoundNotifWaiterData>(dst, src);
+            return;
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
         case CapType::RamRoot:
@@ -177,6 +186,9 @@ bool is_bound_cap_type(CapType t) {
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundSendWaiter:
+        case CapType::BoundRecvWaiter:
+        case CapType::BoundNotifWaiter:
             return true;
         case CapType::Null:
         case CapType::Ram:
@@ -313,6 +325,9 @@ std::optional<CapSlot> clone_slot_as_child(
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundSendWaiter:
+        case CapType::BoundRecvWaiter:
+        case CapType::BoundNotifWaiter:
             kernel_panic("clone_slot_as_child: bound CapType cannot be copied");
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:
@@ -505,6 +520,15 @@ void release_cap_slot_node(CdtNode* node) {
             return;
         case CapType::BoundIrqSched:
             release_typed_slot_data<BoundIrqSchedData>(node);
+            return;
+        case CapType::BoundSendWaiter:
+            release_typed_slot_data<BoundSendWaiterData>(node);
+            return;
+        case CapType::BoundRecvWaiter:
+            release_typed_slot_data<BoundRecvWaiterData>(node);
+            return;
+        case CapType::BoundNotifWaiter:
+            release_typed_slot_data<BoundNotifWaiterData>(node);
             return;
         case CapType::PtTableShadow:
         case CapType::PtFrameShadow:

@@ -261,6 +261,9 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 case CapType::BoundIommuGroupIoas:
                 case CapType::BoundDeviceIrq:
                 case CapType::BoundIrqSched:
+                case CapType::BoundSendWaiter:
+                case CapType::BoundRecvWaiter:
+                case CapType::BoundNotifWaiter:
                 case CapType::PtTableShadow:
                 case CapType::RamRoot:
                 case CapType::IoPtShadow:
