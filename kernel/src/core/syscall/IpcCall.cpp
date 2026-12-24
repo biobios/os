@@ -20,10 +20,6 @@ DispatchDecision handle_send_endpoint_call(
     }
     auto ep_cap = *ep_opt;
     Endpoint* ep = ep_cap->endpoint.get();
-    if (!ep->is_server_alive()) {
-        set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID));
-        return {cur};
-    }
 
     std::uint64_t rsi = tf->rsi;
     std::uint64_t rdx = tf->rdx;

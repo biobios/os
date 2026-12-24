@@ -13,25 +13,6 @@ Notification::~Notification() {
     }
 }
 
-void Notification::cancel_all_waiters() {
-    while (Thread* t = pop_waiter()) {
-        t->ipc_wait_cslot.reset();
-        set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
-        oz::unblock_thread(t);
-    }
-}
-
-void Notification::on_recv_cap_destroyed() {
-    if (recv_cap_count_ > 0) {
-        --recv_cap_count_;
-    }
-    if (recv_cap_count_ == 0) {
-        value_[0] = 0;
-        value_[1] = 0;
-        cancel_all_waiters();
-    }
-}
-
 int Notification::bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMask mask) {
     if (!self_slot || !parent_slot || parent_slot->is_null()) {
         return static_cast<int>(SYS_ERR_INVALID);
@@ -76,7 +57,7 @@ int Notification::unbind_parent() {
 void Notification::signal(std::uint64_t lo, std::uint64_t hi, DeferredSchedNotify* deferred_notify) {
     Notification* cur = this;
     for (std::size_t hop = 0; hop <= MAX_NOTIF_PROPAGATION_HOPS; ++hop) {
-        if (!cur || cur->recv_cap_count_ == 0 || (lo | hi) == 0) {
+        if (!cur || (lo | hi) == 0) {
             break;
         }
         bool was_zero = (cur->value_[0] == 0 && cur->value_[1] == 0);

@@ -20,25 +20,12 @@ private:
     Thread* send_waiter_head{nullptr};
     Thread* send_waiter_tail{nullptr};
 
-    // キャパビリティ参照カウント (サーバ側 RecvEndpoint とクライアント側 SendEndpoint)
-    std::uint32_t recv_cap_count_{0};
-    std::uint32_t send_cap_count_{0};
-
     // イベント多重化用バインド通知 (CDT 参加内部 CSlot)
     alignas(64) SendNotifSlot bound_notif_cslot{};
 
 public:
     Endpoint();
     ~Endpoint();
-
-    // キャパビリティライフサイクル通知
-    void on_recv_cap_created() { recv_cap_count_++; }
-    void on_send_cap_created() { send_cap_count_++; }
-    void on_recv_cap_destroyed();
-    void on_send_cap_destroyed();
-    bool is_server_alive() const { return recv_cap_count_ > 0; }
-    std::uint32_t recv_cap_count() const { return recv_cap_count_; }
-    std::uint32_t send_cap_count() const { return send_cap_count_; }
 
     // Recv Waiter 管理
     void add_recv_waiter(Thread* thread);

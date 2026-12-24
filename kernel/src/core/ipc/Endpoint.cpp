@@ -18,35 +18,6 @@ Endpoint::~Endpoint() {
     }
 }
 
-void Endpoint::on_recv_cap_destroyed() {
-    if (recv_cap_count_ > 0) recv_cap_count_--;
-    if (recv_cap_count_ == 0) {
-        while (Thread* t = pop_send_waiter()) {
-            t->blocking_ep = nullptr;
-            t->ipc_wait_cslot.reset();
-            consume_or_release_recv_placeholder(t);
-            complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
-            oz::unblock_thread(t);
-            cleanup_ipc_send_slot(t);
-        }
-        while (Thread* rt = pop_recv_waiter()) {
-            rt->blocking_ep = nullptr;
-            rt->ipc_wait_cslot.reset();
-            consume_or_release_recv_placeholder(rt);
-            complete_ipc_cancel_status(rt, static_cast<int>(SYS_ERR_CANCELLED));
-            oz::unblock_thread(rt);
-        }
-        signal_bound_notif();
-    }
-}
-
-void Endpoint::on_send_cap_destroyed() {
-    if (send_cap_count_ > 0) send_cap_count_--;
-    if (send_cap_count_ == 0) {
-        signal_bound_notif();
-    }
-}
-
 void Endpoint::signal_bound_notif() {
     Notification* bn = get_bound_notification();
     NotifMask m = get_bound_mask();

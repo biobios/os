@@ -14,7 +14,6 @@ private:
     std::uint64_t value_[2]{0, 0};
     Thread*       waiter_head_{nullptr};
     Thread*       waiter_tail_{nullptr};
-    std::uint32_t recv_cap_count_{0};
 
     // CDT-participating parent binding slot (SendNotification)
     alignas(64) SendNotifSlot parent_cslot{};
@@ -22,12 +21,6 @@ private:
 public:
     Notification();
     ~Notification();
-
-    // RecvNotification capability lifecycle tracking
-    void on_recv_cap_created() { ++recv_cap_count_; }
-    void on_recv_cap_destroyed();
-    std::uint32_t recv_cap_count() const { return recv_cap_count_; }
-    bool has_receivers() const { return recv_cap_count_ > 0; }
 
     void signal(std::uint64_t lo, std::uint64_t hi = 0, DeferredSchedNotify* deferred_notify = nullptr);
     void signal(NotifMask mask, DeferredSchedNotify* deferred_notify = nullptr) {
@@ -62,9 +55,6 @@ public:
 
     [[nodiscard]] int bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMask mask);
     int unbind_parent();
-
-private:
-    void cancel_all_waiters();
 };
 
 static_assert(alignof(Notification) >= 8, "Notification must be at least 8-byte aligned");

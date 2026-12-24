@@ -237,18 +237,20 @@ struct DeviceControlData {
     ~DeviceControlData()                                 = default;
 };
 
-// --- 固有ライフサイクルフックを持つ通常型 (5 種: 宣言のみ、定義は CapData.cpp) ---
+// --- 固有ライフサイクルフックなしの通常型 (Rule of Zero) ---
 
 struct RecvEndpointData {
     RefPtr<Endpoint> endpoint{};             // [0..7]
     std::uint64_t    reserved[3]{};          // [8..31]
 
-    explicit RecvEndpointData(RefPtr<Endpoint> ep) noexcept;
-    RecvEndpointData(const RecvEndpointData& other) noexcept;
-    RecvEndpointData(RecvEndpointData&& other) noexcept = default;
+    explicit RecvEndpointData(RefPtr<Endpoint> ep) noexcept
+        : endpoint(std::move(ep)) {}
+
+    RecvEndpointData(const RecvEndpointData&)            = default;
+    RecvEndpointData(RecvEndpointData&&) noexcept        = default;
     RecvEndpointData& operator=(const RecvEndpointData&) = delete;
     RecvEndpointData& operator=(RecvEndpointData&&)      = delete;
-    ~RecvEndpointData();
+    ~RecvEndpointData()                                  = default;
 
     [[nodiscard]] static CapSlotOf<BoundRecvWaiterData> create_bound_recv_waiter(
         CapSlotRefOf<RecvEndpointData>& self, Thread* owner);
@@ -261,12 +263,14 @@ struct SendEndpointData {
     std::uint64_t    reserved{0};            // [24..31]
 
     explicit SendEndpointData(RefPtr<Endpoint> ep,
-                              std::uint64_t b = 0, std::uint64_t m = 0) noexcept;
-    SendEndpointData(const SendEndpointData& other) noexcept;
-    SendEndpointData(SendEndpointData&& other) noexcept = default;
+                              std::uint64_t b = 0, std::uint64_t m = 0) noexcept
+        : endpoint(std::move(ep)), badge(b), mode(m) {}
+
+    SendEndpointData(const SendEndpointData&)            = default;
+    SendEndpointData(SendEndpointData&&) noexcept        = default;
     SendEndpointData& operator=(const SendEndpointData&) = delete;
     SendEndpointData& operator=(SendEndpointData&&)      = delete;
-    ~SendEndpointData();
+    ~SendEndpointData()                                  = default;
 
     [[nodiscard]] static CapSlotOf<BoundFaultEpData> create_bound_fault_ep(
         CapSlotRefOf<SendEndpointData>& self, Thread* owner);
@@ -280,12 +284,14 @@ struct RecvNotificationData {
     RefPtr<Notification> notification{};     // [0..7]
     std::uint64_t        reserved[3]{};      // [8..31]
 
-    explicit RecvNotificationData(RefPtr<Notification> n) noexcept;
-    RecvNotificationData(const RecvNotificationData& other) noexcept;
-    RecvNotificationData(RecvNotificationData&& other) noexcept = default;
+    explicit RecvNotificationData(RefPtr<Notification> n) noexcept
+        : notification(std::move(n)) {}
+
+    RecvNotificationData(const RecvNotificationData&)            = default;
+    RecvNotificationData(RecvNotificationData&&) noexcept        = default;
     RecvNotificationData& operator=(const RecvNotificationData&) = delete;
     RecvNotificationData& operator=(RecvNotificationData&&)      = delete;
-    ~RecvNotificationData();
+    ~RecvNotificationData()                                      = default;
 
     [[nodiscard]] static CapSlotOf<BoundNotifWaiterData> create_bound_notif_waiter(
         CapSlotRefOf<RecvNotificationData>& self, Thread* owner);
@@ -351,7 +357,8 @@ struct BoundFaultEpData {
     std::uint64_t    mode{0};
     Thread*          owner{nullptr};
 
-    BoundFaultEpData(RefPtr<Endpoint> ep, std::uint64_t b, std::uint64_t m, Thread* own) noexcept;
+    BoundFaultEpData(RefPtr<Endpoint> ep, std::uint64_t b, std::uint64_t m, Thread* own) noexcept
+        : endpoint(std::move(ep)), badge(b), mode(m), owner(own) {}
     BoundFaultEpData(const BoundFaultEpData&) = delete;
     BoundFaultEpData(BoundFaultEpData&& other) noexcept
         : endpoint(std::move(other.endpoint)),

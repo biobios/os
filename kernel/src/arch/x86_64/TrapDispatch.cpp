@@ -107,7 +107,7 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
     current->fault_addr = fault_addr;
 
     Endpoint* ep = current->resolve_fault_ep(static_cast<std::uint8_t>(vec));
-    if (ep && ep->is_server_alive()) {
+    if (ep) {
         std::uint64_t fbadge = current->get_fault_badge();
         current->ipc_badge = fbadge;
         current->reply_grant_allowed = false;

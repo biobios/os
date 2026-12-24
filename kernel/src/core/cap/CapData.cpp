@@ -48,67 +48,6 @@ void RefTraits<PciDeviceEntry>::release(PciDeviceEntry* ptr)       { ptr->releas
 
 // --- 固有ライフサイクルフックを持つ通常 *Data ---
 
-RecvEndpointData::RecvEndpointData(RefPtr<Endpoint> ep) noexcept
-    : endpoint(std::move(ep)) {
-    if (endpoint) {
-        endpoint->on_recv_cap_created();
-    }
-}
-
-RecvEndpointData::RecvEndpointData(const RecvEndpointData& other) noexcept
-    : endpoint(other.endpoint) {
-    if (endpoint) {
-        endpoint->on_recv_cap_created();
-    }
-}
-
-RecvEndpointData::~RecvEndpointData() {
-    if (endpoint) {
-        endpoint->on_recv_cap_destroyed();
-    }
-}
-
-SendEndpointData::SendEndpointData(RefPtr<Endpoint> ep,
-                                   std::uint64_t b, std::uint64_t m) noexcept
-    : endpoint(std::move(ep)), badge(b), mode(m) {
-    if (endpoint) {
-        endpoint->on_send_cap_created();
-    }
-}
-
-SendEndpointData::SendEndpointData(const SendEndpointData& other) noexcept
-    : endpoint(other.endpoint), badge(other.badge), mode(other.mode) {
-    if (endpoint) {
-        endpoint->on_send_cap_created();
-    }
-}
-
-SendEndpointData::~SendEndpointData() {
-    if (endpoint) {
-        endpoint->on_send_cap_destroyed();
-    }
-}
-
-RecvNotificationData::RecvNotificationData(RefPtr<Notification> n) noexcept
-    : notification(std::move(n)) {
-    if (notification) {
-        notification->on_recv_cap_created();
-    }
-}
-
-RecvNotificationData::RecvNotificationData(const RecvNotificationData& other) noexcept
-    : notification(other.notification) {
-    if (notification) {
-        notification->on_recv_cap_created();
-    }
-}
-
-RecvNotificationData::~RecvNotificationData() {
-    if (notification) {
-        notification->on_recv_cap_destroyed();
-    }
-}
-
 IRQHandlerData::IRQHandlerData(std::uint64_t vec, IRQHandler* h) noexcept
     : vector(vec),
       handler(h ? h : (vec < 256 ? &g_irq_handlers[vec] : nullptr)) {
@@ -250,19 +189,9 @@ BoundVSpaceData::~BoundVSpaceData() {
     }
 }
 
-BoundFaultEpData::BoundFaultEpData(RefPtr<Endpoint> ep, std::uint64_t b, std::uint64_t m, Thread* own) noexcept
-    : endpoint(std::move(ep)), badge(b), mode(m), owner(own) {
-    if (endpoint) {
-        endpoint->on_send_cap_created();
-    }
-}
-
 BoundFaultEpData::~BoundFaultEpData() {
     if (owner) {
         Thread::on_fault_ep_cslot_released(owner, endpoint.get());
-    }
-    if (endpoint) {
-        endpoint->on_send_cap_destroyed();
     }
 }
 
