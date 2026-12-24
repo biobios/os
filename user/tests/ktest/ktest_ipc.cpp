@@ -3552,5 +3552,382 @@ static void run_ipc_cap_transfer_semantics_tests() {
 
 REGISTER_TEST_SUITE("ipc/ipc_cap_transfer_semantics", run_ipc_cap_transfer_semantics_tests);
 
+// ===========================================================================
+// Issue 0134: IPC Waiter Cap Retention & Revoke Auto-Cancel Tests
+// ===========================================================================
+
+static volatile std::uint32_t g_wcr_ep = 0;
+static volatile std::int64_t g_wcr_res = -999;
+static volatile std::uint64_t g_wcr_val = 0;
+static volatile std::uint32_t g_wcr_srv_ep = 0;
+static volatile std::int64_t g_wcr_srv_res = -999;
+static volatile std::uint64_t g_wcr_srv_val = 0;
+static volatile std::uint64_t g_wcr_srv_reply_val = 0xCAFEULL;
+
+static void wcr_call_worker() {
+    auto res = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call), g_wcr_ep, 0x1234ULL, 0x5678ULL);
+    g_wcr_res = res.code;
+    g_wcr_val = res.rsi;
+    worker_exit();
+}
+
+static void wcr_recv_worker() {
+    auto res = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Recv), g_wcr_ep);
+    g_wcr_res = res.code;
+    g_wcr_val = res.rsi;
+    if (res.code == 0) {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, 0xCAFEULL);
+    }
+    worker_exit();
+}
+
+static void wcr_srv_worker() {
+    auto res = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Recv), g_wcr_srv_ep);
+    g_wcr_srv_res = res.code;
+    g_wcr_srv_val = res.rsi;
+    if (res.code == 0) {
+        oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Reply), 0, g_wcr_srv_reply_val);
+    }
+    worker_exit();
+}
+
+static void run_ipc_waiter_cap_retention_tests() {
+    oz::sys_debug_print("\n\r--- IPC Waiter Cap Retention & Revoke Auto-Cancel (Issue 0134) Tests ---\n\r");
+
+    // Helper: mint/copy a cap into a fresh slot
+    auto copy_cap = [](std::uint32_t src) -> std::uint32_t {
+        std::uint32_t dst = oz::g_slot_allocator.allocate_one();
+        clear_slot(dst);
+        int rc = oz::sys_cap_copy(dst, src, oz::CapRights::ALL.raw());
+        return (rc == 0) ? dst : oz::INVALID_CAP_ID;
+    };
+
+    // (1) BlockedOnCall: Revoke child, parent, and RecvEndpoint ancestor cancel waiter with SYS_ERR_CANCELLED
+    {
+        bool ok = true;
+        for (int mode = 0; mode < 3; ++mode) {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t ep_c_child = copy_cap(ep_c);
+            std::uint32_t bn_s = 0, bn_r = 0;
+            oz::sys_notification_create_pair(oz::CAP_RAM, &bn_s, &bn_r);
+
+            g_wcr_ep = ep_c_child;
+            g_wcr_res = -999;
+            std::uint32_t wt = ktest_make_worker(wcr_call_worker, 0x701000000000ULL + static_cast<std::uint64_t>(mode) * 0x1000000ULL);
+            std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_sched_node_bind_notification(wb, bn_s, 0x55ULL, 0);
+            oz::sys_tcb_bind_sched_node(wt, wb);
+            std::uint64_t drain = 0;
+            oz::sys_notification_poll(bn_r, &drain);
+
+            SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+            std::uint32_t target = (mode == 0) ? ep_c_child : (mode == 1 ? ep_c : ep_s);
+            int rev_rc = oz::sys_cap_revoke(target);
+
+            std::uint64_t bn_lo = 0;
+            int bn_poll = oz::sys_notification_poll(bn_r, &bn_lo);
+            auto nb_recv = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
+            std::int64_t expected_nb = (mode == 2) ? oz::SYS_ERR_PEER_CLOSED : oz::SYS_ERR_WOULDBLOCK;
+            SchedResult r_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+            oz::sys_cap_delete(wb);
+            oz::sys_cap_delete(wt);
+            oz::sys_cap_delete(bn_s);
+            oz::sys_cap_delete(bn_r);
+            oz::sys_cap_delete(ep_c_child);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+
+            ok = ok && r_blk.reason == SchedReason::BLOCKED && rev_rc == 0 &&
+                 bn_poll == 0 && bn_lo == 0x55ULL &&
+                 nb_recv.code == expected_nb &&
+                 r_woke.reason == SchedReason::ORPHANED &&
+                 g_wcr_res == oz::SYS_ERR_CANCELLED;
+        }
+        TEST_REPORT("KTEST", "WaiterCap [1/5] BlockedOnCall revoked via child/parent/RecvEndpoint cancels with SYS_ERR_CANCELLED", ok);
+    }
+
+    // (2) BlockedOnCall: Delete parent keeps wait alive; ancestor Revoke cancels reparented waiter
+    {
+        // (2a) Delete ep_c_child keeps wait alive, rendezvous completes normally
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t ep_c_child = copy_cap(ep_c);
+
+        g_wcr_ep = ep_c_child;
+        g_wcr_res = -999;
+        g_wcr_val = 0;
+        std::uint32_t wt = ktest_make_worker(wcr_call_worker, 0x701003000000ULL);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt, wb);
+        SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+        oz::sys_cap_delete(ep_c_child);
+        SchedResult r_still = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+        g_wcr_srv_ep = ep_s;
+        g_wcr_srv_res = -999;
+        g_wcr_srv_val = 0;
+        g_wcr_srv_reply_val = 0xABCDULL;
+        std::uint32_t st = ktest_make_worker(wcr_srv_worker, 0x70100E000000ULL);
+        std::uint32_t sb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(st, sb);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, sb, 50000);
+        SchedResult r_done = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, sb, 50000);
+
+        oz::sys_cap_delete(sb);
+        oz::sys_cap_delete(st);
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(wt);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        bool cont_ok = (r_blk.reason == SchedReason::BLOCKED &&
+                        r_still.reason == SchedReason::BLOCKED &&
+                        g_wcr_srv_res == 0 && g_wcr_srv_val == 0x1234ULL &&
+                        r_done.reason == SchedReason::ORPHANED &&
+                        g_wcr_res == 0 && g_wcr_val == 0xABCDULL);
+
+        // (2b) Delete ep_c_child2, then Revoke ancestor ep_c cancels reparented waiter
+        std::uint32_t ep_c2 = 0, ep_s2 = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c2, &ep_s2);
+        std::uint32_t ep_c2_child = copy_cap(ep_c2);
+        g_wcr_ep = ep_c2_child;
+        g_wcr_res = -999;
+        std::uint32_t wt2 = ktest_make_worker(wcr_call_worker, 0x701004000000ULL);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_delete(ep_c2_child);
+        int rev_anc = oz::sys_cap_revoke(ep_c2);
+        SchedResult r_woke2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+        oz::sys_cap_delete(ep_c2);
+        oz::sys_cap_delete(ep_s2);
+
+        TEST_REPORT("KTEST", "WaiterCap [2/5] BlockedOnCall survives parent Delete and cancels on ancestor Revoke",
+                    cont_ok && rev_anc == 0 && r_woke2.reason == SchedReason::ORPHANED &&
+                    g_wcr_res == oz::SYS_ERR_CANCELLED);
+    }
+
+    // (3) BlockedOnRecv: Revoke child or parent RecvEndpoint cancels waiter with SYS_ERR_CANCELLED
+    {
+        bool ok = true;
+        for (int mode = 0; mode < 2; ++mode) {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t ep_s_child = copy_cap(ep_s);
+            std::uint32_t bn_s = 0, bn_r = 0;
+            oz::sys_notification_create_pair(oz::CAP_RAM, &bn_s, &bn_r);
+
+            g_wcr_ep = ep_s_child;
+            g_wcr_res = -999;
+            std::uint32_t wt = ktest_make_worker(wcr_recv_worker, 0x701005000000ULL + static_cast<std::uint64_t>(mode) * 0x1000000ULL);
+            std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_sched_node_bind_notification(wb, bn_s, 0x66ULL, 0);
+            oz::sys_tcb_bind_sched_node(wt, wb);
+            std::uint64_t drain = 0;
+            oz::sys_notification_poll(bn_r, &drain);
+
+            SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+            int rev_rc = oz::sys_cap_revoke(mode == 0 ? ep_s_child : ep_s);
+
+            std::uint64_t bn_lo = 0;
+            int bn_poll = oz::sys_notification_poll(bn_r, &bn_lo);
+            auto nb_call = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, true), ep_c, 1);
+            std::int64_t expected_nb = (mode == 1) ? oz::SYS_ERR_INVALID_CPTR : oz::SYS_ERR_WOULDBLOCK;
+            SchedResult r_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+            oz::sys_cap_delete(wb);
+            oz::sys_cap_delete(wt);
+            oz::sys_cap_delete(bn_s);
+            oz::sys_cap_delete(bn_r);
+            oz::sys_cap_delete(ep_s_child);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+
+            ok = ok && r_blk.reason == SchedReason::BLOCKED && rev_rc == 0 &&
+                 bn_poll == 0 && bn_lo == 0x66ULL &&
+                 nb_call.code == expected_nb &&
+                 r_woke.reason == SchedReason::ORPHANED &&
+                 g_wcr_res == oz::SYS_ERR_CANCELLED;
+        }
+        TEST_REPORT("KTEST", "WaiterCap [3/5] BlockedOnRecv revoked via child/parent cancels with SYS_ERR_CANCELLED", ok);
+    }
+
+    // (4) BlockedOnRecv: Delete parent keeps wait alive; ancestor Revoke cancels reparented waiter
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t ep_s_child = copy_cap(ep_s);
+
+        g_wcr_ep = ep_s_child;
+        g_wcr_res = -999;
+        g_wcr_val = 0;
+        std::uint32_t wt = ktest_make_worker(wcr_recv_worker, 0x701007000000ULL);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt, wb);
+        SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+        oz::sys_cap_delete(ep_s_child);
+        SchedResult r_still = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+        auto cli_call = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, true), ep_c, 0x7777ULL);
+        SchedResult r_done = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(wt);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        bool cont_ok = (r_blk.reason == SchedReason::BLOCKED &&
+                        r_still.reason == SchedReason::BLOCKED &&
+                        cli_call.code == 0 && cli_call.rsi == 0xCAFEULL &&
+                        r_done.reason == SchedReason::ORPHANED &&
+                        g_wcr_res == 0 && g_wcr_val == 0x7777ULL);
+
+        std::uint32_t ep_c2 = 0, ep_s2 = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c2, &ep_s2);
+        std::uint32_t ep_s2_child = copy_cap(ep_s2);
+        g_wcr_ep = ep_s2_child;
+        g_wcr_res = -999;
+        std::uint32_t wt2 = ktest_make_worker(wcr_recv_worker, 0x701008000000ULL);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_delete(ep_s2_child);
+        int rev_anc = oz::sys_cap_revoke(ep_s2);
+        SchedResult r_woke2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+        oz::sys_cap_delete(ep_c2);
+        oz::sys_cap_delete(ep_s2);
+
+        TEST_REPORT("KTEST", "WaiterCap [4/5] BlockedOnRecv survives parent Delete and cancels on ancestor Revoke",
+                    cont_ok && rev_anc == 0 && r_woke2.reason == SchedReason::ORPHANED &&
+                    g_wcr_res == oz::SYS_ERR_CANCELLED);
+    }
+
+    // (5) No leak after rendezvous wake & TCBOp::CancelIPC + clean RamObject teardown
+    {
+        std::uint32_t test_ram = oz::sys_ram_slice(oz::CAP_RAM, 4);
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(test_ram, &ep_c, &ep_s);
+        std::uint32_t ep_c_child = copy_cap(ep_c);
+        std::uint32_t ep_s_child = copy_cap(ep_s);
+
+        std::uint32_t ep2_c = 0, ep2_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep2_c, &ep2_s);
+
+        std::uint32_t wt = ktest_make_worker(wcr_call_worker, 0x701009000000ULL);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt, wb);
+
+        // (5a) send wait -> rendezvous wake via dedicated server worker
+        g_wcr_ep = ep_c_child;
+        g_wcr_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+        g_wcr_srv_ep = ep_s;
+        g_wcr_srv_res = -999;
+        g_wcr_srv_reply_val = 0x11ULL;
+        std::uint32_t st1 = ktest_make_worker(wcr_srv_worker, 0x70100F000000ULL);
+        std::uint32_t sb1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(st1, sb1);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, sb1, 50000);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, sb1, 50000);
+        bool send_rdv_ok = (g_wcr_srv_res == 0 && g_wcr_res == 0 && g_wcr_val == 0x11ULL);
+        oz::sys_cap_delete(sb1);
+        oz::sys_cap_delete(st1);
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(wt);
+
+        // (5b) recv wait -> rendezvous wake
+        std::uint32_t wt2 = ktest_make_worker(wcr_recv_worker, 0x70100A000000ULL);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        g_wcr_ep = ep_s_child;
+        g_wcr_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        auto c2 = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call, true), ep_c, 0x22ULL);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+
+        // (5c) send wait -> CancelIPC
+        std::uint32_t wt3 = ktest_make_worker(wcr_call_worker, 0x70100B000000ULL);
+        std::uint32_t wb3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt3, wb3);
+        g_wcr_ep = ep_c_child;
+        g_wcr_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb3, 50000);
+        int cancel_s = oz::sys_tcb_cancel_ipc(wt3);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb3, 50000);
+        oz::sys_cap_delete(wb3);
+        oz::sys_cap_delete(wt3);
+
+        // (5d) recv wait -> CancelIPC
+        std::uint32_t wt4 = ktest_make_worker(wcr_recv_worker, 0x70100C000000ULL);
+        std::uint32_t wb4 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt4, wb4);
+        g_wcr_ep = ep_s_child;
+        g_wcr_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb4, 50000);
+        int cancel_r = oz::sys_tcb_cancel_ipc(wt4);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb4, 50000);
+        oz::sys_cap_delete(wb4);
+        oz::sys_cap_delete(wt4);
+
+        // (5e) Verify revoking old ep_c_child/ep_s_child doesn't affect an active waiter on ep2
+        std::uint32_t wt5 = ktest_make_worker(wcr_call_worker, 0x70100D000000ULL);
+        std::uint32_t wb5 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt5, wb5);
+        g_wcr_ep = ep2_c;
+        g_wcr_res = -999;
+        g_wcr_val = 0;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb5, 50000);
+        oz::sys_cap_revoke(ep_c_child);
+        oz::sys_cap_revoke(ep_s_child);
+        SchedResult ep2_still = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb5, 50000);
+
+        g_wcr_srv_ep = ep2_s;
+        g_wcr_srv_res = -999;
+        g_wcr_srv_reply_val = 0x55ULL;
+        std::uint32_t st5 = ktest_make_worker(wcr_srv_worker, 0x701018000000ULL);
+        std::uint32_t sb5 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(st5, sb5);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, sb5, 50000);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb5, 50000);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, sb5, 50000);
+
+        oz::sys_cap_delete(sb5);
+        oz::sys_cap_delete(st5);
+        oz::sys_cap_delete(wb5);
+        oz::sys_cap_delete(wt5);
+        oz::sys_cap_delete(ep2_c);
+        oz::sys_cap_delete(ep2_s);
+        oz::sys_cap_delete(ep_c_child);
+        oz::sys_cap_delete(ep_s_child);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+        oz::sys_cap_delete(test_ram);
+
+        TEST_REPORT("KTEST", "WaiterCap [5/5] No leak after rendezvous/CancelIPC and clean Endpoint/RamObject teardown",
+                    send_rdv_ok && c2.code == 0 &&
+                    cancel_s == 0 && cancel_r == 0 &&
+                    ep2_still.reason == SchedReason::BLOCKED &&
+                    g_wcr_srv_res == 0 && g_wcr_res == 0 && g_wcr_val == 0x55ULL);
+    }
+}
+
+REGISTER_TEST_SUITE("ipc/waiter_cap_retention", run_ipc_waiter_cap_retention_tests);
+
 } // namespace
 } // namespace oz::ktest

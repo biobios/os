@@ -275,5 +275,180 @@ static void run_notification_redesign_tests() {
 
 REGISTER_TEST_SUITE("notif/notification_redesign", run_notification_redesign_tests);
 
+// =============================================================================
+// Issue 0134: Notification Waiter Cap Retention & Revoke Auto-Cancel Tests
+// =============================================================================
+
+static void run_notif_waiter_cap_retention_tests() {
+    oz::sys_debug_print("\n\r--- Notification Waiter Cap Retention & Revoke Auto-Cancel (Issue 0134) Tests ---\n\r");
+
+    auto copy_cap = [](std::uint32_t src) -> std::uint32_t {
+        std::uint32_t dst = oz::g_slot_allocator.allocate_one();
+        clear_slot(dst);
+        int rc = oz::sys_cap_copy(dst, src, oz::CapRights::ALL.raw());
+        return (rc == 0) ? dst : oz::INVALID_CAP_ID;
+    };
+
+    // [1/3] Revoke child or parent RecvNotification cancels BlockedOnNotif with SYS_ERR_CANCELLED
+    {
+        bool ok = true;
+        for (int mode = 0; mode < 2; ++mode) {
+            std::uint32_t s = 0, r = 0;
+            oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
+            std::uint32_t r_child = copy_cap(r);
+
+            g_n107_wait_notif = r_child;
+            g_n107_wait_res = -999;
+            g_n107_wait_lo = 0xDEAD;
+            g_n107_wait_hi = 0xBEEF;
+            std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x701010000000ULL + static_cast<std::uint64_t>(mode) * 0x1000000ULL);
+            std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+            oz::sys_tcb_bind_sched_node(wt, wb);
+            SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+            int rev_rc = oz::sys_cap_revoke(mode == 0 ? r_child : r);
+            SchedResult r_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+            // Subsequent signal must stay buffered (waiter detached from queue);
+            // when mode == 1, revoking parent `r` also revoked its child `s`.
+            int sig_rc = oz::sys_notification_signal(s, 0x1357ULL, 0x2468ULL);
+            std::uint64_t lo = 0, hi = 0;
+            int poll_rc = oz::sys_notification_poll(r, &lo, &hi);
+            bool after_ok = (mode == 0)
+                ? (sig_rc == 0 && poll_rc == 0 && lo == 0x1357ULL && hi == 0x2468ULL)
+                : (sig_rc == oz::SYS_ERR_INVALID_CPTR && poll_rc == oz::SYS_ERR_WOULDBLOCK);
+
+            oz::sys_cap_delete(wb);
+            oz::sys_cap_delete(wt);
+            oz::sys_cap_delete(r_child);
+            oz::sys_cap_delete(s);
+            oz::sys_cap_delete(r);
+
+            ok = ok && r_blk.reason == SchedReason::BLOCKED && rev_rc == 0 &&
+                 r_woke.reason == SchedReason::ORPHANED &&
+                 g_n107_wait_res == oz::SYS_ERR_CANCELLED &&
+                 g_n107_wait_lo == 0 && g_n107_wait_hi == 0 &&
+                 after_ok;
+        }
+        TEST_REPORT("KTEST", "NotifWaiterCap [1/3] BlockedOnNotif revoked via child/parent cancels with SYS_ERR_CANCELLED", ok);
+    }
+
+    // [2/3] Delete parent keeps wait alive; ancestor Revoke cancels reparented waiter
+    {
+        std::uint32_t s = 0, r = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
+        std::uint32_t r_child = copy_cap(r);
+
+        g_n107_wait_notif = r_child;
+        g_n107_wait_res = -999;
+        g_n107_wait_lo = 0;
+        g_n107_wait_hi = 0;
+        std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x701012000000ULL);
+        std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt, wb);
+        SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+        oz::sys_cap_delete(r_child);
+        SchedResult r_still = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+        oz::sys_notification_signal(s, 0x1111ULL, 0x2222ULL);
+        SchedResult r_done = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+
+        oz::sys_cap_delete(wb);
+        oz::sys_cap_delete(wt);
+        oz::sys_cap_delete(s);
+        oz::sys_cap_delete(r);
+
+        bool cont_ok = (r_blk.reason == SchedReason::BLOCKED &&
+                        r_still.reason == SchedReason::BLOCKED &&
+                        r_done.reason == SchedReason::ORPHANED &&
+                        g_n107_wait_res == 0 &&
+                        g_n107_wait_lo == 0x1111ULL && g_n107_wait_hi == 0x2222ULL);
+
+        std::uint32_t s2 = 0, r2 = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &s2, &r2);
+        std::uint32_t r2_child = copy_cap(r2);
+        g_n107_wait_notif = r2_child;
+        g_n107_wait_res = -999;
+        std::uint32_t wt2 = ktest_make_worker(n107_wait_worker, 0x701013000000ULL);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_delete(r2_child);
+        int rev_anc = oz::sys_cap_revoke(r2);
+        SchedResult r_woke2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+        oz::sys_cap_delete(s2);
+        oz::sys_cap_delete(r2);
+
+        TEST_REPORT("KTEST", "NotifWaiterCap [2/3] BlockedOnNotif survives parent Delete and cancels on ancestor Revoke",
+                    cont_ok && rev_anc == 0 && r_woke2.reason == SchedReason::ORPHANED &&
+                    g_n107_wait_res == oz::SYS_ERR_CANCELLED);
+    }
+
+    // [3/3] No leak after signal wake & TCBOp::CancelIPC + clean Notification/RamObject teardown
+    {
+        std::uint32_t test_ram = oz::sys_ram_slice(oz::CAP_RAM, 4);
+        std::uint32_t r = oz::sys_notification_create(test_ram);
+        std::uint32_t s = oz::sys_notification_create_sender(r);
+        std::uint32_t r_child = copy_cap(r);
+
+        std::uint32_t s2 = 0, r2 = 0;
+        oz::sys_notification_create_pair(oz::CAP_RAM, &s2, &r2);
+
+        // Wait -> signal wake
+        std::uint32_t wt1 = ktest_make_worker(n107_wait_worker, 0x701014000000ULL);
+        std::uint32_t wb1 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt1, wb1);
+        g_n107_wait_notif = r_child;
+        g_n107_wait_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb1, 50000);
+        oz::sys_notification_signal(s, 0x42ULL, 0ULL);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb1, 50000);
+        oz::sys_cap_delete(wb1);
+        oz::sys_cap_delete(wt1);
+
+        // Wait -> CancelIPC
+        std::uint32_t wt2 = ktest_make_worker(n107_wait_worker, 0x701015000000ULL);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        g_n107_wait_notif = r_child;
+        g_n107_wait_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        int cancel_rc = oz::sys_tcb_cancel_ipc(wt2);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+
+        // Park wt3 on r2 and verify revoking old r_child doesn't interfere
+        std::uint32_t wt3 = ktest_make_worker(n107_wait_worker, 0x701016000000ULL);
+        std::uint32_t wb3 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt3, wb3);
+        g_n107_wait_notif = r2;
+        g_n107_wait_res = -999;
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb3, 50000);
+        oz::sys_cap_revoke(r_child);
+        SchedResult r2_still = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb3, 50000);
+        oz::sys_notification_signal(s2, 0x99ULL, 0x88ULL);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb3, 50000);
+
+        oz::sys_cap_delete(wb3);
+        oz::sys_cap_delete(wt3);
+        oz::sys_cap_delete(s2);
+        oz::sys_cap_delete(r2);
+        oz::sys_cap_delete(r_child);
+        oz::sys_cap_delete(s);
+        oz::sys_cap_delete(r);
+        oz::sys_cap_delete(test_ram);
+
+        TEST_REPORT("KTEST", "NotifWaiterCap [3/3] No leak after signal/CancelIPC and clean Notification/RamObject teardown",
+                    cancel_rc == 0 && r2_still.reason == SchedReason::BLOCKED &&
+                    g_n107_wait_res == 0 && g_n107_wait_lo == 0x99ULL && g_n107_wait_hi == 0x88ULL);
+    }
+}
+
+REGISTER_TEST_SUITE("notif/waiter_cap_retention", run_notif_waiter_cap_retention_tests);
+
 } // namespace
 } // namespace oz::ktest

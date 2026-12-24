@@ -181,6 +181,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             std::declval<CapSlotRefOf<PageTableData>&>(), static_cast<Thread*>(nullptr))), BoundVSpaceSlot>);
         static_assert(std::is_same_v<decltype(SendEndpointData::create_bound_fault_ep(
             std::declval<CapSlotRefOf<SendEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundFaultEpSlot>);
+        static_assert(std::is_same_v<decltype(SendEndpointData::create_bound_send_waiter(
+            std::declval<CapSlotRefOf<SendEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundSendWaiterSlot>);
+        static_assert(std::is_same_v<decltype(RecvEndpointData::create_bound_recv_waiter(
+            std::declval<CapSlotRefOf<RecvEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundRecvWaiterSlot>);
+        static_assert(std::is_same_v<decltype(RecvNotificationData::create_bound_notif_waiter(
+            std::declval<CapSlotRefOf<RecvNotificationData>&>(), static_cast<Thread*>(nullptr))), BoundNotifWaiterSlot>);
         static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_own_sched(
             std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<Thread*>(nullptr))), BoundOwnSchedSlot>);
         static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_callee_sched(
@@ -215,6 +221,15 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         auto can_call_fault_ep = []<typename S, typename O>(S*, O*) consteval -> bool {
             return requires(S& s, O* o) { SendEndpointData::create_bound_fault_ep(s, o); };
         };
+        auto can_call_send_waiter = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SendEndpointData::create_bound_send_waiter(s, o); };
+        };
+        auto can_call_recv_waiter = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { RecvEndpointData::create_bound_recv_waiter(s, o); };
+        };
+        auto can_call_notif_waiter = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { RecvNotificationData::create_bound_notif_waiter(s, o); };
+        };
         static_assert(!can_call_vspace(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_call_vspace(static_cast<CapSlotRefOf<const PageTableData>*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_call_vspace(static_cast<CapSlotRefOf<PageTableData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
@@ -224,6 +239,12 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(!can_call_ioas(static_cast<CapSlotRefOf<IOPageTableData>*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
         static_assert(!can_call_notif(static_cast<CapSlotRefOf<SendNotificationData>*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_call_fault_ep(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_send_waiter(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_send_waiter(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_recv_waiter(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_recv_waiter(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_notif_waiter(static_cast<CapSlotRefOf<SendNotificationData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_notif_waiter(static_cast<CapSlotRefOf<RecvNotificationData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
 
         // 3-state SchedNodeState enum values
         static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_START) == 0);
@@ -1520,7 +1541,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(check_cloneable(static_cast<RecvNotificationData*>(nullptr)));
         static_assert(check_cloneable(static_cast<IRQHandlerData*>(nullptr)));
 
-        // 8 move-only CapData types (PlaceholderData + 7 Bound*Data)
+        // 11 move-only CapData types (PlaceholderData + 10 Bound*Data)
         static_assert(check_move_only(static_cast<PlaceholderData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundVSpaceData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundFaultEpData*>(nullptr)));
@@ -1529,6 +1550,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(check_move_only(static_cast<BoundIoasData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundDeviceIrqData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundIrqSchedData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundSendWaiterData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundRecvWaiterData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundNotifWaiterData*>(nullptr)));
 
         // Bound* CapTypes must NOT be exposed in to_retype_cap_type() or treated as internal CDT nodes
         constexpr CapType bound_types[] = {
@@ -1539,6 +1563,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CapType::BoundIommuGroupIoas,
             CapType::BoundDeviceIrq,
             CapType::BoundIrqSched,
+            CapType::BoundSendWaiter,
+            CapType::BoundRecvWaiter,
+            CapType::BoundNotifWaiter,
         };
         for (CapType bt : bound_types) {
             if (to_retype_cap_type(static_cast<std::uint32_t>(bt)) != CapType::Null) return 440;
@@ -2116,6 +2143,175 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
             bound_vs.reset();
             test_ram->reset();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 15: Bound*WaiterData retention, revoke cancel, delete reparent & detach
+    // -------------------------------------------------------------------------
+    {
+        // 15a. BoundSendWaiterData: refcount +1, cap_count unchanged, revoke cancels, delete reparents, detach frees
+        {
+            Thread wt(0);
+            Endpoint ep{};
+            CapSlot send_parent = CapSlot::create<SendEndpointData>(
+                nullptr, CapRights::ALL, retain_embedded(&ep), 0x11ULL, 0ULL);
+            auto send_child = send_parent.derive();
+            if (!send_child) return 610;
+            auto send_child_ref = CapSlotRefOf<SendEndpointData>::try_from(*send_child);
+            if (!send_child_ref) return 611;
+
+            const std::uint32_t rc_before = ep.get_ref_count();
+            const std::uint32_t sc_before = ep.send_cap_count();
+            const std::uint32_t rvc_before = ep.recv_cap_count();
+
+            wt.state = ThreadState::BlockedOnCall;
+            wt.blocking_ep = &ep;
+            wt.ipc_wait_cslot = SendEndpointData::create_bound_send_waiter(*send_child_ref, &wt);
+            ep.add_send_waiter(&wt);
+
+            if (wt.ipc_wait_cslot.type() != CapType::BoundSendWaiter) return 612;
+            if (ep.get_ref_count() != rc_before + 1) return 613;
+            if (ep.send_cap_count() != sc_before || ep.recv_cap_count() != rvc_before) return 614;
+
+            // Delete child -> reparented to send_parent, wait continues
+            send_child->reset();
+            if (wt.state != ThreadState::BlockedOnCall || wt.blocking_ep != &ep ||
+                !ep.has_send_waiters() || wt.ipc_wait_cslot.is_null() ||
+                wt.ipc_wait_cslot.cdt().parent() != send_parent.cdt().cdt_header()) {
+                return 615;
+            }
+
+            // Revoke send_parent -> cancels wait and releases waiter slot
+            send_parent.revoke_children();
+            if (wt.state != ThreadState::Runnable || wt.blocking_ep != nullptr ||
+                ep.has_send_waiters() || !wt.ipc_wait_cslot.is_null() ||
+                ep.get_ref_count() != rc_before - 1) {
+                return 616;
+            }
+
+            // detach_ipc_wait_state() releases ipc_wait_cslot without leak
+            auto send_parent_ref = CapSlotRefOf<SendEndpointData>::try_from(send_parent);
+            if (!send_parent_ref) return 617;
+            const std::uint32_t rc_detach = ep.get_ref_count();
+            wt.state = ThreadState::BlockedOnCall;
+            wt.blocking_ep = &ep;
+            wt.ipc_wait_cslot = SendEndpointData::create_bound_send_waiter(*send_parent_ref, &wt);
+            ep.add_send_waiter(&wt);
+            if (ep.get_ref_count() != rc_detach + 1) return 618;
+            if (!wt.detach_ipc_wait_state()) return 619;
+            if (!wt.ipc_wait_cslot.is_null() || ep.has_send_waiters() || ep.get_ref_count() != rc_detach) {
+                return 620;
+            }
+            send_parent.reset();
+            if (ep.get_ref_count() != 1) return 621;
+        }
+
+        // 15b. BoundRecvWaiterData: refcount +1, cap_count unchanged, revoke cancels, delete reparents, detach frees
+        {
+            Thread wt(0);
+            Endpoint ep{};
+            CapSlot recv_parent = CapSlot::create<RecvEndpointData>(
+                nullptr, CapRights::ALL, retain_embedded(&ep));
+            auto recv_child = recv_parent.derive();
+            if (!recv_child) return 622;
+            auto recv_child_ref = CapSlotRefOf<RecvEndpointData>::try_from(*recv_child);
+            if (!recv_child_ref) return 623;
+
+            const std::uint32_t rc_before = ep.get_ref_count();
+            const std::uint32_t sc_before = ep.send_cap_count();
+            const std::uint32_t rvc_before = ep.recv_cap_count();
+
+            wt.state = ThreadState::BlockedOnRecv;
+            wt.blocking_ep = &ep;
+            wt.ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(*recv_child_ref, &wt);
+            ep.add_recv_waiter(&wt);
+
+            if (wt.ipc_wait_cslot.type() != CapType::BoundRecvWaiter) return 624;
+            if (ep.get_ref_count() != rc_before + 1) return 625;
+            if (ep.send_cap_count() != sc_before || ep.recv_cap_count() != rvc_before) return 626;
+
+            recv_child->reset();
+            if (wt.state != ThreadState::BlockedOnRecv || wt.blocking_ep != &ep ||
+                !ep.has_recv_waiters() || wt.ipc_wait_cslot.is_null() ||
+                wt.ipc_wait_cslot.cdt().parent() != recv_parent.cdt().cdt_header()) {
+                return 627;
+            }
+
+            recv_parent.revoke_children();
+            if (wt.state != ThreadState::Runnable || wt.blocking_ep != nullptr ||
+                ep.has_recv_waiters() || !wt.ipc_wait_cslot.is_null() ||
+                ep.get_ref_count() != rc_before - 1) {
+                return 628;
+            }
+
+            auto recv_parent_ref = CapSlotRefOf<RecvEndpointData>::try_from(recv_parent);
+            if (!recv_parent_ref) return 629;
+            const std::uint32_t rc_detach = ep.get_ref_count();
+            wt.state = ThreadState::BlockedOnRecv;
+            wt.blocking_ep = &ep;
+            wt.ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(*recv_parent_ref, &wt);
+            ep.add_recv_waiter(&wt);
+            if (ep.get_ref_count() != rc_detach + 1) return 630;
+            if (!wt.detach_ipc_wait_state()) return 631;
+            if (!wt.ipc_wait_cslot.is_null() || ep.has_recv_waiters() || ep.get_ref_count() != rc_detach) {
+                return 632;
+            }
+            recv_parent.reset();
+            if (ep.get_ref_count() != 1) return 633;
+        }
+
+        // 15c. BoundNotifWaiterData: refcount +1, recv_cap_count unchanged, revoke cancels, delete reparents, detach frees
+        {
+            Thread wt(0);
+            Notification notif{};
+            CapSlot notif_parent = CapSlot::create<RecvNotificationData>(
+                nullptr, CapRights::ALL, retain_embedded(&notif));
+            auto notif_child = notif_parent.derive();
+            if (!notif_child) return 634;
+            auto notif_child_ref = CapSlotRefOf<RecvNotificationData>::try_from(*notif_child);
+            if (!notif_child_ref) return 635;
+
+            const std::uint32_t rc_before = notif.get_ref_count();
+            const std::uint32_t rvc_before = notif.recv_cap_count();
+
+            wt.state = ThreadState::BlockedOnNotif;
+            wt.blocking_notif = &notif;
+            wt.ipc_wait_cslot = RecvNotificationData::create_bound_notif_waiter(*notif_child_ref, &wt);
+            notif.add_waiter(&wt);
+
+            if (wt.ipc_wait_cslot.type() != CapType::BoundNotifWaiter) return 636;
+            if (notif.get_ref_count() != rc_before + 1) return 637;
+            if (notif.recv_cap_count() != rvc_before) return 638;
+
+            notif_child->reset();
+            if (wt.state != ThreadState::BlockedOnNotif || wt.blocking_notif != &notif ||
+                !notif.has_waiters() || wt.ipc_wait_cslot.is_null() ||
+                wt.ipc_wait_cslot.cdt().parent() != notif_parent.cdt().cdt_header()) {
+                return 639;
+            }
+
+            notif_parent.revoke_children();
+            if (wt.state != ThreadState::Runnable || wt.blocking_notif != nullptr ||
+                notif.has_waiters() || !wt.ipc_wait_cslot.is_null() ||
+                notif.get_ref_count() != rc_before - 1) {
+                return 640;
+            }
+
+            auto notif_parent_ref = CapSlotRefOf<RecvNotificationData>::try_from(notif_parent);
+            if (!notif_parent_ref) return 641;
+            const std::uint32_t rc_detach = notif.get_ref_count();
+            wt.state = ThreadState::BlockedOnNotif;
+            wt.blocking_notif = &notif;
+            wt.ipc_wait_cslot = RecvNotificationData::create_bound_notif_waiter(*notif_parent_ref, &wt);
+            notif.add_waiter(&wt);
+            if (notif.get_ref_count() != rc_detach + 1) return 642;
+            if (!wt.detach_ipc_wait_state()) return 643;
+            if (!wt.ipc_wait_cslot.is_null() || notif.has_waiters() || notif.get_ref_count() != rc_detach) {
+                return 644;
+            }
+            notif_parent.reset();
+            if (notif.get_ref_count() != 1) return 645;
         }
     }
 
