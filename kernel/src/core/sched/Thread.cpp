@@ -194,7 +194,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     bool needs_cleanup_t = !t->ipc_send_slot.is_null();
     auto cleanup_t_if_alive = [&]() {
         if (needs_cleanup_t && t_id != 0 && get_thread_by_id(t_id) == t) {
-            cleanup_ipc_send_slot(t);
+            cleanup_ipc_send_slot(t, /*allow_auto_revoke=*/false);
         }
     };
     consume_or_release_recv_placeholder(t);
@@ -263,7 +263,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         LeafSchedNodeKind before_kind = sched ? sched->classifyLeafSchedNode(call_b) : LeafSchedNodeKind::NotLeaf;
 
         if (caller) {
-            cleanup_ipc_send_slot(caller);
+            cleanup_ipc_send_slot(caller, /*allow_auto_revoke=*/false);
         }
         bool caller_alive = (caller_id != 0 && get_thread_by_id(caller_id) == caller);
         LeafSchedNodeKind after_kind = sched ? sched->classifyLeafSchedNode(call_b) : LeafSchedNodeKind::NotLeaf;
@@ -317,7 +317,7 @@ Thread::~Thread() {
     detach_ipc_wait_state();
     ipc_wait_cslot.reset();
     while (consume_or_release_recv_placeholder(this)) {}
-    cleanup_ipc_send_slot(this);
+    cleanup_ipc_send_slot(this, /*allow_auto_revoke=*/false);
 
     if (sched) {
         bool chain_handled = teardown_call_chain_on_death(this, true);
@@ -475,11 +475,11 @@ bool Thread::cancel_ipc_raw() {
         complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
     }
     oz::unblock_thread_raw(this);
-    cleanup_ipc_send_slot(this);
+    cleanup_ipc_send_slot(this, /*allow_auto_revoke=*/false);
     return true;
 }
 
-bool Thread::cancel_ipc() {
+bool Thread::cancel_ipc(bool allow_auto_revoke) {
     const bool was_notif = (state == ThreadState::BlockedOnNotif);
     if (!detach_ipc_wait_state()) {
         return false;
@@ -490,7 +490,7 @@ bool Thread::cancel_ipc() {
         complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
     }
     oz::unblock_thread(this);
-    cleanup_ipc_send_slot(this);
+    cleanup_ipc_send_slot(this, allow_auto_revoke);
     return true;
 }
 

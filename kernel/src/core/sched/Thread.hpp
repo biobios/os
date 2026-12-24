@@ -215,7 +215,7 @@ public:
 
     bool detach_ipc_wait_state();
     bool cancel_ipc_raw();
-    bool cancel_ipc();
+    bool cancel_ipc(bool allow_auto_revoke = false);
 
     explicit Thread(std::uint64_t id);
     ~Thread();
@@ -264,15 +264,15 @@ inline void place_recv_placeholder(Thread* tcb, CapSlot* slot) {
 
 Thread* get_thread_by_id(std::uint64_t id);
 
-inline void cleanup_ipc_send_slot(Thread* tcb) {
+inline void cleanup_ipc_send_slot(Thread* tcb, bool allow_auto_revoke = false) {
     if (!tcb) return;
-    std::uint64_t tid = tcb->id;
-    bool was_registered = (tid != 0 && get_thread_by_id(tid) == tcb);
-    bool auto_revoke = (tcb->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0;
+    bool auto_revoke = allow_auto_revoke && ((tcb->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0);
     tcb->ipc_has_send_cap = false;
     tcb->ipc_send_flags = 0;
     if (!tcb->ipc_send_slot.is_null()) {
         if (auto_revoke) {
+            std::uint64_t tid = tcb->id;
+            bool was_registered = (tid != 0 && get_thread_by_id(tid) == tcb);
             tcb->ipc_send_slot.revoke_children();
             if (was_registered && get_thread_by_id(tid) != tcb) {
                 return;

@@ -140,7 +140,7 @@ ReplyPhaseResult handle_normal_reply_phase(
         // Step 5: Uniform cleanup_ipc_send_slot, then consume placeholder & transfer cap if alive
         bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
         if (client_alive) {
-            cleanup_ipc_send_slot(client);
+            cleanup_ipc_send_slot(client, /*allow_auto_revoke=*/true);
             client_alive = (get_thread_by_id(client_id) == client);
             if (client_alive) {
                 CapSlot* client_recv_slot = consume_or_release_recv_placeholder(client);

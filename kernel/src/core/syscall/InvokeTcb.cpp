@@ -370,12 +370,12 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 } else {
                     oz::unblock_thread(target_thread);
                 }
-                cleanup_ipc_send_slot(target_thread);
+                cleanup_ipc_send_slot(target_thread, /*allow_auto_revoke=*/true);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
             auto target_pin = resolved.slot->derive_unchecked();
             (void)target_pin;
-            bool cancel_ok = target_thread->cancel_ipc();
+            bool cancel_ok = target_thread->cancel_ipc(/*allow_auto_revoke=*/true);
             if (!cancel_ok) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
