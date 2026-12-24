@@ -1513,8 +1513,9 @@ static void run_fault_handling_redesign_tests() {
             ktest_bind_tcb_fault_notif(t, fn, 0xA804ULL);
             oz::sys_tcb_bind_sched_node(t, b);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
+            oz::sys_cap_revoke(f_s);
             oz::sys_cap_delete(f_s);
-            oz::sys_cap_delete(f_c);
+            oz::g_slot_allocator.free(f_c);
             std::uint64_t bdg = 0;
             ep_del_ok = (oz::sys_notification_poll(fn, &bdg) == 0 && bdg == 0xA804ULL);
             oz::sys_cap_delete(fn); oz::sys_cap_delete(b); oz::sys_cap_delete(t);

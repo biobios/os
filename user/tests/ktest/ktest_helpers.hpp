@@ -206,7 +206,7 @@ struct KtestWorkerSlot {
     std::uint64_t stack_low;
     std::uint64_t stack_high;
 };
-inline constexpr std::size_t MAX_KTEST_WORKERS = 256;
+inline constexpr std::size_t MAX_KTEST_WORKERS = 512;
 inline KtestWorkerSlot g_ktest_workers[MAX_KTEST_WORKERS]{};
 inline std::size_t g_ktest_worker_count = 0;
 

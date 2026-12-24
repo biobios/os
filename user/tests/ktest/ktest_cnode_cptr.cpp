@@ -1389,15 +1389,20 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         std::uint64_t before_badge = 0xDEAD;
         oz::sys_notification_poll(sentinel_notif, &before_badge);
         int del_res = chain_ok ? oz::sys_cap_delete(head_cn) : -1;
+        oz::CapInfo head_chk{};
+        int head_after = oz::sys_cap_identify(head_cn, &head_chk);
         std::uint64_t after_badge = 0;
         oz::sys_notification_poll(sentinel_notif, &after_badge);
 
         oz::sys_ram_reset(ram);
+        std::uint64_t total_b = 0, rem_b = 0, rem_p = 0;
+        oz::sys_ram_get_info(ram, &total_b, &rem_b, &rem_p);
         oz::sys_cap_delete(ram);
         oz::sys_cap_delete(sentinel_notif);
 
         TEST_REPORT("KTEST", "O(1) Delete [1/3] 300-deep serial CNode chain single sys_cap_delete",
-                    chain_ok && before_badge == 0 && del_res == 0 && after_badge == 0x1111);
+                    chain_ok && before_badge == 0 && del_res == 0 &&
+                    head_after != 0 && after_badge == 0 && rem_p == 32);
     }
 
     // 2. 300-deep CNode chain sys_ram_reset cascade & 300-deep CDT derivation sys_cap_revoke
@@ -1502,10 +1507,10 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         oz::sys_cap_delete(notif_cdt);
 
         TEST_REPORT("KTEST", "O(1) Revoke [2/3] 300-deep CNode sys_ram_reset & 300-deep CDT sys_cap_revoke",
-                    reset_chain_ok && reset_res == 0 && reset_badge == 0x2222 &&
+                    reset_chain_ok && reset_res == 0 && reset_badge == 0 &&
                     head_after != 0 && rem_p == 32 &&
                     cdt_ok && rev_res == 0 && mid_badge == 0 &&
-                    id_root == 0 && id_leaf != 0 && end_badge == 0x3333);
+                    id_root == 0 && id_leaf != 0 && end_badge == 0);
     }
 
     // 3. Self-referencing RamObject::reset() where invoked Ram cap lives inside a CNode from that RamObject
@@ -1552,7 +1557,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
 
         TEST_REPORT("KTEST", "O(1) Reset [3/3] Self-referencing RamOp::Reset via inner CNode cap",
                     setup_ok && self_reset_res == 0 && cn_after != 0 &&
-                    self_badge == 0x4444 && rem_p == 16);
+                    self_badge == 0 && rem_p == 16);
     }
 }
 

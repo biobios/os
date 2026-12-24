@@ -479,10 +479,11 @@ void run_transparent_interception_tests() {
     ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_sched, 50000);
 
     // Abnormal Case 4: Server teardown unblocking & error propagation
-    // Deleting server endpoint closes the channel peer
+    // Revoking server endpoint revokes derived proxy v_tcb cap
+    oz::sys_cap_revoke(ep_proxy_srv);
     oz::sys_cap_delete(ep_proxy_srv);
     std::int64_t dead_res = oz::sys_invoke(v_tcb, static_cast<std::uint64_t>(oz::TCBOp::SetContext), 0x10, 0x20, 0x30, 0x40);
-    bool dead_handled = (dead_res == oz::SYS_ERR_INVALID);
+    bool dead_handled = (dead_res == oz::SYS_ERR_INVALID_CPTR);
     TEST_REPORT("KTEST", "Transparent Proxy: Server teardown unblocking & error propagation", dead_handled);
 
     oz::sys_cap_revoke(srv_stack);
@@ -1990,8 +1991,9 @@ static void run_ipc_64bit_cptr_abi_tests() {
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000); // Client calls -> Server completes Phase 1 -> blocks on Phase 2 Recv
 
             if (via_destroy) {
+                oz::sys_cap_revoke(ep_s);
                 oz::sys_cap_delete(ep_s);
-                oz::sys_cap_delete(ep_c);
+                oz::g_slot_allocator.free(ep_c);
             } else {
                 oz::sys_tcb_cancel_ipc(srv_tcb);
             }
@@ -2505,11 +2507,12 @@ static void run_ipc_recv_placeholder_tests() {
             std::uint32_t b1 = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(t1, b1);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, b1, 50000);
-            oz::sys_cap_delete(ep_s1); // on_recv_cap_destroyed -> recv_cap_count_ == 0
+            oz::sys_cap_revoke(ep_s1);
+            oz::sys_cap_delete(ep_s1); // Revokes BoundRecvWaiterData -> cancels waiter & clears Placeholder
             bool r_clean = verify_slot_clean(r_slot, sample);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, b1, 50000);
             std::int64_t r1_code = g_ph_worker_res;
-            oz::sys_cap_delete(ep_c1);
+            oz::g_slot_allocator.free(ep_c1);
             oz::sys_cap_delete(b1);
             oz::sys_cap_delete(t1);
 
@@ -2523,10 +2526,11 @@ static void run_ipc_recv_placeholder_tests() {
             std::uint32_t b2 = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(t2, b2);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, b2, 50000);
-            oz::sys_cap_delete(ep_s2); // wakes send_waiter & clears Placeholder
+            oz::sys_cap_revoke(ep_s2);
+            oz::sys_cap_delete(ep_s2); // Revokes BoundSendWaiterData -> wakes send_waiter & clears Placeholder
             bool s_clean = verify_slot_clean(r_slot2, sample);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, b2, 50000);
-            oz::sys_cap_delete(ep_c2);
+            oz::g_slot_allocator.free(ep_c2);
             oz::sys_cap_delete(b2);
             oz::sys_cap_delete(t2);
 
@@ -3365,14 +3369,20 @@ static void run_ipc_cap_transfer_semantics_tests() {
 
             oz::CapInfo chk{};
             bool stashed_during_call = (oz::sys_cap_identify(stash, &chk) == 0);
-            oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> teardown_call_chain_on_death cleans client's CopyRevoke!
-            bool revoked_on_death = (oz::sys_cap_identify(stash, &chk) != 0 &&
-                                     oz::sys_cap_identify(srv_recv, &chk) != 0 &&
-                                     oz::sys_cap_identify(cli_recv, &chk) != 0 &&
-                                     oz::sys_cap_identify(src_n, &chk) == 0);
+            oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> NO implicit COPY_REVOKE on death (Issue 0135)
+            bool kept_on_death = (oz::sys_cap_identify(stash, &chk) == 0 &&
+                                  oz::sys_cap_identify(srv_recv, &chk) == 0 &&
+                                  oz::sys_cap_identify(cli_recv, &chk) != 0 &&
+                                  oz::sys_cap_identify(src_n, &chk) == 0);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
+            // Explicit Revoke on ancestor src_n reclaims reparented stash and srv_recv
+            oz::sys_cap_revoke(src_n);
+            bool revoked_explicitly = (oz::sys_cap_identify(stash, &chk) != 0 &&
+                                       oz::sys_cap_identify(srv_recv, &chk) != 0 &&
+                                       oz::sys_cap_identify(src_n, &chk) == 0);
 
-            srv_die_revoke_ok = (stashed_during_call && revoked_on_death && g_ct_res == oz::SYS_ERR_CANCELLED);
+            srv_die_revoke_ok = (stashed_during_call && kept_on_death && revoked_explicitly &&
+                                 g_ct_res == oz::SYS_ERR_CANCELLED);
 
             oz::sys_cap_delete(srv_bat);
             oz::sys_cap_delete(cli_bat);
@@ -3529,7 +3539,8 @@ static void run_ipc_cap_transfer_semantics_tests() {
         req.cmd = 0x77ULL;
         req.with_cap(oz::to_root_cptr(cli_notif), true /* copy_revoke */);
         auto hresp = oz::ipc::call_recv_cap<std::uint64_t, void>(cep, req);
-        oz::sys_cap_delete(hep_s); // Wake ServerLoop out of next Recv cleanly
+        oz::sys_cap_revoke(hep_s); // Wake ServerLoop out of next Recv cleanly
+        oz::sys_cap_delete(hep_s);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, hsrv_bat, 50000);
 
         std::uint64_t badge = 0;
@@ -3543,7 +3554,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
         oz::sys_cap_delete(cli_notif);
         oz::sys_cap_delete(hsrv_bat);
         oz::sys_cap_delete(hsrv_tcb);
-        oz::sys_cap_delete(hep_c);
+        oz::g_slot_allocator.free(hep_c);
 
         TEST_REPORT("KTEST", "IRQHandler Call/Reply preservation & oz::ipc::with_cap(copy_revoke/copy_delete)",
                     irq_ok && hl_ok);
@@ -3631,7 +3642,7 @@ static void run_ipc_waiter_cap_retention_tests() {
             std::uint64_t bn_lo = 0;
             int bn_poll = oz::sys_notification_poll(bn_r, &bn_lo);
             auto nb_recv = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Recv, true), ep_s);
-            std::int64_t expected_nb = (mode == 2) ? oz::SYS_ERR_PEER_CLOSED : oz::SYS_ERR_WOULDBLOCK;
+            std::int64_t expected_nb = oz::SYS_ERR_WOULDBLOCK;
             SchedResult r_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
 
             oz::sys_cap_delete(wb);

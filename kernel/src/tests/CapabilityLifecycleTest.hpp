@@ -281,8 +281,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             Notification notif_f, notif_b;
             notif_f.add_ref();
             notif_b.add_ref();
-            notif_f.on_recv_cap_created();
-            notif_b.on_recv_cap_created();
 
             if (nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root()) return 420;
 
@@ -338,8 +336,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             cap_b.reset();
             cap_f.reset();
             // Release extra keep-alive refs without deleting stack objects
-            notif_b.on_recv_cap_destroyed();
-            notif_f.on_recv_cap_destroyed();
             (void)notif_b.release_ref();
             (void)notif_f.release_ref();
             (void)nc.release_ref();
@@ -654,41 +650,40 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         Endpoint ep;
         CapSlot recv_slot = root_slot.create_child<RecvEndpointData>(CapRights::ALL, retain_embedded(&ep));
 
-        if (ep.recv_cap_count() != 1) return 91;
-        if (ep.send_cap_count() != 0) return 92;
+        if (ep.get_ref_count() != 2) return 91;
 
         CapSlot recv_replica;
         auto recv_replica_opt = recv_slot.derive();
         if (!recv_replica_opt) return 93;
         recv_replica = std::move(*recv_replica_opt);
-        if (ep.recv_cap_count() != 2) return 94;
+        if (ep.get_ref_count() != 3) return 94;
 
         CapSlot send_slot1 = recv_slot.create_child<SendEndpointData>(CapRights::ALL, retain_embedded(&ep), 100ULL, 0ULL);
-        if (ep.send_cap_count() != 1) return 95;
+        if (ep.get_ref_count() != 4) return 95;
 
         CapSlot send_child1;
         auto send_child1_opt = send_slot1.derive();
         if (!send_child1_opt) return 96;
         send_child1 = std::move(*send_child1_opt);
-        if (ep.send_cap_count() != 2) return 97;
+        if (ep.get_ref_count() != 5) return 97;
 
         CapSlot send_from_replica = recv_replica.create_child<SendEndpointData>(CapRights::ALL, retain_embedded(&ep), 200ULL, 0ULL);
-        if (ep.send_cap_count() != 3) return 98;
+        if (ep.get_ref_count() != 6) return 98;
 
         recv_replica.revoke_children();
         if (!send_from_replica.is_null() || recv_replica.is_null()) return 104;
-        if (ep.send_cap_count() != 2 || ep.recv_cap_count() != 2) return 108;
+        if (ep.get_ref_count() != 5) return 108;
 
         send_slot1.revoke_children();
         if (!send_child1.is_null() || send_slot1.is_null()) return 110;
-        if (ep.send_cap_count() != 1) return 112;
+        if (ep.get_ref_count() != 4) return 112;
 
         recv_slot.revoke_children();
         if (!send_slot1.is_null() || !recv_replica.is_null()) return 114;
-        if (ep.send_cap_count() != 0 || ep.recv_cap_count() != 1) return 116;
+        if (ep.get_ref_count() != 2) return 116;
 
         recv_slot.reset();
-        if (!recv_slot.is_null() || ep.recv_cap_count() != 0) return 118;
+        if (!recv_slot.is_null() || ep.get_ref_count() != 1) return 118;
     }
 
     // -------------------------------------------------------------------------
@@ -715,10 +710,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
                 prev = next;
             }
             *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
-            if (sentinel_ep.recv_cap_count() != 1) return 202;
+            if (sentinel_ep.get_ref_count() != 2) return 202;
 
             head_slot.reset();
-            if (!head_slot.is_null() || sentinel_ep.recv_cap_count() != 0) return 203;
+            if (!head_slot.is_null() || sentinel_ep.get_ref_count() != 1) return 203;
         }
 
         // 7b. 300-deep serial CNode chain single Revoke
@@ -740,11 +735,11 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
                 prev = next;
             }
             *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
-            if (sentinel_ep.recv_cap_count() != 1) return 212;
+            if (sentinel_ep.get_ref_count() != 2) return 212;
 
             revoke_root_slot.revoke_children();
             if (revoke_root_slot.is_null() || revoke_root_slot.cdt().first_child() != nullptr) return 213;
-            if (!head_slot.is_null() || sentinel_ep.recv_cap_count() != 0) return 214;
+            if (!head_slot.is_null() || sentinel_ep.get_ref_count() != 1) return 214;
         }
 
         // 7c. 300-deep CDT derivation chain inside a 512-slot CNode
@@ -787,7 +782,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         root_in_holder->revoke_children();
         if (!child_holder_cap.is_null()) return 231;
         if (!root_in_holder->is_null() || !holder_cn->getSlot(1)->is_null()) return 232;
-        if (sentinel_ep.recv_cap_count() != 0) return 233;
+        if (sentinel_ep.get_ref_count() != 1) return 233;
 
         // RamObject::reset() cascade reclamation of 64-deep CNode chain
         test_ram->reset();
@@ -812,10 +807,10 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             prev = next;
         }
         *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep2));
-        if (sentinel_ep2.recv_cap_count() != 1) return 237;
+        if (sentinel_ep2.get_ref_count() != 2) return 237;
 
         sub_ram->reset();
-        if (!sub_head_slot.is_null() || sentinel_ep2.recv_cap_count() != 0) return 238;
+        if (!sub_head_slot.is_null() || sentinel_ep2.get_ref_count() != 1) return 238;
         if (sub_ram->front_offset() != 0 || sub_ram->remaining_pages() != 16) return 239;
 
         sub_cap.reset();
@@ -1125,23 +1120,23 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             test_ram->children_root_ptr(),
             CapRights::for_recv_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::RecvNotification::ALL),
             std::move(n_owned_ref));
-        if (n_owned->get_ref_count() != 1 || n_owned->recv_cap_count() != 1 || adopt_slot.cdt().parent() != test_ram->children_root_ptr()->cdt_header()) return 341;
+        if (n_owned->get_ref_count() != 1 || adopt_slot.cdt().parent() != test_ram->children_root_ptr()->cdt_header()) return 341;
         CapSlot send_unmasked = adopt_slot.create_child<SendNotificationData>(
             CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
             retain_embedded(n_owned), 0ULL, 0ULL);
         CapSlot send_masked = adopt_slot.create_child<SendNotificationData>(
             CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
             retain_embedded(n_owned), 0x10ULL, 0x20ULL);
-        if (n_owned->get_ref_count() != 3 || n_owned->recv_cap_count() != 1 || send_unmasked.cdt().parent() != adopt_slot.cdt().cdt_header()) return 342;
+        if (n_owned->get_ref_count() != 3 || send_unmasked.cdt().parent() != adopt_slot.cdt().cdt_header()) return 342;
 
         Endpoint ep_owned;
         CapSlot ep_recv_slot = adopt_slot.create_child<RecvEndpointData>(CapRights::ALL, retain_embedded(&ep_owned));
-        if (ep_owned.get_ref_count() != 2 || ep_owned.recv_cap_count() != 1) return 343;
+        if (ep_owned.get_ref_count() != 2) return 343;
         CapSlot ep_send_slot = ep_recv_slot.create_child<SendEndpointData>(CapRights::ALL, retain_embedded(&ep_owned), 7ULL, 0ULL);
-        if (ep_owned.get_ref_count() != 3 || ep_owned.send_cap_count() != 1) return 344;
+        if (ep_owned.get_ref_count() != 3) return 344;
         ep_send_slot.reset();
         ep_recv_slot.reset();
-        if (ep_owned.get_ref_count() != 1 || ep_owned.recv_cap_count() != 0 || ep_owned.send_cap_count() != 0) return 345;
+        if (ep_owned.get_ref_count() != 1) return 345;
 
         // 12b. validate_notification_binding (128-bit SendNotification)
         auto v_null = validate_notification_binding(nullptr, 0, 0);
@@ -1602,7 +1597,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             Endpoint fault_ep{};
             CapSlot send_ep_slot = CapSlot::create<SendEndpointData>(
                 nullptr, CapRights::ALL, retain_embedded(&fault_ep), 0xBEEFULL, 0ULL);
-            if (fault_ep.get_ref_count() != 2 || fault_ep.send_cap_count() != 1) return 450;
+            if (fault_ep.get_ref_count() != 2) return 450;
 
             fault_t.fault_ep_mask = DEFAULT_FAULT_EP_MASK;
             auto send_ep_ref = CapSlotRefOf<SendEndpointData>::try_from(send_ep_slot);
@@ -1610,33 +1605,41 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             fault_t.fault_ep_cslot = SendEndpointData::create_bound_fault_ep(*send_ep_ref, &fault_t);
             if (fault_t.fault_ep_cslot.type() != CapType::BoundThreadFaultEp) return 452;
             if (fault_t.fault_ep_cslot.get()->owner != &fault_t) return 453;
-            if (fault_ep.get_ref_count() != 3 || fault_ep.send_cap_count() != 2) return 454;
+            if (fault_ep.get_ref_count() != 3) return 454;
 
             fault_t.fault_ep_cslot.reset();
             if (!fault_t.fault_ep_cslot.is_null() || fault_t.fault_ep_mask != 0) return 455;
-            if (fault_ep.get_ref_count() != 2 || fault_ep.send_cap_count() != 1) return 456;
+            if (fault_ep.get_ref_count() != 2) return 456;
 
             // Idempotent reset on already-null slot
             fault_t.fault_ep_cslot.reset();
             send_ep_slot.reset();
             send_ep_slot.reset();
-            if (fault_ep.get_ref_count() != 1 || fault_ep.send_cap_count() != 0) return 457;
+            if (fault_ep.get_ref_count() != 1) return 457;
         }
 
-        // IRQHandlerData moved-from safety (zero vector must not touch g_irq_handlers[0])
+        // IRQHandlerData copy/move preserves vector/handler and destruction does not reset bindings
         {
-            const std::uint32_t g0_before = g_irq_handlers[0].cap_ref_count();
+            Notification irq_n{};
+            irq_n.add_ref();
             IRQHandler local_irq;
             local_irq.init(122);
-            if (local_irq.cap_ref_count() != 0) return 458;
+            CapSlot notif_src = CapSlot::create<SendNotificationData>(
+                nullptr, CapRights::ALL, retain_embedded(&irq_n), 0x1ULL, 0ULL);
+            auto notif_src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_src);
+            if (!notif_src_ref) return 458;
+            local_irq.irq_notif_cslot = SendNotificationData::create_bound_notif(*notif_src_ref, NotifMask{0x1ULL, 0});
             {
                 IRQHandlerData src(0, &local_irq);
-                if (local_irq.cap_ref_count() != 1) return 459;
-                IRQHandlerData dst(std::move(src));
-                if (local_irq.cap_ref_count() != 1 || dst.handler != &local_irq) return 460;
+                IRQHandlerData copied(src);
+                IRQHandlerData moved(std::move(src));
+                if (copied.handler != &local_irq || moved.handler != &local_irq ||
+                    copied.vector != 0 || moved.vector != 0) return 459;
             }
-            if (local_irq.cap_ref_count() != 0) return 461;
-            if (g_irq_handlers[0].cap_ref_count() != g0_before) return 462;
+            if (local_irq.irq_notif_cslot.is_null() || irq_n.get_ref_count() != 4) return 460;
+            local_irq.irq_notif_cslot.reset();
+            notif_src.reset();
+            (void)irq_n.release_ref();
         }
     }
 
@@ -1901,24 +1904,27 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (dev_old.ref_count != 1 || dev_new.ref_count != 1) return 536;
 
             // Cascade reset during move-assignment: this->reset() nullifies live `other`
-            // (IRQHandler::on_cap_destroyed() -> unregisterAndReset() -> irq_notif_cslot.reset())
+            // (~PlaceholderData() -> Thread::cancel_ipc() -> wt.ipc_wait_cslot.reset())
             {
-                Notification cascade_n{}; // ObjectHeader starts at ref_count = 1
-                IRQHandler local_irq;
-                local_irq.init(123);
-                CapSlot notif_src = CapSlot::create<SendNotificationData>(
-                    nullptr, CapRights::ALL, retain_embedded(&cascade_n), 0x1ULL, 0ULL); // ref = 2
-                auto notif_src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_src);
-                if (!notif_src_ref) return 537;
-                local_irq.irq_notif_cslot = SendNotificationData::create_bound_notif(*notif_src_ref, NotifMask{0x1ULL, 0}); // ref = 3
-                CapSlot irq_owner = CapSlot::create<IRQHandlerData>(
-                    nullptr, CapRights::ALL, 123ULL, &local_irq);
-                if (local_irq.cap_ref_count() != 1 || cascade_n.get_ref_count() != 3) return 538;
+                Thread wt(0);
+                Endpoint ep{};
+                CapSlot recv_parent = CapSlot::create<RecvEndpointData>(
+                    nullptr, CapRights::ALL, retain_embedded(&ep)); // ref = 2
+                auto recv_parent_ref = CapSlotRefOf<RecvEndpointData>::try_from(recv_parent);
+                if (!recv_parent_ref) return 537;
+                wt.state = ThreadState::BlockedOnRecv;
+                wt.blocking_ep = &ep;
+                wt.ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(*recv_parent_ref, &wt); // ref = 3
+                ep.add_recv_waiter(&wt);
+                CapSlot ph = CapSlot::create<PlaceholderData>(
+                    &wt.recv_placeholder_root, CapRights::NONE, &wt);
+                if (ep.get_ref_count() != 3 || !ep.has_recv_waiters()) return 538;
 
-                irq_owner = std::move(local_irq.irq_notif_cslot.slot());
-                if (!irq_owner.is_clean_null() || !local_irq.irq_notif_cslot.is_clean_null()) return 539;
-                if (local_irq.cap_ref_count() != 0 || cascade_n.get_ref_count() != 2) return 539;
-                notif_src.reset();
+                ph = std::move(wt.ipc_wait_cslot);
+                if (!ph.is_clean_null() || !wt.ipc_wait_cslot.is_clean_null()) return 539;
+                if (ep.has_recv_waiters() || ep.get_ref_count() != 2) return 539;
+                recv_parent.reset();
+                if (ep.get_ref_count() != 1) return 540;
             }
         }
 
@@ -2162,8 +2168,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (!send_child_ref) return 611;
 
             const std::uint32_t rc_before = ep.get_ref_count();
-            const std::uint32_t sc_before = ep.send_cap_count();
-            const std::uint32_t rvc_before = ep.recv_cap_count();
 
             wt.state = ThreadState::BlockedOnCall;
             wt.blocking_ep = &ep;
@@ -2172,7 +2176,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
             if (wt.ipc_wait_cslot.type() != CapType::BoundSendWaiter) return 612;
             if (ep.get_ref_count() != rc_before + 1) return 613;
-            if (ep.send_cap_count() != sc_before || ep.recv_cap_count() != rvc_before) return 614;
 
             // Delete child -> reparented to send_parent, wait continues
             send_child->reset();
@@ -2207,7 +2210,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (ep.get_ref_count() != 1) return 621;
         }
 
-        // 15b. BoundRecvWaiterData: refcount +1, cap_count unchanged, revoke cancels, delete reparents, detach frees
+        // 15b. BoundRecvWaiterData: refcount +1, revoke cancels, delete reparents, detach frees
         {
             Thread wt(0);
             Endpoint ep{};
@@ -2219,8 +2222,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (!recv_child_ref) return 623;
 
             const std::uint32_t rc_before = ep.get_ref_count();
-            const std::uint32_t sc_before = ep.send_cap_count();
-            const std::uint32_t rvc_before = ep.recv_cap_count();
 
             wt.state = ThreadState::BlockedOnRecv;
             wt.blocking_ep = &ep;
@@ -2229,7 +2230,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
             if (wt.ipc_wait_cslot.type() != CapType::BoundRecvWaiter) return 624;
             if (ep.get_ref_count() != rc_before + 1) return 625;
-            if (ep.send_cap_count() != sc_before || ep.recv_cap_count() != rvc_before) return 626;
 
             recv_child->reset();
             if (wt.state != ThreadState::BlockedOnRecv || wt.blocking_ep != &ep ||
@@ -2261,7 +2261,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (ep.get_ref_count() != 1) return 633;
         }
 
-        // 15c. BoundNotifWaiterData: refcount +1, recv_cap_count unchanged, revoke cancels, delete reparents, detach frees
+        // 15c. BoundNotifWaiterData: refcount +1, revoke cancels, delete reparents, detach frees
         {
             Thread wt(0);
             Notification notif{};
@@ -2273,7 +2273,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             if (!notif_child_ref) return 635;
 
             const std::uint32_t rc_before = notif.get_ref_count();
-            const std::uint32_t rvc_before = notif.recv_cap_count();
 
             wt.state = ThreadState::BlockedOnNotif;
             wt.blocking_notif = &notif;
@@ -2282,7 +2281,6 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
 
             if (wt.ipc_wait_cslot.type() != CapType::BoundNotifWaiter) return 636;
             if (notif.get_ref_count() != rc_before + 1) return 637;
-            if (notif.recv_cap_count() != rvc_before) return 638;
 
             notif_child->reset();
             if (wt.state != ThreadState::BlockedOnNotif || wt.blocking_notif != &notif ||
@@ -2312,6 +2310,87 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             }
             notif_parent.reset();
             if (notif.get_ref_count() != 1) return 645;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 16: No implicit ref_count == 0 side effects (Issue 0135)
+    // -------------------------------------------------------------------------
+    {
+        // 16a. IommuGroupEntry::release() to ref_count == 0 preserves ioas_cslot & fault_notif_cslot
+        test_ram->reset();
+        {
+            IommuGroupEntry grp{};
+            Notification fn{};
+            fn.add_ref();
+            RefPtr<IOPageTableObject> iopt_ref = test_ram->retype_io_pagetable(2);
+            if (!iopt_ref) return 650;
+            CapSlot iopt_cap = CapSlot::create<IOPageTableData>(
+                test_ram->children_root_ptr(),
+                CapRights::for_io_pagetable(SlotRights::ALL, CommRights::ALL, ObjectRights::IOPageTable::ALL),
+                std::move(iopt_ref));
+            CapSlot notif_cap = CapSlot::create<SendNotificationData>(
+                nullptr, CapRights::ALL, retain_embedded(&fn), 0x1ULL, 0ULL);
+            auto iopt_r = CapSlotRefOf<IOPageTableData>::try_from(iopt_cap);
+            auto notif_r = CapSlotRefOf<SendNotificationData>::try_from(notif_cap);
+            if (!iopt_r || !notif_r) return 651;
+
+            grp.add_ref();
+            grp.ioas_cslot = IOPageTableData::create_bound_ioas(*iopt_r, &grp);
+            grp.fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_r, NotifMask{0x1ULL, 0});
+            grp.release();
+            if (grp.ref_count != 0 || grp.ioas_cslot.is_null() || grp.fault_notif_cslot.is_null()) return 652;
+
+            // Explicit unbind / revoke cleans up
+            if (grp.unbind_ioas() != 0 || !grp.ioas_cslot.is_null()) return 653;
+            notif_cap.revoke_children();
+            if (!grp.fault_notif_cslot.is_null()) return 654;
+            notif_cap.reset();
+            iopt_cap.reset();
+            (void)fn.release_ref();
+        }
+
+        // 16b. PciDeviceEntry::release() to ref_count == 0 preserves irq_cslots[0]
+        {
+            PciDeviceEntry dev{};
+            IRQHandler local_irq;
+            local_irq.init(124);
+            CapSlot irq_cap = CapSlot::create<IRQHandlerData>(
+                nullptr, CapRights::ALL, 124ULL, &local_irq);
+            auto irq_r = CapSlotRefOf<IRQHandlerData>::try_from(irq_cap);
+            if (!irq_r) return 655;
+
+            dev.add_ref();
+            dev.irq_cslots[0] = IRQHandlerData::create_bound_device_irq(*irq_r, &dev);
+            dev.release();
+            if (dev.ref_count != 0 || dev.irq_cslots[0].is_null()) return 656;
+
+            irq_cap.revoke_children();
+            if (!dev.irq_cslots[0].is_null()) return 657;
+            irq_cap.reset();
+        }
+
+        // 16c. Thread::~Thread() does NOT auto-revoke ipc_send_slot children even with AUTOREVOKE flag
+        {
+            Notification n{};
+            CapSlot parent_n = CapSlot::create<SendNotificationData>(
+                nullptr, CapRights::ALL, retain_embedded(&n), 0x2ULL, 0ULL);
+            CapSlot child_n{};
+            {
+                Thread temp_t(0);
+                auto derived = parent_n.derive();
+                if (!derived) return 658;
+                temp_t.ipc_send_slot = std::move(*derived);
+                temp_t.ipc_has_send_cap = true;
+                temp_t.ipc_send_flags = IPC_SEND_FLAG_AUTOREVOKE;
+                auto grand = temp_t.ipc_send_slot.derive();
+                if (!grand) return 659;
+                child_n = std::move(*grand);
+            }
+            if (child_n.is_null() || child_n.cdt().parent() != parent_n.cdt().cdt_header()) return 660;
+            child_n.reset();
+            parent_n.reset();
+            if (n.get_ref_count() != 1) return 661;
         }
     }
 

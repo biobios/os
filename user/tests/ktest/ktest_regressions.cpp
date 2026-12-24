@@ -369,9 +369,10 @@ static void run_code_review_regression_tests() {
         oz::sys_tcb_bind_sched_node(hw_tcb, hw_bat);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, hw_bat, 50000); // hw_tcb blocks in hw_s->send_waiter holding hw_tcb copy
         oz::sys_cap_delete(hw_tcb);
-        oz::sys_cap_delete(hw_s); // cancels send_waiter & drops last ref to hw_tcb cleanly
+        oz::sys_cap_revoke(hw_s); // cancels send_waiter & drops last ref to hw_tcb cleanly
+        oz::sys_cap_delete(hw_s);
         SchedResult hw_sw = ktest_switch(oz::CAP_ROOT_SCHED_NODE, hw_bat, 50000);
-        oz::sys_cap_delete(hw_c);
+        oz::g_slot_allocator.free(hw_c);
         oz::sys_cap_delete(hw_bat);
         bool hw_ok = (hw_sw.reason == SchedReason::ORPHANED);
 
@@ -681,6 +682,13 @@ static void run_code_review_regression_tests() {
         oz::sys_irq_trigger(irq_sd);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_sd, 50000);
         oz::sys_cap_delete(h_sd);
+        std::uint32_t irq_sd_cleanup = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x52);
+        if (irq_sd_cleanup != oz::INVALID_CAP_ID) {
+            oz::sys_irq_set_notification(irq_sd_cleanup, 0, 0, 0);
+            oz::sys_irq_bind_sched_node(irq_sd_cleanup, 0);
+            oz::sys_irq_configure_budget(irq_sd_cleanup, 0, 0);
+            oz::sys_cap_delete(irq_sd_cleanup);
+        }
         oz::sys_cap_delete(b_sd);
         oz::sys_cap_delete(sd_en);
         bool ok_3c = (ud_notified && ud_stayed_masked && ud_restart_ok &&
@@ -830,8 +838,8 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(n_tmp);
         oz::g_slot_allocator.free(esc_slot);
 
-        // High-5: TCBOp::SetFaultEp accepts SendEndpoint only (rejects RecvEndpoint)
-        // and dead fault_ep (is_server_alive() == false) falls back to BlockedOnFault + FaultNotif
+        // High-5: TCBOp::SetFaultEp accepts SendEndpoint only (rejects RecvEndpoint);
+        // deleting RecvEndpoint leaves waiter queued until BoundFaultEpData is revoked (Issue 0135)
         std::uint32_t h5_c = 0, h5_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &h5_c, &h5_s);
         std::uint32_t t_h5 = ktest_make_worker(sm_pf_crash_worker, 0x70094D000000ULL);
@@ -850,7 +858,10 @@ static void run_code_review_regression_tests() {
         oz::sys_tcb_bind_sched_node(t_h5, b_h5);
         SchedResult h5_r = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_h5, 50000);
         std::uint64_t h5_badge = 0;
-        bool h5_fn_ok = (oz::sys_notification_poll(h5_fn, &h5_badge) == 0 && h5_badge == 0x4505ULL &&
+        int h5_poll_before = oz::sys_notification_poll(h5_fn, &h5_badge);
+        oz::sys_cap_revoke(h5_c); // Revokes BoundFaultEpData -> falls back to BlockedOnFault + FaultNotif
+        bool h5_fn_ok = (h5_poll_before == oz::SYS_ERR_WOULDBLOCK &&
+                         oz::sys_notification_poll(h5_fn, &h5_badge) == 0 && h5_badge == 0x4505ULL &&
                          oz::sys_tcb_cancel_ipc(t_h5) == oz::SYS_ERR_INVALID_STATE);
         oz::sys_cap_delete(h5_fn);
         oz::sys_cap_delete(b_h5);
@@ -979,13 +990,14 @@ static void run_code_review_regression_tests() {
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, sl_srv_b, 50000); // recovers occupied peek_slot via Recv then enters blocking Recv
         oz::sys_tcb_bind_sched_node(sl_cli_t, sl_cli_b);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, sl_cli_b, 50000); // sends cap & gets reply cleanly
+        oz::sys_cap_revoke(sl_ep_s);
         oz::sys_cap_delete(sl_ep_s);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, sl_srv_b, 50000); // wakes ServerLoop cleanly on EP death
         bool m8_ok = (bad_err != oz::OzError::Success && g_cr_reg_5_sl_empty_cap_seen &&
                       g_cr_reg_5_sl_err != oz::OzError::Success);
         oz::sys_cap_delete(peek_slot);
         oz::g_slot_allocator.free(peek_slot);
-        oz::sys_cap_delete(sl_ep_c);
+        oz::g_slot_allocator.free(sl_ep_c);
         oz::sys_cap_delete(sl_srv_t);
         oz::sys_cap_delete(sl_cli_t);
         oz::sys_cap_delete(sl_srv_b);

@@ -148,29 +148,56 @@ static void run_notification_redesign_tests() {
                     accum_ok && sched_128_ok);
     }
 
-    // [3/5] RecvNotification extinction (recv_cap_count_ == 0) while SendNotification survives
+    // [3/5] Deleting last RecvNotification preserves waiters; explicit Revoke/RamReset cancels (Issue 0135)
     {
         std::uint32_t s = 0, r = 0;
         oz::sys_notification_create_pair(oz::CAP_RAM, &s, &r);
         g_n107_wait_notif = r;
         g_n107_wait_res = -999;
+        g_n107_wait_lo = 0;
+        g_n107_wait_hi = 0;
         std::uint32_t wt = ktest_make_worker(n107_wait_worker, 0x700F11000000ULL);
         std::uint32_t wb = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(wt, wb);
         SchedResult r_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
 
-        oz::sys_cap_delete(r); // Last RecvNotification gone while `s` still holds ref_count_
-        SchedResult r_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
+        oz::sys_cap_delete(r); // Deleting last RecvNotification must NOT cancel waiter
+        SchedResult r_still = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
         int sig_after = oz::sys_notification_signal(s, 0xDEADULL, 0xBEEFULL);
+        SchedResult r_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb, 50000);
 
         oz::sys_cap_delete(s);
         oz::sys_cap_delete(wb);
         oz::sys_cap_delete(wt);
 
-        TEST_REPORT("KTEST", "Notif107 [3/5] Last RecvNotification delete cancels waiters while SendNotification lives",
+        // Explicit RamObject::reset() cancels waiter via BoundNotifWaiterData revocation
+        std::uint32_t sub_ram = oz::sys_ram_slice(oz::CAP_RAM, 4);
+        std::uint32_t s2 = 0, r2 = 0;
+        oz::sys_notification_create_pair(sub_ram, &s2, &r2);
+        g_n107_wait_notif = r2;
+        g_n107_wait_res = -999;
+        std::uint32_t wt2 = ktest_make_worker(n107_wait_worker, 0x700F11800000ULL);
+        std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(wt2, wb2);
+        SchedResult r2_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+
+        oz::sys_ram_reset(sub_ram);
+        SchedResult r2_woke = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+
+        oz::g_slot_allocator.free(r2);
+        oz::g_slot_allocator.free(s2);
+        oz::sys_cap_delete(wb2);
+        oz::sys_cap_delete(wt2);
+        oz::sys_cap_delete(sub_ram);
+
+        TEST_REPORT("KTEST", "Notif107 [3/5] RecvNotification Delete preserves waiters; RamReset cancels",
                     r_blk.reason == SchedReason::BLOCKED &&
+                    r_still.reason == SchedReason::BLOCKED &&
+                    sig_after == 0 &&
                     r_woke.reason == SchedReason::ORPHANED &&
-                    g_n107_wait_res == oz::SYS_ERR_CANCELLED && sig_after == 0);
+                    g_n107_wait_res == oz::SYS_ERR_CANCELLED &&
+                    r2_blk.reason == SchedReason::BLOCKED &&
+                    r2_woke.reason == SchedReason::ORPHANED);
     }
 
     // [4/5] Propagation hop limit (16) and cyclic binding termination

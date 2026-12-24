@@ -1337,8 +1337,9 @@ static void run_single_kernel_stack_tests() {
         SchedResult r1 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
         std::uint64_t b_pre = 0;
         bool pre_ok = (oz::sys_notification_poll(fn, &b_pre) == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_cap_revoke(ep_s);
         oz::sys_cap_delete(ep_s);
-        oz::sys_cap_delete(ep_c);
+        oz::g_slot_allocator.free(ep_c);
         std::uint64_t b_post = 0;
         bool post_ok = (oz::sys_notification_poll(fn, &b_post) == 0 && b_post == 0xF003ULL);
         int cancel_after = oz::sys_tcb_cancel_ipc(t);
@@ -2271,6 +2272,7 @@ void run_sched_unified_dispatch_exit_tests() {
 
         g_ude_wait_res = -999;
         SchedResult r2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b2, 50000);
+        oz::sys_cap_revoke(g_ude_notif);
         oz::sys_cap_delete(g_ude_notif);
         g_ude_notif = 0;
         SchedResult r2_res = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b2, 50000);
@@ -2638,7 +2640,7 @@ static void run_pull_state_query_tests() {
                     h_res == 0 && h_info.state == oz::SchedNodeState::WAIT_START);
     }
 
-    // [3/5] RecvEndpoint: Recv(NONBLOCK) & ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED
+    // [3/5] RecvEndpoint: Recv(NONBLOCK) & ReplyRecv(NONBLOCK) return SYS_ERR_WOULDBLOCK without send_cap_count_ (Issue 0135)
     {
         std::uint32_t ep_recv = oz::sys_retype_recv_endpoint(oz::CAP_RAM);
         oz::IPCMessage dummy{};
@@ -2653,7 +2655,7 @@ static void run_pull_state_query_tests() {
         oz::sys_endpoint_bind_notification(ep_recv, ns, 0x80ULL, 0);
         oz::sys_cap_delete(ep_send);
         std::uint64_t nlo = 0;
-        int n_poll = oz::sys_notification_poll(nr, &nlo);
+        int n_poll = oz::sys_notification_poll(nr, &nlo); // No implicit bound_notif on send cap delete
         int r_closed = oz::sys_recv(ep_recv, &dummy, oz::IPC_FLAG_NONBLOCK);
         auto eh = oz::EndpointHandle::borrow_root_slot(ep_recv);
         auto eh_res = eh.recv(oz::CPTR_NULL, /*nonblock=*/true);
@@ -2668,7 +2670,7 @@ static void run_pull_state_query_tests() {
         std::uint32_t cli_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(cli_t, cli_b);
         SchedResult cli_sw = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_b, 50000);
-        oz::sys_cap_delete(ep_send2); // send_cap_count_ == 0 while client is queued!
+        oz::sys_cap_delete(ep_send2);
 
         g_p108_srv_recv_ep = ep_recv;
         g_p108_srv_recv_res = -999;
@@ -2679,7 +2681,7 @@ static void run_pull_state_query_tests() {
         std::uint32_t srv_b = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(srv_t, srv_b);
         SchedResult srv_sw = ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_b, 50000);   // Recv rendezvouses -> srv runs on cli_b, srv_b returns BLOCKED
-        SchedResult cli_fin = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_b, 50000);  // srv replies (ReplyRecv returns PEER_CLOSED), client exits on cli_b
+        SchedResult cli_fin = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_b, 50000);  // srv replies (ReplyRecv returns WOULDBLOCK), client exits on cli_b
         SchedResult srv_fin = ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_b, 50000);  // srv stores r_rr & exits
 
         oz::sys_cap_delete(srv_b);
@@ -2690,12 +2692,12 @@ static void run_pull_state_query_tests() {
         oz::sys_cap_delete(nr);
         oz::sys_cap_delete(ep_recv);
 
-        TEST_REPORT("KTEST", "Pull108 [3/5] RecvEndpoint Recv/ReplyRecv(NONBLOCK) SYS_ERR_PEER_CLOSED",
-                    r_fresh == oz::SYS_ERR_PEER_CLOSED &&
+        TEST_REPORT("KTEST", "Pull108 [3/5] RecvEndpoint Recv/ReplyRecv(NONBLOCK) WOULDBLOCK & no count-0 notif",
+                    r_fresh == oz::SYS_ERR_WOULDBLOCK &&
                     r_open == oz::SYS_ERR_WOULDBLOCK &&
-                    n_poll == 0 && nlo == 0x80ULL &&
-                    r_closed == oz::SYS_ERR_PEER_CLOSED &&
-                    eh_res.code == oz::SYS_ERR_PEER_CLOSED &&
+                    n_poll == oz::SYS_ERR_WOULDBLOCK &&
+                    r_closed == oz::SYS_ERR_WOULDBLOCK &&
+                    eh_res.code == oz::SYS_ERR_WOULDBLOCK &&
                     cli_sw.reason == SchedReason::BLOCKED &&
                     srv_sw.reason == SchedReason::BLOCKED &&
                     cli_fin.reason == SchedReason::ORPHANED &&
@@ -2703,9 +2705,9 @@ static void run_pull_state_query_tests() {
                     g_p108_srv_recv_res == 0 &&
                     g_p108_srv_recv_data0 == 0xCAFE108ULL &&
                     g_p108_srv_recv_badge == 0x99ULL &&
-                    g_p108_srv_rr_res == oz::make_recv_phase_error(oz::SYS_ERR_PEER_CLOSED) &&
+                    g_p108_srv_rr_res == oz::make_recv_phase_error(oz::SYS_ERR_WOULDBLOCK) &&
                     oz::is_reply_completed_error(g_p108_srv_rr_res) &&
-                    oz::unwrap_recv_phase_error(g_p108_srv_rr_res) == oz::SYS_ERR_PEER_CLOSED &&
+                    oz::unwrap_recv_phase_error(g_p108_srv_rr_res) == oz::SYS_ERR_WOULDBLOCK &&
                     g_p108_cli_call_res == 0 && g_p108_cli_reply_val == 0xBEEF108ULL);
     }
 

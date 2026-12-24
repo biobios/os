@@ -242,15 +242,15 @@ static void run_capability_semantics_tests() {
         bool sig_poll_ok = (oz::sys_notification_poll(notif_cap, &polled_bits) == 0 && polled_bits == 0x42);
         TEST_REPORT("KTEST", "Notification signal & poll", sig_poll_ok);
 
-        // Test Bound Notification with Channel
+        // Test Bound Notification with Channel (deleting client cap must NOT fire bound_notif; Issue 0135)
         std::uint32_t b_ep0 = 0, b_ep1 = 0;
         if (oz::sys_endpoint_create(oz::CAP_RAM, &b_ep0, &b_ep1)) {
             if (ktest_bind_ep_notif(b_ep1, notif_cap, 0x100) == 0) {
                 oz::sys_cap_delete(b_ep0);
 
                 std::uint64_t close_bits = 0;
-                bool client_disc_ok = (oz::sys_notification_poll(notif_cap, &close_bits) == 0 && (close_bits & 0x100));
-                TEST_REPORT("KTEST", "Bound Notification on client disconnect", client_disc_ok);
+                bool no_implicit_notif = (oz::sys_notification_poll(notif_cap, &close_bits) == oz::SYS_ERR_WOULDBLOCK);
+                TEST_REPORT("KTEST", "Bound Notification does NOT fire on client cap Delete", no_implicit_notif);
             } else {
                 TEST_REPORT("KTEST", "Bound Notification binding", false);
             }
@@ -532,7 +532,9 @@ static void test_drop_on_fail_server_thread() {
 
 static std::uint32_t g_4b_irq_notif = 0;
 static std::uint32_t g_4b_last_irq_cap = 0;
+static std::uint32_t g_4b_sched_irq_cap = 0;
 static volatile bool g_4b_entered = false;
+static volatile bool g_4b_survived_irq_del = false;
 static volatile bool g_4b_after_del = false;
 static volatile int g_4b_del_res = -1;
 
@@ -540,7 +542,11 @@ static void irq_refcount_4b_worker() {
     std::uint64_t lo = 0;
     if (oz::sys_notification_wait(g_4b_irq_notif, &lo) == 0 && lo == 0x11ULL) {
         g_4b_entered = true;
-        g_4b_del_res = oz::sys_cap_delete(g_4b_last_irq_cap);
+        // Deleting IRQHandler cap must NOT pop the active IRQ domain (Issue 0135)
+        int del_irq = oz::sys_cap_delete(g_4b_last_irq_cap);
+        g_4b_survived_irq_del = (del_irq == 0);
+        // Revoking the bound SchedNode cap pops V_IRQ -> h_sched cleanly
+        g_4b_del_res = oz::sys_cap_revoke(g_4b_sched_irq_cap);
         g_4b_after_del = true;
     }
     worker_exit();
@@ -723,7 +729,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         }
     }
 
-    // 4b. IRQHandler cap_ref_count_ preserves registration until final cap is deleted
+    // 4b. IRQHandler Delete does not pop active IRQ domain; Revoke of bound SchedNode cap pops cleanly (Issue 0135)
     {
         std::uint32_t irq_h1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x49);
         std::uint32_t irq_h2 = oz::g_slot_allocator.allocate_one();
@@ -732,6 +738,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         std::uint32_t budget_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t h_doorbell = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t h_sched = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t h_sched_irq = oz::sys_cap_mint(h_sched, oz::CapRights::ALL.raw());
         std::uint32_t h_tcb = oz::sys_tcb_create(oz::CAP_RAM);
         std::uint32_t h_stack = oz::sys_frame_alloc(oz::CAP_RAM, 4);
         oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, h_stack, 0x700F80000000ULL, 0x03, 16384);
@@ -739,7 +746,9 @@ static void run_capability_lifecycle_new_spec_tests() {
                             reinterpret_cast<std::uint64_t>(irq_refcount_4b_worker), 0x700F80000000ULL + 16384);
         g_4b_irq_notif = test_n;
         g_4b_last_irq_cap = oz::INVALID_CAP_ID;
+        g_4b_sched_irq_cap = h_sched_irq;
         g_4b_entered = false;
+        g_4b_survived_irq_del = false;
         g_4b_after_del = false;
         g_4b_del_res = -1;
 
@@ -747,38 +756,30 @@ static void run_capability_lifecycle_new_spec_tests() {
         bool created = (irq_h1 != oz::INVALID_CAP_ID && cfg1 == 0 && irq_h2 != oz::INVALID_CAP_ID &&
                         tmp_slot != oz::INVALID_CAP_ID && test_n != oz::INVALID_CAP_ID &&
                         budget_n != oz::INVALID_CAP_ID && h_doorbell != oz::INVALID_CAP_ID &&
-                        h_sched != oz::INVALID_CAP_ID && h_tcb != oz::INVALID_CAP_ID);
+                        h_sched != oz::INVALID_CAP_ID && h_sched_irq != oz::INVALID_CAP_ID &&
+                        h_tcb != oz::INVALID_CAP_ID);
         bool copied = created && (oz::sys_cap_copy(irq_h2, irq_h1, oz::CapRights::ALL.raw()) == 0);
         int del1 = copied ? oz::sys_cap_delete(irq_h1) : -1;
 
-        // While CAP_IRQ_CNODE[0x49] and irq_h2 remain, registration stays alive
         int set_notif_alive = ktest_bind_irq_notif(irq_h2, test_n, 0x11ULL);
         int set_budget_alive = ktest_bind_irq_budget_notif(irq_h2, budget_n, 0x55ULL);
         int bind_h_db = ktest_bind_sched_node_notif(h_sched, h_doorbell, 0xDB01ULL);
         int bind_h_tcb = oz::sys_tcb_bind_sched_node(h_tcb, h_sched);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_sched, 50000); // h_tcb blocks on test_n
-        int bind_sched_alive = oz::sys_irq_bind_sched_node(irq_h2, h_sched);
+        int bind_sched_alive = oz::sys_irq_bind_sched_node(irq_h2, h_sched_irq);
         int ack_alive = oz::sys_irq_ack(irq_h2);
 
-        // Relocate boot cap out of CAP_IRQ_CNODE[0x49] via Copy+Delete so deleting irq_h2 + tmp_slot hits refcount == 0
-        int copied_boot = static_cast<int>(oz::sys_invoke(
-            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Copy),
-            oz::to_root_cptr(tmp_slot), oz::compose_cptr(oz::CAP_IRQ_CNODE, 0x49, 8),
-            static_cast<std::uint64_t>(oz::CapRights::ALL.raw())));
-        int del_boot = static_cast<int>(oz::sys_invoke(
-            oz::CPTR_ROOT, static_cast<std::uint64_t>(oz::CNodeOp::Delete),
-            oz::compose_cptr(oz::CAP_IRQ_CNODE, 0x49, 8)));
-        int moved = (copied_boot == 0 && del_boot == 0) ? 0 : -1;
+        // Keep CAP_IRQ_CNODE[0x49] intact; copy irq_h2 to tmp_slot and delete irq_h2
+        int moved = oz::sys_cap_copy(tmp_slot, irq_h2, oz::CapRights::ALL.raw());
         int del2 = oz::sys_cap_delete(irq_h2);
 
-        // tmp_slot still holds final reference -> budget update & trigger still launch V_IRQ -> h_sched
         int upd_last = oz::sys_irq_configure_budget(tmp_slot, 60000, 0);
         g_4b_last_irq_cap = tmp_slot;
         oz::sys_irq_trigger(tmp_slot);
 
-        // Deleting final cap inside the active IRQ domain must pop V_IRQ -> h_sched
-        // and reset virtual_sched.bound_notif_cslot before sched_cslot (no budget_n signal).
-        bool entered_and_popped = (g_4b_entered && !g_4b_after_del);
+        // Deleting tmp_slot inside active IRQ domain succeeds without popping V_IRQ -> h_sched;
+        // then revoking h_sched_irq pops V_IRQ -> h_sched cleanly.
+        bool entered_and_popped = (g_4b_entered && g_4b_survived_irq_del && !g_4b_after_del);
         oz::SchedNodeStateInfo hs_st{};
         int hs_st_rc = oz::sys_sched_node_get_state(h_sched, &hs_st);
         bool hs_ready = (hs_st_rc == 0 &&
@@ -793,14 +794,25 @@ static void run_capability_lifecycle_new_spec_tests() {
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, h_sched, 50000);
         bool resumed_ok = (g_4b_del_res == 0 && g_4b_after_del);
 
+        // Explicitly unbind and mask vector 0x49 so subsequent suites see clean state
+        std::uint32_t irq_cleanup = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x49);
+        if (irq_cleanup != oz::INVALID_CAP_ID) {
+            oz::sys_irq_set_notification(irq_cleanup, 0, 0, 0);
+            oz::sys_irq_set_budget_notif(irq_cleanup, 0, 0, 0);
+            oz::sys_irq_bind_sched_node(irq_cleanup, 0);
+            oz::sys_irq_configure_budget(irq_cleanup, 0, 0);
+            oz::sys_cap_delete(irq_cleanup);
+        }
+
         oz::g_slot_allocator.free(tmp_slot);
         oz::g_slot_allocator.free(irq_h2);
         oz::sys_cap_delete(h_tcb);
+        oz::sys_cap_delete(h_sched_irq);
         oz::sys_cap_delete(h_sched);
         oz::sys_cap_delete(h_doorbell);
         oz::sys_cap_delete(budget_n);
         oz::sys_cap_delete(test_n);
-        TEST_REPORT("KTEST", "IRQHandler cap_ref_count_ preserves registration until last delete",
+        TEST_REPORT("KTEST", "IRQHandler Delete keeps active domain; bound SchedNode Revoke pops cleanly",
                     created && copied && del1 == 0 && set_notif_alive == 0 &&
                     set_budget_alive == 0 && bind_h_db == 0 && bind_h_tcb == 0 &&
                     bind_sched_alive == 0 && ack_alive == 0 && moved == 0 && del2 == 0 &&
@@ -1624,7 +1636,8 @@ static void run_cdt_binding_cslot_tests() {
         g_cdt_extra_arg = 0x55;
         int cr = loan_call(3, n1_send);
         oz::sys_cap_delete(n1_send);
-        oz::sys_cap_delete(n1); // recv_cap_count_ == 0 -> wakes w1 with CANCELLED immediately!
+        oz::sys_cap_revoke(n1); // Revokes BoundNotifWaiterData -> wakes w1 with CANCELLED
+        oz::sys_cap_delete(n1);
         SchedResult sw1_end = ktest_switch(oz::CAP_ROOT_SCHED_NODE, w_bat, 50000);
         bool copy_revoke_ok = (sw1.reason == SchedReason::BLOCKED &&
                                cr == 0 && g_cdt_srv_bind_res == 0 &&
@@ -1652,7 +1665,8 @@ static void run_cdt_binding_cslot_tests() {
         oz::sys_cap_delete(n2_send); // reparents fault_notif_cslot under n2
         SchedResult sw2_mid = ktest_switch(oz::CAP_ROOT_SCHED_NODE, w2_bat, 50000);
         bool alive_after_delete = (sw2_mid.reason == SchedReason::BLOCKED && g_cdt_waiter_res == 0);
-        oz::sys_cap_delete(n2); // recv_cap_count_ == 0 -> wakes w2 with CANCELLED!
+        oz::sys_cap_revoke(n2); // Revokes BoundNotifWaiterData -> wakes w2 with CANCELLED
+        oz::sys_cap_delete(n2);
         SchedResult sw2_end = ktest_switch(oz::CAP_ROOT_SCHED_NODE, w2_bat, 50000);
         bool woke_after_recv_delete = (sw2_end.reason == SchedReason::ORPHANED &&
                                        g_cdt_waiter_res == oz::SYS_ERR_CANCELLED);

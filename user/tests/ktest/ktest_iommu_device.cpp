@@ -200,23 +200,42 @@ void run_iommu_and_device_capability_tests() {
         oz::sys_iommu_group_create_device(grp, ahci_sbdf, oz::CAP_SELF_CSPACE, dev);
         int bar_ok = oz::sys_device_derive_bar_frame(dev, 5, oz::CAP_SELF_CSPACE, bar);
 
-        // Delete IommuGroup Cap: Device Cap reparents to DeviceControl, IommuGroupEntry ref_count > 0 so IOAS stays bound!
+        // Delete IommuGroup Cap: Device Cap reparents to DeviceControl, IOAS stays bound!
         oz::sys_cap_delete(grp);
         int bme_after_grp_del = oz::sys_device_set_bus_master(dev, true);
 
-        // Delete Device Cap: BAR Frame Cap reparents to DeviceControl (NOT revoked!), while BME drops to 0
+        // Delete Device Cap: BAR Frame Cap reparents to DeviceControl (NOT revoked!)
         oz::sys_cap_delete(dev);
         std::uint64_t bar_sz = oz::sys_frame_size(bar);
 
-        // Explicit Revoke on DeviceControl reclaims reparented BAR Frame Cap
+        // Explicit Revoke on DeviceControl reclaims reparented BAR Frame Cap;
+        // reaching ref_count == 0 on IommuGroupEntry / PciDeviceEntry must NOT implicitly reset IOAS or BME (Issue 0135)
         oz::sys_cap_revoke(oz::CAP_DEVICE_CONTROL);
         std::uint64_t bar_sz_after_rev = oz::sys_frame_size(bar);
         oz::g_slot_allocator.free(bar);
 
+        std::uint32_t grp2 = oz::g_slot_allocator.allocate_one();
+        std::uint32_t dev2 = oz::g_slot_allocator.allocate_one();
+        oz::sys_device_control_create_group(oz::CAP_DEVICE_CONTROL, ahci_gid, oz::CAP_SELF_CSPACE, grp2);
+        oz::sys_iommu_group_create_device(grp2, ahci_sbdf, oz::CAP_SELF_CSPACE, dev2);
+        std::uint32_t cmd_kept = 0;
+        oz::sys_device_read_config(dev2, 0x04, 2, &cmd_kept);
+        int bind_still_busy = oz::sys_iommu_group_bind_ioas(grp2, root_iopt);
+
+        // Explicit Revoke on root_iopt clears IOAS binding and BME synchronously
+        oz::sys_cap_revoke(root_iopt);
+        std::uint32_t cmd_after = 0;
+        oz::sys_device_read_config(dev2, 0x04, 2, &cmd_after);
+        int unbind_after = oz::sys_iommu_group_unbind_ioas(grp2);
+
+        oz::sys_cap_delete(dev2);
+        oz::sys_cap_delete(grp2);
         oz::sys_cap_delete(root_iopt);
         oz::sys_cap_delete(io_ram);
-        TEST_REPORT("KTEST", "IOMMU [6/9] Delete never triggers Revoke (3-tier parent ref & BAR Frame reparent/revoke)",
-                    bar_ok == 0 && bme_after_grp_del == 0 && bar_sz >= 4096 && bar_sz_after_rev == 0);
+        TEST_REPORT("KTEST", "IOMMU [6/9] Delete never revokes or resets ref_count==0 device; IOAS Revoke stops DMA",
+                    bar_ok == 0 && bme_after_grp_del == 0 && bar_sz >= 4096 && bar_sz_after_rev == 0 &&
+                    (cmd_kept & 0x4U) != 0 && bind_still_busy == oz::SYS_ERR_BUSY &&
+                    (cmd_after & 0x4U) == 0 && unbind_after == oz::SYS_ERR_INVALID_STATE);
     }
 
     // [7/9] Device Config Whitelist (ext space & BME & BAR write denied) + BAR Frame rejected by IOPTOp::MapFrame
