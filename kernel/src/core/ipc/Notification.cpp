@@ -8,11 +8,14 @@ Notification::Notification()
 
 Notification::~Notification() {
     parent_cslot.reset();
-    cancel_all_waiters();
+    if (has_waiters()) {
+        kernel_panic("Notification::~Notification: destroyed with active waiters");
+    }
 }
 
 void Notification::cancel_all_waiters() {
     while (Thread* t = pop_waiter()) {
+        t->ipc_wait_cslot.reset();
         set_invocation_result_words(t, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
         oz::unblock_thread(t);
     }
@@ -85,6 +88,7 @@ void Notification::signal(std::uint64_t lo, std::uint64_t hi, DeferredSchedNotif
             const std::uint64_t d_hi = cur->value_[1];
             cur->value_[0] = 0;
             cur->value_[1] = 0;
+            waiter->ipc_wait_cslot.reset();
             set_invocation_result_words(waiter, 0, d_lo, d_hi);
             if (deferred_notify != nullptr) {
                 SchedNode* target = resolve_notify_sched_node(waiter->get_active_sched());

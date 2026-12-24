@@ -10,27 +10,12 @@ Endpoint::Endpoint()
 
 Endpoint::~Endpoint() {
     unbind_notification();
-
-    while (Thread* t = pop_recv_waiter()) {
-        t->blocking_ep = nullptr;
-        consume_or_release_recv_placeholder(t);
-        complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
-        oz::unblock_thread(t);
-        cleanup_ipc_send_slot(t);
+    if (has_recv_waiters()) {
+        kernel_panic("Endpoint::~Endpoint: destroyed with active recv waiters");
     }
-    while (Thread* t = pop_send_waiter()) {
-        t->blocking_ep = nullptr;
-        consume_or_release_recv_placeholder(t);
-        complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
-        oz::unblock_thread(t);
-        cleanup_ipc_send_slot(t);
+    if (has_send_waiters()) {
+        kernel_panic("Endpoint::~Endpoint: destroyed with active send waiters");
     }
-
-    // 逆引き強制アンバインド
-    for_each_registered_thread([this](Thread* t) {
-        if (!t) return;
-        if (t->blocking_ep == this) t->blocking_ep = nullptr;
-    });
 }
 
 void Endpoint::on_recv_cap_destroyed() {
@@ -38,6 +23,7 @@ void Endpoint::on_recv_cap_destroyed() {
     if (recv_cap_count_ == 0) {
         while (Thread* t = pop_send_waiter()) {
             t->blocking_ep = nullptr;
+            t->ipc_wait_cslot.reset();
             consume_or_release_recv_placeholder(t);
             complete_ipc_cancel_status(t, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(t);
@@ -45,6 +31,7 @@ void Endpoint::on_recv_cap_destroyed() {
         }
         while (Thread* rt = pop_recv_waiter()) {
             rt->blocking_ep = nullptr;
+            rt->ipc_wait_cslot.reset();
             consume_or_release_recv_placeholder(rt);
             complete_ipc_cancel_status(rt, static_cast<int>(SYS_ERR_CANCELLED));
             oz::unblock_thread(rt);

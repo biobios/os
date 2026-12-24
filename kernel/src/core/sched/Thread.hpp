@@ -184,6 +184,7 @@ public:
     Notification* blocking_notif{nullptr};
     CdtRoot recv_placeholder_root{};
     CapSlot ipc_send_slot{};
+    CapSlot ipc_wait_cslot{};
     BoundVSpaceSlot   vspace_cslot{};
     BoundFaultEpSlot  fault_ep_cslot{};
     SendNotifSlot     fault_notif_cslot{};

@@ -106,6 +106,7 @@ DispatchDecision handle_send_endpoint_call(
 
     if (receiver) {
         receiver->blocking_ep = nullptr;
+        receiver->ipc_wait_cslot.reset();
         CapSlot* server_recv_slot = consume_or_release_recv_placeholder(receiver);
         bool cap_transferred = false;
         if (cur->ipc_has_send_cap && server_recv_slot != nullptr && server_recv_slot->is_null()) {
@@ -137,6 +138,7 @@ DispatchDecision handle_send_endpoint_call(
     // Server not waiting
     cur->state = ThreadState::BlockedOnCall;
     cur->blocking_ep = ep;
+    cur->ipc_wait_cslot = SendEndpointData::create_bound_send_waiter(ep_cap, cur);
     ep->add_send_waiter(cur);
 
     ep->signal_bound_notif();

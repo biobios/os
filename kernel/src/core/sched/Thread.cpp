@@ -315,6 +315,7 @@ Thread::~Thread() {
     bool is_self = (cpu.current_thread == this);
 
     detach_ipc_wait_state();
+    ipc_wait_cslot.reset();
     while (consume_or_release_recv_placeholder(this)) {}
     cleanup_ipc_send_slot(this);
 
@@ -349,6 +350,7 @@ Thread::~Thread() {
 
     // 内部 CSlot 解放前にフォールトマスクをクリア
     this->fault_ep_mask = 0;
+    ipc_wait_cslot.reset();
     own_sched_cslot.reset();
     fault_notif_cslot.reset();
     fault_ep_cslot.reset();
@@ -457,6 +459,7 @@ bool Thread::detach_ipc_wait_state() {
         blocking_notif->remove_waiter(this);
         blocking_notif = nullptr;
     }
+    ipc_wait_cslot.reset();
     consume_or_release_recv_placeholder(this);
     return true;
 }

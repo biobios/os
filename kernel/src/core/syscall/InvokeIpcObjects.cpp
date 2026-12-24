@@ -33,6 +33,7 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const Resol
             }
             ctx->state = ThreadState::BlockedOnNotif;
             ctx->blocking_notif = notif;
+            ctx->ipc_wait_cslot = RecvNotificationData::create_bound_notif_waiter(notif_cap, ctx);
             notif->add_waiter(ctx);
             return InvocationOutcome::blocked();
         }

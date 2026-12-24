@@ -182,6 +182,7 @@ bool try_rendezvous_send_waiter(
     Scheduler& sched = Kernel::instance().getScheduler();
     while (Thread* sender = ep->pop_send_waiter()) {
         sender->blocking_ep = nullptr;
+        sender->ipc_wait_cslot.reset();
 
         bool is_fault_sender = sender->is_in_fault_ipc();
         if (!is_fault_sender && sender->ipc_has_send_cap && sender->ipc_send_slot.is_null()) {
@@ -312,6 +313,7 @@ DispatchDecision handle_recv_phase(
     cur->ipc_reply_completed = reply_done;
     cur->state = ThreadState::BlockedOnRecv;
     cur->blocking_ep = ep;
+    cur->ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(ep_cap, cur);
     ep->add_recv_waiter(cur);
     if (p1.relinquished) {
         own_guard.commit_if_alive();
