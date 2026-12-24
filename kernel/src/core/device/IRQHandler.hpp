@@ -26,7 +26,6 @@ private:
     void*       hw_owner_ctx_{nullptr};
     std::size_t hw_owner_idx_{0};
 
-    std::uint32_t cap_ref_count_{0};                // Number of live IRQHandler capabilities
     bool          initialized_{false};
     bool          is_registered_{false};
 
@@ -50,7 +49,7 @@ public:
             new (&sched_cslot) BoundIrqSchedSlot{};
             initialized_ = true;
         } else {
-            if (is_registered_ || cap_ref_count_ != 0) {
+            if (is_registered_) {
                 kernel_panic("IRQHandler::init: re-init on active handler");
             }
             if (!irq_notif_cslot.is_clean_null()) {
@@ -68,7 +67,6 @@ public:
         per_irq_limit_us = 0;
         is_masked = true;
         is_registered_ = false;
-        cap_ref_count_ = 0;
         hw_mask_fn_ = nullptr;
         hw_owner_ctx_ = nullptr;
         hw_owner_idx_ = 0;
@@ -120,23 +118,6 @@ public:
         }
     }
 
-    void on_cap_created() {
-        if (cap_ref_count_ == 0xFFFFFFFFu) {
-            kernel_panic("IRQHandler: cap_ref_count overflow");
-        }
-        ++cap_ref_count_;
-    }
-    void on_cap_destroyed() {
-        if (cap_ref_count_ == 0) {
-            kernel_panic("IRQHandler: cap_ref_count underflow");
-        }
-        --cap_ref_count_;
-        if (cap_ref_count_ == 0) {
-            unregisterAndReset();
-        }
-    }
-    std::uint32_t cap_ref_count() const { return cap_ref_count_; }
-
     // Bind event SendNotification (128-bit mask)
     [[nodiscard]] bool setNotification(CapSlot* notif_slot, NotifMask mask);
     // Bind cumulative budget-exhaustion SendNotification on virtual_sched (128-bit mask)
@@ -176,8 +157,6 @@ public:
         is_registered_ = false;
         return true;
     }
-
-    void unregisterAndReset();
 };
 
 extern IRQHandler g_irq_handlers[256];

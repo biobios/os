@@ -151,13 +151,6 @@ void PciDeviceEntry::release() {
         kernel_panic("PciDeviceEntry: ref_count underflow");
     }
     --ref_count;
-    if (ref_count == 0) {
-        // Synchronous destruction path: clear BME only (no 100ms FLR, no child BAR Frame revoke)
-        set_bus_master(false);
-        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-            irq_cslots[i].reset();
-        }
-    }
     if (group) group->release();
 }
 

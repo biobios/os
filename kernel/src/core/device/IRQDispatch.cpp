@@ -134,39 +134,6 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
     }
 }
 
-void IRQHandler::unregisterAndReset() {
-    unregisterHandler();
-    mask();
-    per_irq_limit_us = 0;
-    cap_ref_count_ = 0;
-    irq_notif_cslot.reset();
-    // Reset exhaustion notification BEFORE detaching any active domain so destruction never fires it.
-    virtual_sched.bound_notif_cslot.reset();
-    sched_cslot.reset();
-
-    Scheduler* sched = g_scheduler_ptr;
-    if (is_domain_active() && sched) {
-        const bool is_current = (sched->current_domain == &domain);
-        if (is_current) {
-            const std::uint64_t now = oz::x86_64::rdtsc();
-            CpuLocal& cpu = get_cpu_local();
-            Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
-                                   ? cpu.current_thread
-                                   : (domain.running_sched ? domain.running_sched->thread : nullptr);
-            (void)sched->chargeAndPause(charge_t, now);
-            Thread* next = sched->finishAndPopIrqDomain(&domain, nullptr);
-            sched->pending_destruction_decision = {next};
-        } else {
-            sched->finishPausedIrqDomain(&domain, nullptr);
-        }
-    }
-
-    virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
-    domain.reset_runtime_state();
-    domain.root_sched = &virtual_sched;
-    domain.owner_irq = this;
-}
-
 namespace irq {
 
 static IRQHandler* dispatch_table[256] = {};

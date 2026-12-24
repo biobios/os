@@ -33,7 +33,7 @@ constexpr std::uint32_t FRAME_FLAG_IS_DEVICE = 1u << 0;
 // Type-safe Capability Data Layouts (32 bytes each, standard-layout, RAII)
 // ============================================================================
 
-// --- Rule of Zero (RefPtr 導入のみで手書きデストラクタ不要: 10 種) ---
+// --- Rule of Zero (RefPtr 導入のみで手書きデストラクタ不要: 14 種) ---
 
 struct FrameData {
     std::uintptr_t         phys_base{0};     // 8 bytes: 4KB aligned physical base address
@@ -237,7 +237,7 @@ struct DeviceControlData {
     ~DeviceControlData()                                 = default;
 };
 
-// --- 固有ライフサイクルフックなしの通常型 (Rule of Zero) ---
+// --- 固有ライフサイクルフックなしの通常型 (5 種: Rule of Zero) ---
 
 struct RecvEndpointData {
     RefPtr<Endpoint> endpoint{};             // [0..7]
@@ -303,18 +303,17 @@ struct IRQHandlerData {
     std::uint64_t reserved[2]{};
 
     IRQHandlerData(std::uint64_t vec, IRQHandler* h) noexcept;
-    IRQHandlerData(const IRQHandlerData& other) noexcept;
-    IRQHandlerData(IRQHandlerData&& other) noexcept
-        : vector(other.vector), handler(other.handler) {
-        other.handler = nullptr;
-    }
+    IRQHandlerData(const IRQHandlerData&)            = default;
+    IRQHandlerData(IRQHandlerData&&) noexcept        = default;
     IRQHandlerData& operator=(const IRQHandlerData&) = delete;
     IRQHandlerData& operator=(IRQHandlerData&&)      = delete;
-    ~IRQHandlerData();
+    ~IRQHandlerData()                                = default;
 
     [[nodiscard]] static CapSlotOf<BoundDeviceIrqData> create_bound_device_irq(
         CapSlotRefOf<IRQHandlerData>& self, PciDeviceEntry* owner);
 };
+
+// --- 固有ライフサイクルフックを持つ通常型 (1 種: move-only, 定義は CapData.cpp) ---
 
 struct PlaceholderData {
     Thread*       owner_thread{nullptr};
@@ -332,7 +331,7 @@ struct PlaceholderData {
     ~PlaceholderData();
 };
 
-// --- フック付きバインディング専用データ型 (7 種: move-only, 定義は CapData.cpp) ---
+// --- フック付きバインディング専用データ型 (10 種: move-only, 定義は CapData.cpp) ---
 
 struct BoundVSpaceData {
     RefPtr<PageTableObject> self_pt{};

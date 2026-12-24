@@ -46,29 +46,11 @@ void RefTraits<IommuGroupEntry>::release(IommuGroupEntry* ptr)     { ptr->releas
 void RefTraits<PciDeviceEntry>::add_ref(PciDeviceEntry* ptr)       { ptr->add_ref(); }
 void RefTraits<PciDeviceEntry>::release(PciDeviceEntry* ptr)       { ptr->release(); }
 
-// --- 固有ライフサイクルフックを持つ通常 *Data ---
+// --- 通常 *Data コンストラクタ / フック ---
 
 IRQHandlerData::IRQHandlerData(std::uint64_t vec, IRQHandler* h) noexcept
     : vector(vec),
-      handler(h ? h : (vec < 256 ? &g_irq_handlers[vec] : nullptr)) {
-    if (handler) {
-        handler->on_cap_created();
-    }
-}
-
-IRQHandlerData::IRQHandlerData(const IRQHandlerData& other) noexcept
-    : vector(other.vector), handler(other.handler) {
-    if (handler) {
-        handler->on_cap_created();
-    }
-}
-
-IRQHandlerData::~IRQHandlerData() {
-    // ムーブ元 (handler == nullptr) での誤発火を防ぐため g_irq_handlers[vector] へのフォールバックは行わない
-    if (handler) {
-        handler->on_cap_destroyed();
-    }
-}
+      handler(h ? h : (vec < 256 ? &g_irq_handlers[vec] : nullptr)) {}
 
 PlaceholderData::~PlaceholderData() {
     if (owner_thread && owner_thread->state == ThreadState::BlockedOnRecv) {
@@ -222,18 +204,11 @@ BoundIoasData::~BoundIoasData() {
 BoundDeviceIrqData::BoundDeviceIrqData(std::uint64_t vec, IRQHandler* h, PciDeviceEntry* own) noexcept
     : vector(vec),
       handler(h ? h : (vec < 256 ? &g_irq_handlers[vec] : nullptr)),
-      owner(own) {
-    if (handler) {
-        handler->on_cap_created();
-    }
-}
+      owner(own) {}
 
 BoundDeviceIrqData::~BoundDeviceIrqData() {
     if (owner) {
         PciDeviceEntry::on_irq_cslot_released(owner, handler);
-    }
-    if (handler) {
-        handler->on_cap_destroyed();
     }
 }
 

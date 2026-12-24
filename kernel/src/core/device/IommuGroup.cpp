@@ -47,10 +47,6 @@ void IommuGroupEntry::release() {
         kernel_panic("IommuGroupEntry: ref_count underflow");
     }
     --ref_count;
-    if (ref_count == 0) {
-        ioas_cslot.reset();
-        fault_notif_cslot.reset();
-    }
 }
 
 int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
