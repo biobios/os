@@ -306,6 +306,13 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 Thread::~Thread() {
     unregister_thread(this);
 
+    if (this->own_sched != nullptr) {
+        kernel_panic("Thread::~Thread: destroyed while own_sched != nullptr");
+    }
+    if (!own_sched_cslot.is_null()) {
+        kernel_panic("Thread::~Thread: destroyed while own_sched_cslot still bound");
+    }
+
     Scheduler* sched = g_scheduler_ptr;
     if (sched && sched->pending_destruction_decision.next == this) {
         sched->pending_destruction_decision = {};
@@ -335,13 +342,6 @@ Thread::~Thread() {
         }
     }
 
-    if (this->own_sched) {
-        if (this->own_sched->thread == this) {
-            this->own_sched->thread = nullptr;
-        }
-        this->own_sched = nullptr;
-    }
-
     if (is_self) {
         cpu.current_thread = nullptr;
         cpu.current_trap_frame_end = 0;
@@ -351,7 +351,6 @@ Thread::~Thread() {
     // 内部 CSlot 解放前にフォールトマスクをクリア
     this->fault_ep_mask = 0;
     ipc_wait_cslot.reset();
-    own_sched_cslot.reset();
     fault_notif_cslot.reset();
     fault_ep_cslot.reset();
     vspace_cslot.reset();
@@ -415,9 +414,33 @@ void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
     }
 }
 
+void Thread::detach_own_sched_binding() {
+    RefPtr<Thread> self_pin = ref_from_this(this);
+    SchedNode* old_sched = own_sched ? own_sched : get_bound_own_sched();
+    RefPtr<SchedNode> sched_pin = old_sched ? ref_from_this(old_sched) : RefPtr<SchedNode>{};
+    own_sched = nullptr;
+    if (old_sched) {
+        Thread* leaf = as_thread(find_call_leaf(this));
+        if (old_sched->thread == this || (leaf != nullptr && old_sched->thread == leaf)) {
+            old_sched->thread = nullptr;
+        }
+    }
+    own_sched_cslot.reset();
+    if (old_sched && old_sched->get_bound_tcb() == this) {
+        old_sched->tcb_cslot.reset();
+    }
+}
+
 void Thread::on_own_sched_cslot_released(Thread* t, SchedNode* old_sched) {
-    if (!t || !old_sched) return;
-    if (t->own_sched != old_sched) return;
+    on_own_sched_binding_released(t, old_sched);
+}
+
+void Thread::on_own_sched_binding_released(Thread* t, SchedNode* old_sched) {
+    if (!t || !old_sched || t->own_sched != old_sched) return;
+
+    RefPtr<Thread> thread_pin = ref_from_this(t);
+    RefPtr<SchedNode> sched_pin = ref_from_this(old_sched);
+
     t->own_sched = nullptr;
 
     Thread* leaf = as_thread(find_call_leaf(t));
@@ -440,6 +463,13 @@ void Thread::on_own_sched_cslot_released(Thread* t, SchedNode* old_sched) {
             SchedNodeNotifyTx tx(old_sched);
             old_sched->thread = nullptr;
         }
+    }
+
+    if (t->get_bound_own_sched() == old_sched) {
+        t->own_sched_cslot.reset();
+    }
+    if (old_sched->get_bound_tcb() == t) {
+        old_sched->tcb_cslot.reset();
     }
 }
 

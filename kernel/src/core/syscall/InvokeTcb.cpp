@@ -32,14 +32,12 @@ InvocationOutcome tcb_unbind_sched_node(Thread* target_thread) {
     if (!old_own && target_thread->own_sched_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
-    if (old_own) {
-        old_own->thread = nullptr;
-    }
-    target_thread->detach_own_sched_cslot();
+    target_thread->detach_own_sched_binding();
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-InvocationOutcome tcb_bind_sched_node(Thread* target_thread, CapSlot& sched_slot) {
+InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& sched_slot) {
+    Thread* target_thread = tcb_cap->tcb.get();
     auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
     if (!sched_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     auto sched_cap = *sched_opt;
@@ -61,9 +59,9 @@ InvocationOutcome tcb_bind_sched_node(Thread* target_thread, CapSlot& sched_slot
         before_notify_node ? before_notify_node->dispatch_state()
                            : SchedNodeDispatchState::Unready;
 
-    if (new_sched->thread) {
+    Thread* prev_owner = new_sched->get_bound_tcb();
+    if (!prev_owner && new_sched->thread) {
         Thread* holder = new_sched->thread;
-        Thread* prev_owner = nullptr;
         if (holder->own_sched == new_sched) {
             prev_owner = holder;
         } else if (holder->call_root != nullptr) {
@@ -72,18 +70,14 @@ InvocationOutcome tcb_bind_sched_node(Thread* target_thread, CapSlot& sched_slot
                 prev_owner = root_t;
             }
         }
-        if (prev_owner && prev_owner != target_thread) {
-            new_sched->thread = nullptr;
-            prev_owner->detach_own_sched_cslot();
-        }
+    }
+    if (prev_owner && prev_owner != target_thread) {
+        prev_owner->detach_own_sched_binding();
     }
 
-    if (target_thread->own_sched) {
-        target_thread->own_sched->thread = nullptr;
-    }
-    target_thread->detach_own_sched_cslot();
+    target_thread->detach_own_sched_binding();
 
-    if (!target_thread->own_sched_cslot.is_null()) {
+    if (!target_thread->own_sched_cslot.is_null() || !new_sched->tcb_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 
@@ -94,6 +88,14 @@ InvocationOutcome tcb_bind_sched_node(Thread* target_thread, CapSlot& sched_slot
             : (notify_node ? notify_node->dispatch_state()
                            : SchedNodeDispatchState::Unready);
     target_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(sched_cap, target_thread);
+    if (target_thread->own_sched_cslot.is_null()) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+    new_sched->tcb_cslot = TcbData::create_bound_sched_tcb(tcb_cap, new_sched);
+    if (new_sched->tcb_cslot.is_null()) {
+        target_thread->own_sched_cslot.reset();
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
     target_thread->own_sched = new_sched;
     new_sched->thread = attach_target;
     if (notify_node &&
@@ -322,7 +324,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             if (!in.has_slot()) {
                 return tcb_unbind_sched_node(target_thread);
             }
-            return tcb_bind_sched_node(target_thread, in.slot);
+            return tcb_bind_sched_node(tcb_cap, in.slot);
         }
 
         case TCBOp::GetId: {

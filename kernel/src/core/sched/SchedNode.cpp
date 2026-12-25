@@ -159,6 +159,10 @@ void SchedNode::on_caller_cslot_released(SchedNode* callee, SchedNode* caller) {
     on_delegation_link_released(caller, callee);
 }
 
+void SchedNode::on_tcb_cslot_released(SchedNode* sched, Thread* t) {
+    Thread::on_own_sched_binding_released(t, sched);
+}
+
 void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee) {
     // Explicit unlink / unwind or peer CSlot reset already cleared caller->callee_sched.
     if (!caller || !callee || caller->callee_sched != callee) {
@@ -275,7 +279,10 @@ SchedNode::~SchedNode() {
     }
 
     if (thread != nullptr) {
-        thread = nullptr;
+        kernel_panic("SchedNode::~SchedNode: destroyed while thread != nullptr");
+    }
+    if (!tcb_cslot.is_null()) {
+        kernel_panic("SchedNode::~SchedNode: destroyed while tcb_cslot still bound");
     }
 
     Scheduler& sched = Kernel::instance().getScheduler();

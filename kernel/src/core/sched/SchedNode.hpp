@@ -79,9 +79,12 @@ public:
     alignas(64) BoundCalleeSchedSlot callee_cslot{};
     // CDT-participating reverse delegation link CSlot (callee -> caller)
     alignas(64) BoundCallerSchedSlot caller_cslot{};
+    // CDT-participating bound TCB CSlot (SchedNode -> owner Thread)
+    alignas(64) BoundSchedTcbSlot tcb_cslot{};
 
     static void on_callee_cslot_released(SchedNode* caller, SchedNode* callee);
     static void on_caller_cslot_released(SchedNode* callee, SchedNode* caller);
+    static void on_tcb_cslot_released(SchedNode* sched, Thread* t);
     void detach_callee_link();
     void attach_prelinked_callee(SchedNode* child);
 
@@ -150,6 +153,11 @@ public:
     SchedNode* get_bound_caller() const {
         const auto* cap = caller_cslot.get();
         return cap ? cap->sched_node.get() : nullptr;
+    }
+
+    Thread* get_bound_tcb() const {
+        const auto* cap = tcb_cslot.get();
+        return cap ? cap->thread.get() : nullptr;
     }
 
     bool is_dispatch_ready() const;

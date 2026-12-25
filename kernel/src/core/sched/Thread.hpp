@@ -138,6 +138,7 @@ public:
     static void on_vspace_cslot_released(Thread* t, PageTableObject* old_pt);
     static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
     static void on_own_sched_cslot_released(Thread* t, SchedNode* old_sched);
+    static void on_own_sched_binding_released(Thread* t, SchedNode* old_sched);
 
     inline SchedNode* get_active_sched() const {
         if (call_next != nullptr) {
@@ -190,10 +191,12 @@ public:
     SendNotifSlot     fault_notif_cslot{};
     BoundOwnSchedSlot own_sched_cslot{};
 
-    inline void detach_own_sched_cslot() {
-        own_sched = nullptr;
-        own_sched_cslot.reset();
+    SchedNode* get_bound_own_sched() const {
+        const auto* cap = own_sched_cslot.get();
+        return cap ? cap->sched_node.get() : nullptr;
     }
+
+    void detach_own_sched_binding();
 
     Thread* reg_prev_{nullptr};
     Thread* reg_next_{nullptr};

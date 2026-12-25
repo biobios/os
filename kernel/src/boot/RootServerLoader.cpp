@@ -493,6 +493,11 @@ void setup_root_server_caps(Thread* init_thread,
         kernel_panic("Kernel: failed to bind root sched_node");
     }
     init_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*root_sched_ref, init_thread);
+    auto self_tcb_ref = CapSlotRefOf<TcbData>::try_from(init_root_cnode->getSlot(CAP_SELF_TCB));
+    if (!self_tcb_ref) {
+        kernel_panic("Kernel: failed to bind root sched_node tcb_cslot");
+    }
+    root_sched_ptr->tcb_cslot = TcbData::create_bound_sched_tcb(*self_tcb_ref, root_sched_ptr);
     dprint("[Kernel] Root SchedNode capability created (Slot 248).\n\r");
 
     // 11. Setup Root IRQ sub-CNode capability (Slot 249)
