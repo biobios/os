@@ -101,7 +101,6 @@ DispatchDecision handle_send_endpoint_call(
     }
 
     if (receiver) {
-        receiver->blocking_ep = nullptr;
         receiver->ipc_wait_cslot.reset();
         CapSlot* server_recv_slot = consume_or_release_recv_placeholder(receiver);
         bool cap_transferred = false;

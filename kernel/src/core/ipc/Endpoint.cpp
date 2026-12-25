@@ -43,76 +43,47 @@ void Endpoint::unbind_notification() {
 }
 
 void Endpoint::add_recv_waiter(Thread* thread) {
-    thread->next_waiter = nullptr;
-    if (recv_waiter_tail) {
-        recv_waiter_tail->next_waiter = thread;
-        recv_waiter_tail = thread;
-    } else {
-        recv_waiter_head = recv_waiter_tail = thread;
-    }
+    if (!thread) return;
+    thread->blocking_ep = this;
+    recv_waiters_.push(thread);
 }
 
 Thread* Endpoint::pop_recv_waiter() {
-    if (!recv_waiter_head) return nullptr;
-    Thread* t = recv_waiter_head;
-    recv_waiter_head = t->next_waiter;
-    if (!recv_waiter_head) recv_waiter_tail = nullptr;
-    t->next_waiter = nullptr;
+    Thread* t = recv_waiters_.pop();
+    if (t) {
+        t->blocking_ep = nullptr;
+    }
     return t;
 }
 
-namespace {
-
-bool remove_waiter_node(Thread*& head, Thread*& tail, Thread* thread) {
-    if (!head || !thread) return false;
-    if (head == thread) {
-        head = thread->next_waiter;
-        if (!head) tail = nullptr;
-        thread->next_waiter = nullptr;
-        return true;
-    }
-    Thread* curr = head;
-    while (curr->next_waiter && curr->next_waiter != thread) {
-        curr = curr->next_waiter;
-    }
-    if (curr->next_waiter == thread) {
-        curr->next_waiter = thread->next_waiter;
-        if (tail == thread) {
-            tail = curr;
-        }
-        thread->next_waiter = nullptr;
-        return true;
-    }
-    return false;
-}
-
-} // namespace
-
 bool Endpoint::remove_recv_waiter(Thread* thread) {
-    return remove_waiter_node(recv_waiter_head, recv_waiter_tail, thread);
+    const bool removed = recv_waiters_.remove(thread);
+    if (removed) {
+        thread->blocking_ep = nullptr;
+    }
+    return removed;
 }
 
 void Endpoint::add_send_waiter(Thread* thread) {
-    thread->next_waiter = nullptr;
-    if (send_waiter_tail) {
-        send_waiter_tail->next_waiter = thread;
-        send_waiter_tail = thread;
-    } else {
-        send_waiter_head = send_waiter_tail = thread;
-    }
+    if (!thread) return;
+    thread->blocking_ep = this;
+    send_waiters_.push(thread);
 }
 
 Thread* Endpoint::pop_send_waiter() {
-    if (!send_waiter_head) return nullptr;
-    Thread* t = send_waiter_head;
-    send_waiter_head = t->next_waiter;
-    if (!send_waiter_head) send_waiter_tail = nullptr;
-    t->next_waiter = nullptr;
+    Thread* t = send_waiters_.pop();
+    if (t) {
+        t->blocking_ep = nullptr;
+    }
     return t;
 }
 
 bool Endpoint::remove_send_waiter(Thread* thread) {
-    return remove_waiter_node(send_waiter_head, send_waiter_tail, thread);
+    const bool removed = send_waiters_.remove(thread);
+    if (removed) {
+        thread->blocking_ep = nullptr;
+    }
+    return removed;
 }
 
 } // namespace oz

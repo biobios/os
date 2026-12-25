@@ -117,7 +117,6 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
         Thread* pager = ep->pop_recv_waiter();
 
         if (pager) {
-            pager->blocking_ep = nullptr;
             pager->ipc_wait_cslot.reset();
             consume_or_release_recv_placeholder(pager);
             IpcPayload fault_payload(vec, fault_addr, tf->error_code, tf->rip, tf->rsp, 0);

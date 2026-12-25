@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/cap/Capability.hpp"
+#include "core/ipc/IntrusiveWaiterQueue.hpp"
 #include <oz/IPCProtocol.hpp>
 #include <cstdint>
 
@@ -13,12 +14,10 @@ class Notification;
 class Endpoint : public ObjectHeader {
 private:
     // 受信待機スレッド (通常は単一のサーバだが、複数ワーカーのキューイングも可)
-    Thread* recv_waiter_head{nullptr};
-    Thread* recv_waiter_tail{nullptr};
+    IntrusiveWaiterQueue recv_waiters_{};
 
     // 送信 (Call) 待機スレッド (多数のクライアントが並ぶ FIFO キュー)
-    Thread* send_waiter_head{nullptr};
-    Thread* send_waiter_tail{nullptr};
+    IntrusiveWaiterQueue send_waiters_{};
 
     // イベント多重化用バインド通知 (CDT 参加内部 CSlot)
     alignas(64) SendNotifSlot bound_notif_cslot{};
@@ -30,16 +29,16 @@ public:
     // Recv Waiter 管理
     void add_recv_waiter(Thread* thread);
     Thread* pop_recv_waiter();
-    Thread* peek_recv_waiter() const { return recv_waiter_head; }
+    Thread* peek_recv_waiter() const { return recv_waiters_.peek(); }
     bool remove_recv_waiter(Thread* thread);
-    bool has_recv_waiters() const { return recv_waiter_head != nullptr; }
+    bool has_recv_waiters() const { return recv_waiters_.has_waiters(); }
 
     // Send Waiter 管理
     void add_send_waiter(Thread* thread);
     Thread* pop_send_waiter();
-    Thread* peek_send_waiter() const { return send_waiter_head; }
+    Thread* peek_send_waiter() const { return send_waiters_.peek(); }
     bool remove_send_waiter(Thread* thread);
-    bool has_send_waiters() const { return send_waiter_head != nullptr; }
+    bool has_send_waiters() const { return send_waiters_.has_waiters(); }
 
     // Notification バインド管理
     [[nodiscard]] bool bind_notification(CapSlot* notif_slot, NotifMask mask);

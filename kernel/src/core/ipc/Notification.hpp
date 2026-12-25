@@ -1,5 +1,6 @@
 #pragma once
 #include "core/cap/Capability.hpp"
+#include "core/ipc/IntrusiveWaiterQueue.hpp"
 #include <cstdint>
 
 namespace oz {
@@ -11,9 +12,8 @@ inline constexpr std::size_t MAX_NOTIF_PROPAGATION_HOPS = 16;
 
 class Notification : public ObjectHeader {
 private:
-    std::uint64_t value_[2]{0, 0};
-    Thread*       waiter_head_{nullptr};
-    Thread*       waiter_tail_{nullptr};
+    std::uint64_t        value_[2]{0, 0};
+    IntrusiveWaiterQueue waiters_{};
 
     // CDT-participating parent binding slot (SendNotification)
     alignas(64) SendNotifSlot parent_cslot{};
@@ -41,7 +41,7 @@ public:
     void add_waiter(Thread* t);
     Thread* pop_waiter();
     bool remove_waiter(Thread* t);
-    bool has_waiters() const { return waiter_head_ != nullptr; }
+    bool has_waiters() const { return waiters_.has_waiters(); }
 
     // Hierarchical Radix-128 Notification methods
     Notification* get_parent() const {

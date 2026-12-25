@@ -181,7 +181,6 @@ bool try_rendezvous_send_waiter(
 {
     Scheduler& sched = Kernel::instance().getScheduler();
     while (Thread* sender = ep->pop_send_waiter()) {
-        sender->blocking_ep = nullptr;
         sender->ipc_wait_cslot.reset();
 
         bool is_fault_sender = sender->is_in_fault_ipc();

@@ -92,49 +92,23 @@ NotifMask Notification::poll() {
 void Notification::add_waiter(Thread* t) {
     if (!t) return;
     t->blocking_notif = this;
-    t->next_waiter = nullptr;
-    if (waiter_tail_) {
-        waiter_tail_->next_waiter = t;
-        waiter_tail_ = t;
-    } else {
-        waiter_head_ = waiter_tail_ = t;
-    }
+    waiters_.push(t);
 }
 
 Thread* Notification::pop_waiter() {
-    if (!waiter_head_) return nullptr;
-    Thread* t = waiter_head_;
-    waiter_head_ = t->next_waiter;
-    if (!waiter_head_) waiter_tail_ = nullptr;
-    t->next_waiter = nullptr;
-    t->blocking_notif = nullptr;
+    Thread* t = waiters_.pop();
+    if (t) {
+        t->blocking_notif = nullptr;
+    }
     return t;
 }
 
 bool Notification::remove_waiter(Thread* t) {
-    if (!t) return false;
-    if (!waiter_head_) return false;
-    if (waiter_head_ == t) {
-        waiter_head_ = t->next_waiter;
-        if (!waiter_head_) waiter_tail_ = nullptr;
-        t->next_waiter = nullptr;
+    const bool removed = waiters_.remove(t);
+    if (removed) {
         t->blocking_notif = nullptr;
-        return true;
     }
-    Thread* curr = waiter_head_;
-    while (curr->next_waiter && curr->next_waiter != t) {
-        curr = curr->next_waiter;
-    }
-    if (curr->next_waiter == t) {
-        curr->next_waiter = t->next_waiter;
-        if (waiter_tail_ == t) {
-            waiter_tail_ = curr;
-        }
-        t->next_waiter = nullptr;
-        t->blocking_notif = nullptr;
-        return true;
-    }
-    return false;
+    return removed;
 }
 
 } // namespace oz
