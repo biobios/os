@@ -1784,18 +1784,19 @@ void run_frozen_subchain_lifecycle_tests() {
         // Switch to B with short quantum (10ms) while B switches to C (50ms) -> B times out -> WAIT_START!
         SchedResult r_to = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_bat, 10000);
 
-        // Destroy frozen root B while C is inside frozen subchain
+        // Revoke frozen root B to sever B -> C (Delete alone keeps B alive via C.caller_cslot)
+        oz::sys_cap_revoke(b_bat);
         oz::sys_cap_delete(b_bat);
         oz::sys_cap_delete(b_tcb);
 
-        // Now C must be IDLE and directly switchable!
+        // Now C must be WAIT_START and directly switchable!
         g_fs_c_spin = false;
         SchedResult r_c = ktest_switch(oz::CAP_ROOT_SCHED_NODE, c_bat, 50000);
 
         oz::sys_cap_delete(c_bat);
         oz::sys_cap_delete(c_tcb);
 
-        TEST_REPORT("KTEST", "Frozen subchain root B destruction releases C to IDLE and reusable",
+        TEST_REPORT("KTEST", "Frozen subchain root B revoke releases C to WAIT_START and reusable",
                     r_to.reason == SchedReason::TIMEOUT &&
                     g_fs_b_entered && g_fs_c_entered &&
                     r_c.reason == SchedReason::ORPHANED && g_fs_c_ran_after_b_del);
@@ -2993,7 +2994,8 @@ void run_sched_node_3state_and_revoke_tests() {
         g_i110_revoke_cap = b_b;
 
         SchedResult r_a = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_b, 50000);
-        // Deleting B after revoke triggers ~SchedNode() on B, releasing B->C so C becomes standalone WAIT_START
+        // Under Issue 0136 mutual Cap links, Revoke(b_b) already severed A->B and B->C
+        // and detached b_tcb.own_sched_cslot (!has_tcb && !has_callee -> ORPHANED).
         oz::sys_cap_delete(b_b);
         oz::SchedNodeStateInfo c_info{};
         oz::sys_sched_node_get_state(c_b, &c_info);
@@ -3006,8 +3008,8 @@ void run_sched_node_3state_and_revoke_tests() {
         oz::sys_cap_delete(b_tcb);
         oz::sys_cap_delete(c_tcb);
 
-        TEST_REPORT("KTEST", "Issue110 [2/4] Active A->B->C revoke+destroy B: REVOKED + C standalone WAIT_START",
-                    r_a.reason == SchedReason::REVOKED &&
+        TEST_REPORT("KTEST", "Issue110 [2/4] Active A->B->C revoke+destroy B: B torn down & C standalone WAIT_START",
+                    r_a.reason == SchedReason::ORPHANED &&
                     c_info.state == oz::SchedNodeState::WAIT_START &&
                     c_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
                     g_i110_c_resumed && r_c.reason == SchedReason::ORPHANED);
@@ -3041,7 +3043,8 @@ void run_sched_node_3state_and_revoke_tests() {
         g_i110_revoke_cap = b_b;
 
         SchedResult r_a = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_b, 50000);
-        // Destroy B after revoke -> C->D remains intact as a frozen WAIT_START subchain
+        // Under Issue 0136 mutual Cap links, Revoke(b_b) already severed A->B and B->C
+        // while keeping C->D intact as a frozen WAIT_START subchain (!has_tcb && !has_callee -> ORPHANED).
         oz::sys_cap_delete(b_b);
         oz::SchedNodeStateInfo c_info{}, d_info{};
         oz::sys_sched_node_get_state(c_b, &c_info);
@@ -3057,8 +3060,8 @@ void run_sched_node_3state_and_revoke_tests() {
         oz::sys_cap_delete(c_tcb);
         oz::sys_cap_delete(b_tcb);
 
-        TEST_REPORT("KTEST", "Issue110 [3/4] Active A->B->C->D revoke+destroy B: REVOKED + frozen C->D intact",
-                    r_a.reason == SchedReason::REVOKED &&
+        TEST_REPORT("KTEST", "Issue110 [3/4] Active A->B->C->D revoke+destroy B: B torn down & frozen C->D intact",
+                    r_a.reason == SchedReason::ORPHANED &&
                     c_info.state == oz::SchedNodeState::WAIT_START &&
                     c_info.dispatch_state == oz::SchedNodeDispatchState::Ready &&
                     c_info.has_callee &&
@@ -3242,6 +3245,7 @@ static void run_sched_node_switch_abi_and_stateless_pull_tests() {
         std::int64_t depth_err = oz::sys_sched_node_switch(dnodes[0], dnodes[1], 1000);
         bool depth_ok = (depth_build_ok && depth_err == oz::SYS_ERR_DEADLK);
         for (std::size_t i = 0; i < DEPTH_NODES; ++i) {
+            oz::sys_cap_revoke(dnodes[i]);
             oz::sys_cap_delete(dnodes[i]);
         }
 
@@ -4275,6 +4279,160 @@ void run_tcb_sched_node_dynamic_rebind_tests() {
 }
 
 REGISTER_TEST_SUITE("sched/tcb_sched_node_dynamic_rebind", run_tcb_sched_node_dynamic_rebind_tests);
+
+// =============================================================================
+// 43. Issue 0136: SchedNode Mutual Cap Delegation Link
+// =============================================================================
+static volatile bool g_i136_b_ran = false;
+
+static void i136_b_worker() {
+    g_i136_b_ran = true;
+    worker_exit();
+}
+
+static void run_sched_node_mutual_delegation_link_tests() {
+    oz::sys_debug_print("\n\r--- [SchedNode Mutual Cap Delegation Link Tests (Issue 0136)] ---\n\r");
+
+    // [1/3] Deleting all user Caps to frozen root A does NOT release B or fire B's Ready notif
+    {
+        g_i136_b_ran = false;
+        std::uint32_t a = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t b_link = oz::sys_cap_mint(b, oz::CapRights::ALL.raw());
+        std::uint32_t t_b = ktest_make_worker(i136_b_worker, 0x700F80000000ULL);
+        std::uint32_t nb = oz::sys_notification_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(t_b, b);
+        ktest_bind_sched_node_notif(b, nb, 0x1361ULL);
+
+        std::int64_t sw_pre = oz::sys_sched_node_switch(a, b_link, 50000);
+        std::uint64_t sig = 0;
+        oz::sys_notification_poll(nb, &sig);
+
+        int del_a = oz::sys_cap_delete(a);
+        oz::SchedNodeStateInfo b_after_del{};
+        int st_ok = oz::sys_sched_node_get_state(b, &b_after_del);
+        int poll_silent = oz::sys_notification_poll(nb, &sig);
+        std::int64_t sw_b_deadlk = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
+
+        // Revoke b_link -> severs A <-> B while keeping t_b bound to b; transitions B to WAIT_START and fires Ready notif
+        int rev_b = oz::sys_cap_revoke(b_link);
+        oz::SchedNodeStateInfo b_after_rev{};
+        oz::sys_sched_node_get_state(b, &b_after_rev);
+        int poll_fired = oz::sys_notification_poll(nb, &sig);
+        std::int64_t sw_b_ok = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
+
+        oz::sys_cap_delete(nb);
+        oz::sys_cap_delete(t_b);
+        oz::sys_cap_delete(b_link);
+        oz::sys_cap_delete(b);
+
+        TEST_REPORT("KTEST", "Issue136 [1/3] Delete(A) preserves frozen A->B without Ready notif; Revoke(B) releases B",
+                    sw_pre == 0 && del_a == 0 && st_ok == 0 &&
+                    b_after_del.state == oz::SchedNodeState::RUNNING &&
+                    poll_silent == oz::SYS_ERR_WOULDBLOCK &&
+                    sw_b_deadlk == oz::SYS_ERR_DEADLK &&
+                    rev_b == 0 &&
+                    b_after_rev.state == oz::SchedNodeState::WAIT_START &&
+                    poll_fired == 0 && sig == 0x1361ULL &&
+                    sw_b_ok == 0 && g_i136_b_ran);
+    }
+
+    // [2/3] Bidirectional Revoke on derived Caps (A_orig / B_orig)
+    {
+        bool dir_ok[2]{false, false};
+        for (int dir = 0; dir < 2; ++dir) {
+            g_i136_b_ran = false;
+            std::uint32_t a_orig = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t b_orig = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t a_child = oz::sys_cap_mint(a_orig, oz::CapRights::ALL.raw());
+            std::uint32_t b_child = oz::sys_cap_mint(b_orig, oz::CapRights::ALL.raw());
+            std::uint32_t b_tcb_cap = oz::sys_cap_mint(b_orig, oz::CapRights::ALL.raw());
+            std::uint32_t a_link_cap = oz::sys_cap_mint(a_child, oz::CapRights::ALL.raw());
+            std::uint32_t b_link_cap = oz::sys_cap_mint(b_child, oz::CapRights::ALL.raw());
+            std::uint32_t t_b = ktest_make_worker(i136_b_worker, 0x700F81000000ULL + (static_cast<std::uint64_t>(dir) << 20));
+            std::uint32_t na = oz::sys_notification_create(oz::CAP_RAM);
+            std::uint32_t nb = oz::sys_notification_create(oz::CAP_RAM);
+
+            oz::sys_tcb_bind_sched_node(t_b, b_tcb_cap);
+            ktest_bind_sched_node_notif(a_orig, na, 0x1362ULL);
+            ktest_bind_sched_node_notif(b_orig, nb, 0x1363ULL);
+
+            std::int64_t sw_pre = oz::sys_sched_node_switch(a_link_cap, b_link_cap, 50000);
+            std::uint64_t sig_a = 0, sig_b = 0;
+            oz::sys_notification_poll(na, &sig_a);
+            oz::sys_notification_poll(nb, &sig_b);
+
+            int rev = (dir == 0) ? oz::sys_cap_revoke(a_child) : oz::sys_cap_revoke(b_child);
+            oz::SchedNodeStateInfo a_st{}, b_st{};
+            oz::sys_sched_node_get_state(a_orig, &a_st);
+            oz::sys_sched_node_get_state(b_orig, &b_st);
+            int pa = oz::sys_notification_poll(na, &sig_a);
+            int pb = oz::sys_notification_poll(nb, &sig_b);
+            std::int64_t sw_b = oz::sys_sched_node_switch(oz::CAP_ROOT_SCHED_NODE, b_orig, 50000);
+
+            dir_ok[dir] = (sw_pre == 0 && rev == 0 &&
+                           !a_st.has_callee && a_st.state == oz::SchedNodeState::WAIT_START &&
+                           b_st.state == oz::SchedNodeState::WAIT_START &&
+                           pa == 0 && sig_a == 0x1362ULL &&
+                           pb == 0 && sig_b == 0x1363ULL &&
+                           sw_b == 0 && g_i136_b_ran);
+
+            oz::sys_cap_delete(nb);
+            oz::sys_cap_delete(na);
+            oz::sys_cap_delete(t_b);
+            oz::sys_cap_delete(b_link_cap);
+            oz::sys_cap_delete(a_link_cap);
+            oz::sys_cap_delete(b_tcb_cap);
+            oz::sys_cap_delete(b_child);
+            oz::sys_cap_delete(a_child);
+            oz::sys_cap_delete(b_orig);
+            oz::sys_cap_delete(a_orig);
+        }
+
+        TEST_REPORT("KTEST", "Issue136 [2/3] Bidirectional Revoke(A_orig / B_orig) severs A<->B cleanly",
+                    dir_ok[0] && dir_ok[1]);
+    }
+
+    // [3/3] 3-level frozen chain A->B->C on a single RamObject slice reclaimed cleanly by RamObject::reset()
+    {
+        bool ok_live = false;
+        bool ok_deleted = false;
+        for (int mode = 0; mode < 2; ++mode) {
+            std::uint32_t ram_slice = oz::sys_ram_slice(oz::CAP_RAM, 4);
+            std::uint32_t a = oz::sys_sched_node_create(ram_slice);
+            std::uint32_t b = oz::sys_sched_node_create(ram_slice);
+            std::uint32_t c = oz::sys_sched_node_create(ram_slice);
+
+            std::int64_t sw1 = oz::sys_sched_node_switch(b, c, 20000);
+            std::int64_t sw2 = oz::sys_sched_node_switch(a, b, 20000);
+
+            if (mode == 1) {
+                oz::sys_cap_delete(a);
+                oz::sys_cap_delete(b);
+                oz::sys_cap_delete(c);
+            }
+
+            int rst = oz::sys_ram_reset(ram_slice);
+            std::uint64_t tot = 0, rem = 0, rem_p = 0;
+            int info = oz::sys_ram_get_info(ram_slice, &tot, &rem, &rem_p);
+            bool ok = (sw1 == 0 && sw2 == 0 && rst == 0 && info == 0 && tot > 0 && rem == tot);
+            if (mode == 0) {
+                ok_live = ok;
+                oz::sys_cap_delete(c);
+                oz::sys_cap_delete(b);
+                oz::sys_cap_delete(a);
+            } else {
+                ok_deleted = ok;
+            }
+            oz::sys_cap_delete(ram_slice);
+        }
+
+        TEST_REPORT("KTEST", "Issue136 [3/3] Same-RamObject 3-level chain bulk reset() reclaims 100% without leak",
+                    ok_live && ok_deleted);
+    }
+}
+
+REGISTER_TEST_SUITE("sched/sched_node_mutual_delegation_link", run_sched_node_mutual_delegation_link_tests);
 
 } // namespace
 } // namespace oz::ktest
