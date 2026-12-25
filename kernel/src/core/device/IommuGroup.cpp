@@ -130,13 +130,9 @@ int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask)
     }
     mask = notif_val.effective_mask;
 
-    fault_notif_cslot.reset();
-    if (notif_slot != nullptr) {
-        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
-        if (!notif_ref) {
-            return SYS_ERR_INVALID;
-        }
-        fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
+    if (!rebind_cslot<SendNotificationData>(
+            fault_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask)) {
+        return SYS_ERR_INVALID;
     }
     return 0;
 }

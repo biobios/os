@@ -1,4 +1,5 @@
 #include "core/ipc/Endpoint.hpp"
+#include "core/cap/CapOperations.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/KernelUtils.hpp"
@@ -27,18 +28,11 @@ void Endpoint::signal_bound_notif() {
 }
 
 bool Endpoint::bind_notification(CapSlot* notif_slot, NotifMask mask) {
-    if (!notif_slot || notif_slot->is_null()) {
-        unbind_notification();
-        return true;
-    }
-    auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
-    if (!notif_ref) {
+    if (!rebind_cslot<SendNotificationData>(
+            bound_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask)) {
         return false;
     }
-
-    unbind_notification();
-    bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-    if (has_send_waiters()) {
+    if (!bound_notif_cslot.is_null() && has_send_waiters()) {
         signal_bound_notif();
     }
     return true;

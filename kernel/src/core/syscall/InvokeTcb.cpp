@@ -36,6 +36,8 @@ InvocationOutcome tcb_unbind_sched_node(Thread* target_thread) {
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
+// Excluded from rebind_cslot: performs mutual own_sched_cslot/tcb_cslot binding
+// and captures notify root/state across detach_own_sched_binding().
 InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& sched_slot) {
     Thread* target_thread = tcb_cap->tcb.get();
     auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
@@ -175,8 +177,11 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
-            target_thread->vspace_cslot.reset();
-            target_thread->vspace_cslot = PageTableData::create_bound_vspace(pt_cap, target_thread);
+            if (!rebind_cslot<PageTableData>(
+                    target_thread->vspace_cslot, in.slot_ptr(),
+                    &PageTableData::create_bound_vspace, target_thread)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -221,16 +226,12 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             }
 
             target_thread->fault_ep_mask = 0;
-            target_thread->fault_ep_cslot.reset();
-
-            if (in.has_slot()) {
-                auto ep_ref = CapSlotRefOf<SendEndpointData>::try_from(in.slot);
-                if (!ep_ref) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
-                target_thread->fault_ep_cslot = SendEndpointData::create_bound_fault_ep(*ep_ref, target_thread);
-                target_thread->fault_ep_mask = effective_mask;
+            if (!rebind_cslot<SendEndpointData>(
+                    target_thread->fault_ep_cslot, in.slot_ptr(),
+                    &SendEndpointData::create_bound_fault_ep, target_thread)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            target_thread->fault_ep_mask = effective_mask;
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -245,17 +246,14 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             }
             NotifMask effective_mask = notif_val.effective_mask;
 
-            target_thread->fault_notif_cslot.reset();
-
-            if (in.has_slot()) {
-                auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(in.slot);
-                if (!notif_ref) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
-                target_thread->fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, effective_mask);
-                if (target_thread->state == ThreadState::BlockedOnFault) {
-                    target_thread->signal_fault_notif();
-                }
+            if (!rebind_cslot<SendNotificationData>(
+                    target_thread->fault_notif_cslot, in.slot_ptr(),
+                    &SendNotificationData::create_bound_notif, effective_mask)) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            if (!target_thread->fault_notif_cslot.is_null() &&
+                target_thread->state == ThreadState::BlockedOnFault) {
+                target_thread->signal_fault_notif();
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }

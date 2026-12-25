@@ -1,5 +1,6 @@
 #include "core/device/IRQDispatch.hpp"
 #include "core/device/IRQHandler.hpp"
+#include "core/cap/CapOperations.hpp"
 #include "core/sched/CartesianTree.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/KernelUtils.hpp"
@@ -16,39 +17,18 @@ IRQHandler::~IRQHandler() {
 }
 
 bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
-    irq_notif_cslot.reset();
-    if (notif_slot != nullptr) {
-        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
-        if (!notif_ref) {
-            return false;
-        }
-        irq_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-    }
-    return true;
+    return rebind_cslot<SendNotificationData>(
+        irq_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask);
 }
 
 bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
-    virtual_sched.bound_notif_cslot.reset();
-    if (notif_slot != nullptr) {
-        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
-        if (!notif_ref) {
-            return false;
-        }
-        virtual_sched.bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-    }
-    return true;
+    return rebind_cslot<SendNotificationData>(
+        virtual_sched.bound_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask);
 }
 
 bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
-    sched_cslot.reset();
-    if (sched_slot != nullptr) {
-        auto sched_ref = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
-        if (!sched_ref) {
-            return false;
-        }
-        sched_cslot = SchedNodeData::create_bound_irq_sched(*sched_ref, this);
-    }
-    return true;
+    return rebind_cslot<SchedNodeData>(
+        sched_cslot, sched_slot, &SchedNodeData::create_bound_irq_sched, this);
 }
 
 SchedNode* IRQHandler::unlink_irq_callee() {

@@ -1,4 +1,5 @@
 #include "core/ipc/Notification.hpp"
+#include "core/cap/CapOperations.hpp"
 #include "core/sched/Thread.hpp"
 
 namespace oz {
@@ -26,8 +27,10 @@ int Notification::bind_parent(CapSlot* parent_slot, NotifMask mask) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
 
-    parent_cslot.reset();
-    parent_cslot = SendNotificationData::create_bound_notif(*parent_ref, mask);
+    if (!rebind_cslot<SendNotificationData>(
+            parent_cslot, parent_slot, &SendNotificationData::create_bound_notif, mask)) {
+        return static_cast<int>(SYS_ERR_INVALID);
+    }
     if (has_signals() && !has_waiters()) {
         parent->signal(mask.lo, mask.hi);
     }

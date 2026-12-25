@@ -151,17 +151,13 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlot& slot, CapSlot* noti
     }
     mask = notif_val.effective_mask;
 
-    node->bound_notif_cslot.reset();
-
-    if (notif_slot) {
-        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
-        if (!notif_ref) {
-            return IpcPayload(SYS_ERR_INVALID);
-        }
-        node->bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-        if (node->dispatch_state() == SchedNodeDispatchState::Ready) {
-            node->signal_bound_notif();
-        }
+    if (!rebind_cslot<SendNotificationData>(
+            node->bound_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask)) {
+        return IpcPayload(SYS_ERR_INVALID);
+    }
+    if (!node->bound_notif_cslot.is_null() &&
+        node->dispatch_state() == SchedNodeDispatchState::Ready) {
+        node->signal_bound_notif();
     }
 
     return IpcPayload(0);

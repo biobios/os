@@ -2,6 +2,7 @@
 
 #include "core/cap/Capability.hpp"
 #include <oz/ErrorCodes.hpp>
+#include <utility>
 
 namespace oz {
 
@@ -28,5 +29,28 @@ struct NotifBindingValidation {
 
 // 同一カーネルオブジェクト判定（スロット同一性、物理アドレス、型別ポインタの一致検証）
 bool is_same_kernel_object(const CapSlot* a, const CapSlot* b);
+
+// src_slot が nullptr または null スロットのときは dst_slot を解除して true を返す。
+// それ以外は CapSlotRefOf<SrcData>::try_from(src_slot) で型検証してから
+// dst_slot.reset() → factory(*src_ref, args...) で再バインドする。
+// （レシーバー・入力 Cap のピン留めは Invocation 入口で完了しているため不要）
+template <ValidCapData SrcData, typename DstSlot, typename Factory, typename... Args>
+[[nodiscard]] inline bool rebind_cslot(
+    DstSlot& dst_slot,
+    CapSlot* src_slot,
+    Factory&& factory,
+    Args&&... args) {
+    if (!src_slot || src_slot->is_null()) {
+        dst_slot.reset();
+        return true;
+    }
+    auto src_ref = CapSlotRefOf<SrcData>::try_from(src_slot);
+    if (!src_ref) {
+        return false;
+    }
+    dst_slot.reset();
+    dst_slot = std::forward<Factory>(factory)(*src_ref, std::forward<Args>(args)...);
+    return !dst_slot.is_null();
+}
 
 } // namespace oz

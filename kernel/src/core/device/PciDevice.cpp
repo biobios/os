@@ -1,6 +1,7 @@
 #include "core/device/PciDevice.hpp"
 #include "core/device/IommuGroup.hpp"
 #include "core/device/IRQHandler.hpp"
+#include "core/cap/CapOperations.hpp"
 #include "drivers/pci/PCI.hpp"
 #include "drivers/pci/PciEcamView.hpp"
 #include "hardware/x86_64.hpp"
@@ -420,12 +421,10 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
         msg_data = PCI::x86_64::makeMSIMessageData(vec);
     }
 
-    irq_cslots[msi_idx].reset();
-    auto irq_ref = CapSlotRefOf<IRQHandlerData>::try_from(irq_slot);
-    if (!irq_ref) {
+    if (!irq_slot || !rebind_cslot<IRQHandlerData>(
+            irq_cslots[msi_idx], irq_slot, &IRQHandlerData::create_bound_device_irq, this)) {
         return SYS_ERR_INVALID;
     }
-    irq_cslots[msi_idx] = IRQHandlerData::create_bound_device_irq(*irq_ref, this);
 
     irte_handles[msi_idx] = std::move(new_irte);
     irq_active[msi_idx] = true;
