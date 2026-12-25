@@ -1775,6 +1775,7 @@ static void run_cdt_binding_cslot_tests() {
         int poll_after_reply = oz::sys_notification_poll(n, &badge);
         bool copy_revoke_ok = (cr == 0 && g_cdt_srv_bind_res == 0 &&
                                poll_after_reply == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_cap_revoke(sc_bat);
         oz::sys_cap_delete(sc_bat);
         oz::sys_cap_delete(sc_tcb);
 
@@ -1787,6 +1788,7 @@ static void run_cdt_binding_cslot_tests() {
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, sc2_bat, 50000);
         int poll_after_rev = oz::sys_notification_poll(n, &badge);
         bool revoke_ok = (poll_after_rev == oz::SYS_ERR_WOULDBLOCK);
+        oz::sys_cap_revoke(sc2_bat);
         oz::sys_cap_delete(sc2_bat);
         oz::sys_cap_delete(sc2_tcb);
 
@@ -1800,6 +1802,7 @@ static void run_cdt_binding_cslot_tests() {
         int poll_after_del = oz::sys_notification_poll(n, &badge);
         bool delete_reparent_ok = (poll_after_del == 0 && badge == 0x444);
         oz::sys_cap_delete(n_child);
+        oz::sys_cap_revoke(sc3_bat);
         oz::sys_cap_delete(sc3_bat);
         oz::sys_cap_delete(sc3_tcb);
         oz::sys_cap_delete(ns);

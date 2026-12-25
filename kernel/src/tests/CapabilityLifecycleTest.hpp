@@ -193,6 +193,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<SchedNode*>(nullptr))), BoundCalleeSchedSlot>);
         static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_caller_sched(
             std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<SchedNode*>(nullptr))), BoundCallerSchedSlot>);
+        static_assert(std::is_same_v<decltype(TcbData::create_bound_sched_tcb(
+            std::declval<CapSlotRefOf<TcbData>&>(), static_cast<SchedNode*>(nullptr))), BoundSchedTcbSlot>);
         static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_irq_sched(
             std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<IRQHandler*>(nullptr))), BoundIrqSchedSlot>);
         static_assert(std::is_same_v<decltype(IOPageTableData::create_bound_ioas(
@@ -213,6 +215,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         };
         auto can_call_caller_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
             return requires(S& s, O* o) { SchedNodeData::create_bound_caller_sched(s, o); };
+        };
+        auto can_call_sched_tcb = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { TcbData::create_bound_sched_tcb(s, o); };
         };
         auto can_call_irq_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
             return requires(S& s, O* o) { SchedNodeData::create_bound_irq_sched(s, o); };
@@ -243,6 +248,9 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(!can_call_caller_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_call_caller_sched(static_cast<CapSlotRefOf<const SchedNodeData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
         static_assert(!can_call_caller_sched(static_cast<CapSlotRefOf<PageTableData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_sched_tcb(static_cast<CapSlotRefOf<TcbData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_sched_tcb(static_cast<CapSlotRefOf<const TcbData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_sched_tcb(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
         static_assert(!can_call_irq_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
         static_assert(!can_call_ioas(static_cast<CapSlotRefOf<IOPageTableData>*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
         static_assert(!can_call_notif(static_cast<CapSlotRefOf<SendNotificationData>*>(nullptr), static_cast<Thread*>(nullptr)));
@@ -1550,13 +1558,14 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
         static_assert(check_cloneable(static_cast<RecvNotificationData*>(nullptr)));
         static_assert(check_cloneable(static_cast<IRQHandlerData*>(nullptr)));
 
-        // 12 move-only CapData types (PlaceholderData + 11 Bound*Data)
+        // 13 move-only CapData types (PlaceholderData + 12 Bound*Data)
         static_assert(check_move_only(static_cast<PlaceholderData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundVSpaceData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundFaultEpData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundOwnSchedData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundCalleeSchedData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundCallerSchedData*>(nullptr)));
+        static_assert(check_move_only(static_cast<BoundSchedTcbData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundIoasData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundDeviceIrqData*>(nullptr)));
         static_assert(check_move_only(static_cast<BoundIrqSchedData*>(nullptr)));
@@ -1571,6 +1580,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CapType::BoundThreadOwnSched,
             CapType::BoundSchedCallee,
             CapType::BoundSchedCaller,
+            CapType::BoundSchedTcb,
             CapType::BoundIommuGroupIoas,
             CapType::BoundDeviceIrq,
             CapType::BoundIrqSched,
@@ -2444,13 +2454,15 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             auto a_r = CapSlotRefOf<SchedNodeData>::try_from(cap_a);
             auto b_r = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
             auto bl_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_b_link);
+            auto tb_r = CapSlotRefOf<TcbData>::try_from(cap_tb);
             auto nb_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nb);
-            if (!a_r || !b_r || !bl_r || !nb_r) return 671;
+            if (!a_r || !b_r || !bl_r || !tb_r || !nb_r) return 671;
 
             sb->bound_notif_cslot = SendNotificationData::create_bound_notif(*nb_r, NotifMask{0x1360ULL, 0});
             sb->thread = cap_tb.as<TcbData>()->tcb.get();
             sb->thread->own_sched = sb;
             sb->thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, sb->thread);
+            sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
 
             sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*bl_r, sa);
             sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*a_r, sb);
@@ -2517,15 +2529,17 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
                 auto ac_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_a_child);
                 auto bc_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_b_child);
                 auto bt_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_b_tcb);
+                auto tb_r = CapSlotRefOf<TcbData>::try_from(cap_tb);
                 auto na_r = CapSlotRefOf<SendNotificationData>::try_from(cap_na);
                 auto nb_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nb);
-                if (!ac_r || !bc_r || !bt_r || !na_r || !nb_r) return 680;
+                if (!ac_r || !bc_r || !bt_r || !tb_r || !na_r || !nb_r) return 680;
 
                 sa->bound_notif_cslot = SendNotificationData::create_bound_notif(*na_r, NotifMask{0x11ULL, 0});
                 sb->bound_notif_cslot = SendNotificationData::create_bound_notif(*nb_r, NotifMask{0x22ULL, 0});
                 sb->thread = cap_tb.as<TcbData>()->tcb.get();
                 sb->thread->own_sched = sb;
                 sb->thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*bt_r, sb->thread);
+                sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
 
                 sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*bc_r, sa);
                 sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*ac_r, sb);
@@ -2605,6 +2619,237 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             test_ram->reset();
             if (!cap_a.is_null() || !cap_b.is_null() || !cap_c.is_null()) return 689;
             if (test_ram->remaining_bytes() != test_ram->total_bytes()) return 690;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 18: SchedNode <-> TCB mutual Cap binding (Issue 0137)
+    // -------------------------------------------------------------------------
+    {
+        // 18a. Deleting T's sole user Cap keeps T alive & S Ready; Revoke(S) severs both sides
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> t_ref = test_ram->retype_tcb();
+            if (!s_ref || !t_ref) return 691;
+            SchedNode* s = s_ref.get();
+            Thread* t = t_ref.get();
+            s->remaining_us = 10000;
+            t->state = ThreadState::Runnable;
+
+            CapSlot cap_s = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_t = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
+            auto s_r = CapSlotRefOf<SchedNodeData>::try_from(cap_s);
+            auto t_r = CapSlotRefOf<TcbData>::try_from(cap_t);
+            if (!s_r || !t_r) return 692;
+
+            t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
+            t->own_sched = s;
+            s->thread = t;
+
+            if (s->tcb_cslot.type() != CapType::BoundSchedTcb || s->tcb_cslot.get()->owner != s) return 693;
+            if (s->get_bound_tcb() != t || t->get_bound_own_sched() != s) return 694;
+
+            cap_t.reset();
+            if (t->get_ref_count() != 1) return 695;
+            if (s->thread != t || s->dispatch_state() != SchedNodeDispatchState::Ready) return 696;
+
+            cap_s.revoke_children();
+            if (!t->own_sched_cslot.is_null() || !s->tcb_cslot.is_null()) return 697;
+            if (s->thread != nullptr || s->dispatch_state() != SchedNodeDispatchState::Unready) return 698;
+
+            cap_s.reset();
+            test_ram->reset();
+            if (test_ram->remaining_bytes() != test_ram->total_bytes()) return 699;
+        }
+
+        // 18b. Deleting standalone S's sole user Cap preserves bound_notif_cslot notification on T wakeup
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> t_ref = test_ram->retype_tcb();
+            RefPtr<Notification> n_ref = test_ram->retype_notification();
+            if (!s_ref || !t_ref || !n_ref) return 700;
+            SchedNode* s = s_ref.get();
+            Thread* t = t_ref.get();
+            Notification* n = n_ref.get();
+            s->remaining_us = 10000;
+            t->state = ThreadState::BlockedOnNotif;
+
+            CapSlot cap_s = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_t = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
+            CapSlot cap_n = CapSlot::create<SendNotificationData>(
+                test_ram->children_root_ptr(), CapRights::ALL, n_ref, 0x1370ULL, 0ULL);
+            auto s_r = CapSlotRefOf<SchedNodeData>::try_from(cap_s);
+            auto t_r = CapSlotRefOf<TcbData>::try_from(cap_t);
+            auto n_r = CapSlotRefOf<SendNotificationData>::try_from(cap_n);
+            if (!s_r || !t_r || !n_r) return 701;
+
+            s->bound_notif_cslot = SendNotificationData::create_bound_notif(*n_r, NotifMask{0x1370ULL, 0});
+            t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
+            t->own_sched = s;
+            s->thread = t;
+
+            cap_s.reset();
+            if (s->get_ref_count() != 1) return 702;
+
+            unblock_thread(t);
+            if (n->poll().lo != 0x1370ULL) return 703;
+
+            cap_t.revoke_children();
+            cap_t.reset();
+            cap_n.reset();
+            n_ref.reset();
+            test_ram->reset();
+            if (test_ram->remaining_bytes() != test_ram->total_bytes()) return 704;
+        }
+
+        // 18c. Bidirectional Revoke(S_orig / T_orig) including IPC Call Chain root C -> S1
+        for (int dir = 0; dir < 2; ++dir) {
+            test_ram->reset();
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> c_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s1_ref = test_ram->retype_tcb();
+            if (!s_ref || !c_ref || !s1_ref) return 705;
+            SchedNode* s = s_ref.get();
+            Thread* c = c_ref.get();
+            Thread* s1 = s1_ref.get();
+            s->remaining_us = 10000;
+            c->state = ThreadState::BlockedOnCall;
+            s1->state = ThreadState::Runnable;
+
+            c->call_root = c;
+            c->call_next = s1;
+            s1->call_root = c;
+            s1->call_prev = c;
+
+            CapSlot cap_s_orig = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_c_orig = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(c_ref));
+            CapSlot cap_s1 = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s1_ref));
+            auto cap_s_child = cap_s_orig.derive();
+            auto cap_c_child = cap_c_orig.derive();
+            if (!cap_s_child || !cap_c_child) return 706;
+            auto sc_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_s_child);
+            auto cc_r = CapSlotRefOf<TcbData>::try_from(*cap_c_child);
+            if (!sc_r || !cc_r) return 707;
+
+            c->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sc_r, c);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*cc_r, s);
+            c->own_sched = s;
+            s->thread = s1; // IPC Call Chain leaf, while s->tcb_cslot points to root C
+
+            if (s->get_bound_tcb() != c || s->thread != s1) return 708;
+
+            if (dir == 0) {
+                cap_s_orig.revoke_children();
+            } else {
+                cap_c_orig.revoke_children();
+            }
+            if (!c->own_sched_cslot.is_null() || !s->tcb_cslot.is_null()) return 709;
+            if (c->own_sched != nullptr || s->thread != nullptr) return 710;
+
+            // Detach raw CallNode pointers before teardown
+            c->call_next = nullptr;
+            c->call_root = nullptr;
+            s1->call_prev = nullptr;
+            s1->call_root = nullptr;
+
+            cap_c_child->reset();
+            cap_s_child->reset();
+            cap_s1.reset();
+            cap_c_orig.reset();
+            cap_s_orig.reset();
+            test_ram->reset();
+            if (test_ram->remaining_bytes() != test_ram->total_bytes()) return 711;
+        }
+
+        // 18d. Same RamObject bulk reset() with A->B->C delegation chain AND T_A<->A, T_B<->B, T_C<->C
+        for (int delete_first = 0; delete_first < 2; ++delete_first) {
+            test_ram->reset();
+            RefPtr<SchedNode> sa_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sb_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sc_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> ta_ref = test_ram->retype_tcb();
+            RefPtr<Thread> tb_ref = test_ram->retype_tcb();
+            RefPtr<Thread> tc_ref = test_ram->retype_tcb();
+            if (!sa_ref || !sb_ref || !sc_ref || !ta_ref || !tb_ref || !tc_ref) return 712;
+
+            SchedNode* sa = sa_ref.get();
+            SchedNode* sb = sb_ref.get();
+            SchedNode* sc = sc_ref.get();
+            Thread* ta = ta_ref.get();
+            Thread* tb = tb_ref.get();
+            Thread* tc = tc_ref.get();
+            sa->remaining_us = 10000;
+            sb->remaining_us = 20000;
+            sc->remaining_us = 30000;
+
+            CapSlot cap_a = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sa_ref));
+            CapSlot cap_b = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sb_ref));
+            CapSlot cap_c = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sc_ref));
+            CapSlot cap_ta = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(ta_ref));
+            CapSlot cap_tb = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(tb_ref));
+            CapSlot cap_tc = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(tc_ref));
+
+            auto a_r = CapSlotRefOf<SchedNodeData>::try_from(cap_a);
+            auto b_r = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
+            auto c_r = CapSlotRefOf<SchedNodeData>::try_from(cap_c);
+            auto ta_r = CapSlotRefOf<TcbData>::try_from(cap_ta);
+            auto tb_r = CapSlotRefOf<TcbData>::try_from(cap_tb);
+            auto tc_r = CapSlotRefOf<TcbData>::try_from(cap_tc);
+            if (!a_r || !b_r || !c_r || !ta_r || !tb_r || !tc_r) return 713;
+
+            ta->own_sched_cslot = SchedNodeData::create_bound_own_sched(*a_r, ta);
+            sa->tcb_cslot = TcbData::create_bound_sched_tcb(*ta_r, sa);
+            ta->own_sched = sa;
+            sa->thread = ta;
+
+            tb->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, tb);
+            sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
+            tb->own_sched = sb;
+            sb->thread = tb;
+
+            tc->own_sched_cslot = SchedNodeData::create_bound_own_sched(*c_r, tc);
+            sc->tcb_cslot = TcbData::create_bound_sched_tcb(*tc_r, sc);
+            tc->own_sched = sc;
+            sc->thread = tc;
+
+            sb->callee_cslot = SchedNodeData::create_bound_callee_sched(*c_r, sb);
+            sc->caller_cslot = SchedNodeData::create_bound_caller_sched(*b_r, sc);
+            sb->attach_prelinked_callee(sc);
+
+            sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*b_r, sa);
+            sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*a_r, sb);
+            sa->attach_prelinked_callee(sb);
+
+            if (delete_first) {
+                cap_a.reset();
+                cap_b.reset();
+                cap_c.reset();
+                cap_ta.reset();
+                cap_tb.reset();
+                cap_tc.reset();
+            }
+
+            test_ram->reset();
+            if (!cap_a.is_null() || !cap_b.is_null() || !cap_c.is_null() ||
+                !cap_ta.is_null() || !cap_tb.is_null() || !cap_tc.is_null()) return 714;
+            if (test_ram->remaining_bytes() != test_ram->total_bytes()) return 715;
         }
     }
 

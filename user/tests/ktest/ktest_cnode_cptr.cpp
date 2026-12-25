@@ -1097,9 +1097,11 @@ static void run_kernel_invocation_unification_tests() {
             }
         }
 
+        oz::sys_cap_revoke(ep_srv);
         oz::sys_cap_delete(ep_srv);
         oz::sys_cap_delete(ep_cli);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_bat, 50000);
+        oz::sys_cap_revoke(srv_bat);
         oz::sys_cap_delete(srv_bat);
         oz::sys_cap_delete(srv_tcb);
         oz::g_slot_allocator.free(srv_recv_slot);

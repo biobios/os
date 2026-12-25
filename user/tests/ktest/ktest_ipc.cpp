@@ -1293,6 +1293,7 @@ static std::uint32_t g_cc_ep2_recv = 0;
 static std::uint32_t g_cc_notif = 0;
 static std::uint32_t g_cc_s1_tcb = 0;
 static std::uint32_t g_cc_c_tcb = 0;
+static std::uint32_t g_cc_c_ram = 0;
 static std::uint32_t g_cc_shared_sched = 0;
 
 static volatile bool g_cc_c_ok = false;
@@ -1400,7 +1401,7 @@ static void cc_kill_root_s2() {
     oz::IPCMessage req{}, rep{};
     if (oz::sys_reply_and_recv(g_cc_ep2_recv, nullptr, &req) == 0) {
         g_cc_s1_ok = true;
-        int ret = oz::sys_cap_delete(g_cc_c_tcb);
+        int ret = (g_cc_c_ram != 0) ? oz::sys_ram_reset(g_cc_c_ram) : oz::sys_cap_delete(g_cc_c_tcb);
         if (ret == 0) {
             g_cc_s2_ok = true;
         }
@@ -1674,6 +1675,7 @@ void run_ipc_call_chain_tests() {
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_s1, 50000);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c, 100000);
 
+        oz::sys_cap_revoke(s1_tcb);
         oz::sys_cap_delete(s1_tcb); // destroy middle S1!
         SchedResult r_c = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c, 50000);
 
@@ -1706,8 +1708,14 @@ void run_ipc_call_chain_tests() {
 
         std::uint32_t s2_tcb = ktest_make_worker(cc_kill_root_s2, 0x700440000000ULL);
         std::uint32_t s1_tcb = ktest_make_worker(cc_roundtrip_s1, 0x700441000000ULL);
-        std::uint32_t c_tcb  = ktest_make_worker(cc_roundtrip_c,  0x700442000000ULL);
+        std::uint32_t c_ram = oz::sys_ram_slice(oz::CAP_RAM, 4);
+        std::uint32_t c_tcb = oz::sys_tcb_create(c_ram);
+        std::uint32_t c_stk = oz::sys_frame_alloc(oz::CAP_RAM, 4);
+        oz::sys_vspace_map_with_pagetables(oz::CAP_SELF_VSPACE, oz::CAP_RAM, c_stk, 0x700442000000ULL, 0x03, 16384);
+        ktest_tcb_configure(c_tcb, oz::CAP_SELF_CSPACE, oz::CAP_SELF_VSPACE,
+                            reinterpret_cast<std::uint64_t>(cc_roundtrip_c), 0x700442000000ULL + 16384);
         g_cc_c_tcb = c_tcb;
+        g_cc_c_ram = c_ram;
 
         std::uint32_t b_s2 = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t b_s1 = oz::sys_sched_node_create(oz::CAP_RAM);
@@ -1733,6 +1741,9 @@ void run_ipc_call_chain_tests() {
         TEST_REPORT("KTEST", "Destroy root C while S2 running on B_C returns ORPHANED safely",
                     preempted_immediately && s2_resumed_cleanly);
 
+        g_cc_c_ram = 0;
+        oz::g_slot_allocator.free(c_tcb);
+        oz::sys_cap_delete(c_ram);
         oz::sys_cap_delete(s2_tcb);
         oz::sys_cap_delete(s1_tcb);
         oz::sys_cap_delete(b_s2);
@@ -2599,6 +2610,7 @@ static void run_ipc_recv_placeholder_tests() {
                                     oz::sys_notification_poll(c_fn, &c_fb) == 0 && c_fb == 0xFA05ULL &&
                                     verify_slot_clean(r_slot, sample));
 
+            oz::sys_cap_revoke(c_tcb);
             oz::sys_cap_delete(c_tcb); // Unwinds Call chain -> cli_tcb wakes with SYS_ERR_CANCELLED
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
             vs_destroy_ok = (sw.reason == SchedReason::BLOCKED && had_ph && ph_kept &&
@@ -2644,6 +2656,7 @@ static void run_ipc_recv_placeholder_tests() {
             bool had_ph = (oz::sys_cap_identify(r_slot, &ph_chk) == 0 &&
                            ph_chk.type == static_cast<std::uint8_t>(oz::CapType::Placeholder));
 
+            oz::sys_cap_revoke(srv_tcb);
             oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> teardown_call_chain_on_death cleans client's Placeholder
             bool cleaned_on_death = verify_slot_clean(r_slot, sample);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
@@ -2869,6 +2882,15 @@ static void ct_client_call_refuse_cap_worker() {
         oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
         g_ct_ep_cli, 0x1234ULL, 0, 0, 0, 0, g_ct_send_cptr, g_ct_recv_cptr);
     g_ct_res = r.code;
+    worker_exit();
+}
+
+static void ct_client_call_hold_worker() {
+    auto r = oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY_REVOKE),
+        g_ct_ep_cli, 0x1234ULL, 0, 0, 0, 0, g_ct_send_cptr, g_ct_recv_cptr);
+    g_ct_res = r.code;
+    oz::sys_notification_wait(g_ct_hold_notif, nullptr);
     worker_exit();
 }
 
@@ -3291,6 +3313,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
             g_ct_ep_srv = ep_s;
             g_ct_send_cptr = oz::to_root_cptr(srv_tcb);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_bat, 50000);
+            oz::sys_tcb_bind_sched_node(srv_tcb, 0); // Unbind so Reply(CopyDelete) drops last ref to srv_tcb
 
             auto r = oz::sys_invoke_ipc(oz::pack_ipc_ctrl(oz::Syscall::Call), ep_c, 1, 0, 0, 0, 0, 0, 0);
             oz::CapInfo chk{};
@@ -3303,36 +3326,45 @@ static void run_ipc_cap_transfer_semantics_tests() {
             oz::sys_cap_delete(ep_s);
         }
 
-        // (4b) Client sole TCB destroyed via Reply(CopyDelete) (IPC_RECV_SLOT_NONE -> ~TCB in Step 4/5)
+        // (4b) Client sole TCB cap removed via Reply(CopyDelete) stays alive via cli_bat->tcb_cslot until Revoke(cli_bat)
         bool cli_del_pin_ok = false;
         {
             std::uint32_t ep_c = 0, ep_s = 0;
             oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_ct_hold_notif = hold_n;
             std::uint32_t srv_tcb = ktest_make_worker(ct_delete_client_server_worker, 0x700709000000ULL);
             std::uint32_t srv_bat = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(srv_tcb, srv_bat);
             g_ct_ep_srv = ep_s;
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_bat, 50000);
 
-            std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_refuse_cap_worker, 0x70070A000000ULL);
+            std::uint32_t cli_tcb = ktest_make_worker(ct_client_call_hold_worker, 0x70070A000000ULL);
             std::uint32_t cli_bat = oz::sys_sched_node_create(oz::CAP_RAM);
             oz::sys_tcb_bind_sched_node(cli_tcb, cli_bat);
             g_ct_ep_cli = ep_c;
             g_ct_send_cptr = oz::to_root_cptr(cli_tcb);
-            g_ct_recv_cptr = 0; // Refuses cap -> CopyDelete deletes sole cli_tcb cap!
+            g_ct_recv_cptr = 0; // Refuses cap -> CopyDelete deletes sole cli_tcb user cap!
             g_ct_ok = false;
+            g_ct_res = -1;
 
             SchedResult cres = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
             ktest_switch(oz::CAP_ROOT_SCHED_NODE, srv_bat, 50000);
 
             oz::CapInfo chk{};
+            oz::SchedNodeStateInfo bat_st{};
+            oz::sys_sched_node_get_state(cli_bat, &bat_st);
             bool id_gone = (oz::sys_cap_identify(cli_tcb, &chk) != 0);
-            cli_del_pin_ok = (cres.reason == SchedReason::ORPHANED && g_ct_ok && id_gone);
+            oz::sys_cap_revoke(cli_bat);
+            SchedResult after_rev = ktest_switch(oz::CAP_ROOT_SCHED_NODE, cli_bat, 50000);
+            cli_del_pin_ok = (cres.reason == SchedReason::BLOCKED && g_ct_ok && g_ct_res == 0 &&
+                              id_gone && bat_st.has_tcb && after_rev.reason == SchedReason::ORPHANED);
 
             oz::g_slot_allocator.free(cli_tcb);
             oz::sys_cap_delete(cli_bat);
             oz::sys_cap_delete(srv_bat);
             oz::sys_cap_delete(srv_tcb);
+            oz::sys_cap_delete(hold_n);
             oz::sys_cap_delete(ep_c);
             oz::sys_cap_delete(ep_s);
         }
@@ -3369,6 +3401,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
 
             oz::CapInfo chk{};
             bool stashed_during_call = (oz::sys_cap_identify(stash, &chk) == 0);
+            oz::sys_cap_revoke(srv_tcb);
             oz::sys_cap_delete(srv_tcb); // Kills server mid-Call -> NO implicit COPY_REVOKE on death (Issue 0135)
             bool kept_on_death = (oz::sys_cap_identify(stash, &chk) == 0 &&
                                   oz::sys_cap_identify(srv_recv, &chk) == 0 &&

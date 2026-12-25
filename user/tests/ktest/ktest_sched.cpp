@@ -759,6 +759,7 @@ static void run_dual_sched_nonblocking_ipc_tests() {
     SchedResult d_res1 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, dead_cli_sched, 100000);
     bool srv_paused = (d_res1.reason == SchedReason::BLOCKED);
 
+    oz::sys_cap_revoke(dead_cli_tcb);
     oz::sys_cap_delete(dead_cli_tcb);
     ktest_notif_signal(g_dead_cli_pause_notif, 1);
 
@@ -1159,6 +1160,7 @@ static void s2_chain_b_worker() {
 
 static void s2_chain_c_worker() {
     g_s2_chain_c_ran = true;
+    oz::sys_cap_revoke(g_s2_chain_b_tcb);
     oz::sys_cap_delete(g_s2_chain_b_tcb);
     worker_exit();
 }
@@ -1847,6 +1849,7 @@ void run_frozen_subchain_lifecycle_tests() {
             oz::sys_tcb_bind_sched_node(b_tcb, b_bat);
 
             SchedResult r_to = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_bat, 10000);
+            oz::sys_cap_revoke(c_tcb);
             oz::sys_cap_delete(c_tcb); // destroy frozen tail C's TCB
             g_fs_b_sw_reason = SchedReason::TIMEOUT;
             SchedResult r_res = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_bat, 50000);
@@ -4433,6 +4436,266 @@ static void run_sched_node_mutual_delegation_link_tests() {
 }
 
 REGISTER_TEST_SUITE("sched/sched_node_mutual_delegation_link", run_sched_node_mutual_delegation_link_tests);
+
+// =============================================================================
+// 44. Issue 0137: SchedNode <-> TCB Mutual Cap Binding
+// =============================================================================
+static volatile bool g_i137_ran = false;
+static std::uint32_t g_i137_wait_notif = 0;
+static std::uint32_t g_i137_ep_srv = 0;
+static std::uint32_t g_i137_ep_cli = 0;
+static std::uint32_t g_i137_revoke_cap = 0;
+static volatile int  g_i137_revoke_ret = -1;
+
+static void i137_spin_worker() {
+    g_i137_ran = true;
+    std::uint64_t val = 0;
+    oz::sys_notification_wait(g_i137_wait_notif, &val);
+    worker_exit();
+}
+
+static void i137_wait_worker() {
+    std::uint64_t val = 0;
+    oz::sys_notification_wait(g_i137_wait_notif, &val);
+    g_i137_ran = true;
+    worker_exit();
+}
+
+static void i137_cc_srv_worker() {
+    oz::IPCMessage req{}, rep{};
+    if (oz::sys_reply_and_recv(g_i137_ep_srv, nullptr, &req) == 0) {
+        if (g_i137_revoke_cap != 0) {
+            g_i137_revoke_ret = oz::sys_cap_revoke(g_i137_revoke_cap);
+        } else {
+            std::uint64_t val = 0;
+            oz::sys_notification_wait(g_i137_wait_notif, &val);
+        }
+        rep.data[0] = 0x137;
+        oz::sys_reply(&rep);
+    }
+    worker_exit();
+}
+
+static void i137_cc_cli_worker() {
+    oz::IPCMessage req{}, rep{};
+    req.data[0] = 1;
+    oz::sys_call_ext(g_i137_ep_cli, &req, &rep);
+    worker_exit();
+}
+
+static void run_sched_node_tcb_mutual_binding_tests() {
+    oz::sys_debug_print("\n\r--- [SchedNode <-> TCB Mutual Cap Binding Tests (Issue 0137)] ---\n\r");
+
+    // [1/4] Delete(T) while S<->T bound keeps S Ready & T runnable; Revoke(S) severs binding
+    {
+        g_i137_ran = false;
+        std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_i137_wait_notif = hold_n;
+        std::uint32_t s = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t t = ktest_make_worker(i137_spin_worker, 0x700F90000000ULL);
+        oz::sys_tcb_bind_sched_node(t, s);
+
+        int del_t = oz::sys_cap_delete(t);
+        oz::SchedNodeStateInfo st_after_del{};
+        int get_ok = oz::sys_sched_node_get_state(s, &st_after_del);
+        SchedResult sw_alive = ktest_switch(oz::CAP_ROOT_SCHED_NODE, s, 50000);
+
+        int rev_s = oz::sys_cap_revoke(s);
+        oz::SchedNodeStateInfo st_after_rev{};
+        oz::sys_sched_node_get_state(s, &st_after_rev);
+        SchedResult sw_dead = ktest_switch(oz::CAP_ROOT_SCHED_NODE, s, 50000);
+
+        oz::sys_cap_delete(s);
+        oz::sys_cap_delete(hold_n);
+
+        TEST_REPORT("KTEST", "Issue137 [1/4] Delete(T) keeps S Ready & T runnable; Revoke(S) severs binding",
+                    del_t == 0 && get_ok == 0 &&
+                    st_after_del.has_tcb &&
+                    st_after_del.dispatch_state == oz::SchedNodeDispatchState::Ready &&
+                    sw_alive.reason == SchedReason::BLOCKED && g_i137_ran &&
+                    rev_s == 0 && !st_after_rev.has_tcb &&
+                    sw_dead.reason == SchedReason::ORPHANED);
+    }
+
+    // [2/4] Delete(standalone S) keeps bound_notif_cslot alive on T wakeup; Revoke(T) releases S
+    {
+        g_i137_ran = false;
+        std::uint32_t wake_n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t ready_n = oz::sys_notification_create(oz::CAP_RAM);
+        g_i137_wait_notif = wake_n;
+
+        std::uint32_t s = oz::sys_sched_node_create(oz::CAP_RAM);
+        std::uint32_t t = ktest_make_worker(i137_wait_worker, 0x700F91000000ULL);
+        oz::sys_tcb_bind_sched_node(t, s);
+        ktest_bind_sched_node_notif(s, ready_n, 0x1372ULL);
+
+        SchedResult sw_blk = ktest_switch(oz::CAP_ROOT_SCHED_NODE, s, 50000);
+        std::uint64_t sig = 0;
+        oz::sys_notification_poll(ready_n, &sig);
+
+        int del_s = oz::sys_cap_delete(s);
+        ktest_notif_signal(wake_n, 1ULL);
+        int poll_ok = oz::sys_notification_poll(ready_n, &sig);
+
+        int rev_t = oz::sys_cap_revoke(t);
+        oz::sys_cap_delete(t);
+        oz::sys_cap_delete(ready_n);
+        oz::sys_cap_delete(wake_n);
+
+        TEST_REPORT("KTEST", "Issue137 [2/4] Delete(S) preserves bound_notif_cslot Ready signal on T wakeup",
+                    sw_blk.reason == SchedReason::BLOCKED &&
+                    del_s == 0 &&
+                    poll_ok == 0 && sig == 0x1372ULL &&
+                    rev_t == 0);
+    }
+
+    // [3/4] Bidirectional Revoke(S_orig / T_orig) including IPC Call Chain root C -> S1
+    {
+        bool dir_ok[2]{false, false};
+        for (int dir = 0; dir < 2; ++dir) {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            std::uint32_t hold_n = oz::sys_notification_create(oz::CAP_RAM);
+            g_i137_ep_cli = ep_c;
+            g_i137_ep_srv = ep_s;
+            g_i137_wait_notif = hold_n;
+            g_i137_revoke_cap = 0;
+            g_i137_revoke_ret = -1;
+
+            std::uint32_t s_orig = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t c_orig = ktest_make_worker(i137_cc_cli_worker, 0x700F92000000ULL + (static_cast<std::uint64_t>(dir) << 20));
+            std::uint32_t s1_tcb = ktest_make_worker(i137_cc_srv_worker, 0x700F93000000ULL + (static_cast<std::uint64_t>(dir) << 20));
+            std::uint32_t s1_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t s_child = oz::sys_cap_mint(s_orig, oz::CapRights::ALL.raw());
+            std::uint32_t c_child = oz::sys_cap_mint(c_orig, oz::CapRights::ALL.raw());
+
+            oz::sys_tcb_bind_sched_node(s1_tcb, s1_bat);
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, s1_bat, 50000); // S1 waits on ep_s
+
+            oz::sys_tcb_bind_sched_node(c_child, s_child);
+            SchedResult sw_cc = ktest_switch(oz::CAP_ROOT_SCHED_NODE, s_orig, 50000); // C -> S1, S1 blocks on hold_n
+
+            int rev = (dir == 0) ? oz::sys_cap_revoke(s_orig) : oz::sys_cap_revoke(c_orig);
+            oz::SchedNodeStateInfo st{};
+            oz::sys_sched_node_get_state(s_orig, &st);
+            SchedResult sw_after = ktest_switch(oz::CAP_ROOT_SCHED_NODE, s_orig, 50000);
+
+            dir_ok[dir] = (sw_cc.reason == SchedReason::BLOCKED &&
+                           rev == 0 && !st.has_tcb &&
+                           sw_after.reason == SchedReason::ORPHANED);
+
+            oz::sys_tcb_cancel_ipc(c_orig);
+            ktest_notif_signal(hold_n, 1ULL);
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, s1_bat, 50000);
+
+            oz::sys_cap_delete(c_child);
+            oz::sys_cap_delete(s_child);
+            oz::sys_cap_delete(s1_bat);
+            oz::sys_cap_delete(s1_tcb);
+            oz::sys_cap_delete(c_orig);
+            oz::sys_cap_delete(s_orig);
+            oz::sys_cap_delete(hold_n);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        // Also test active Call Chain revocation: S1 revokes root C while running on b_c
+        bool active_ok = false;
+        {
+            std::uint32_t ep_c = 0, ep_s = 0;
+            oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+            g_i137_ep_cli = ep_c;
+            g_i137_ep_srv = ep_s;
+            g_i137_revoke_ret = -1;
+
+            std::uint32_t b_c = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t c_orig = ktest_make_worker(i137_cc_cli_worker, 0x700F94000000ULL);
+            std::uint32_t s1_tcb = ktest_make_worker(i137_cc_srv_worker, 0x700F95000000ULL);
+            std::uint32_t s1_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+            std::uint32_t c_child = oz::sys_cap_mint(c_orig, oz::CapRights::ALL.raw());
+
+            g_i137_revoke_cap = c_orig;
+            oz::sys_tcb_bind_sched_node(s1_tcb, s1_bat);
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, s1_bat, 50000);
+            oz::sys_tcb_bind_sched_node(c_child, b_c);
+
+            SchedResult sw_act = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c, 50000);
+            oz::SchedNodeStateInfo st{};
+            oz::sys_sched_node_get_state(b_c, &st);
+            oz::sys_tcb_cancel_ipc(c_orig); // Cut C->S1 so S1 promotes to s1_bat and completes user store
+            ktest_switch(oz::CAP_ROOT_SCHED_NODE, s1_bat, 50000);
+            active_ok = (g_i137_revoke_ret == 0 &&
+                         sw_act.reason == SchedReason::ORPHANED &&
+                         !st.has_tcb);
+            g_i137_revoke_cap = 0;
+
+            oz::sys_cap_delete(c_child);
+            oz::sys_cap_delete(s1_bat);
+            oz::sys_cap_delete(s1_tcb);
+            oz::sys_cap_delete(c_orig);
+            oz::sys_cap_delete(b_c);
+            oz::sys_cap_delete(ep_c);
+            oz::sys_cap_delete(ep_s);
+        }
+
+        TEST_REPORT("KTEST", "Issue137 [3/4] Bidirectional Revoke(S_orig / T_orig) incl. IPC Call Chain root",
+                    dir_ok[0] && dir_ok[1] && active_ok);
+    }
+
+    // [4/4] Same RamObject slice holding A->B->C delegation chain AND T_A<->A, T_B<->B, T_C<->C
+    {
+        bool ok_live = false;
+        bool ok_deleted = false;
+        for (int mode = 0; mode < 2; ++mode) {
+            std::uint32_t ram_slice = oz::sys_ram_slice(oz::CAP_RAM, 16);
+            std::uint32_t a = oz::sys_sched_node_create(ram_slice);
+            std::uint32_t b = oz::sys_sched_node_create(ram_slice);
+            std::uint32_t c = oz::sys_sched_node_create(ram_slice);
+            std::uint32_t ta = oz::sys_tcb_create(ram_slice);
+            std::uint32_t tb = oz::sys_tcb_create(ram_slice);
+            std::uint32_t tc = oz::sys_tcb_create(ram_slice);
+
+            int ba = oz::sys_tcb_bind_sched_node(ta, a);
+            int bb = oz::sys_tcb_bind_sched_node(tb, b);
+            int bc = oz::sys_tcb_bind_sched_node(tc, c);
+            std::int64_t sw1 = oz::sys_sched_node_switch(b, c, 20000);
+            std::int64_t sw2 = oz::sys_sched_node_switch(a, b, 20000);
+
+            if (mode == 1) {
+                oz::sys_cap_delete(a);
+                oz::sys_cap_delete(b);
+                oz::sys_cap_delete(c);
+                oz::sys_cap_delete(ta);
+                oz::sys_cap_delete(tb);
+                oz::sys_cap_delete(tc);
+            }
+
+            int rst = oz::sys_ram_reset(ram_slice);
+            std::uint64_t tot = 0, rem = 0, rem_p = 0;
+            int info = oz::sys_ram_get_info(ram_slice, &tot, &rem, &rem_p);
+            bool ok = (ba == 0 && bb == 0 && bc == 0 &&
+                       sw1 == 0 && sw2 == 0 &&
+                       rst == 0 && info == 0 && tot > 0 && rem == tot);
+            if (mode == 0) {
+                ok_live = ok;
+                oz::sys_cap_delete(tc);
+                oz::sys_cap_delete(tb);
+                oz::sys_cap_delete(ta);
+                oz::sys_cap_delete(c);
+                oz::sys_cap_delete(b);
+                oz::sys_cap_delete(a);
+            } else {
+                ok_deleted = ok;
+            }
+            oz::sys_cap_delete(ram_slice);
+        }
+
+        TEST_REPORT("KTEST", "Issue137 [4/4] Same-RamObject A->B->C + T_A/T_B/T_C bulk reset() reclaims 100%",
+                    ok_live && ok_deleted);
+    }
+}
+
+REGISTER_TEST_SUITE("sched/sched_node_tcb_mutual_binding", run_sched_node_tcb_mutual_binding_tests);
 
 } // namespace
 } // namespace oz::ktest

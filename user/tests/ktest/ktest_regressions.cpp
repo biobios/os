@@ -368,6 +368,7 @@ static void run_code_review_regression_tests() {
         g_cr_reg_tmp_cap = hw_tcb;
         oz::sys_tcb_bind_sched_node(hw_tcb, hw_bat);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, hw_bat, 50000); // hw_tcb blocks in hw_s->send_waiter holding hw_tcb copy
+        oz::sys_tcb_bind_sched_node(hw_tcb, 0); // Unbind so ipc_send_slot is sole remaining ref after delete
         oz::sys_cap_delete(hw_tcb);
         oz::sys_cap_revoke(hw_s); // cancels send_waiter & drops last ref to hw_tcb cleanly
         oz::sys_cap_delete(hw_s);
@@ -402,6 +403,7 @@ static void run_code_review_regression_tests() {
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_c, 50000);
         oz::sys_tcb_bind_sched_node(t_b, b_b);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_b, 50000);
+        oz::sys_tcb_bind_sched_node(t_b, 0); // Unbind so Reply(CopyDelete, t_b) drops last ref mid-Reply
 
         g_cr_reg_ep_b = ep_bc;
         g_cr_reg_ep_c = ep_cc;
@@ -505,6 +507,7 @@ static void run_code_review_regression_tests() {
                           oz::sys_notification_poll(pf_bn, &pf_bn_badge) == 0 &&
                           pf_bn_badge == 0x2C02ULL &&
                           g_cr_reg_2c_a_res == 0);
+        oz::sys_cap_revoke(pt_b);
         oz::sys_cap_delete(pt_b);
         SchedResult r2c_after = ktest_switch(oz::CAP_ROOT_SCHED_NODE, pb_a, 50000);
         bool ok_2c = (b_faulted &&
@@ -1069,6 +1072,7 @@ static void hard_irq_victim_worker() {
     std::uint64_t lo = 0;
     (void)oz::sys_irq_ack(g_hard_irq_cap);
     if (oz::sys_notification_wait(g_hard_irq_notif, &lo) == 0) {
+        oz::sys_cap_revoke(g_hard_irq_h1_tcb);
         oz::sys_cap_delete(g_hard_irq_h1_tcb);
     }
     worker_exit();
@@ -1245,6 +1249,7 @@ void run_hardening_regression_tests() {
         std::uint64_t bdg_before = 0;
         bool not_ready_before = (oz::sys_notification_poll(srv_notif, &bdg_before) == oz::SYS_ERR_WOULDBLOCK);
 
+        oz::sys_cap_revoke(cli_tcb);
         oz::sys_cap_delete(cli_tcb); // destroys caller while srv is Runnable in Call -> promotes srv
         std::uint64_t bdg_after = 0;
         bool notif_fired = (oz::sys_notification_poll(srv_notif, &bdg_after) == 0 && bdg_after == 0x5A01ULL);
@@ -1581,8 +1586,10 @@ static void h2_irq_hi_worker() {
     (void)oz::sys_irq_ack(g_h2_irq_hi);
     if (oz::sys_notification_wait(g_h2_irq_hi_notif, &lo) == 0) {
         if (g_h2_hi_action == 1) {
+            oz::sys_cap_revoke(g_h2_lo_tcb);
             oz::sys_cap_delete(g_h2_lo_tcb);  // kill H_lo while irq_lo domain is paused
         } else if (g_h2_hi_action == 2) {
+            oz::sys_cap_revoke(g_h2_srv_b_tcb);
             oz::sys_cap_delete(g_h2_srv_b_tcb); // unwind paused irq_lo while H_lo2 stays BlockedOnFault
         }
     }

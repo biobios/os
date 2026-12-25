@@ -1314,6 +1314,7 @@ static void run_fault_handling_redesign_tests() {
                             oz::sys_notification_poll(s_fn, &bdg) == 0 && bdg == 0xA602ULL);
 
             ktest_bind_sched_node_notif(a_b, a_bn, 0xB602ULL);
+            oz::sys_cap_revoke(s_t);
             oz::sys_cap_delete(s_t); // destroy S while BlockedOnFault in A -> S
             std::uint64_t abnb = 0;
             bool ab_ok = (oz::sys_notification_poll(a_bn, &abnb) == 0 && abnb == 0xB602ULL);
@@ -1543,6 +1544,7 @@ static void run_fault_handling_redesign_tests() {
             std::uint64_t bdg = 0;
             bool pre = (r1.reason == SchedReason::TIMEOUT &&
                         oz::sys_notification_poll(fn, &bdg) == oz::SYS_ERR_WOULDBLOCK);
+            oz::sys_cap_revoke(pg_t);
             oz::sys_cap_delete(pg_t); // destroy Pager while t's call chain is frozen under b!
             SchedResult r2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b, 50000);
             pager_del_ok = (pre && r2.reason == SchedReason::BLOCKED &&
@@ -1691,7 +1693,9 @@ static void idu_kill_outer_h1_inner_handler() {
     std::uint64_t lo = 0;
     (void)oz::sys_irq_ack(g_idu_irq2_cap);
     if (oz::sys_notification_wait(g_idu_irq2_notif, &lo) == 0) {
-        g_idu_del_ret = oz::sys_cap_delete(g_idu_target_tcb);
+        int r1 = oz::sys_cap_revoke(g_idu_target_tcb);
+        int r2 = oz::sys_cap_delete(g_idu_target_tcb);
+        g_idu_del_ret = (r1 == 0 && r2 == 0) ? 0 : -1;
     }
     worker_exit();
 }
@@ -1894,7 +1898,7 @@ static void run_irq_sched_domain_unification_tests() {
         std::uint32_t w1_tcb = ktest_make_worker(idu_paused_trigger_worker, 0x700C14000000ULL);
         std::uint32_t b_w1 = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(w1_tcb, b_w1);
-        g_idu_revoke_target = false;
+        g_idu_revoke_target = true;
         g_idu_target_tcb = w1_tcb;
         g_idu_del_ret = -1;
         SchedResult r_w1 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_w1, 50000);

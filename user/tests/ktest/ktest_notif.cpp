@@ -186,6 +186,7 @@ static void run_notification_redesign_tests() {
 
         oz::g_slot_allocator.free(r2);
         oz::g_slot_allocator.free(s2);
+        oz::sys_cap_revoke(wb2);
         oz::sys_cap_delete(wb2);
         oz::sys_cap_delete(wt2);
         oz::sys_cap_delete(sub_ram);
@@ -276,6 +277,7 @@ static void run_notification_redesign_tests() {
         std::uint32_t wb2 = oz::sys_sched_node_create(oz::CAP_RAM);
         oz::sys_tcb_bind_sched_node(wt2, wb2);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_revoke(wb2);
         oz::sys_cap_delete(wb2);
         oz::sys_cap_delete(wt2);
         oz::sys_notification_signal(s, 0x99ULL, 0xAAULL);
@@ -404,6 +406,7 @@ static void run_notif_waiter_cap_retention_tests() {
         int rev_anc = oz::sys_cap_revoke(r2);
         SchedResult r_woke2 = ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
 
+        oz::sys_cap_revoke(wb2);
         oz::sys_cap_delete(wb2);
         oz::sys_cap_delete(wt2);
         oz::sys_cap_delete(s2);
@@ -445,6 +448,7 @@ static void run_notif_waiter_cap_retention_tests() {
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
         int cancel_rc = oz::sys_tcb_cancel_ipc(wt2);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, wb2, 50000);
+        oz::sys_cap_revoke(wb2);
         oz::sys_cap_delete(wb2);
         oz::sys_cap_delete(wt2);
 
