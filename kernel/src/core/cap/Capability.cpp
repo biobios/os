@@ -150,6 +150,9 @@ void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
         case CapType::BoundSchedCallee:
             move_typed_slot_data<BoundCalleeSchedData>(dst, src);
             return;
+        case CapType::BoundSchedCaller:
+            move_typed_slot_data<BoundCallerSchedData>(dst, src);
+            return;
         case CapType::BoundIommuGroupIoas:
             move_typed_slot_data<BoundIoasData>(dst, src);
             return;
@@ -183,6 +186,7 @@ bool is_bound_cap_type(CapType t) {
         case CapType::BoundThreadFaultEp:
         case CapType::BoundThreadOwnSched:
         case CapType::BoundSchedCallee:
+        case CapType::BoundSchedCaller:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
@@ -322,6 +326,7 @@ std::optional<CapSlot> clone_slot_as_child(
         case CapType::BoundThreadFaultEp:
         case CapType::BoundThreadOwnSched:
         case CapType::BoundSchedCallee:
+        case CapType::BoundSchedCaller:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
@@ -511,6 +516,9 @@ void release_cap_slot_node(CdtNode* node) {
             return;
         case CapType::BoundSchedCallee:
             release_typed_slot_data<BoundCalleeSchedData>(node);
+            return;
+        case CapType::BoundSchedCaller:
+            release_typed_slot_data<BoundCallerSchedData>(node);
             return;
         case CapType::BoundIommuGroupIoas:
             release_typed_slot_data<BoundIoasData>(node);

@@ -414,6 +414,7 @@ enum class CapType : std::uint8_t {
     BoundSendWaiter     = 27, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnCall)
     BoundRecvWaiter     = 28, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnRecv)
     BoundNotifWaiter    = 29, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnNotif)
+    BoundSchedCaller    = 30, // カーネル内部専用: SchedNode::caller_cslot
     PtTableShadow       = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()

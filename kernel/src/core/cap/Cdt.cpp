@@ -98,6 +98,7 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
         case CapType::BoundThreadFaultEp:
         case CapType::BoundThreadOwnSched:
         case CapType::BoundSchedCallee:
+        case CapType::BoundSchedCaller:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:

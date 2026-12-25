@@ -108,6 +108,15 @@ CapSlotOf<BoundCalleeSchedData> SchedNodeData::create_bound_callee_sched(
         CapRights::NONE, self->sched_node, self->badge, owner);
 }
 
+CapSlotOf<BoundCallerSchedData> SchedNodeData::create_bound_caller_sched(
+    CapSlotRefOf<SchedNodeData>& self, SchedNode* owner) {
+    if (!owner) {
+        kernel_panic("SchedNodeData::create_bound_caller_sched: null owner");
+    }
+    return self.slot().create_child_of<BoundCallerSchedData>(
+        CapRights::NONE, self->sched_node, self->badge, owner);
+}
+
 CapSlotOf<BoundIrqSchedData> SchedNodeData::create_bound_irq_sched(
     CapSlotRefOf<SchedNodeData>& self, IRQHandler* owner) {
     if (!owner) {
@@ -186,6 +195,12 @@ BoundOwnSchedData::~BoundOwnSchedData() {
 BoundCalleeSchedData::~BoundCalleeSchedData() {
     if (owner && sched_node) {
         SchedNode::on_callee_cslot_released(owner, sched_node.get());
+    }
+}
+
+BoundCallerSchedData::~BoundCallerSchedData() {
+    if (owner && sched_node) {
+        SchedNode::on_caller_cslot_released(owner, sched_node.get());
     }
 }
 

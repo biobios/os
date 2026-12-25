@@ -115,9 +115,9 @@ struct alignas(8) CdtHeader {
         return is_pt_table_shadow() || is_pt_frame_shadow() || is_io_pt_shadow();
     }
     // 64B の CapSlot レイアウトを持たない CDT 専用ノードかを判定する
-    // （Bound* 10 種は CapSlotOf<Bound*Data> 上に配置され release_cap_slot_node() で解放されるため対象外:
+    // （Bound* 11 種は CapSlotOf<Bound*Data> 上に配置され release_cap_slot_node() で解放されるため対象外:
     //   BoundThreadVSpace, BoundThreadFaultEp, BoundThreadOwnSched, BoundSchedCallee,
-    //   BoundIrqSched, BoundIommuGroupIoas, BoundDeviceIrq,
+    //   BoundSchedCaller, BoundIrqSched, BoundIommuGroupIoas, BoundDeviceIrq,
     //   BoundSendWaiter, BoundRecvWaiter, BoundNotifWaiter）
     bool is_internal_cdt_node() const {
         switch (type()) {
@@ -150,6 +150,7 @@ struct alignas(8) CdtHeader {
             case CapType::BoundThreadFaultEp:
             case CapType::BoundThreadOwnSched:
             case CapType::BoundSchedCallee:
+            case CapType::BoundSchedCaller:
             case CapType::BoundIommuGroupIoas:
             case CapType::BoundDeviceIrq:
             case CapType::BoundIrqSched:
