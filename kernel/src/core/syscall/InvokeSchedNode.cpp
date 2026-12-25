@@ -10,7 +10,7 @@
 namespace oz {
 
 InvocationOutcome sys_sched_node_switch_handler(
-    Thread* cur, CapSlot* caller_slot, CapSlot* callee_slot, std::uint64_t time_limit_us) {
+    Thread* cur, CapSlot& caller_slot, CapSlot& callee_slot, std::uint64_t time_limit_us) {
     auto fail = [](std::int64_t status) -> InvocationOutcome {
         return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(status)));
     };
@@ -125,7 +125,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-IpcPayload sys_sched_node_bind_notification_handler(CapSlot* slot, CapSlot* notif_slot, NotifMask mask) {
+IpcPayload sys_sched_node_bind_notification_handler(CapSlot& slot, CapSlot* notif_slot, NotifMask mask) {
     auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(slot);
     if (!sched_opt) {
         return IpcPayload(SYS_ERR_INVALID_TYPE);
@@ -143,7 +143,7 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlot* slot, CapSlot* noti
     }
     mask = notif_val.effective_mask;
 
-    auto sched_pin = slot->derive_unchecked();
+    auto sched_pin = slot.derive_unchecked();
     std::optional<CapSlot> notif_pin;
     if (notif_slot) {
         notif_pin = notif_slot->derive_unchecked();
@@ -168,33 +168,33 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlot* slot, CapSlot* noti
     return IpcPayload(ok ? 0 : SYS_ERR_INVALID);
 }
 
-InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::SchedNode) {
+InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::SchedNode) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(resolved.slot);
+    auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(receiver_slot);
     if (!sched_opt || !(*sched_opt)->sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto sched_cap = *sched_opt;
 
     auto op = static_cast<SchedNodeOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == SchedNodeOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
         case SchedNodeOp::Switch: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
-            return sys_sched_node_switch_handler(ctx, resolved.slot, in.slot, args.payload[0]);
+            return sys_sched_node_switch_handler(ctx, receiver_slot, in.slot, args.payload[0]);
         }
 
         case SchedNodeOp::BindNotif: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             return InvocationOutcome::payloadOnly(
-                sys_sched_node_bind_notification_handler(resolved.slot, in.slot, NotifMask{args.payload[0], args.payload[1]}));
+                sys_sched_node_bind_notification_handler(receiver_slot, in.slot_ptr(), NotifMask{args.payload[0], args.payload[1]}));
         }
 
         case SchedNodeOp::GetState: {

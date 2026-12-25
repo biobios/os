@@ -8,42 +8,42 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& resolved, const InvocationArgs& args) {
+InvocationOutcome dispatch_kernel_invocation(Thread* cur, CapSlot& receiver_slot, const ResolvedSlot& resolved, const InvocationArgs& args) {
     if ((args.raw_rsi >> 16) != 0) {
         return InvocationOutcome::tier1Error(SYS_ERR_INVALID);
     }
-    switch (resolved.slot->type()) {
+    switch (receiver_slot.type()) {
         case CapType::RecvEndpoint:
-            return dispatch_recv_endpoint_invocation(cur, resolved, args);
+            return dispatch_recv_endpoint_invocation(cur, receiver_slot, args);
         case CapType::CNode:
-            return dispatch_cnode_invocation(cur, resolved, args);
+            return dispatch_cnode_invocation(cur, receiver_slot, resolved, args);
         case CapType::TCB:
-            return dispatch_tcb_invocation(cur, resolved, args);
+            return dispatch_tcb_invocation(cur, receiver_slot, args);
         case CapType::RecvNotification:
-            return dispatch_recv_notification_invocation(cur, resolved, args);
+            return dispatch_recv_notification_invocation(cur, receiver_slot, args);
         case CapType::SendNotification:
-            return dispatch_send_notification_invocation(cur, resolved, args);
+            return dispatch_send_notification_invocation(cur, receiver_slot, args);
         case CapType::PageTable:
         case CapType::VSpace:
-            return dispatch_pt_invocation(cur, resolved, args);
+            return dispatch_pt_invocation(cur, receiver_slot, args);
         case CapType::IOPageTable:
-            return dispatch_iopt_invocation(cur, resolved, args);
+            return dispatch_iopt_invocation(cur, receiver_slot, args);
         case CapType::Ram:
-            return dispatch_ram_invocation(cur, resolved, args);
+            return dispatch_ram_invocation(cur, receiver_slot, args);
         case CapType::SchedNode:
-            return dispatch_sched_node_invocation(cur, resolved, args);
+            return dispatch_sched_node_invocation(cur, receiver_slot, args);
         case CapType::IRQHandler:
-            return dispatch_irq_invocation(cur, resolved, args);
+            return dispatch_irq_invocation(cur, receiver_slot, args);
         case CapType::IOPort:
-            return dispatch_ioport_invocation(cur, resolved, args);
+            return dispatch_ioport_invocation(cur, receiver_slot, args);
         case CapType::Frame:
-            return dispatch_frame_invocation(cur, resolved, args);
+            return dispatch_frame_invocation(cur, receiver_slot, args);
         case CapType::DeviceControl:
-            return dispatch_device_control_invocation(cur, resolved, args);
+            return dispatch_device_control_invocation(cur, receiver_slot, args);
         case CapType::IommuGroup:
-            return dispatch_iommu_group_invocation(cur, resolved, args);
+            return dispatch_iommu_group_invocation(cur, receiver_slot, args);
         case CapType::Device:
-            return dispatch_device_invocation(cur, resolved, args);
+            return dispatch_device_invocation(cur, receiver_slot, args);
         case CapType::Null:
         case CapType::SendEndpoint:
         case CapType::Placeholder:

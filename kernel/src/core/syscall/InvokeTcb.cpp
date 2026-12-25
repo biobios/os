@@ -121,37 +121,37 @@ InvocationOutcome tcb_bind_sched_node(CapSlot* target_slot, Thread* target_threa
 
 } // namespace
 
-InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::TCB) {
+InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::TCB) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto tcb_opt = CapSlotRefOf<TcbData>::try_from(resolved.slot);
+    auto tcb_opt = CapSlotRefOf<TcbData>::try_from(receiver_slot);
     if (!tcb_opt || !(*tcb_opt)->tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto tcb_cap = *tcb_opt;
     Thread* target_thread = tcb_cap->tcb.get();
 
     auto op = static_cast<TCBOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == TCBOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
         case TCBOp::SetCSpace: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (in.slot->type() != CapType::CNode) {
+            if (in.slot.type() != CapType::CNode) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
-            CapRights req_rights = in.slot->rights();
+            CapRights req_rights = in.slot.rights();
             if (args.payload[0] != 0) {
                 if (!parse_cap_rights_arg(args.payload[0], req_rights)) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
-                if (!req_rights.is_subset_of(in.slot->rights())) {
+                if (!req_rights.is_subset_of(in.slot.rights())) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                 }
             }
@@ -161,8 +161,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             }
             bool copied = false;
             {
-                auto target_pin = resolved.slot->derive_unchecked();
-                auto input_pin = in.slot->derive_unchecked();
+                auto target_pin = receiver_slot.derive_unchecked();
+                auto input_pin = in.slot.derive_unchecked();
 
                 target_thread->root_cslot.reset();
 
@@ -180,7 +180,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::SetVSpace: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -201,8 +201,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
             }
             bool bound = false;
             {
-                auto target_pin = resolved.slot->derive_unchecked();
-                auto input_pin = in.slot->derive_unchecked();
+                auto target_pin = receiver_slot.derive_unchecked();
+                auto input_pin = in.slot.derive_unchecked();
 
                 target_thread->vspace_cslot.reset();
 
@@ -238,13 +238,13 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::SetFaultEp: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             std::uint32_t effective_mask = 0;
-            if (in.slot) {
-                if (in.slot->type() != CapType::SendEndpoint) {
+            if (in.has_slot()) {
+                if (in.slot.type() != CapType::SendEndpoint) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
                 }
                 if ((args.payload[0] >> 32) != 0) {
@@ -254,23 +254,23 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 if ((raw_mask & ~USER_FAULT_EXCEPTION_MASK) != 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
-                const auto* ep_cap = in.slot->as<SendEndpointData>();
+                const auto* ep_cap = in.slot.as<SendEndpointData>();
                 if (!ep_cap || !ep_cap->endpoint) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 effective_mask = (raw_mask == 0) ? DEFAULT_FAULT_EP_MASK : raw_mask;
             }
 
             bool ok = true;
             {
-                auto target_pin = resolved.slot->derive_unchecked();
+                auto target_pin = receiver_slot.derive_unchecked();
                 std::optional<CapSlot> input_pin;
-                if (in.slot) {
-                    input_pin = in.slot->derive_unchecked();
+                if (in.has_slot()) {
+                    input_pin = in.slot.derive_unchecked();
                 }
 
                 target_thread->fault_ep_mask = 0;
                 target_thread->fault_ep_cslot.reset();
 
-                if (in.slot) {
+                if (in.has_slot()) {
                     ok = false;
                     if (target_pin && target_pin->is_valid() && input_pin) {
                         if (auto ep_ref = CapSlotRefOf<SendEndpointData>::try_from(*input_pin)) {
@@ -288,11 +288,11 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::SetFaultNotif: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::CONFIGURE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
+            auto notif_val = validate_notification_binding(in.slot_ptr(), args.payload[0], args.payload[1]);
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
@@ -300,15 +300,15 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
 
             bool ok = true;
             {
-                auto target_pin = resolved.slot->derive_unchecked();
+                auto target_pin = receiver_slot.derive_unchecked();
                 std::optional<CapSlot> input_pin;
-                if (in.slot) {
-                    input_pin = in.slot->derive_unchecked();
+                if (in.has_slot()) {
+                    input_pin = in.slot.derive_unchecked();
                 }
 
                 target_thread->fault_notif_cslot.reset();
 
-                if (in.slot) {
+                if (in.has_slot()) {
                     ok = false;
                     if (target_pin && target_pin->is_valid() && input_pin) {
                         if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*input_pin)) {
@@ -373,7 +373,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
                 cleanup_ipc_send_slot(target_thread, /*allow_auto_revoke=*/true);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
-            auto target_pin = resolved.slot->derive_unchecked();
+            auto target_pin = receiver_slot.derive_unchecked();
             (void)target_pin;
             bool cancel_ok = target_thread->cancel_ipc(/*allow_auto_revoke=*/true);
             if (!cancel_ok) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
@@ -386,14 +386,14 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case TCBOp::BindSchedNode: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::BIND_SCHED_NODE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-            if (!in.slot) {
-                return tcb_unbind_sched_node(resolved.slot, target_thread);
+            if (!in.has_slot()) {
+                return tcb_unbind_sched_node(&receiver_slot, target_thread);
             }
-            return tcb_bind_sched_node(resolved.slot, target_thread, in.slot);
+            return tcb_bind_sched_node(&receiver_slot, target_thread, in.slot_ptr());
         }
 
         case TCBOp::GetId: {

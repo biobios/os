@@ -6,17 +6,17 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::CNode) {
+InvocationOutcome dispatch_cnode_invocation(Thread* ctx, CapSlot& receiver_slot, const ResolvedSlot& resolved, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::CNode) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
     if (args.op == GENERIC_OP_DERIVE) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap(args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
-    auto cnode_opt = CapSlotRefOf<CNodeData>::try_from(resolved.slot);
+    auto cnode_opt = CapSlotRefOf<CNodeData>::try_from(receiver_slot);
     if (!cnode_opt || !(*cnode_opt)->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto cnode_cap = *cnode_opt;
     auto* cnode = cnode_cap->cnode.get();
@@ -50,7 +50,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& res
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            auto derived = res_src.slot->derive_via(*resolved.slot, requested_rights, 0);
+            auto derived = res_src.slot->derive_via(receiver_slot, requested_rights, 0);
             if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }

@@ -57,8 +57,8 @@ struct InvocationOutcome {
 };
 
 // SchedNode Invocation Handlers
-InvocationOutcome sys_sched_node_switch_handler(Thread* cur, CapSlot* caller_slot, CapSlot* callee_slot, std::uint64_t time_limit_us);
-IpcPayload sys_sched_node_bind_notification_handler(CapSlot* slot, CapSlot* notif_slot, NotifMask mask);
+InvocationOutcome sys_sched_node_switch_handler(Thread* cur, CapSlot& caller_slot, CapSlot& callee_slot, std::uint64_t time_limit_us);
+IpcPayload sys_sched_node_bind_notification_handler(CapSlot& slot, CapSlot* notif_slot, NotifMask mask);
 
 // System Call Handlers (4 Pure IPC Primitives)
 DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf);
@@ -70,21 +70,21 @@ DispatchDecision sys_reply_handler(Thread* cur, TrapFrame* tf);
 struct InvocationArgs;
 struct ResolvedSlot;
 
-InvocationOutcome dispatch_kernel_invocation(Thread* cur, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_cnode_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_tcb_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
-InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_kernel_invocation(Thread* cur, CapSlot& receiver_slot, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_cnode_invocation(Thread* ctx, CapSlot& receiver_slot, const ResolvedSlot& resolved, const InvocationArgs& args);
+InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_pt_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_iopt_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_ram_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_ioport_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_frame_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_device_control_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
+InvocationOutcome dispatch_device_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args);
 
 } // namespace oz

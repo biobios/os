@@ -15,44 +15,52 @@
 namespace oz {
 
 struct InputCapResult {
-    CapSlot* slot{nullptr};
-    int tier1_err{0};
+    CapSlot slot{};   // 派生コピー済みのスタック CapSlot（未指定時は Null）
+    int     tier1_err{0};
+
+    [[nodiscard]] bool has_slot() const { return !slot.is_null(); }
+    [[nodiscard]] CapSlot* slot_ptr() { return slot.is_null() ? nullptr : &slot; }
+    [[nodiscard]] const CapSlot* slot_ptr() const { return slot.is_null() ? nullptr : &slot; }
 };
 
 // Validates r12 input Cap according to rax[5:4] (IpcSendCapMode),
 // enforcing the same CommRights::GRANT and SlotRights::DUPLICATE rules as SendEndpoint IPC.
 inline InputCapResult resolve_invocation_input_cap(
-    Thread* ctx, const CapSlot* receiver_slot, const InvocationArgs& args, bool required) {
+    Thread* ctx, const CapSlot& receiver_slot, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
-            return {nullptr, SYS_ERR_INVALID};
+            return {CapSlot{}, SYS_ERR_INVALID};
         }
-        return {nullptr, 0};
+        return {CapSlot{}, 0};
     }
     if (args.send_cap_mode != IpcSendCapMode::COPY &&
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
-        return {nullptr, SYS_ERR_INVALID};
+        return {CapSlot{}, SYS_ERR_INVALID};
     }
-    if (!receiver_slot || !receiver_slot->rights().has(CommRights::GRANT)) {
-        return {nullptr, SYS_ERR_PERM};
+    if (receiver_slot.is_null() || !receiver_slot.rights().has(CommRights::GRANT)) {
+        return {CapSlot{}, SYS_ERR_PERM};
     }
     if (args.send_cptr == CPTR_NULL) {
-        return {nullptr, SYS_ERR_INVALID_CPTR};
+        return {CapSlot{}, SYS_ERR_INVALID_CPTR};
     }
     ResolvedSlot res = resolve_cslot(ctx, args.send_cptr);
     if (res.error != 0) {
-        return {nullptr, res.error};
+        return {CapSlot{}, res.error};
     }
     if (!res.slot || res.slot->is_null()) {
-        return {nullptr, SYS_ERR_INVALID};
+        return {CapSlot{}, SYS_ERR_INVALID};
     }
     if (res.slot->type() == CapType::Placeholder) {
-        return {nullptr, SYS_ERR_INVALID_TYPE};
+        return {CapSlot{}, SYS_ERR_INVALID_TYPE};
     }
     if (!res.slot->has_slot_right(SlotRights::DUPLICATE) || !res.slot->rights().has(CommRights::GRANT)) {
-        return {nullptr, SYS_ERR_PERM};
+        return {CapSlot{}, SYS_ERR_PERM};
     }
-    return {res.slot, 0};
+    auto derived = res.slot->derive_unchecked();
+    if (!derived) {
+        return {CapSlot{}, SYS_ERR_INVALID_TYPE};
+    }
+    return {std::move(*derived), 0};
 }
 
 struct OutputSlotResult {
@@ -156,10 +164,10 @@ inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
     return true;
 }
 
-inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot* receiver_slot, const InvocationArgs& args) {
+inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
     // CapMode=00: self-derive from receiver_slot; CapMode=10/01: explicit parent in r12
     // payload[0] = requested_rights, payload[1] = badge/mask_lo, payload[2] = mask_hi, recv_cptr (r13) = dest_cptr
-    if (!receiver_slot || receiver_slot->is_null()) {
+    if (receiver_slot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 
@@ -172,7 +180,7 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot* receiver_slo
         return InvocationOutcome::tier1Error(out.tier1_err);
     }
 
-    CapSlot* parent_slot = in.slot ? in.slot : receiver_slot;
+    CapSlot& parent_slot = in.has_slot() ? in.slot : receiver_slot;
     CapRights requested_rights{};
     if (!parse_cap_rights_arg(args.payload[0], requested_rights)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -180,7 +188,7 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot* receiver_slo
     std::uint64_t badge = args.payload[1];
     std::uint64_t badge_hi = args.payload[2];
 
-    auto derived = parent_slot->derive_via(*receiver_slot, requested_rights, badge, badge_hi);
+    auto derived = parent_slot.derive_via(receiver_slot, requested_rights, badge, badge_hi);
     if (!derived) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }

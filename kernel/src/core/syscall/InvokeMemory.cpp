@@ -43,11 +43,11 @@ struct IoPtTraits {
 
 template <typename Traits>
 InvocationOutcome dispatch_table_invocation(
-    Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || !Traits::is_valid_cap_type(resolved.slot->type())) {
+    Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (!Traits::is_valid_cap_type(receiver_slot.type())) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto cap_opt = CapSlotRefOf<typename Traits::CapData>::try_from(resolved.slot);
+    auto cap_opt = CapSlotRefOf<typename Traits::CapData>::try_from(receiver_slot);
     if (!cap_opt) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
@@ -59,32 +59,32 @@ InvocationOutcome dispatch_table_invocation(
 
     auto op = static_cast<typename Traits::OpEnum>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == Traits::OpEnum::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
         case Traits::OpEnum::MapFrame: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!cap.has_right(Traits::MAP_RIGHT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            if (!in.slot->as<FrameData>()) {
+            if (!in.slot.as<FrameData>()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             }
             std::size_t index = 0;
             if (!obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            int res = obj->map_frame(index, in.slot, args.payload[1], args.payload[2]);
+            int res = obj->map_frame(index, &in.slot, args.payload[1], args.payload[2]);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
         case Traits::OpEnum::MapTable: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!cap.has_right(Traits::MAP_RIGHT)) {
@@ -101,7 +101,7 @@ InvocationOutcome dispatch_table_invocation(
             if (!obj->validate_index(args.payload[0], index)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            int res = obj->map_child_table(index, in.slot);
+            int res = obj->map_child_table(index, &in.slot);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -123,26 +123,26 @@ InvocationOutcome dispatch_table_invocation(
 
 }  // namespace
 
-InvocationOutcome dispatch_pt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    return dispatch_table_invocation<CpuPtTraits>(ctx, resolved, args);
+InvocationOutcome dispatch_pt_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    return dispatch_table_invocation<CpuPtTraits>(ctx, receiver_slot, args);
 }
 
-InvocationOutcome dispatch_iopt_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    return dispatch_table_invocation<IoPtTraits>(ctx, resolved, args);
+InvocationOutcome dispatch_iopt_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    return dispatch_table_invocation<IoPtTraits>(ctx, receiver_slot, args);
 }
 
-InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::Ram) {
+InvocationOutcome dispatch_ram_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::Ram) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto ram_opt = CapSlotRefOf<RamData>::try_from(resolved.slot);
+    auto ram_opt = CapSlotRefOf<RamData>::try_from(receiver_slot);
     if (!ram_opt || !(*ram_opt)->ram) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto ram_cap = *ram_opt;
     RamObject* ram = ram_cap->ram.get();
 
     auto op = static_cast<RamOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == RamOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
 
     if (auto err = require_no_input_cap(args); err != 0) {
@@ -163,7 +163,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
             CapType type = to_retype_cap_type(static_cast<std::uint32_t>(args.payload[0]));
             std::uint64_t arg = args.payload[1];
 
-            CapRights parent_r = resolved.slot->rights();
+            CapRights parent_r = receiver_slot.rights();
             CapRights child_rights = CapRights::from_parts(parent_r.slot, parent_r.comm, CapRights::ALL.object);
 
             switch (type) {
@@ -287,7 +287,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
             }
             *out.slot = CapSlot::create<RamData>(
-                ram->children_root_ptr(), resolved.slot->rights(), std::move(child));
+                ram->children_root_ptr(), receiver_slot.rights(), std::move(child));
             return InvocationOutcome::capAttached();
         }
 
@@ -309,21 +309,21 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, const ResolvedSlot& resol
     }
 }
 
-InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::Frame) {
+InvocationOutcome dispatch_frame_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::Frame) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
 
     auto op = static_cast<FrameOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == FrameOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
 
     if (auto err = require_no_input_cap(args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
 
-    auto frame_opt = CapSlotRefOf<FrameData>::try_from(resolved.slot);
+    auto frame_opt = CapSlotRefOf<FrameData>::try_from(receiver_slot);
     if (!frame_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto frame = *frame_opt;
     if (!frame.has_right(ObjectRights::Memory::READ) && op != FrameOp::DeriveSubFrame) {
@@ -350,7 +350,7 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             if (req_rights.raw() == CapRights::ALL.raw()) {
-                req_rights = resolved.slot->rights();
+                req_rights = receiver_slot.rights();
             }
 
             if (count_pages == 0 || offset_pages >= frame->page_count ||
@@ -358,12 +358,12 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, const ResolvedSlot& res
                 count_pages > 0xFFFFFFFFULL) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            if (!req_rights.is_subset_of(resolved.slot->rights())) {
+            if (!req_rights.is_subset_of(receiver_slot.rights())) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
 
             std::uintptr_t sub_phys = frame->phys_base + offset_pages * 4096ULL;
-            *out.slot = resolved.slot->create_child<FrameData>(
+            *out.slot = receiver_slot.create_child<FrameData>(
                 req_rights, sub_phys,
                 static_cast<std::uint32_t>(count_pages), frame->frame_flags, frame->owner_device);
             return InvocationOutcome::capAttached();

@@ -7,11 +7,11 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::IRQHandler) {
+InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::IRQHandler) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto irq_opt = CapSlotRefOf<IRQHandlerData>::try_from(resolved.slot);
+    auto irq_opt = CapSlotRefOf<IRQHandlerData>::try_from(receiver_slot);
     if (!irq_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     auto irq_cap = *irq_opt;
     std::uint8_t vector = static_cast<std::uint8_t>(irq_cap->vector);
@@ -19,25 +19,25 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
 
     auto op = static_cast<IRQOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == IRQOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
     switch (op) {
         case IRQOp::SetNotification: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!irq_cap.has_right(ObjectRights::IRQHandler::SET_NOTIFICATION)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
+            auto notif_val = validate_notification_binding(in.slot_ptr(), args.payload[0], args.payload[1]);
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
             const bool was_registered = handler.isRegistered();
-            if (in.slot != nullptr) {
+            if (in.has_slot()) {
                 if (!oz::irq::isValidUserVector(handler.vector)) {
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
@@ -45,8 +45,8 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
                     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                 }
             }
-            if (!handler.setNotification(in.slot, notif_val.effective_mask)) {
-                if (in.slot != nullptr && !was_registered) {
+            if (!handler.setNotification(in.slot_ptr(), notif_val.effective_mask)) {
+                if (in.has_slot() && !was_registered) {
                     handler.unregisterHandler();
                 }
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -94,24 +94,24 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
         }
 
         case IRQOp::SetBudgetNotif: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!irq_cap.has_right(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            auto notif_val = validate_notification_binding(in.slot, args.payload[0], args.payload[1]);
+            auto notif_val = validate_notification_binding(in.slot_ptr(), args.payload[0], args.payload[1]);
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            if (!handler.setBudgetNotif(in.slot, notif_val.effective_mask)) {
+            if (!handler.setBudgetNotif(in.slot_ptr(), notif_val.effective_mask)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
         case IRQOp::BindSchedNode: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_SCHED_NODE)) {
@@ -120,7 +120,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             if (handler.is_domain_active()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
-            if (!in.slot) {
+            if (!in.has_slot()) {
                 handler.sched_cslot.reset();
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
@@ -142,7 +142,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
             if (!was_registered && !handler.registerHandler()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
             }
-            if (!handler.bindSchedNode(in.slot)) {
+            if (!handler.bindSchedNode(in.slot_ptr())) {
                 if (!was_registered) {
                     handler.unregisterHandler();
                 }
@@ -167,11 +167,11 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, const ResolvedSlot& resol
     }
 }
 
-InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::IOPort) {
+InvocationOutcome dispatch_ioport_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::IOPort) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto io_opt = CapSlotRefOf<IOPortData>::try_from(resolved.slot);
+    auto io_opt = CapSlotRefOf<IOPortData>::try_from(receiver_slot);
     if (!io_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     auto io_cap = *io_opt;
 
@@ -180,7 +180,7 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
 
     auto op = static_cast<IOPortOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == IOPortOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap(args); err != 0) {
         return InvocationOutcome::tier1Error(err);
@@ -209,8 +209,8 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            *out.slot = resolved.slot->create_child<IOPortData>(
-                resolved.slot->rights(), new_base_port, new_port_count);
+            *out.slot = receiver_slot.create_child<IOPortData>(
+                receiver_slot.rights(), new_base_port, new_port_count);
             return InvocationOutcome::capAttached();
         }
 
@@ -268,14 +268,14 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, const ResolvedSlot& re
     }
 }
 
-InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::DeviceControl) {
+InvocationOutcome dispatch_device_control_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::DeviceControl) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
 
     auto op = static_cast<DeviceControlOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == DeviceControlOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap(args); err != 0) {
         return InvocationOutcome::tier1Error(err);
@@ -319,7 +319,7 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const Resolved
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-            if (!resolved.slot->rights().has(SlotRights::DUPLICATE)) {
+            if (!receiver_slot.rights().has(SlotRights::DUPLICATE)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             if (args.payload[0] > 0xFFFFFFFFULL) {
@@ -329,10 +329,10 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const Resolved
             if (!grp) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            CapRights parent_r = resolved.slot->rights();
+            CapRights parent_r = receiver_slot.rights();
             CapRights child_rights = CapRights::for_iommu_group(
                 parent_r.slot, parent_r.comm, ObjectRights::IommuGroup::ALL);
-            *out.slot = resolved.slot->create_child<IommuGroupData>(
+            *out.slot = receiver_slot.create_child<IommuGroupData>(
                 child_rights, retain_embedded(grp), grp->group_id);
             return InvocationOutcome::capAttached();
         }
@@ -342,18 +342,18 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, const Resolved
     }
 }
 
-InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::IommuGroup) {
+InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::IommuGroup) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto grp_opt = CapSlotRefOf<IommuGroupData>::try_from(resolved.slot);
+    auto grp_opt = CapSlotRefOf<IommuGroupData>::try_from(receiver_slot);
     if (!grp_opt || !(*grp_opt)->group) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto grp_cap = *grp_opt;
     IommuGroupEntry* grp = grp_cap->group.get();
 
     auto op = static_cast<IommuGroupOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == IommuGroupOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);
@@ -361,13 +361,13 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
 
     switch (op) {
         case IommuGroupOp::BindIOAS: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, true);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
             if (!grp_cap.has_right(ObjectRights::IommuGroup::BIND_IOAS)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            int res = grp->bind_ioas(in.slot);
+            int res = grp->bind_ioas(in.slot_ptr());
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -399,22 +399,22 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
             if (!target_dev) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            CapRights parent_r = resolved.slot->rights();
+            CapRights parent_r = receiver_slot.rights();
             CapRights child_rights = CapRights::for_device(
                 parent_r.slot, parent_r.comm, ObjectRights::Device::ALL);
-            *out.slot = resolved.slot->create_child<DeviceData>(
+            *out.slot = receiver_slot.create_child<DeviceData>(
                 child_rights, retain_embedded(target_dev), target_dev->segment_bdf());
             return InvocationOutcome::capAttached();
         }
 
         case IommuGroupOp::SetFaultNotification: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             if (!grp_cap.has_right(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(
-                grp->set_fault_notification(in.slot, NotifMask{args.payload[0], args.payload[1]})));
+                grp->set_fault_notification(in.slot_ptr(), NotifMask{args.payload[0], args.payload[1]})));
         }
 
         case IommuGroupOp::GetLastFault: {
@@ -432,18 +432,18 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, const ResolvedSlo
     }
 }
 
-InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (!resolved.slot || resolved.slot->type() != CapType::Device) {
+InvocationOutcome dispatch_device_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+    if (receiver_slot.type() != CapType::Device) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto dev_opt = CapSlotRefOf<DeviceData>::try_from(resolved.slot);
+    auto dev_opt = CapSlotRefOf<DeviceData>::try_from(receiver_slot);
     if (!dev_opt || !(*dev_opt)->device) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto dev_cap = *dev_opt;
     PciDeviceEntry* dev = dev_cap->device.get();
 
     auto op = static_cast<DeviceOp>(args.op);
     if (args.op == GENERIC_OP_DERIVE || op == DeviceOp::Derive) {
-        return handle_object_derive(ctx, resolved.slot, args);
+        return handle_object_derive(ctx, receiver_slot, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);
@@ -478,7 +478,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
             }
             std::uint64_t bar_idx = args.payload[0];
             if (bar_idx >= 6) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), resolved.slot, out.slot);
+            int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), &receiver_slot, out.slot);
             return (res == 0) ? InvocationOutcome::capAttached() : InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -517,7 +517,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
         }
 
         case DeviceOp::ConfigureMsi: {
-            auto in = resolve_invocation_input_cap(ctx, resolved.slot, args, false);
+            auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
             if (!dev_cap.has_right(ObjectRights::Device::CONFIGURE_IRQ)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -525,7 +525,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, const ResolvedSlot& re
             if (args.payload[0] >= MAX_DEVICE_IRQS) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
-            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot);
+            int res = dev->configure_msi(static_cast<std::size_t>(args.payload[0]), in.slot_ptr());
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
