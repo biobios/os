@@ -2098,5 +2098,215 @@ void run_hardening_suite2_regression_tests() {
 
 REGISTER_TEST_SUITE("regressions/hardening_suite2_regression", run_hardening_suite2_regression_tests);
 
+static std::uint32_t g_pin_reg_ep_c = 0;
+
+static void pin_reg_blocking_sender_worker() {
+    oz::sys_invoke_ipc(
+        oz::pack_ipc_ctrl(oz::Syscall::Call),
+        oz::to_root_cptr(g_pin_reg_ep_c),
+        0, 0, 0, 0, 0);
+    oz::sys_park();
+}
+
+void run_invocation_entry_pinning_regression_tests() {
+    // 1. CNodeOp::Delete(CPTR_ROOT) on a last-ref CNode holding an inner sub-CNode
+    //    must cleanly destroy the CNode via receiver_pin teardown before finalize_kernel_invocation.
+    {
+        std::uint32_t sub_ram = oz::g_slot_allocator.allocate_one();
+        int sl_res = oz::sys_ram_slice(oz::CAP_RAM, 16, oz::CAP_SELF_CSPACE, sub_ram);
+        std::uint64_t total_b = 0, rem_before = 0, rem_pages_before = 0;
+        oz::sys_ram_get_info(sub_ram, &total_b, &rem_before, &rem_pages_before);
+
+        std::uint32_t cn = oz::sys_cnode_create(sub_ram, 4);
+        std::uint32_t inner = oz::sys_cnode_create(sub_ram, 4);
+        int ins_res = oz::sys_cspace_cap_insert(cn, 0, inner, oz::CapRights::ALL.raw(), 4);
+        int del_inner = oz::sys_cap_delete(inner); // cn[0] is now sole owner of inner
+
+        // Invoke CNodeOp::Delete(CPTR_ROOT) directly on cn itself (last ref)
+        auto self_del = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(cn),
+            static_cast<std::uint64_t>(oz::CNodeOp::Delete),
+            oz::CPTR_ROOT);
+
+        // Slot must now be empty; reset linear RAM allocator to verify clean teardown with no leak
+        int del_after = oz::sys_cap_delete(cn);
+        oz::g_slot_allocator.free(cn);
+        int rst_res = oz::sys_ram_reset(sub_ram);
+        std::uint64_t rem_after = 0, rem_pages_after = 0;
+        oz::sys_ram_get_info(sub_ram, &total_b, &rem_after, &rem_pages_after);
+        oz::sys_cap_delete(sub_ram);
+
+        bool ok = (sl_res == 0 && ins_res == 0 && del_inner == 0 &&
+                   self_del.code == 0 && static_cast<std::int64_t>(self_del.rsi) == 0 &&
+                   del_after == oz::SYS_ERR_INVALID &&
+                   rst_res == 0 &&
+                   rem_pages_after == rem_pages_before);
+        TEST_REPORT("KTEST", "EntryPin [1/3] CNodeOp::Delete(CPTR_ROOT) last-ref cascade teardown", ok);
+    }
+
+    // 2. CDT reparenting after stack-derived receiver_pin and in.slot exit scope
+    {
+        // 2a. GENERIC_OP_DERIVE (self-derive via receiver_pin and explicit parent via in.slot)
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t ep_s_self = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_s_exp = oz::g_slot_allocator.allocate_one();
+        auto r_self = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::GENERIC_OP_DERIVE),
+            oz::CapRights::ALL.raw(), 0, 0, 0,
+            0, oz::to_root_cptr(ep_s_self));
+        auto r_exp = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::GENERIC_OP_DERIVE),
+            oz::CapRights::ALL.raw(), 0, 0, 0,
+            oz::to_root_cptr(ep_s), oz::to_root_cptr(ep_s_exp));
+        int rev_eps = oz::sys_cap_revoke(ep_s);
+        int del_self_after = oz::sys_cap_delete(ep_s_self);
+        int del_exp_after = oz::sys_cap_delete(ep_s_exp);
+        oz::g_slot_allocator.free(ep_s_self);
+        oz::g_slot_allocator.free(ep_s_exp);
+        bool drv_ok = (r_self.code == 0 && r_self.has_cap &&
+                       r_exp.code == 0 && r_exp.has_cap &&
+                       rev_eps == 0 &&
+                       del_self_after == oz::SYS_ERR_INVALID &&
+                       del_exp_after == oz::SYS_ERR_INVALID);
+
+        // 2b. CreateSendEndpoint (receiver_pin) & DeriveSendEndpoint (in.slot)
+        std::uint32_t ep_c1 = oz::g_slot_allocator.allocate_one();
+        std::uint32_t ep_c2 = oz::g_slot_allocator.allocate_one();
+        auto r_mk = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint),
+            oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::ALL).raw(),
+            0x101, static_cast<std::uint64_t>(oz::ChannelMode::BLOCKING), 0,
+            0, oz::to_root_cptr(ep_c1));
+        auto r_dse = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::DeriveSendEndpoint),
+            oz::CapRights::for_endpoint(oz::SlotRights::ALL, oz::CommRights::ALL).raw(),
+            0x202, 0, 0,
+            oz::to_root_cptr(ep_c1), oz::to_root_cptr(ep_c2));
+        int rev_c1 = oz::sys_cap_revoke(ep_c1);
+        int del_c2_after = oz::sys_cap_delete(ep_c2);
+        int rev_eps2 = oz::sys_cap_revoke(ep_s);
+        int del_c1_after = oz::sys_cap_delete(ep_c1);
+        if (oz::sys_cap_delete(ep_c) != 0) {
+            oz::g_slot_allocator.free(ep_c);
+        }
+        oz::sys_cap_delete(ep_s);
+        oz::g_slot_allocator.free(ep_c1);
+        oz::g_slot_allocator.free(ep_c2);
+        bool ep_drv_ok = (r_mk.code == 0 && r_mk.has_cap &&
+                          r_dse.code == 0 && r_dse.has_cap &&
+                          rev_c1 == 0 && del_c2_after == oz::SYS_ERR_INVALID &&
+                          rev_eps2 == 0 && del_c1_after == oz::SYS_ERR_INVALID);
+
+        // 2c. Rebind CDT reparenting: BindParent & BindNotification & SetCSpace
+        std::uint32_t ep2_c = 0, ep2_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep2_c, &ep2_s);
+        std::uint32_t n_parent = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n_parent_s = oz::sys_notification_create_sender(n_parent);
+        std::uint32_t n_child = oz::sys_notification_create(oz::CAP_RAM);
+        int bp_ok = oz::sys_notification_bind_parent(n_child, n_parent_s, 0x11ULL);
+        int rev_ps = oz::sys_cap_revoke(n_parent_s);
+        ktest_notif_signal(n_child, 0x01ULL);
+        std::uint64_t badge = 0;
+        int poll_after_rev = oz::sys_notification_poll(n_parent, &badge);
+        std::uint64_t dummy = 0;
+        oz::sys_notification_poll(n_child, &dummy);
+
+        int bn_ok = oz::sys_endpoint_bind_notification(ep2_s, n_parent_s, 0x22ULL);
+        int rev_ps2 = oz::sys_cap_revoke(n_parent_s);
+        g_pin_reg_ep_c = ep2_c;
+        std::uint32_t w_tcb = ktest_make_worker(pin_reg_blocking_sender_worker, 0x700960000000ULL);
+        std::uint32_t w_bat = oz::sys_sched_node_create(oz::CAP_RAM);
+        oz::sys_tcb_bind_sched_node(w_tcb, w_bat);
+        ktest_switch(oz::CAP_ROOT_SCHED_NODE, w_bat, 50000);
+        int poll_bn_rev = oz::sys_notification_poll(n_parent, &badge);
+        oz::sys_cap_delete(w_bat);
+        oz::sys_cap_delete(w_tcb);
+        oz::sys_cap_delete(n_parent_s);
+        oz::sys_cap_delete(n_child);
+        oz::sys_cap_delete(n_parent);
+        oz::sys_cap_delete(ep2_c);
+        oz::sys_cap_delete(ep2_s);
+
+        // SetCSpace: revoke source CNode must tear down target's root_cslot (so inner CNode's RAM is freed)
+        std::uint32_t cs_ram = oz::g_slot_allocator.allocate_one();
+        oz::sys_ram_slice(oz::CAP_RAM, 16, oz::CAP_SELF_CSPACE, cs_ram);
+        std::uint32_t cs_tcb = oz::sys_tcb_create(oz::CAP_RAM);
+        std::uint32_t cs_cn = oz::sys_cnode_create(cs_ram, 4);
+        int cs_set = oz::sys_tcb_set_cspace(cs_tcb, cs_cn);
+        int cs_rev = oz::sys_cap_revoke(cs_cn);
+        oz::sys_cap_delete(cs_cn);
+        oz::sys_cap_delete(cs_tcb);
+        oz::sys_cap_delete(cs_ram);
+
+        bool rebind_ok = (bp_ok == 0 && rev_ps == 0 && poll_after_rev == oz::SYS_ERR_WOULDBLOCK &&
+                          bn_ok == 0 && rev_ps2 == 0 && poll_bn_rev == oz::SYS_ERR_WOULDBLOCK &&
+                          cs_set == 0 && cs_rev == 0);
+
+        TEST_REPORT("KTEST", "EntryPin [2/3] CDT reparenting after receiver_pin & in.slot exit scope",
+                    drv_ok && ep_drv_ok && rebind_ok);
+    }
+
+    // 3. Error-code priority: unsupported op vs input cap, !GRANT receiver, !DUPLICATE input cap
+    {
+        std::uint32_t ep_c = 0, ep_s = 0;
+        oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
+        std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
+        std::uint32_t n_s = oz::sys_notification_create_sender(n);
+        std::uint32_t n_s_nodup = oz::sys_cap_mint(
+            n_s, oz::CapRights::for_send_notification(oz::SlotRights::REVOKE, oz::CommRights::GRANT).raw());
+        std::uint32_t ep_s_nogrant = oz::sys_cap_mint(
+            ep_s, oz::CapRights::for_recv_endpoint(
+                      oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::RecvEndpoint::ALL).raw());
+
+        // Unsupported op with COPY + non-null input cap must return Tier-1 SYS_ERR_INVALID first
+        auto bad_op = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_s_nogrant),
+            0xFFFFULL,
+            0, 0, 0, 0,
+            oz::to_root_cptr(n_s_nodup), 0);
+
+        // Accepted op with !GRANT receiver returns SYS_ERR_PERM
+        auto nogrant_recv = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_s_nogrant),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
+            0x1, 0, 0, 0,
+            oz::to_root_cptr(n_s), 0);
+
+        // Accepted op with GRANT receiver and !DUPLICATE input cap returns SYS_ERR_PERM
+        auto nodup_in = oz::sys_invoke_ipc(
+            oz::pack_ipc_ctrl(oz::Syscall::Call, false, oz::IpcSendCapMode::COPY),
+            oz::to_root_cptr(ep_s),
+            static_cast<std::uint64_t>(oz::RecvEndpointOp::BindNotification),
+            0x1, 0, 0, 0,
+            oz::to_root_cptr(n_s_nodup), 0);
+
+        oz::sys_cap_delete(ep_s_nogrant);
+        oz::sys_cap_delete(n_s_nodup);
+        oz::sys_cap_delete(n_s);
+        oz::sys_cap_delete(n);
+        oz::sys_cap_delete(ep_c);
+        oz::sys_cap_delete(ep_s);
+
+        bool ok = (bad_op.code == oz::SYS_ERR_INVALID &&
+                   nogrant_recv.code == oz::SYS_ERR_PERM &&
+                   nodup_in.code == oz::SYS_ERR_PERM);
+        TEST_REPORT("KTEST", "EntryPin [3/3] Error-code priority (unsupported op vs !GRANT vs !DUPLICATE)", ok);
+    }
+}
+
+REGISTER_TEST_SUITE("regressions/invocation_entry_pinning", run_invocation_entry_pinning_regression_tests);
+
 } // namespace
 } // namespace oz::ktest
