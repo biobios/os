@@ -1,0 +1,615 @@
+#pragma once
+
+#include "tests/lifecycle/LifecycleTestSupport.hpp"
+#include "core/cap/Capability.hpp"
+#include "core/cap/CapOperations.hpp"
+#include "core/mem/PageTableObject.hpp"
+#include "core/mem/IOPageTableObject.hpp"
+#include "core/mem/RamObject.hpp"
+#include "core/device/DeviceManager.hpp"
+#include "core/device/IRQDispatch.hpp"
+#include "core/ipc/Endpoint.hpp"
+#include "core/ipc/Notification.hpp"
+#include "core/sched/Thread.hpp"
+#include "core/sched/Scheduler.hpp"
+#include "hardware/IOMMU.hpp"
+#include "hardware/x86_64.hpp"
+#include "memory/IFrameManager.hpp"
+#include "utils/ScopeExit.hpp"
+#include "utils/Spinlock.hpp"
+#include "utils/Unaligned.hpp"
+#include "utils/utils.hpp"
+#include <oz/Result.hpp>
+#include <bit>
+#include <cstdint>
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
+
+namespace oz {
+
+[[gnu::noinline]] inline LifecycleTestResult test_cap_layout_and_cdt_invariants(RamObject& boot_ram, RamObject* test_ram) {
+    constexpr const char* suite_name = "cap_layout_and_cdt";
+
+    // -------------------------------------------------------------------------
+    // Test 1: CdtHeader / CdtRoot / CdtLink / CdtLeaf / CdtNode / CapSlot / ObjectHeader invariants
+    // -------------------------------------------------------------------------
+    static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
+    static_assert(sizeof(CdtRoot) == 16 && alignof(CdtRoot) == 8 && __is_standard_layout(CdtRoot));
+    static_assert(sizeof(CdtLink) == 24 && alignof(CdtLink) == 8 && __is_standard_layout(CdtLink));
+    static_assert(sizeof(PageTableObject::TableShadow) == 32 && __is_standard_layout(PageTableObject::TableShadow));
+    static_assert(sizeof(PageTableObject::FrameShadow) == 32 && __is_standard_layout(PageTableObject::FrameShadow));
+    static_assert(sizeof(IOPageTableObject::IoShadow) == 32 && __is_standard_layout(IOPageTableObject::IoShadow));
+    static_assert(sizeof(CdtNode) == 32 && __is_standard_layout(CdtNode));
+    static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_layout(CapSlot));
+    static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be exactly 16 bytes");
+    static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
+    static_assert(sizeof(PageTableObject) == 32, "PageTableObject must be exactly 32 bytes");
+    static_assert(sizeof(IOPageTableObject) == 32, "IOPageTableObject must be exactly 32 bytes");
+    static_assert(sizeof(IOPageTableData) == 32, "IOPageTableData must be 32 bytes");
+    static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
+    static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
+    static_assert(sizeof(DeviceData) == 32, "DeviceData must be 32 bytes");
+    static_assert(__is_standard_layout(ShadowSlotArray<PageTableObject::TableShadow>));
+    static_assert(__is_standard_layout(ShadowSlotArray<PageTableObject::FrameShadow>));
+    static_assert(__is_standard_layout(ShadowSlotArray<IOPageTableObject::IoShadow>));
+    static_assert(__is_standard_layout(PageTableObject::TableBody));
+    static_assert(__is_standard_layout(PageTableObject::FrameBody));
+    static_assert(__is_standard_layout(IOPageTableObject::Body));
+
+    static_assert(std::is_same_v<TCB, Thread>, "TCB must be an alias of Thread");
+
+    // Verify ObjectHeader base offset == 0 for all 7 kernel object types
+    {
+        auto check_base = []<typename T>(T*) -> bool {
+            T* p = reinterpret_cast<T*>(0x1000);
+            return reinterpret_cast<std::uintptr_t>(static_cast<ObjectHeader*>(p)) == 0x1000;
+        };
+        LC_CHECK_FALSE(!check_base(static_cast<RamObject*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<PageTableObject*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<CNode*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<Endpoint*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<Notification*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<SchedNode*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<TCB*>(nullptr)));
+        LC_CHECK_FALSE(!check_base(static_cast<IOPageTableObject*>(nullptr)));
+    }
+
+    // Verify CdtHeader / CdtRoot / CdtLeaf / CdtNode layout & CapType rules
+    {
+        CdtRoot anchor{};
+        LC_CHECK_FALSE(!anchor.cdt_header()->is_cdt_root() || !anchor.cdt_header()->is_internal_cdt_node());
+        LC_CHECK_FALSE(anchor.first_child() != nullptr);
+
+        // Use aux >= 512 so RAII shadow release safely skips hw_from_shadow_node outside ShadowedTableBody
+        PageTableObject::TableShadow pt_tbl_node =
+            anchor.create_child_leaf<RefPtr<PageTableObject>>(CapType::PtTableShadow, 512, {});
+        LC_CHECK_FALSE(pt_tbl_node.type() != CapType::PtTableShadow || !pt_tbl_node.is_pt_table_shadow() || pt_tbl_node.is_pt_frame_shadow());
+        LC_CHECK_FALSE(!pt_tbl_node.is_internal_cdt_node() || pt_tbl_node.is_null_node() || !pt_tbl_node.is_shadow_node());
+        LC_CHECK_FALSE(pt_tbl_node.pt_shadow_index() != 512);
+
+        PageTableObject::FrameShadow pt_frame_node =
+            anchor.create_child_leaf<RefPtr<PciDeviceEntry>>(CapType::PtFrameShadow, 513, {});
+        LC_CHECK_FALSE(pt_frame_node.type() != CapType::PtFrameShadow || !pt_frame_node.is_pt_frame_shadow() || pt_frame_node.is_pt_table_shadow());
+        LC_CHECK_FALSE(!pt_frame_node.is_internal_cdt_node() || !pt_frame_node.is_shadow_node() || pt_frame_node.pt_shadow_index() != 513);
+
+        CdtNode ram_node = CdtNode::create_rootless(CapType::RamRoot);
+        LC_CHECK_FALSE(ram_node.type() != CapType::RamRoot || !ram_node.is_ram_root());
+        LC_CHECK_FALSE(!ram_node.is_internal_cdt_node() || ram_node.is_null_node());
+
+        CdtNode null_node{};
+        LC_CHECK_FALSE(!null_node.is_null_node() || null_node.is_internal_cdt_node());
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::PtTableShadow)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::PtFrameShadow)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::CdtRoot)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::RamRoot)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::IoPtShadow)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::IOPageTable)) != CapType::IOPageTable);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::DeviceControl)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::IommuGroup)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::Device)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::Ram)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::SendEndpoint)) != CapType::Null);
+
+        IOPageTableObject::IoShadow iopt_node =
+            anchor.create_child_leaf<RefPtr<IOPageTableObject>>(CapType::IoPtShadow, 514, {});
+        LC_CHECK_FALSE(!iopt_node.is_io_pt_shadow() || !iopt_node.is_shadow_node() || iopt_node.is_pt_table_shadow());
+        LC_CHECK_FALSE(iopt_node.pt_shadow_index() != 514);
+
+        // Compile-time CDT copy/move traits
+        static_assert(!__is_constructible(CdtRoot, const CdtRoot&) && !__is_constructible(CdtRoot, CdtRoot&&));
+        static_assert(!__is_assignable(CdtRoot&, const CdtRoot&) && !__is_assignable(CdtRoot&, CdtRoot&&));
+        static_assert(__is_trivially_destructible(CdtRoot));
+        static_assert(!__is_constructible(CdtLink, const CdtLink&) && __is_constructible(CdtLink, CdtLink&&));
+        static_assert(!__is_assignable(CdtLink&, const CdtLink&) && __is_assignable(CdtLink&, CdtLink&&));
+        static_assert(!__is_constructible(CdtNode, const CdtNode&) && __is_constructible(CdtNode, CdtNode&&));
+        static_assert(!__is_assignable(CdtNode&, const CdtNode&) && __is_assignable(CdtNode&, CdtNode&&));
+        static_assert(!__is_constructible(PageTableObject::TableShadow, const PageTableObject::TableShadow&) &&
+                      __is_constructible(PageTableObject::TableShadow, PageTableObject::TableShadow&&));
+        static_assert(!__is_assignable(PageTableObject::TableShadow&, const PageTableObject::TableShadow&) &&
+                      __is_assignable(PageTableObject::TableShadow&, PageTableObject::TableShadow&&));
+
+        // Compile-time CDT parent safety: CdtLink / CdtLeaf<T> must be rejected as parents
+        auto can_create_child_node = []<typename P>(P*) consteval -> bool {
+            return requires(P& p, CapType t) { p.create_child_node(t); };
+        };
+        auto can_create_child_leaf = []<typename P>(P*) consteval -> bool {
+            return requires(P& p, CapType t, std::uint16_t a) { p.template create_child_leaf<void*>(t, a, nullptr); };
+        };
+        auto can_revoke_children = []<typename P>(P*) consteval -> bool {
+            return requires(P& p) { p.revoke_children(); };
+        };
+        static_assert(can_create_child_node(static_cast<CdtRoot*>(nullptr)));
+        static_assert(can_create_child_node(static_cast<CdtNode*>(nullptr)));
+        static_assert(can_create_child_node(static_cast<CdtParentPtr*>(nullptr)));
+        static_assert(!can_create_child_node(static_cast<CdtLink*>(nullptr)));
+        static_assert(!can_create_child_node(static_cast<PageTableObject::TableShadow*>(nullptr)));
+        static_assert(can_create_child_leaf(static_cast<CdtRoot*>(nullptr)));
+        static_assert(can_create_child_leaf(static_cast<CdtNode*>(nullptr)));
+        static_assert(can_create_child_leaf(static_cast<CdtParentPtr*>(nullptr)));
+        static_assert(!can_create_child_leaf(static_cast<CdtLink*>(nullptr)));
+        static_assert(!can_create_child_leaf(static_cast<PageTableObject::FrameShadow*>(nullptr)));
+        static_assert(can_revoke_children(static_cast<CdtRoot*>(nullptr)));
+        static_assert(can_revoke_children(static_cast<CdtNode*>(nullptr)));
+        static_assert(!can_revoke_children(static_cast<CdtLink*>(nullptr)));
+        static_assert(!can_revoke_children(static_cast<PageTableObject::FrameShadow*>(nullptr)));
+
+        // CdtRoot insert, is_descendant_of, and revoke_children runtime check
+        {
+            CdtRoot root_anchor{};
+            CapSlot f_parent = CapSlot::create<FrameData>(&root_anchor, CapRights::ALL, 0x7000u, 1u);
+            CapSlot f_child = f_parent.create_child<FrameData>(CapRights::ALL, 0x8000u, 1u);
+            LC_CHECK_FALSE(root_anchor.first_child() != f_parent.cdt().cdt_link());
+            LC_CHECK_FALSE(!f_child.is_descendant_of(f_parent));
+            LC_CHECK_FALSE(f_parent.is_descendant_of(f_child));
+            root_anchor.revoke_children();
+            LC_CHECK_FALSE(root_anchor.first_child() != nullptr || !f_parent.is_null() || !f_child.is_null());
+        }
+
+        // *Data::create_bound_* compile-time & runtime checks
+        Thread dummy_thread(0);
+        SchedNode dummy_sched;
+        CNode dummy_cnode(1, nullptr);
+        Endpoint dummy_ep;
+        BoundOwnSchedSlot dst_sched_bind;
+        CapSlot src_sched = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&dummy_sched));
+        CapSlot src_frame = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x1000u, 1u);
+        CapSlot src_cnode = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, retain_embedded(&dummy_cnode));
+        CapSlot src_ram = CapSlot::create<RamData>(nullptr, CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL), retain_embedded(&boot_ram));
+        CapSlot src_recv = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&dummy_ep));
+
+        // Compile-time factory signature negative & positive checks
+        static_assert(std::is_same_v<decltype(PageTableData::create_bound_vspace(
+            std::declval<CapSlotRefOf<PageTableData>&>(), static_cast<Thread*>(nullptr))), BoundVSpaceSlot>);
+        static_assert(std::is_same_v<decltype(SendEndpointData::create_bound_fault_ep(
+            std::declval<CapSlotRefOf<SendEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundFaultEpSlot>);
+        static_assert(std::is_same_v<decltype(SendEndpointData::create_bound_send_waiter(
+            std::declval<CapSlotRefOf<SendEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundSendWaiterSlot>);
+        static_assert(std::is_same_v<decltype(RecvEndpointData::create_bound_recv_waiter(
+            std::declval<CapSlotRefOf<RecvEndpointData>&>(), static_cast<Thread*>(nullptr))), BoundRecvWaiterSlot>);
+        static_assert(std::is_same_v<decltype(RecvNotificationData::create_bound_notif_waiter(
+            std::declval<CapSlotRefOf<RecvNotificationData>&>(), static_cast<Thread*>(nullptr))), BoundNotifWaiterSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_own_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<Thread*>(nullptr))), BoundOwnSchedSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_callee_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<SchedNode*>(nullptr))), BoundCalleeSchedSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_caller_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<SchedNode*>(nullptr))), BoundCallerSchedSlot>);
+        static_assert(std::is_same_v<decltype(TcbData::create_bound_sched_tcb(
+            std::declval<CapSlotRefOf<TcbData>&>(), static_cast<SchedNode*>(nullptr))), BoundSchedTcbSlot>);
+        static_assert(std::is_same_v<decltype(SchedNodeData::create_bound_irq_sched(
+            std::declval<CapSlotRefOf<SchedNodeData>&>(), static_cast<IRQHandler*>(nullptr))), BoundIrqSchedSlot>);
+        static_assert(std::is_same_v<decltype(IOPageTableData::create_bound_ioas(
+            std::declval<CapSlotRefOf<IOPageTableData>&>(), static_cast<IommuGroupEntry*>(nullptr))), BoundIoasSlot>);
+        static_assert(std::is_same_v<decltype(IRQHandlerData::create_bound_device_irq(
+            std::declval<CapSlotRefOf<IRQHandlerData>&>(), static_cast<PciDeviceEntry*>(nullptr))), BoundDeviceIrqSlot>);
+        static_assert(std::is_same_v<decltype(SendNotificationData::create_bound_notif(
+            std::declval<CapSlotRefOf<SendNotificationData>&>(), NotifMask{})), SendNotifSlot>);
+
+        auto can_call_vspace = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { PageTableData::create_bound_vspace(s, o); };
+        };
+        auto can_call_own_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_own_sched(s, o); };
+        };
+        auto can_call_callee_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_callee_sched(s, o); };
+        };
+        auto can_call_caller_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_caller_sched(s, o); };
+        };
+        auto can_call_sched_tcb = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { TcbData::create_bound_sched_tcb(s, o); };
+        };
+        auto can_call_irq_sched = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SchedNodeData::create_bound_irq_sched(s, o); };
+        };
+        auto can_call_ioas = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { IOPageTableData::create_bound_ioas(s, o); };
+        };
+        auto can_call_notif = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SendNotificationData::create_bound_notif(s, o); };
+        };
+        auto can_call_fault_ep = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SendEndpointData::create_bound_fault_ep(s, o); };
+        };
+        auto can_call_send_waiter = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { SendEndpointData::create_bound_send_waiter(s, o); };
+        };
+        auto can_call_recv_waiter = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { RecvEndpointData::create_bound_recv_waiter(s, o); };
+        };
+        auto can_call_notif_waiter = []<typename S, typename O>(S*, O*) consteval -> bool {
+            return requires(S& s, O* o) { RecvNotificationData::create_bound_notif_waiter(s, o); };
+        };
+        static_assert(!can_call_vspace(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_vspace(static_cast<CapSlotRefOf<const PageTableData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_vspace(static_cast<CapSlotRefOf<PageTableData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_own_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_callee_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_caller_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_caller_sched(static_cast<CapSlotRefOf<const SchedNodeData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_caller_sched(static_cast<CapSlotRefOf<PageTableData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_sched_tcb(static_cast<CapSlotRefOf<TcbData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_sched_tcb(static_cast<CapSlotRefOf<const TcbData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_sched_tcb(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_irq_sched(static_cast<CapSlotRefOf<SchedNodeData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_ioas(static_cast<CapSlotRefOf<IOPageTableData>*>(nullptr), static_cast<IOPageTableObject*>(nullptr)));
+        static_assert(!can_call_notif(static_cast<CapSlotRefOf<SendNotificationData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_fault_ep(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_send_waiter(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_send_waiter(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_recv_waiter(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_recv_waiter(static_cast<CapSlotRefOf<RecvEndpointData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+        static_assert(!can_call_notif_waiter(static_cast<CapSlotRefOf<SendNotificationData>*>(nullptr), static_cast<Thread*>(nullptr)));
+        static_assert(!can_call_notif_waiter(static_cast<CapSlotRefOf<RecvNotificationData>*>(nullptr), static_cast<SchedNode*>(nullptr)));
+
+        // 3-state SchedNodeState enum values
+        static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_START) == 0);
+        static_assert(static_cast<std::uint8_t>(SchedNodeState::RUNNING) == 1);
+        static_assert(static_cast<std::uint8_t>(SchedNodeState::WAIT_RETURN) == 2);
+
+        LC_CHECK_FALSE(CapSlotRefOf<PageTableData>::try_from(src_sched).has_value());
+        LC_CHECK_FALSE(CapSlotRefOf<PageTableData>::try_from(src_frame).has_value());
+        LC_CHECK_FALSE(CapSlotRefOf<SchedNodeData>::try_from(src_cnode).has_value());
+        LC_CHECK_FALSE(CapSlotRefOf<SchedNodeData>::try_from(src_ram).has_value());
+        LC_CHECK_FALSE(CapSlotRefOf<SendEndpointData>::try_from(src_recv).has_value());
+        auto src_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(src_sched);
+        LC_CHECK_FALSE(!src_sched_ref);
+        dst_sched_bind = SchedNodeData::create_bound_own_sched(*src_sched_ref, &dummy_thread);
+        LC_CHECK_FALSE(dst_sched_bind.type() != CapType::BoundThreadOwnSched);
+        LC_CHECK_FALSE(dst_sched_bind.get()->owner != &dummy_thread);
+
+        dst_sched_bind.reset();
+        src_sched.reset();
+        src_cnode.reset();
+        src_ram.reset();
+        src_recv.reset();
+
+        // BoundCalleeSchedSlot / BoundCallerSchedSlot mutual binding & CDT Revoke on paused 3-node chain F -> B -> C
+        {
+            SchedNode nf, nb, nc;
+            nf.add_ref();
+            nb.add_ref();
+            nc.add_ref();
+            nf.is_infinite = true;
+            nb.remaining_us = 20000;
+            nc.remaining_us = 30000;
+
+            Notification notif_f, notif_b;
+            notif_f.add_ref();
+            notif_b.add_ref();
+
+            LC_CHECK_FALSE(nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root());
+
+            CapSlot cap_f = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&nf));
+            CapSlot cap_b = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&nb));
+            CapSlot cap_c = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, retain_embedded(&nc));
+            CapSlot cap_nf = CapSlot::create<SendNotificationData>(nullptr, CapRights::ALL, retain_embedded(&notif_f), 0x1ULL, 0ULL);
+            CapSlot cap_nb = CapSlot::create<SendNotificationData>(nullptr, CapRights::ALL, retain_embedded(&notif_b), 0x2ULL, 0ULL);
+
+            auto cap_nf_ref = CapSlotRefOf<SendNotificationData>::try_from(cap_nf);
+            auto cap_nb_ref = CapSlotRefOf<SendNotificationData>::try_from(cap_nb);
+            LC_CHECK_FALSE(!cap_nf_ref);
+            LC_CHECK_FALSE(!cap_nb_ref);
+            nf.bound_notif_cslot = SendNotificationData::create_bound_notif(*cap_nf_ref, NotifMask{0x1ULL, 0});
+            nb.bound_notif_cslot = SendNotificationData::create_bound_notif(*cap_nb_ref, NotifMask{0x2ULL, 0});
+
+            SchedDomain tmp_dom{};
+            auto cap_f_ref = CapSlotRefOf<SchedNodeData>::try_from(cap_f);
+            auto cap_b_ref = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
+            auto cap_c_ref = CapSlotRefOf<SchedNodeData>::try_from(cap_c);
+            LC_CHECK_FALSE(!cap_f_ref || !cap_b_ref);
+            nf.callee_cslot = SchedNodeData::create_bound_callee_sched(*cap_b_ref, &nf);
+            nb.caller_cslot = SchedNodeData::create_bound_caller_sched(*cap_f_ref, &nb);
+            tmp_dom.push_leaf(nullptr, &nf);
+            LC_CHECK_FALSE(!cap_c_ref);
+            nb.callee_cslot = SchedNodeData::create_bound_callee_sched(*cap_c_ref, &nb);
+            nc.caller_cslot = SchedNodeData::create_bound_caller_sched(*cap_b_ref, &nc);
+            tmp_dom.push_leaf(&nf, &nb);
+            tmp_dom.push_leaf(&nb, &nc);
+
+            LC_CHECK_FALSE(nf.callee_cslot.type() != CapType::BoundSchedCallee || nf.callee_cslot.get()->owner != &nf);
+            LC_CHECK_FALSE(nb.caller_cslot.type() != CapType::BoundSchedCaller || nb.caller_cslot.get()->owner != &nb);
+            LC_CHECK_FALSE(nf.get_bound_callee() != &nb || nb.get_bound_caller() != &nf ||
+                nb.get_bound_callee() != &nc || nc.get_bound_caller() != &nb);
+
+            // Revoke F's CDT children -> revokes nb.caller_cslot (and cascades nf.callee_cslot) while B -> C stays frozen
+            cap_f.revoke_children();
+            LC_CHECK_FALSE(nf.get_state() != SchedNodeState::WAIT_START || nf.is_frozen_root());
+            LC_CHECK_FALSE(notif_f.poll().lo != 0x1ULL);
+            LC_CHECK_FALSE(!nf.callee_cslot.is_null() || !nb.caller_cslot.is_null() || nf.get_callee() != nullptr);
+            // B -> C remains a frozen WAIT_START subchain with mutual links intact
+            LC_CHECK_FALSE(!nb.is_frozen_root() || nb.get_callee() != &nc || nb.get_tail() != &nc);
+            LC_CHECK_FALSE(nc.get_caller() != &nb || nb.get_caller() != nullptr ||
+                nb.get_bound_callee() != &nc || nc.get_bound_caller() != &nb);
+            LC_CHECK_FALSE(tmp_dom.running_sched != nullptr || tmp_dom.cartesian_root != nullptr);
+
+            // Revoke C's CDT children -> revokes nb.callee_cslot (and cascades nc.caller_cslot), C becomes standalone WAIT_START
+            cap_c.revoke_children();
+            LC_CHECK_FALSE(nb.is_frozen_root() || nb.get_state() != SchedNodeState::WAIT_START);
+            LC_CHECK_FALSE(notif_b.poll().lo != 0x2ULL);
+            LC_CHECK_FALSE(nc.get_state() != SchedNodeState::WAIT_START || nc.get_caller() != nullptr);
+            LC_CHECK_FALSE(!nb.callee_cslot.is_null() || !nc.caller_cslot.is_null());
+
+            nb.bound_notif_cslot.reset();
+            nf.bound_notif_cslot.reset();
+            cap_nb.reset();
+            cap_nf.reset();
+            cap_c.reset();
+            cap_b.reset();
+            cap_f.reset();
+            // Release extra keep-alive refs without deleting stack objects
+            (void)notif_b.release_ref();
+            (void)notif_f.release_ref();
+            (void)nc.release_ref();
+            (void)nb.release_ref();
+            (void)nf.release_ref();
+        }
+
+        // Compile-time ObjectRightEnum, CapRights, and CapSlotRefOf::has_right checks
+        static_assert(ObjectRightEnum<ObjectRights::Memory>);
+        static_assert(ObjectRightEnum<ObjectRights::PageTable>);
+        static_assert(ObjectRightEnum<ObjectRights::IOPageTable>);
+        static_assert(ObjectRightEnum<ObjectRights::Tcb>);
+        static_assert(ObjectRightEnum<ObjectRights::CNode>);
+        static_assert(ObjectRightEnum<ObjectRights::Ram>);
+        static_assert(ObjectRightEnum<ObjectRights::IOPort>);
+        static_assert(ObjectRightEnum<ObjectRights::SchedNode>);
+        static_assert(ObjectRightEnum<ObjectRights::RecvNotification>);
+        static_assert(ObjectRightEnum<ObjectRights::IRQHandler>);
+        static_assert(ObjectRightEnum<ObjectRights::RecvEndpoint>);
+        static_assert(ObjectRightEnum<ObjectRights::IommuGroup>);
+        static_assert(ObjectRightEnum<ObjectRights::Device>);
+
+        static_assert(!ObjectRightEnum<SlotRights>);
+        static_assert(!ObjectRightEnum<CommRights>);
+        static_assert(!ObjectRightEnum<std::uint16_t>);
+        static_assert(!ObjectRightEnum<int>);
+        static_assert(!ObjectRightEnum<CapType>);
+        static_assert(!ObjectRightEnum<void>);
+
+        constexpr auto io_rw = ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT;
+        static_assert((io_rw & ObjectRights::IOPort::PORT_IN) == ObjectRights::IOPort::PORT_IN);
+        static_assert((io_rw & ~ObjectRights::IOPort::PORT_IN) == ObjectRights::IOPort::PORT_OUT);
+        auto can_or = []<typename A, typename B>(A*, B*) consteval -> bool {
+            return requires(A a, B b) { a | b; };
+        };
+        static_assert(!can_or(static_cast<ObjectRights::Memory*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+
+        static_assert(!std::is_constructible<CapRights, SlotRights, CommRights, std::uint16_t>::value);
+        auto can_has_object = []<typename T>(T*) consteval -> bool {
+            return requires(CapRights r, T v) { r.has_object(v); };
+        };
+        static_assert(!can_has_object(static_cast<std::uint16_t*>(nullptr)));
+        static_assert(can_has_object(static_cast<ObjectRights::IOPort*>(nullptr)));
+
+        constexpr CapRights io_rights = CapRights::for_ioport(
+            SlotRights::DUPLICATE | SlotRights::REVOKE, CommRights::GRANT, io_rw);
+        static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_IN));
+        static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_OUT));
+        constexpr CapRights dc_rights = CapRights::for_device_control(SlotRights::REVOKE, CommRights::NONE);
+        static_assert(dc_rights.object == 0 && dc_rights.has(SlotRights::REVOKE));
+        constexpr CapRights made_rights = CapRights::make(SlotRights::NONE, CommRights::GRANT, ObjectRights::SchedNode::USE);
+        static_assert(made_rights.has_object(ObjectRights::SchedNode::USE));
+        constexpr CapRights parts_rights = CapRights::from_parts(SlotRights::NONE, CommRights::NONE, 0x0005);
+        static_assert(parts_rights.has_object(ObjectRights::Memory::READ | ObjectRights::Memory::EXECUTE));
+
+        auto can_has_right = []<typename CapT, typename RightT>(CapT*, RightT*) consteval -> bool {
+            return requires(CapT cap, RightT r) {
+                cap.has_right(r);
+            };
+        };
+
+        static_assert(can_has_right(static_cast<CapSlotRefOf<FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<const FrameData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<IOPortData>*>(nullptr), static_cast<ObjectRights::IOPort*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<FrameData>*>(nullptr), static_cast<std::uint16_t*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<const FrameData>*>(nullptr), static_cast<ObjectRights::Tcb*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<ObjectRights::RecvEndpoint*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<PlaceholderData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<DeviceControlData>*>(nullptr), static_cast<ObjectRights::Device*>(nullptr)));
+        static_assert(!__is_constructible(CapSlotRefOf<FrameData>));
+
+        static_assert(requires(CapSlotRefOf<SendEndpointData> ep) {
+            ep.has_slot_right(SlotRights::DUPLICATE);
+            ep.has_comm_right(CommRights::GRANT);
+        });
+
+        constexpr CapRights io_init_rights = CapRights::for_ioport(
+            SlotRights::DUPLICATE | SlotRights::REVOKE,
+            CommRights::ALL,
+            ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
+        CapSlot io_slot = CapSlot::create<IOPortData>(nullptr, io_init_rights, 0x3F8u, 8u);
+        auto io_opt = CapSlotRefOf<IOPortData>::try_from(io_slot);
+        LC_CHECK_FALSE(!io_opt);
+        auto io_cap = *io_opt;
+        LC_CHECK_FALSE(!io_cap.has_right(ObjectRights::IOPort::PORT_IN) || !io_cap.has_right(ObjectRights::IOPort::PORT_OUT));
+        LC_CHECK_FALSE(!io_cap.has_slot_right(SlotRights::DUPLICATE | SlotRights::REVOKE) || !io_cap.has_comm_right(CommRights::GRANT));
+        LC_CHECK_FALSE(CapSlotRefOf<FrameData>::try_from(io_slot).has_value());
+        io_slot.reset();
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 2: Hierarchical CDT operations & reparenting
+    // -------------------------------------------------------------------------
+    CapSlot root_slot = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x10000000u, 4u);
+
+    CapSlot childA = root_slot.create_child<FrameData>(CapRights::ALL, 0x10000000u, 2u);
+    CapSlot childB = root_slot.create_child<FrameData>(CapRights::ALL, 0x10001000u, 1u);
+    CapSlot grandA1 = childA.create_child<FrameData>(CapRights::ALL, 0x10000000u, 1u);
+    CapSlot grandA2 = childA.create_child<FrameData>(CapRights::ALL, 0x10000000u, 1u);
+
+    LC_CHECK_FALSE(root_slot.cdt().first_child() != childB.cdt().cdt_link());
+    LC_CHECK_FALSE(childB.cdt().next_sibling() != childA.cdt().cdt_link());
+    LC_CHECK_FALSE(childA.cdt().parent() != root_slot.cdt().cdt_header());
+
+    childA.reset();
+    LC_CHECK_FALSE(!childA.is_null());
+    LC_CHECK_FALSE(grandA1.cdt().parent() != root_slot.cdt().cdt_header() || grandA2.cdt().parent() != root_slot.cdt().cdt_header());
+
+    root_slot.revoke_children();
+    LC_CHECK_FALSE(root_slot.cdt().first_child() != nullptr);
+    LC_CHECK_FALSE(!childB.is_null() || !grandA1.is_null() || !grandA2.is_null());
+
+
+    // -------------------------------------------------------------------------
+    // Test 7: O(1) stack Delete / Revoke on 300-deep serial CNode & CDT chains
+    // -------------------------------------------------------------------------
+    {
+        test_ram->reset();
+        constexpr std::size_t kChainDepth = 300;
+
+        // 7a. 300-deep serial CNode chain single Delete
+        {
+            Endpoint sentinel_ep;
+
+            RefPtr<CNode> prev_ref = test_ram->retype_cnode(1);
+            LC_CHECK_FALSE(!prev_ref);
+            CNode* prev = prev_ref.get();
+            CapSlot head_slot = CapSlot::create<CNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
+
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                RefPtr<CNode> next_ref = test_ram->retype_cnode(1);
+                LC_CHECK_FALSE(!next_ref);
+                CNode* next = next_ref.get();
+                *prev->getSlot(0) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
+                prev = next;
+            }
+            *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
+            LC_CHECK_FALSE(sentinel_ep.get_ref_count() != 2);
+
+            head_slot.reset();
+            LC_CHECK_FALSE(!head_slot.is_null() || sentinel_ep.get_ref_count() != 1);
+        }
+
+        // 7b. 300-deep serial CNode chain single Revoke
+        test_ram->reset();
+        {
+            Endpoint sentinel_ep;
+            CapSlot revoke_root_slot = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x20000000u, 1u);
+
+            RefPtr<CNode> prev_ref = test_ram->retype_cnode(1);
+            LC_CHECK_FALSE(!prev_ref);
+            CNode* prev = prev_ref.get();
+            CapSlot head_slot = revoke_root_slot.create_child<CNodeData>(CapRights::ALL, std::move(prev_ref));
+
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                RefPtr<CNode> next_ref = test_ram->retype_cnode(1);
+                LC_CHECK_FALSE(!next_ref);
+                CNode* next = next_ref.get();
+                *prev->getSlot(0) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
+                prev = next;
+            }
+            *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
+            LC_CHECK_FALSE(sentinel_ep.get_ref_count() != 2);
+
+            revoke_root_slot.revoke_children();
+            LC_CHECK_FALSE(revoke_root_slot.is_null() || revoke_root_slot.cdt().first_child() != nullptr);
+            LC_CHECK_FALSE(!head_slot.is_null() || sentinel_ep.get_ref_count() != 1);
+        }
+
+        // 7c. 300-deep CDT derivation chain inside a 512-slot CNode
+        test_ram->reset();
+        {
+            RefPtr<CNode> flat_cn = test_ram->retype_cnode(9); // 512 slots
+            LC_CHECK_FALSE(!flat_cn);
+            *flat_cn->getSlot(0) = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x30000000u, 1u);
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                auto derived = flat_cn->getSlot(i - 1)->derive();
+                LC_CHECK_FALSE(!derived);
+                *flat_cn->getSlot(i) = std::move(*derived);
+            }
+            flat_cn->getSlot(0)->revoke_children();
+            LC_CHECK_FALSE(flat_cn->getSlot(0)->is_null() || flat_cn->getSlot(0)->cdt().first_child() != nullptr);
+            for (std::size_t i = 1; i < kChainDepth; ++i) {
+                LC_CHECK_FALSE(!flat_cn->getSlot(i)->is_null());
+            }
+            flat_cn->getSlot(0)->reset();
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Test 8: Re-entrant root self-deletion during Revoke & RamObject::reset() cascade
+    // -------------------------------------------------------------------------
+    {
+        test_ram->reset();
+        RefPtr<CNode> holder_cn_ref = test_ram->retype_cnode(2);
+        LC_CHECK_FALSE(!holder_cn_ref);
+        CNode* holder_cn = holder_cn_ref.get();
+
+        CapSlot* root_in_holder = holder_cn->getSlot(0);
+        *root_in_holder = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x40000000u, 1u);
+
+        Endpoint sentinel_ep;
+        *holder_cn->getSlot(1) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
+
+        CapSlot child_holder_cap = root_in_holder->create_child<CNodeData>(CapRights::ALL, std::move(holder_cn_ref));
+
+        root_in_holder->revoke_children();
+        LC_CHECK_FALSE(!child_holder_cap.is_null());
+        LC_CHECK_FALSE(!root_in_holder->is_null() || !holder_cn->getSlot(1)->is_null());
+        LC_CHECK_FALSE(sentinel_ep.get_ref_count() != 1);
+
+        // RamObject::reset() cascade reclamation of 64-deep CNode chain
+        test_ram->reset();
+        RefPtr<RamObject> sub_ram_ref = test_ram->slice(16);
+        LC_CHECK_FALSE(!sub_ram_ref);
+        RamObject* sub_ram = sub_ram_ref.get();
+        CapSlot sub_cap = CapSlot::create<RamData>(
+            test_ram->children_root_ptr(),
+            CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+            std::move(sub_ram_ref));
+
+        Endpoint sentinel_ep2;
+        RefPtr<CNode> prev_ref = sub_ram->retype_cnode(1);
+        LC_CHECK_FALSE(!prev_ref);
+        CNode* prev = prev_ref.get();
+        CapSlot sub_head_slot = CapSlot::create<CNodeData>(sub_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
+        for (std::size_t i = 1; i < 64; ++i) {
+            RefPtr<CNode> next_ref = sub_ram->retype_cnode(1);
+            LC_CHECK_FALSE(!next_ref);
+            CNode* next = next_ref.get();
+            *prev->getSlot(0) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
+            prev = next;
+        }
+        *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep2));
+        LC_CHECK_FALSE(sentinel_ep2.get_ref_count() != 2);
+
+        sub_ram->reset();
+        LC_CHECK_FALSE(!sub_head_slot.is_null() || sentinel_ep2.get_ref_count() != 1);
+        LC_CHECK_FALSE(sub_ram->front_offset() != 0 || sub_ram->remaining_pages() != 16);
+
+        sub_cap.reset();
+    }
+
+
+    return LifecycleTestResult{};
+}
+
+} // namespace oz

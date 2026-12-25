@@ -1,0 +1,473 @@
+#pragma once
+
+#include "tests/lifecycle/LifecycleTestSupport.hpp"
+#include "core/cap/Capability.hpp"
+#include "core/cap/CapOperations.hpp"
+#include "core/mem/PageTableObject.hpp"
+#include "core/mem/IOPageTableObject.hpp"
+#include "core/mem/RamObject.hpp"
+#include "core/device/DeviceManager.hpp"
+#include "core/device/IRQDispatch.hpp"
+#include "core/ipc/Endpoint.hpp"
+#include "core/ipc/Notification.hpp"
+#include "core/sched/Thread.hpp"
+#include "core/sched/Scheduler.hpp"
+#include "hardware/IOMMU.hpp"
+#include "hardware/x86_64.hpp"
+#include "memory/IFrameManager.hpp"
+#include "utils/ScopeExit.hpp"
+#include "utils/Spinlock.hpp"
+#include "utils/Unaligned.hpp"
+#include "utils/utils.hpp"
+#include <oz/Result.hpp>
+#include <bit>
+#include <cstdint>
+// ozlib's <bits/exception_helper.hpp> leaves msg unused under -fno-exceptions
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <optional>
+#pragma GCC diagnostic pop
+
+namespace oz {
+
+[[gnu::noinline]] inline LifecycleTestResult test_sched_node_lifecycle(RamObject* test_ram) {
+    constexpr const char* suite_name = "sched_node";
+
+    // -------------------------------------------------------------------------
+    // Test 17: SchedNode mutual Cap delegation link (Issue 0136)
+    // -------------------------------------------------------------------------
+    {
+        // 17a. Deleting all user Caps to frozen root A does NOT release B or trigger Ready notif
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> sa_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sb_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> tb_ref = test_ram->retype_tcb();
+            RefPtr<Notification> nb_ref = test_ram->retype_notification();
+            LC_CHECK_FALSE(!sa_ref || !sb_ref || !tb_ref || !nb_ref);
+
+            SchedNode* sa = sa_ref.get();
+            SchedNode* sb = sb_ref.get();
+            Notification* nb = nb_ref.get();
+            sa->remaining_us = 10000;
+            sb->remaining_us = 20000;
+            tb_ref->state = ThreadState::Runnable;
+
+            CapSlot cap_a = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sa_ref));
+            CapSlot cap_b = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sb_ref));
+            auto cap_b_link = cap_b.derive();
+            LC_CHECK_FALSE(!cap_b_link);
+            CapSlot cap_tb = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(tb_ref));
+            CapSlot cap_nb = CapSlot::create<SendNotificationData>(
+                test_ram->children_root_ptr(), CapRights::ALL, nb_ref, 0x1360ULL, 0ULL);
+
+            auto a_r = CapSlotRefOf<SchedNodeData>::try_from(cap_a);
+            auto b_r = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
+            auto bl_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_b_link);
+            auto tb_r = CapSlotRefOf<TcbData>::try_from(cap_tb);
+            auto nb_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nb);
+            LC_CHECK_FALSE(!a_r || !b_r || !bl_r || !tb_r || !nb_r);
+
+            sb->bound_notif_cslot = SendNotificationData::create_bound_notif(*nb_r, NotifMask{0x1360ULL, 0});
+            sb->thread = cap_tb.as<TcbData>()->tcb.get();
+            sb->thread->own_sched = sb;
+            sb->thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, sb->thread);
+            sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
+
+            sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*bl_r, sa);
+            sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*a_r, sb);
+            sa->attach_prelinked_callee(sb);
+            (void)nb->poll(); // drain any pre-link signal
+
+            // Delete A's only user Cap -> A stays alive via sb->caller_cslot; B stays in chain
+            cap_a.reset();
+            LC_CHECK_FALSE(sa->get_ref_count() != 1);
+            LC_CHECK_FALSE(sb->get_state() != SchedNodeState::RUNNING || sb->get_caller() != sa ||
+                sb->caller_cslot.is_null() || sa->get_callee() != sb);
+            LC_CHECK_FALSE(nb->poll().non_zero());
+
+            // Revoke B's link Cap -> breaks A <-> B, transitions B to WAIT_START, fires Ready notif
+            cap_b_link->revoke_children();
+            LC_CHECK_FALSE(sb->get_state() != SchedNodeState::WAIT_START || sb->get_caller() != nullptr ||
+                !sb->caller_cslot.is_null() || !sa->callee_cslot.is_null());
+            LC_CHECK_FALSE(nb->poll().lo != 0x1360ULL);
+
+            cap_nb.reset();
+            cap_tb.reset();
+            cap_b_link->reset();
+            cap_b.reset();
+            nb_ref.reset();
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 17b. Bidirectional Revoke via derived children (A_orig / B_orig) & middle-node revoke on F -> B -> C
+        test_ram->reset();
+        {
+            for (int dir = 0; dir < 2; ++dir) {
+                RefPtr<SchedNode> sa_ref = test_ram->retype_sched_node();
+                RefPtr<SchedNode> sb_ref = test_ram->retype_sched_node();
+                RefPtr<Thread> tb_ref = test_ram->retype_tcb();
+                RefPtr<Notification> na_ref = test_ram->retype_notification();
+                RefPtr<Notification> nb_ref = test_ram->retype_notification();
+                LC_CHECK_FALSE(!sa_ref || !sb_ref || !tb_ref || !na_ref || !nb_ref);
+
+                SchedNode* sa = sa_ref.get();
+                SchedNode* sb = sb_ref.get();
+                Notification* na = na_ref.get();
+                Notification* nb = nb_ref.get();
+                sa->remaining_us = 10000;
+                sb->remaining_us = 20000;
+                tb_ref->state = ThreadState::Runnable;
+
+                CapSlot cap_a_orig = CapSlot::create<SchedNodeData>(
+                    test_ram->children_root_ptr(), CapRights::ALL, std::move(sa_ref));
+                CapSlot cap_b_orig = CapSlot::create<SchedNodeData>(
+                    test_ram->children_root_ptr(), CapRights::ALL, std::move(sb_ref));
+                auto cap_a_child = cap_a_orig.derive();
+                auto cap_b_child = cap_b_orig.derive();
+                auto cap_b_tcb = cap_b_orig.derive();
+                LC_CHECK_FALSE(!cap_a_child || !cap_b_child || !cap_b_tcb);
+
+                CapSlot cap_tb = CapSlot::create<TcbData>(
+                    test_ram->children_root_ptr(), CapRights::ALL, std::move(tb_ref));
+                CapSlot cap_na = CapSlot::create<SendNotificationData>(
+                    test_ram->children_root_ptr(), CapRights::ALL, na_ref, 0x11ULL, 0ULL);
+                CapSlot cap_nb = CapSlot::create<SendNotificationData>(
+                    test_ram->children_root_ptr(), CapRights::ALL, nb_ref, 0x22ULL, 0ULL);
+
+                auto ac_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_a_child);
+                auto bc_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_b_child);
+                auto bt_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_b_tcb);
+                auto tb_r = CapSlotRefOf<TcbData>::try_from(cap_tb);
+                auto na_r = CapSlotRefOf<SendNotificationData>::try_from(cap_na);
+                auto nb_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nb);
+                LC_CHECK_FALSE(!ac_r || !bc_r || !bt_r || !tb_r || !na_r || !nb_r);
+
+                sa->bound_notif_cslot = SendNotificationData::create_bound_notif(*na_r, NotifMask{0x11ULL, 0});
+                sb->bound_notif_cslot = SendNotificationData::create_bound_notif(*nb_r, NotifMask{0x22ULL, 0});
+                sb->thread = cap_tb.as<TcbData>()->tcb.get();
+                sb->thread->own_sched = sb;
+                sb->thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*bt_r, sb->thread);
+                sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
+
+                sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*bc_r, sa);
+                sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*ac_r, sb);
+                sa->attach_prelinked_callee(sb);
+                (void)na->poll();
+                (void)nb->poll();
+
+                if (dir == 0) {
+                    cap_a_orig.revoke_children();
+                } else {
+                    cap_b_child->revoke_children();
+                }
+                LC_CHECK_FALSE(!sa->callee_cslot.is_null() || !sb->caller_cslot.is_null());
+                LC_CHECK_FALSE(sa->get_callee() != nullptr || sb->get_caller() != nullptr);
+                LC_CHECK_FALSE(sa->get_state() != SchedNodeState::WAIT_START || sa->is_frozen_root());
+                LC_CHECK_FALSE(sb->get_state() != SchedNodeState::WAIT_START);
+                LC_CHECK_FALSE(na->poll().lo != 0x11ULL || nb->poll().lo != 0x22ULL);
+
+                sa->bound_notif_cslot.reset();
+                sb->bound_notif_cslot.reset();
+                cap_na.reset();
+                cap_nb.reset();
+                cap_tb.reset();
+                cap_b_tcb->reset();
+                cap_b_child->reset();
+                cap_a_child->reset();
+                cap_b_orig.reset();
+                cap_a_orig.reset();
+                na_ref.reset();
+                nb_ref.reset();
+                test_ram->reset();
+                LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+            }
+        }
+
+        // 17c. Same RamObject bulk reset() on 3-level frozen chain A -> B -> C (with live caps & after deleting caps)
+        for (int delete_first = 0; delete_first < 2; ++delete_first) {
+            test_ram->reset();
+            RefPtr<SchedNode> sa_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sb_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sc_ref = test_ram->retype_sched_node();
+            LC_CHECK_FALSE(!sa_ref || !sb_ref || !sc_ref);
+
+            SchedNode* sa = sa_ref.get();
+            SchedNode* sb = sb_ref.get();
+            SchedNode* sc = sc_ref.get();
+            sa->remaining_us = 10000;
+            sb->remaining_us = 20000;
+            sc->remaining_us = 30000;
+
+            CapSlot cap_a = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sa_ref));
+            CapSlot cap_b = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sb_ref));
+            CapSlot cap_c = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sc_ref));
+
+            auto a_r = CapSlotRefOf<SchedNodeData>::try_from(cap_a);
+            auto b_r = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
+            auto c_r = CapSlotRefOf<SchedNodeData>::try_from(cap_c);
+            LC_CHECK_FALSE(!a_r || !b_r || !c_r);
+
+            sb->callee_cslot = SchedNodeData::create_bound_callee_sched(*c_r, sb);
+            sc->caller_cslot = SchedNodeData::create_bound_caller_sched(*b_r, sc);
+            sb->attach_prelinked_callee(sc);
+
+            sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*b_r, sa);
+            sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*a_r, sb);
+            sa->attach_prelinked_callee(sb);
+
+            if (delete_first) {
+                cap_a.reset();
+                cap_b.reset();
+                cap_c.reset();
+            }
+
+            test_ram->reset();
+            LC_CHECK_FALSE(!cap_a.is_null() || !cap_b.is_null() || !cap_c.is_null());
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Test 18: SchedNode <-> TCB mutual Cap binding (Issue 0137)
+    // -------------------------------------------------------------------------
+    {
+        // 18a. Deleting T's sole user Cap keeps T alive & S Ready; Revoke(S) severs both sides
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> t_ref = test_ram->retype_tcb();
+            LC_CHECK_FALSE(!s_ref || !t_ref);
+            SchedNode* s = s_ref.get();
+            Thread* t = t_ref.get();
+            s->remaining_us = 10000;
+            t->state = ThreadState::Runnable;
+
+            CapSlot cap_s = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_t = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
+            auto s_r = CapSlotRefOf<SchedNodeData>::try_from(cap_s);
+            auto t_r = CapSlotRefOf<TcbData>::try_from(cap_t);
+            LC_CHECK_FALSE(!s_r || !t_r);
+
+            t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
+            t->own_sched = s;
+            s->thread = t;
+
+            LC_CHECK_FALSE(s->tcb_cslot.type() != CapType::BoundSchedTcb || s->tcb_cslot.get()->owner != s);
+            LC_CHECK_FALSE(s->get_bound_tcb() != t || t->get_bound_own_sched() != s);
+
+            cap_t.reset();
+            LC_CHECK_FALSE(t->get_ref_count() != 1);
+            LC_CHECK_FALSE(s->thread != t || s->dispatch_state() != SchedNodeDispatchState::Ready);
+
+            cap_s.revoke_children();
+            LC_CHECK_FALSE(!t->own_sched_cslot.is_null() || !s->tcb_cslot.is_null());
+            LC_CHECK_FALSE(s->thread != nullptr || s->dispatch_state() != SchedNodeDispatchState::Unready);
+
+            cap_s.reset();
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 18b. Deleting standalone S's sole user Cap preserves bound_notif_cslot notification on T wakeup
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> t_ref = test_ram->retype_tcb();
+            RefPtr<Notification> n_ref = test_ram->retype_notification();
+            LC_CHECK_FALSE(!s_ref || !t_ref || !n_ref);
+            SchedNode* s = s_ref.get();
+            Thread* t = t_ref.get();
+            Notification* n = n_ref.get();
+            s->remaining_us = 10000;
+            t->state = ThreadState::BlockedOnNotif;
+
+            CapSlot cap_s = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_t = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
+            CapSlot cap_n = CapSlot::create<SendNotificationData>(
+                test_ram->children_root_ptr(), CapRights::ALL, n_ref, 0x1370ULL, 0ULL);
+            auto s_r = CapSlotRefOf<SchedNodeData>::try_from(cap_s);
+            auto t_r = CapSlotRefOf<TcbData>::try_from(cap_t);
+            auto n_r = CapSlotRefOf<SendNotificationData>::try_from(cap_n);
+            LC_CHECK_FALSE(!s_r || !t_r || !n_r);
+
+            s->bound_notif_cslot = SendNotificationData::create_bound_notif(*n_r, NotifMask{0x1370ULL, 0});
+            t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
+            t->own_sched = s;
+            s->thread = t;
+
+            cap_s.reset();
+            LC_CHECK_FALSE(s->get_ref_count() != 1);
+
+            unblock_thread(t);
+            LC_CHECK_FALSE(n->poll().lo != 0x1370ULL);
+
+            cap_t.revoke_children();
+            cap_t.reset();
+            cap_n.reset();
+            n_ref.reset();
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 18c. Bidirectional Revoke(S_orig / T_orig) including IPC Call Chain root C -> S1
+        for (int dir = 0; dir < 2; ++dir) {
+            test_ram->reset();
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> c_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s1_ref = test_ram->retype_tcb();
+            LC_CHECK_FALSE(!s_ref || !c_ref || !s1_ref);
+            SchedNode* s = s_ref.get();
+            Thread* c = c_ref.get();
+            Thread* s1 = s1_ref.get();
+            s->remaining_us = 10000;
+            c->state = ThreadState::BlockedOnCall;
+            s1->state = ThreadState::Runnable;
+
+            c->call_root = c;
+            c->call_next = s1;
+            s1->call_root = c;
+            s1->call_prev = c;
+
+            CapSlot cap_s_orig = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_c_orig = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(c_ref));
+            CapSlot cap_s1 = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s1_ref));
+            auto cap_s_child = cap_s_orig.derive();
+            auto cap_c_child = cap_c_orig.derive();
+            LC_CHECK_FALSE(!cap_s_child || !cap_c_child);
+            auto sc_r = CapSlotRefOf<SchedNodeData>::try_from(*cap_s_child);
+            auto cc_r = CapSlotRefOf<TcbData>::try_from(*cap_c_child);
+            LC_CHECK_FALSE(!sc_r || !cc_r);
+
+            c->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sc_r, c);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*cc_r, s);
+            c->own_sched = s;
+            s->thread = s1; // IPC Call Chain leaf, while s->tcb_cslot points to root C
+
+            LC_CHECK_FALSE(s->get_bound_tcb() != c || s->thread != s1);
+
+            if (dir == 0) {
+                cap_s_orig.revoke_children();
+            } else {
+                cap_c_orig.revoke_children();
+            }
+            LC_CHECK_FALSE(!c->own_sched_cslot.is_null() || !s->tcb_cslot.is_null());
+            LC_CHECK_FALSE(c->own_sched != nullptr || s->thread != nullptr);
+
+            // Detach raw CallNode pointers before teardown
+            c->call_next = nullptr;
+            c->call_root = nullptr;
+            s1->call_prev = nullptr;
+            s1->call_root = nullptr;
+
+            cap_c_child->reset();
+            cap_s_child->reset();
+            cap_s1.reset();
+            cap_c_orig.reset();
+            cap_s_orig.reset();
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 18d. Same RamObject bulk reset() with A->B->C delegation chain AND T_A<->A, T_B<->B, T_C<->C
+        for (int delete_first = 0; delete_first < 2; ++delete_first) {
+            test_ram->reset();
+            RefPtr<SchedNode> sa_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sb_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sc_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> ta_ref = test_ram->retype_tcb();
+            RefPtr<Thread> tb_ref = test_ram->retype_tcb();
+            RefPtr<Thread> tc_ref = test_ram->retype_tcb();
+            LC_CHECK_FALSE(!sa_ref || !sb_ref || !sc_ref || !ta_ref || !tb_ref || !tc_ref);
+
+            SchedNode* sa = sa_ref.get();
+            SchedNode* sb = sb_ref.get();
+            SchedNode* sc = sc_ref.get();
+            Thread* ta = ta_ref.get();
+            Thread* tb = tb_ref.get();
+            Thread* tc = tc_ref.get();
+            sa->remaining_us = 10000;
+            sb->remaining_us = 20000;
+            sc->remaining_us = 30000;
+
+            CapSlot cap_a = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sa_ref));
+            CapSlot cap_b = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sb_ref));
+            CapSlot cap_c = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(sc_ref));
+            CapSlot cap_ta = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(ta_ref));
+            CapSlot cap_tb = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(tb_ref));
+            CapSlot cap_tc = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(tc_ref));
+
+            auto a_r = CapSlotRefOf<SchedNodeData>::try_from(cap_a);
+            auto b_r = CapSlotRefOf<SchedNodeData>::try_from(cap_b);
+            auto c_r = CapSlotRefOf<SchedNodeData>::try_from(cap_c);
+            auto ta_r = CapSlotRefOf<TcbData>::try_from(cap_ta);
+            auto tb_r = CapSlotRefOf<TcbData>::try_from(cap_tb);
+            auto tc_r = CapSlotRefOf<TcbData>::try_from(cap_tc);
+            LC_CHECK_FALSE(!a_r || !b_r || !c_r || !ta_r || !tb_r || !tc_r);
+
+            ta->own_sched_cslot = SchedNodeData::create_bound_own_sched(*a_r, ta);
+            sa->tcb_cslot = TcbData::create_bound_sched_tcb(*ta_r, sa);
+            ta->own_sched = sa;
+            sa->thread = ta;
+
+            tb->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, tb);
+            sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
+            tb->own_sched = sb;
+            sb->thread = tb;
+
+            tc->own_sched_cslot = SchedNodeData::create_bound_own_sched(*c_r, tc);
+            sc->tcb_cslot = TcbData::create_bound_sched_tcb(*tc_r, sc);
+            tc->own_sched = sc;
+            sc->thread = tc;
+
+            sb->callee_cslot = SchedNodeData::create_bound_callee_sched(*c_r, sb);
+            sc->caller_cslot = SchedNodeData::create_bound_caller_sched(*b_r, sc);
+            sb->attach_prelinked_callee(sc);
+
+            sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*b_r, sa);
+            sb->caller_cslot = SchedNodeData::create_bound_caller_sched(*a_r, sb);
+            sa->attach_prelinked_callee(sb);
+
+            if (delete_first) {
+                cap_a.reset();
+                cap_b.reset();
+                cap_c.reset();
+                cap_ta.reset();
+                cap_tb.reset();
+                cap_tc.reset();
+            }
+
+            test_ram->reset();
+            LC_CHECK_FALSE(!cap_a.is_null() || !cap_b.is_null() || !cap_c.is_null() ||
+                !cap_ta.is_null() || !cap_tb.is_null() || !cap_tc.is_null());
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+    }
+
+    return LifecycleTestResult{};
+}
+
+} // namespace oz
