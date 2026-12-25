@@ -56,49 +56,24 @@ ReplyPhaseResult handle_normal_reply_phase(
     CapSlot* src_slot = nullptr;
     bool is_copy_delete = (cap_mode == IpcSendCapMode::COPY_DELETE);
     if (cap_mode != IpcSendCapMode::NONE) {
-        if (send_cptr == CPTR_NULL) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
-            res.early_return = true;
-            res.decision = {cur};
-            return res;
-        }
-        if (!client->reply_grant_allowed) {
+        if (send_cptr != CPTR_NULL && !client->reply_grant_allowed) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
             res.early_return = true;
             res.decision = {cur};
             return res;
         }
-        ResolvedSlot src_res = resolve_cslot(cur, send_cptr);
-        if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(
-                src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
+        ValidatedSendCap send_val = validate_ipc_send_cap(cur, send_cptr, nullptr, {
+            .allow_grant_reply = true,
+            .require_cnode_remove = is_copy_delete,
+            .require_receiver_grant = false,
+        });
+        if (send_val.tier1_err != 0) {
+            set_ipc_status_only(cur, static_cast<std::uint64_t>(send_val.tier1_err));
             res.early_return = true;
             res.decision = {cur};
             return res;
         }
-        if (src_res.slot->type() == CapType::Placeholder) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
-            res.early_return = true;
-            res.decision = {cur};
-            return res;
-        }
-        if (is_copy_delete) {
-            if (!src_res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) {
-                set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-                res.early_return = true;
-                res.decision = {cur};
-                return res;
-            }
-        }
-        if (!src_res.slot->has_slot_right(SlotRights::DUPLICATE) ||
-            (!src_res.slot->rights().has(CommRights::GRANT) &&
-             !src_res.slot->rights().has(CommRights::GRANT_REPLY))) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            res.early_return = true;
-            res.decision = {cur};
-            return res;
-        }
-        src_slot = src_res.slot;
+        src_slot = send_val.slot;
     }
 
     bool client_has_send_cap = client->ipc_has_send_cap || !client->ipc_send_slot.is_null();

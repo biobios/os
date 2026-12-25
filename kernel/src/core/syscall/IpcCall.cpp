@@ -36,28 +36,16 @@ DispatchDecision handle_send_endpoint_call(
     CapSlot* send_src_slot = nullptr;
 
     if (cap_mode != IpcSendCapMode::NONE) {
-        if (!ep_cap.has_comm_right(CommRights::GRANT)) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
+        ValidatedSendCap send_val = validate_ipc_send_cap(cur, send_cptr, sender_ep_slot, {
+            .allow_grant_reply = false,
+            .require_cnode_remove = false,
+            .require_receiver_grant = true,
+        });
+        if (send_val.tier1_err != 0) {
+            set_ipc_status_only(cur, static_cast<std::uint64_t>(send_val.tier1_err));
             return {cur};
         }
-        if (send_cptr == CPTR_NULL) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_CPTR));
-            return {cur};
-        }
-        ResolvedSlot src_res = resolve_cslot(cur, send_cptr);
-        if (src_res.error != 0 || !src_res.slot || src_res.slot->is_null()) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(src_res.error != 0 ? src_res.error : SYS_ERR_INVALID));
-            return {cur};
-        }
-        if (src_res.slot->type() == CapType::Placeholder) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
-            return {cur};
-        }
-        if (!src_res.slot->has_slot_right(SlotRights::DUPLICATE) || !src_res.slot->rights().has(CommRights::GRANT)) {
-            set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_PERM));
-            return {cur};
-        }
-        send_src_slot = src_res.slot;
+        send_src_slot = send_val.slot;
     }
 
     bool nonblock = is_nonblock(raw_rax) || (ep_cap->mode == static_cast<std::uint64_t>(ChannelMode::CALL_NONBLOCK));

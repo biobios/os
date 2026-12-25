@@ -23,6 +23,52 @@ struct InputCapResult {
     [[nodiscard]] const CapSlot* slot_ptr() const { return slot.is_null() ? nullptr : &slot; }
 };
 
+struct ValidatedSendCap {
+    CapSlot* slot{nullptr};
+    int      tier1_err{0};
+};
+
+struct SendCapValidationOptions {
+    bool allow_grant_reply{false};     // IpcReplyRecv のみ true
+    bool require_cnode_remove{false};  // IpcReplyRecv の COPY_DELETE 時 true
+    bool require_receiver_grant{true}; // IpcCall / Invocation は true
+};
+
+[[nodiscard]] inline ValidatedSendCap validate_ipc_send_cap(
+    Thread* ctx,
+    std::uint64_t send_cptr,
+    const CapSlot* receiver_slot,
+    const SendCapValidationOptions& opts) {
+    if (opts.require_receiver_grant &&
+        (!receiver_slot || receiver_slot->is_null() || !receiver_slot->rights().has(CommRights::GRANT))) {
+        return {nullptr, SYS_ERR_PERM};
+    }
+    if (send_cptr == CPTR_NULL) {
+        return {nullptr, SYS_ERR_INVALID_CPTR};
+    }
+    ResolvedSlot res = resolve_cslot(ctx, send_cptr);
+    if (res.error != 0) {
+        return {nullptr, res.error};
+    }
+    if (!res.slot || res.slot->is_null()) {
+        return {nullptr, SYS_ERR_INVALID};
+    }
+    if (res.slot->type() == CapType::Placeholder) {
+        return {nullptr, SYS_ERR_INVALID_TYPE};
+    }
+    if (opts.require_cnode_remove &&
+        !res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) {
+        return {nullptr, SYS_ERR_PERM};
+    }
+    const bool has_grant =
+        res.slot->rights().has(CommRights::GRANT) ||
+        (opts.allow_grant_reply && res.slot->rights().has(CommRights::GRANT_REPLY));
+    if (!res.slot->has_slot_right(SlotRights::DUPLICATE) || !has_grant) {
+        return {nullptr, SYS_ERR_PERM};
+    }
+    return {res.slot, 0};
+}
+
 // Validates r12 input Cap according to rax[5:4] (IpcSendCapMode),
 // enforcing the same CommRights::GRANT and SlotRights::DUPLICATE rules as SendEndpoint IPC.
 inline InputCapResult resolve_invocation_input_cap(
@@ -37,26 +83,15 @@ inline InputCapResult resolve_invocation_input_cap(
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
         return {CapSlot{}, SYS_ERR_INVALID};
     }
-    if (receiver_slot.is_null() || !receiver_slot.rights().has(CommRights::GRANT)) {
-        return {CapSlot{}, SYS_ERR_PERM};
+    ValidatedSendCap val = validate_ipc_send_cap(ctx, args.send_cptr, &receiver_slot, {
+        .allow_grant_reply = false,
+        .require_cnode_remove = false,
+        .require_receiver_grant = true,
+    });
+    if (val.tier1_err != 0) {
+        return {CapSlot{}, val.tier1_err};
     }
-    if (args.send_cptr == CPTR_NULL) {
-        return {CapSlot{}, SYS_ERR_INVALID_CPTR};
-    }
-    ResolvedSlot res = resolve_cslot(ctx, args.send_cptr);
-    if (res.error != 0) {
-        return {CapSlot{}, res.error};
-    }
-    if (!res.slot || res.slot->is_null()) {
-        return {CapSlot{}, SYS_ERR_INVALID};
-    }
-    if (res.slot->type() == CapType::Placeholder) {
-        return {CapSlot{}, SYS_ERR_INVALID_TYPE};
-    }
-    if (!res.slot->has_slot_right(SlotRights::DUPLICATE) || !res.slot->rights().has(CommRights::GRANT)) {
-        return {CapSlot{}, SYS_ERR_PERM};
-    }
-    auto derived = res.slot->derive_unchecked();
+    auto derived = val.slot->derive_unchecked();
     if (!derived) {
         return {CapSlot{}, SYS_ERR_INVALID_TYPE};
     }
