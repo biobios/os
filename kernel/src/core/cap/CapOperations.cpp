@@ -96,6 +96,7 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
         case CapType::BoundThreadOwnSched:
         case CapType::BoundSchedCallee:
         case CapType::BoundSchedCaller:
+        case CapType::BoundSchedTcb:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:

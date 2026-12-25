@@ -21,6 +21,7 @@ struct BoundFaultEpData;
 struct BoundOwnSchedData;
 struct BoundCalleeSchedData;
 struct BoundCallerSchedData;
+struct BoundSchedTcbData;
 struct BoundIrqSchedData;
 struct BoundIoasData;
 struct BoundDeviceIrqData;
@@ -135,6 +136,9 @@ struct TcbData {
     TcbData& operator=(const TcbData&) = delete;
     TcbData& operator=(TcbData&&)      = delete;
     ~TcbData()                         = default;
+
+    [[nodiscard]] static CapSlotOf<BoundSchedTcbData> create_bound_sched_tcb(
+        CapSlotRefOf<TcbData>& self, SchedNode* owner);
 };
 
 // 送信・通知先専用スロットデータ (32 bytes)
@@ -334,7 +338,7 @@ struct PlaceholderData {
     ~PlaceholderData();
 };
 
-// --- フック付きバインディング専用データ型 (11 種: move-only, 定義は CapData.cpp) ---
+// --- フック付きバインディング専用データ型 (12 種: move-only, 定義は CapData.cpp) ---
 
 struct BoundVSpaceData {
     RefPtr<PageTableObject> self_pt{};
@@ -432,6 +436,23 @@ struct BoundCallerSchedData {
     BoundCallerSchedData& operator=(const BoundCallerSchedData&) = delete;
     BoundCallerSchedData& operator=(BoundCallerSchedData&&)      = delete;
     ~BoundCallerSchedData();
+};
+
+struct BoundSchedTcbData {
+    RefPtr<Thread> thread{};       // own_sched 所有者である Thread への所有参照
+    std::uint64_t  reserved[2]{};
+    SchedNode*     owner{nullptr}; // このスロットを保持する SchedNode
+
+    BoundSchedTcbData(RefPtr<Thread> t, SchedNode* own) noexcept
+        : thread(std::move(t)), owner(own) {}
+    BoundSchedTcbData(const BoundSchedTcbData&) = delete;
+    BoundSchedTcbData(BoundSchedTcbData&& other) noexcept
+        : thread(std::move(other.thread)), owner(other.owner) {
+        other.owner = nullptr;
+    }
+    BoundSchedTcbData& operator=(const BoundSchedTcbData&) = delete;
+    BoundSchedTcbData& operator=(BoundSchedTcbData&&)      = delete;
+    ~BoundSchedTcbData();
 };
 
 struct BoundIrqSchedData {
@@ -568,6 +589,7 @@ static_assert(sizeof(SchedNodeData) == 32 && alignof(SchedNodeData) <= 8 && __is
 static_assert(sizeof(BoundOwnSchedData) == 32 && alignof(BoundOwnSchedData) <= 8 && __is_standard_layout(BoundOwnSchedData));
 static_assert(sizeof(BoundCalleeSchedData) == 32 && alignof(BoundCalleeSchedData) <= 8 && __is_standard_layout(BoundCalleeSchedData));
 static_assert(sizeof(BoundCallerSchedData) == 32 && alignof(BoundCallerSchedData) <= 8 && __is_standard_layout(BoundCallerSchedData));
+static_assert(sizeof(BoundSchedTcbData) == 32 && alignof(BoundSchedTcbData) <= 8 && __is_standard_layout(BoundSchedTcbData));
 static_assert(sizeof(BoundIrqSchedData) == 32 && alignof(BoundIrqSchedData) <= 8 && __is_standard_layout(BoundIrqSchedData));
 static_assert(sizeof(BoundSendWaiterData) == 32 && alignof(BoundSendWaiterData) <= 8 && __is_standard_layout(BoundSendWaiterData));
 static_assert(sizeof(BoundRecvWaiterData) == 32 && alignof(BoundRecvWaiterData) <= 8 && __is_standard_layout(BoundRecvWaiterData));
@@ -613,6 +635,7 @@ template <> struct CapTraits<SchedNodeData>        : CapTraitsBase<CapType::Sche
 template <> struct CapTraits<BoundOwnSchedData>    : CapTraitsBase<CapType::BoundThreadOwnSched, void> {};
 template <> struct CapTraits<BoundCalleeSchedData> : CapTraitsBase<CapType::BoundSchedCallee, void> {};
 template <> struct CapTraits<BoundCallerSchedData> : CapTraitsBase<CapType::BoundSchedCaller, void> {};
+template <> struct CapTraits<BoundSchedTcbData>    : CapTraitsBase<CapType::BoundSchedTcb, void> {};
 template <> struct CapTraits<BoundIrqSchedData>    : CapTraitsBase<CapType::BoundIrqSched, void> {};
 template <> struct CapTraits<BoundSendWaiterData>  : CapTraitsBase<CapType::BoundSendWaiter, void> {};
 template <> struct CapTraits<BoundRecvWaiterData>  : CapTraitsBase<CapType::BoundRecvWaiter, void> {};

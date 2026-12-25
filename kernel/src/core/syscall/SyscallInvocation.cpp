@@ -53,6 +53,7 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, CapSlot& receiver_slot
         case CapType::BoundThreadOwnSched:
         case CapType::BoundSchedCallee:
         case CapType::BoundSchedCaller:
+        case CapType::BoundSchedTcb:
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:

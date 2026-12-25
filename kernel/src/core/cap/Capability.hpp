@@ -221,6 +221,7 @@ static_assert(sizeof(BoundDeviceIrqSlot) == 64 && alignof(BoundDeviceIrqSlot) ==
 using BoundOwnSchedSlot    = CapSlotOf<BoundOwnSchedData>;
 using BoundCalleeSchedSlot = CapSlotOf<BoundCalleeSchedData>;
 using BoundCallerSchedSlot = CapSlotOf<BoundCallerSchedData>;
+using BoundSchedTcbSlot    = CapSlotOf<BoundSchedTcbData>;
 using BoundIrqSchedSlot    = CapSlotOf<BoundIrqSchedData>;
 using BoundSendWaiterSlot  = CapSlotOf<BoundSendWaiterData>;
 using BoundRecvWaiterSlot  = CapSlotOf<BoundRecvWaiterData>;
@@ -228,6 +229,7 @@ using BoundNotifWaiterSlot = CapSlotOf<BoundNotifWaiterData>;
 static_assert(sizeof(BoundOwnSchedSlot) == 64 && alignof(BoundOwnSchedSlot) == 64 && __is_standard_layout(BoundOwnSchedSlot) && BoundOwnSchedSlot::verify_layout());
 static_assert(sizeof(BoundCalleeSchedSlot) == 64 && alignof(BoundCalleeSchedSlot) == 64 && __is_standard_layout(BoundCalleeSchedSlot) && BoundCalleeSchedSlot::verify_layout());
 static_assert(sizeof(BoundCallerSchedSlot) == 64 && alignof(BoundCallerSchedSlot) == 64 && __is_standard_layout(BoundCallerSchedSlot) && BoundCallerSchedSlot::verify_layout());
+static_assert(sizeof(BoundSchedTcbSlot) == 64 && alignof(BoundSchedTcbSlot) == 64 && __is_standard_layout(BoundSchedTcbSlot) && BoundSchedTcbSlot::verify_layout());
 static_assert(sizeof(BoundIrqSchedSlot) == 64 && alignof(BoundIrqSchedSlot) == 64 && __is_standard_layout(BoundIrqSchedSlot) && BoundIrqSchedSlot::verify_layout());
 static_assert(sizeof(BoundSendWaiterSlot) == 64 && alignof(BoundSendWaiterSlot) == 64 && __is_standard_layout(BoundSendWaiterSlot) && BoundSendWaiterSlot::verify_layout());
 static_assert(sizeof(BoundRecvWaiterSlot) == 64 && alignof(BoundRecvWaiterSlot) == 64 && __is_standard_layout(BoundRecvWaiterSlot) && BoundRecvWaiterSlot::verify_layout());

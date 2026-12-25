@@ -90,6 +90,15 @@ CapSlotOf<SendNotificationData> SendNotificationData::create_bound_notif(
         CapRights::NONE, self->notification, lo, hi);
 }
 
+CapSlotOf<BoundSchedTcbData> TcbData::create_bound_sched_tcb(
+    CapSlotRefOf<TcbData>& self, SchedNode* owner) {
+    if (!owner) {
+        kernel_panic("TcbData::create_bound_sched_tcb: null owner");
+    }
+    return self.slot().create_child_of<BoundSchedTcbData>(
+        CapRights::NONE, self->tcb, owner);
+}
+
 CapSlotOf<BoundOwnSchedData> SchedNodeData::create_bound_own_sched(
     CapSlotRefOf<SchedNodeData>& self, Thread* owner) {
     if (!owner) {
@@ -201,6 +210,12 @@ BoundCalleeSchedData::~BoundCalleeSchedData() {
 BoundCallerSchedData::~BoundCallerSchedData() {
     if (owner && sched_node) {
         SchedNode::on_caller_cslot_released(owner, sched_node.get());
+    }
+}
+
+BoundSchedTcbData::~BoundSchedTcbData() {
+    if (owner && thread) {
+        SchedNode::on_tcb_cslot_released(owner, thread.get());
     }
 }
 

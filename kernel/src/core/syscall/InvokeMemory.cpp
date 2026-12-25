@@ -259,6 +259,7 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, CapSlot& receiver_slot, c
                 case CapType::BoundThreadOwnSched:
                 case CapType::BoundSchedCallee:
                 case CapType::BoundSchedCaller:
+                case CapType::BoundSchedTcb:
                 case CapType::BoundIommuGroupIoas:
                 case CapType::BoundDeviceIrq:
                 case CapType::BoundIrqSched:
