@@ -77,10 +77,18 @@ public:
     alignas(64) SendNotifSlot bound_notif_cslot{};
     // CDT-participating delegation link CSlot (caller -> callee)
     alignas(64) BoundCalleeSchedSlot callee_cslot{};
+    // CDT-participating reverse delegation link CSlot (callee -> caller)
+    alignas(64) BoundCallerSchedSlot caller_cslot{};
 
     static void on_callee_cslot_released(SchedNode* caller, SchedNode* callee);
+    static void on_caller_cslot_released(SchedNode* callee, SchedNode* caller);
     void detach_callee_link();
     void attach_prelinked_callee(SchedNode* child);
+
+private:
+    static void on_delegation_link_released(SchedNode* caller, SchedNode* callee);
+
+public:
 
     SchedNode();
     ~SchedNode();
@@ -95,6 +103,9 @@ public:
     inline void detach_chain_links_to_wait_start() {
         if (!callee_cslot.is_null()) {
             kernel_panic("SchedNode::detach_chain_links_to_wait_start: callee_cslot still bound");
+        }
+        if (!caller_cslot.is_null()) {
+            kernel_panic("SchedNode::detach_chain_links_to_wait_start: caller_cslot still bound");
         }
         resetCartesian();
         owner_domain  = nullptr;
@@ -133,6 +144,11 @@ public:
 
     SchedNode* get_bound_callee() const {
         const auto* cap = callee_cslot.get();
+        return cap ? cap->sched_node.get() : nullptr;
+    }
+
+    SchedNode* get_bound_caller() const {
+        const auto* cap = caller_cslot.get();
         return cap ? cap->sched_node.get() : nullptr;
     }
 

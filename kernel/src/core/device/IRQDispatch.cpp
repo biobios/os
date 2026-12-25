@@ -56,6 +56,9 @@ SchedNode* IRQHandler::unlink_irq_callee() {
     if (!s) {
         return nullptr;
     }
+    if (!virtual_sched.callee_cslot.is_null() || !s->caller_cslot.is_null()) {
+        kernel_panic("IRQHandler::unlink_irq_callee: unexpected bound delegation cslot on V_IRQ -> S");
+    }
 
     const bool has_child = (s->callee_sched != nullptr);
     SchedNode* old_tail = domain.running_sched;

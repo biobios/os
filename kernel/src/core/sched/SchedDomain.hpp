@@ -1,4 +1,5 @@
 #pragma once
+#include "core/cap/RefPtr.hpp"
 #include <cstdint>
 
 namespace oz {
@@ -22,7 +23,7 @@ struct SchedDomain {
     }
 
     void push_leaf(SchedNode* caller_s, SchedNode* child);
-    SchedNode* pop_leaf(SchedNode* leaf, bool orphan_thread = false);
+    RefPtr<SchedNode> pop_leaf(SchedNode* leaf, bool orphan_thread = false);
 };
 
 } // namespace oz

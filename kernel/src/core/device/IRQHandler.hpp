@@ -61,6 +61,12 @@ public:
             if (!virtual_sched.bound_notif_cslot.is_clean_null()) {
                 kernel_panic("IRQHandler::init: re-init with active virtual_sched.bound_notif_cslot");
             }
+            if (!virtual_sched.callee_cslot.is_clean_null()) {
+                kernel_panic("IRQHandler::init: re-init with active virtual_sched.callee_cslot");
+            }
+            if (!virtual_sched.caller_cslot.is_clean_null()) {
+                kernel_panic("IRQHandler::init: re-init with active virtual_sched.caller_cslot");
+            }
             virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
         }
         vector = vec;

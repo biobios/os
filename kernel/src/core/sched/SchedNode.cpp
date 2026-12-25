@@ -45,12 +45,17 @@ SchedNode* find_frozen_root(SchedNode* node) {
 }
 
 void SchedNode::detach_callee_link() {
-    SchedNode* old_callee = callee_sched;
+    RefPtr<SchedNode> self_pin = ref_from_this(this);
+    SchedNode* old_callee = callee_sched ? callee_sched : get_bound_callee();
+    RefPtr<SchedNode> callee_pin = old_callee ? ref_from_this(old_callee) : RefPtr<SchedNode>{};
     callee_sched = nullptr;
     if (old_callee && old_callee->caller_sched == this) {
         old_callee->caller_sched = nullptr;
     }
     callee_cslot.reset();
+    if (old_callee && old_callee->get_bound_caller() == this) {
+        old_callee->caller_cslot.reset();
+    }
 }
 
 void SchedNode::attach_prelinked_callee(SchedNode* child) {
@@ -81,70 +86,96 @@ void SchedNode::attach_prelinked_callee(SchedNode* child) {
 
 void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev) {
     if (!root) return;
+    RefPtr<SchedNode> root_pin = ref_from_this(root);
+    RefPtr<SchedNode> cur_prev = prev ? ref_from_this(prev) : RefPtr<SchedNode>{};
 
     auto is_valid_parent_thread = [](const SchedNode* p) -> bool {
         if (!p || !p->thread) return false;
         return p->thread->is_dispatchable() && p->thread->get_active_sched() == p;
     };
 
-    while (prev != nullptr && prev != root) {
-        if (is_valid_parent_thread(prev)) {
+    while (cur_prev != nullptr && cur_prev.get() != root) {
+        if (is_valid_parent_thread(cur_prev.get())) {
             break;
         }
-        Thread* pt = prev->thread;
-        if (pt && !pt->is_blocked() && pt->get_active_sched() == prev) {
+        Thread* pt = cur_prev->thread;
+        if (pt && !pt->is_blocked() && pt->get_active_sched() == cur_prev.get()) {
             kernel_panic("SchedNode: non-dispatchable thread is not blocked");
         }
-        prev->signal_bound_notif();
+        cur_prev->signal_bound_notif();
         if (root->sub_min_sched) {
-            cartesianPopLeaf(root->sub_min_sched, prev);
+            cartesianPopLeaf(root->sub_min_sched, cur_prev.get());
         }
-        SchedNode* next_prev = prev->caller_sched;
-        prev->detach_chain_links_to_wait_start();
+        SchedNode* next_prev = cur_prev->caller_sched;
+        RefPtr<SchedNode> next_pin = next_prev ? ref_from_this(next_prev) : RefPtr<SchedNode>{};
         if (next_prev) {
             next_prev->detach_callee_link();
         }
-        prev = next_prev;
+        cur_prev->detach_chain_links_to_wait_start();
+        cur_prev = std::move(next_pin);
     }
 
-    if (prev == nullptr || prev == root) {
+    if (cur_prev == nullptr || cur_prev.get() == root) {
         root->callee_sched = nullptr;
         root->tail_sched = nullptr;
         root->sub_min_sched = nullptr;
         root->state = SchedNodeState::WAIT_START;
         root->signal_bound_notif();
     } else {
-        prev->callee_sched = nullptr;
-        prev->state = SchedNodeState::RUNNING;
-        root->tail_sched = prev;
-        prev->signal_bound_notif();
+        cur_prev->callee_sched = nullptr;
+        cur_prev->state = SchedNodeState::RUNNING;
+        root->tail_sched = cur_prev.get();
+        cur_prev->signal_bound_notif();
     }
 }
 
 void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail) {
     if (!root || !tail) return;
+    RefPtr<SchedNode> root_pin = ref_from_this(root);
+    RefPtr<SchedNode> tail_pin = ref_from_this(tail);
     SchedNodeNotifyTx root_tx(root);
 
     if (root->sub_min_sched) {
         cartesianPopLeaf(root->sub_min_sched, tail);
     }
     SchedNode* prev = tail->caller_sched;
+    RefPtr<SchedNode> prev_pin = prev ? ref_from_this(prev) : RefPtr<SchedNode>{};
+    if (prev) {
+        prev->detach_callee_link();
+    }
     tail->detach_chain_links_to_wait_start();
     if (orphan_tail) {
         tail->thread = nullptr;
     }
-    if (prev) {
-        prev->detach_callee_link();
-    }
 
-    unwind_frozen_from_caller(root, prev);
+    unwind_frozen_from_caller(root, prev_pin.get());
 }
 
 void SchedNode::on_callee_cslot_released(SchedNode* caller, SchedNode* callee) {
-    // Explicit unlink / unwind path already cleared caller->callee_sched before releasing callee_cslot.
+    on_delegation_link_released(caller, callee);
+}
+
+void SchedNode::on_caller_cslot_released(SchedNode* callee, SchedNode* caller) {
+    on_delegation_link_released(caller, callee);
+}
+
+void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee) {
+    // Explicit unlink / unwind or peer CSlot reset already cleared caller->callee_sched.
     if (!caller || !callee || caller->callee_sched != callee) {
         return;
     }
+
+    RefPtr<SchedNode> caller_pin = ref_from_this(caller);
+    RefPtr<SchedNode> callee_pin = ref_from_this(callee);
+
+    auto reset_peer_cslots = [](SchedNode* c, SchedNode* e) {
+        if (c->get_bound_callee() == e) {
+            c->callee_cslot.reset();
+        }
+        if (e->get_bound_caller() == c) {
+            e->caller_cslot.reset();
+        }
+    };
 
     SchedNodeChainLocation loc = locate_sched_node_chain(caller);
     const bool has_child = (callee->callee_sched != nullptr);
@@ -176,6 +207,9 @@ void SchedNode::on_callee_cslot_released(SchedNode* caller, SchedNode* callee) {
             callee->tail_sched = nullptr;
             callee->state = SchedNodeState::WAIT_START;
         }
+
+        reset_peer_cslots(caller, callee);
+
         if (callee->dispatch_state() == SchedNodeDispatchState::Ready) {
             callee->signal_bound_notif();
         }
@@ -190,6 +224,7 @@ void SchedNode::on_callee_cslot_released(SchedNode* caller, SchedNode* callee) {
 
     if (loc.frozen_root != nullptr) {
         SchedNode* root = loc.frozen_root;
+        RefPtr<SchedNode> root_pin = ref_from_this(root);
         SchedNodeNotifyTx root_tx(root);
         SchedNode* old_tail = root->tail_sched;
 
@@ -207,6 +242,9 @@ void SchedNode::on_callee_cslot_released(SchedNode* caller, SchedNode* callee) {
             callee->tail_sched = nullptr;
             callee->state = SchedNodeState::WAIT_START;
         }
+
+        reset_peer_cslots(caller, callee);
+
         if (callee->dispatch_state() == SchedNodeDispatchState::Ready) {
             callee->signal_bound_notif();
         }
@@ -219,21 +257,25 @@ void SchedNode::on_callee_cslot_released(SchedNode* caller, SchedNode* callee) {
     caller->callee_sched = nullptr;
     callee->caller_sched = nullptr;
     callee->state = SchedNodeState::WAIT_START;
+    reset_peer_cslots(caller, callee);
 }
 
 SchedNode::~SchedNode() {
     if (caller_sched != nullptr) {
         kernel_panic("SchedNode::~SchedNode: destroyed while caller_sched != nullptr");
     }
+    if (callee_sched != nullptr) {
+        kernel_panic("SchedNode::~SchedNode: destroyed while callee_sched != nullptr");
+    }
+    if (!caller_cslot.is_null()) {
+        kernel_panic("SchedNode::~SchedNode: destroyed while caller_cslot still bound");
+    }
+    if (!callee_cslot.is_null()) {
+        kernel_panic("SchedNode::~SchedNode: destroyed while callee_cslot still bound");
+    }
 
     if (thread != nullptr) {
         thread = nullptr;
-    }
-
-    if (!callee_cslot.is_null()) {
-        callee_cslot.reset();
-    } else if (callee_sched != nullptr) {
-        on_callee_cslot_released(this, callee_sched);
     }
 
     Scheduler& sched = Kernel::instance().getScheduler();

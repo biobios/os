@@ -65,7 +65,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     }
 
     // 2. Validate callee (B): must not be in an active chain or already a child of another node
-    if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr) {
+    if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr || !callee_node->caller_cslot.is_null()) {
         return fail(SYS_ERR_DEADLK);
     }
 
@@ -98,8 +98,16 @@ InvocationOutcome sys_sched_node_switch_handler(
         }
     }
 
-    // 5. Bind CDT delegation link A -> B
+    // 5. Bind mutual CDT delegation link A <-> B
     caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
+    if (caller_node->callee_cslot.is_null()) {
+        return fail(SYS_ERR_NO_MEMORY);
+    }
+    callee_node->caller_cslot = SchedNodeData::create_bound_caller_sched(caller_cap, callee_node);
+    if (callee_node->caller_cslot.is_null()) {
+        caller_node->callee_cslot.reset();
+        return fail(SYS_ERR_NO_MEMORY);
+    }
 
     // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
     if (time_limit_us > 0) {
