@@ -42,7 +42,7 @@ public:
     bool has_send_waiters() const { return send_waiter_head != nullptr; }
 
     // Notification バインド管理
-    [[nodiscard]] bool bind_notification(CapSlot* self_slot, CapSlot* notif_slot, NotifMask mask);
+    [[nodiscard]] bool bind_notification(CapSlot* notif_slot, NotifMask mask);
     void unbind_notification();
     Notification* get_bound_notification() const {
         const auto* cap = bound_notif_cslot.get();

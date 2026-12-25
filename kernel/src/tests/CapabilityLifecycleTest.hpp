@@ -1174,7 +1174,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
                 scaps[i] = rcaps[i].create_child<SendNotificationData>(CapRights::ALL, retain_embedded(nodes[i]), 0ULL, 0ULL);
             }
             for (std::size_t i = 0; i + 1 < CHAIN_LEN; ++i) {
-                if (nodes[i]->bind_parent(&rcaps[i], &scaps[i + 1], NotifMask{1ULL << (i % 64), 1ULL << ((i + 1) % 64)}) != 0) {
+                if (nodes[i]->bind_parent(&scaps[i + 1], NotifMask{1ULL << (i % 64), 1ULL << ((i + 1) % 64)}) != 0) {
                     return 353;
                 }
             }
@@ -1197,8 +1197,8 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
             CapSlot rb = CapSlot::create<RecvNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(nb_ref));
             CapSlot sa = ra.create_child<SendNotificationData>(CapRights::ALL, retain_embedded(na), 0x1ULL, 0x0ULL);
             CapSlot sb = rb.create_child<SendNotificationData>(CapRights::ALL, retain_embedded(nb), 0x0ULL, 0x1ULL);
-            if (na->bind_parent(&ra, &sb, NotifMask{0x0, 0x1}) != 0) return 353;
-            if (nb->bind_parent(&rb, &sa, NotifMask{0x1, 0x0}) != 0) return 353;
+            if (na->bind_parent(&sb, NotifMask{0x0, 0x1}) != 0) return 353;
+            if (nb->bind_parent(&sa, NotifMask{0x1, 0x0}) != 0) return 353;
             na->signal(0x2, 0x0);
             NotifMask ma = na->poll();
             NotifMask mb = nb->poll();

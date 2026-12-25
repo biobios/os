@@ -143,29 +143,20 @@ IpcPayload sys_sched_node_bind_notification_handler(CapSlot& slot, CapSlot* noti
     }
     mask = notif_val.effective_mask;
 
-    auto sched_pin = slot.derive_unchecked();
-    std::optional<CapSlot> notif_pin;
-    if (notif_slot) {
-        notif_pin = notif_slot->derive_unchecked();
-    }
-
     node->bound_notif_cslot.reset();
 
-    bool ok = true;
     if (notif_slot) {
-        ok = false;
-        if (sched_pin && sched_pin->is_valid() && notif_pin) {
-            if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
-                node->bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-                ok = true;
-            }
+        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+        if (!notif_ref) {
+            return IpcPayload(SYS_ERR_INVALID);
         }
-        if (ok && node->dispatch_state() == SchedNodeDispatchState::Ready) {
+        node->bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
+        if (node->dispatch_state() == SchedNodeDispatchState::Ready) {
             node->signal_bound_notif();
         }
     }
 
-    return IpcPayload(ok ? 0 : SYS_ERR_INVALID);
+    return IpcPayload(0);
 }
 
 InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {

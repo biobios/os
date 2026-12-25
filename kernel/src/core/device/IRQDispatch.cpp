@@ -16,60 +16,39 @@ IRQHandler::~IRQHandler() {
 }
 
 bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
-    std::optional<CapSlot> notif_pin;
-    if (notif_slot) {
-        notif_pin = notif_slot->derive_unchecked();
-    }
     irq_notif_cslot.reset();
-    bool ok = true;
     if (notif_slot != nullptr) {
-        ok = false;
-        if (notif_pin) {
-            if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
-                irq_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-                ok = true;
-            }
+        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+        if (!notif_ref) {
+            return false;
         }
+        irq_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
     }
-    return ok;
+    return true;
 }
 
 bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
-    std::optional<CapSlot> notif_pin;
-    if (notif_slot) {
-        notif_pin = notif_slot->derive_unchecked();
-    }
     virtual_sched.bound_notif_cslot.reset();
-    bool ok = true;
     if (notif_slot != nullptr) {
-        ok = false;
-        if (notif_pin) {
-            if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
-                virtual_sched.bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-                ok = true;
-            }
+        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+        if (!notif_ref) {
+            return false;
         }
+        virtual_sched.bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
     }
-    return ok;
+    return true;
 }
 
 bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
-    std::optional<CapSlot> sched_pin;
-    if (sched_slot) {
-        sched_pin = sched_slot->derive_unchecked();
-    }
     sched_cslot.reset();
-    bool ok = true;
     if (sched_slot != nullptr) {
-        ok = false;
-        if (sched_pin) {
-            if (auto sched_ref = CapSlotRefOf<SchedNodeData>::try_from(*sched_pin)) {
-                sched_cslot = SchedNodeData::create_bound_irq_sched(*sched_ref, this);
-                ok = true;
-            }
+        auto sched_ref = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
+        if (!sched_ref) {
+            return false;
         }
+        sched_cslot = SchedNodeData::create_bound_irq_sched(*sched_ref, this);
     }
-    return ok;
+    return true;
 }
 
 SchedNode* IRQHandler::unlink_irq_callee() {

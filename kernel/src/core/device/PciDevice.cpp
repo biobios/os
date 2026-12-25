@@ -420,19 +420,12 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
         msg_data = PCI::x86_64::makeMSIMessageData(vec);
     }
 
-    {
-        auto irq_pin = irq_slot->derive_unchecked();
-        if (!irq_pin) {
-            return SYS_ERR_INVALID;
-        }
-        irq_cslots[msi_idx].reset();
-
-        auto irq_ref = CapSlotRefOf<IRQHandlerData>::try_from(*irq_pin);
-        if (!irq_ref) {
-            return SYS_ERR_INVALID;
-        }
-        irq_cslots[msi_idx] = IRQHandlerData::create_bound_device_irq(*irq_ref, this);
+    irq_cslots[msi_idx].reset();
+    auto irq_ref = CapSlotRefOf<IRQHandlerData>::try_from(irq_slot);
+    if (!irq_ref) {
+        return SYS_ERR_INVALID;
     }
+    irq_cslots[msi_idx] = IRQHandlerData::create_bound_device_irq(*irq_ref, this);
 
     irte_handles[msi_idx] = std::move(new_irte);
     irq_active[msi_idx] = true;

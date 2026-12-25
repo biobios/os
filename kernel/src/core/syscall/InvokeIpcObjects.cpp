@@ -122,7 +122,7 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, CapSlot& re
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            int res = notif->bind_parent(&receiver_slot, in.slot_ptr(), notif_val.effective_mask);
+            int res = notif->bind_parent(in.slot_ptr(), notif_val.effective_mask);
             return InvocationOutcome::payloadOnly(IpcPayload(res));
         }
 
@@ -269,7 +269,7 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, CapSlot& receiv
             if (notif_val.error != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(notif_val.error));
             }
-            if (!ep->bind_notification(&receiver_slot, in.slot_ptr(), notif_val.effective_mask)) {
+            if (!ep->bind_notification(in.slot_ptr(), notif_val.effective_mask)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));

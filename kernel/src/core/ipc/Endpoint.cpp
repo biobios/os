@@ -26,30 +26,22 @@ void Endpoint::signal_bound_notif() {
     }
 }
 
-bool Endpoint::bind_notification(CapSlot* self_slot, CapSlot* notif_slot, NotifMask mask) {
+bool Endpoint::bind_notification(CapSlot* notif_slot, NotifMask mask) {
     if (!notif_slot || notif_slot->is_null()) {
         unbind_notification();
         return true;
     }
-    std::optional<CapSlot> ep_pin;
-    if (self_slot) {
-        ep_pin = self_slot->derive_unchecked();
+    auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+    if (!notif_ref) {
+        return false;
     }
-    auto notif_pin = notif_slot->derive_unchecked();
 
     unbind_notification();
-
-    bool ok = false;
-    if (ep_pin && ep_pin->is_valid() && notif_pin) {
-        if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
-            bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-            ok = true;
-        }
-    }
-    if (ok && has_send_waiters()) {
+    bound_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
+    if (has_send_waiters()) {
         signal_bound_notif();
     }
-    return ok;
+    return true;
 }
 
 void Endpoint::unbind_notification() {

@@ -13,40 +13,26 @@ Notification::~Notification() {
     }
 }
 
-int Notification::bind_parent(CapSlot* self_slot, CapSlot* parent_slot, NotifMask mask) {
-    if (!self_slot || !parent_slot || parent_slot->is_null()) {
+int Notification::bind_parent(CapSlot* parent_slot, NotifMask mask) {
+    if (!parent_slot || parent_slot->is_null()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
     if (parent_slot->type() != CapType::SendNotification) {
         return static_cast<int>(SYS_ERR_INVALID_TYPE);
     }
-    const auto* pcap = parent_slot->as<SendNotificationData>();
-    Notification* parent = pcap ? pcap->notification.get() : nullptr;
+    auto parent_ref = CapSlotRefOf<SendNotificationData>::try_from(parent_slot);
+    Notification* parent = parent_ref ? (*parent_ref)->notification.get() : nullptr;
     if (!parent || mask.is_zero()) {
         return static_cast<int>(SYS_ERR_INVALID);
     }
 
-    // Pin owner and parent via stack CapSlots while releasing existing parent_cslot
-    auto self_pin = self_slot->derive_unchecked();
-    auto parent_pin = parent_slot->derive_unchecked();
-
     parent_cslot.reset();
-
-    bool ok = false;
-    if (self_pin && self_pin->is_valid() && parent_pin) {
-        if (auto parent_ref = CapSlotRefOf<SendNotificationData>::try_from(*parent_pin)) {
-            parent_cslot = SendNotificationData::create_bound_notif(*parent_ref, mask);
-            ok = true;
-        }
-    }
-    int err = 0;
-    if (!ok) {
-        err = static_cast<int>(SYS_ERR_INVALID);
-    } else if (has_signals() && !has_waiters()) {
+    parent_cslot = SendNotificationData::create_bound_notif(*parent_ref, mask);
+    if (has_signals() && !has_waiters()) {
         parent->signal(mask.lo, mask.hi);
     }
 
-    return err;
+    return 0;
 }
 
 int Notification::unbind_parent() {

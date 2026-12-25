@@ -130,22 +130,15 @@ int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask)
     }
     mask = notif_val.effective_mask;
 
-    std::optional<CapSlot> notif_pin;
-    if (notif_slot) {
-        notif_pin = notif_slot->derive_unchecked();
-    }
     fault_notif_cslot.reset();
-    bool ok = true;
     if (notif_slot != nullptr) {
-        ok = false;
-        if (notif_pin) {
-            if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*notif_pin)) {
-                fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
-                ok = true;
-            }
+        auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+        if (!notif_ref) {
+            return SYS_ERR_INVALID;
         }
+        fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, mask);
     }
-    return ok ? 0 : SYS_ERR_INVALID;
+    return 0;
 }
 
 void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr,

@@ -27,13 +27,11 @@ std::int64_t validate_tcb_reconfig_guards(Thread* t) {
     return 0;
 }
 
-InvocationOutcome tcb_unbind_sched_node(CapSlot* target_slot, Thread* target_thread) {
+InvocationOutcome tcb_unbind_sched_node(Thread* target_thread) {
     SchedNode* old_own = target_thread->own_sched;
     if (!old_own && target_thread->own_sched_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(0));
     }
-    auto target_pin = target_slot->derive_unchecked();
-    (void)target_pin;
     if (old_own) {
         old_own->thread = nullptr;
     }
@@ -41,7 +39,7 @@ InvocationOutcome tcb_unbind_sched_node(CapSlot* target_slot, Thread* target_thr
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
 
-InvocationOutcome tcb_bind_sched_node(CapSlot* target_slot, Thread* target_thread, CapSlot* sched_slot) {
+InvocationOutcome tcb_bind_sched_node(Thread* target_thread, CapSlot& sched_slot) {
     auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
     if (!sched_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     auto sched_cap = *sched_opt;
@@ -56,65 +54,52 @@ InvocationOutcome tcb_bind_sched_node(CapSlot* target_slot, Thread* target_threa
                                 ? as_thread(find_call_leaf(target_thread))
                                 : target_thread;
 
-    bool bound = false;
-    {
-        auto target_pin = target_slot->derive_unchecked();
-        auto sched_pin = sched_slot->derive_unchecked();
+    // Capture notify root/state without holding a live SchedNodeNotifyTx across detach,
+    // since detaching target_thread->own_sched may destroy a frozen-root ancestor.
+    SchedNode* before_notify_node = resolve_notify_sched_node(new_sched);
+    SchedNodeDispatchState before_notify_state =
+        before_notify_node ? before_notify_node->dispatch_state()
+                           : SchedNodeDispatchState::Unready;
 
-        // Capture notify root/state without holding a live SchedNodeNotifyTx across detach,
-        // since detaching target_thread->own_sched may destroy a frozen-root ancestor.
-        SchedNode* before_notify_node = resolve_notify_sched_node(new_sched);
-        SchedNodeDispatchState before_notify_state =
-            before_notify_node ? before_notify_node->dispatch_state()
-                               : SchedNodeDispatchState::Unready;
-
-        if (new_sched->thread) {
-            Thread* holder = new_sched->thread;
-            Thread* prev_owner = nullptr;
-            if (holder->own_sched == new_sched) {
-                prev_owner = holder;
-            } else if (holder->call_root != nullptr) {
-                Thread* root_t = as_thread(holder->call_root);
-                if (root_t && root_t->own_sched == new_sched) {
-                    prev_owner = root_t;
-                }
-            }
-            if (prev_owner && prev_owner != target_thread) {
-                new_sched->thread = nullptr;
-                prev_owner->detach_own_sched_cslot();
+    if (new_sched->thread) {
+        Thread* holder = new_sched->thread;
+        Thread* prev_owner = nullptr;
+        if (holder->own_sched == new_sched) {
+            prev_owner = holder;
+        } else if (holder->call_root != nullptr) {
+            Thread* root_t = as_thread(holder->call_root);
+            if (root_t && root_t->own_sched == new_sched) {
+                prev_owner = root_t;
             }
         }
-
-        if (target_pin && target_pin->is_valid()) {
-            if (target_thread->own_sched) {
-                target_thread->own_sched->thread = nullptr;
-            }
-            target_thread->detach_own_sched_cslot();
-        }
-
-        if (target_pin && target_pin->is_valid() && sched_pin && target_thread->own_sched_cslot.is_null()) {
-            if (auto sched_ref = CapSlotRefOf<SchedNodeData>::try_from(*sched_pin)) {
-                SchedNode* notify_node = resolve_notify_sched_node(new_sched);
-                SchedNodeDispatchState notify_before =
-                    (notify_node == before_notify_node)
-                        ? before_notify_state
-                        : (notify_node ? notify_node->dispatch_state()
-                                       : SchedNodeDispatchState::Unready);
-                target_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sched_ref, target_thread);
-                bound = true;
-                target_thread->own_sched = new_sched;
-                new_sched->thread = attach_target;
-                if (notify_node &&
-                    notify_before == SchedNodeDispatchState::Unready &&
-                    notify_node->dispatch_state() == SchedNodeDispatchState::Ready) {
-                    notify_node->signal_bound_notif();
-                }
-            }
+        if (prev_owner && prev_owner != target_thread) {
+            new_sched->thread = nullptr;
+            prev_owner->detach_own_sched_cslot();
         }
     }
 
-    if (!bound) {
+    if (target_thread->own_sched) {
+        target_thread->own_sched->thread = nullptr;
+    }
+    target_thread->detach_own_sched_cslot();
+
+    if (!target_thread->own_sched_cslot.is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+
+    SchedNode* notify_node = resolve_notify_sched_node(new_sched);
+    SchedNodeDispatchState notify_before =
+        (notify_node == before_notify_node)
+            ? before_notify_state
+            : (notify_node ? notify_node->dispatch_state()
+                           : SchedNodeDispatchState::Unready);
+    target_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(sched_cap, target_thread);
+    target_thread->own_sched = new_sched;
+    new_sched->thread = attach_target;
+    if (notify_node &&
+        notify_before == SchedNodeDispatchState::Unready &&
+        notify_node->dispatch_state() == SchedNodeDispatchState::Ready) {
+        notify_node->signal_bound_notif();
     }
     return InvocationOutcome::payloadOnly(IpcPayload(0));
 }
@@ -159,23 +144,12 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
-            bool copied = false;
-            {
-                auto target_pin = receiver_slot.derive_unchecked();
-                auto input_pin = in.slot.derive_unchecked();
-
-                target_thread->root_cslot.reset();
-
-                if (target_pin && target_pin->is_valid() && input_pin && input_pin->is_valid()) {
-                    if (auto derived = input_pin->derive(req_rights)) {
-                        target_thread->root_cslot = CNodeSlot(std::move(*derived));
-                        copied = true;
-                    }
-                }
-            }
-            if (!copied) {
+            target_thread->root_cslot.reset();
+            auto derived = in.slot.derive(req_rights);
+            if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            target_thread->root_cslot = CNodeSlot(std::move(*derived));
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -199,23 +173,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             if (guard_err != 0) {
                 return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
             }
-            bool bound = false;
-            {
-                auto target_pin = receiver_slot.derive_unchecked();
-                auto input_pin = in.slot.derive_unchecked();
-
-                target_thread->vspace_cslot.reset();
-
-                if (target_pin && target_pin->is_valid() && input_pin) {
-                    if (auto pt_ref = CapSlotRefOf<PageTableData>::try_from(*input_pin)) {
-                        target_thread->vspace_cslot = PageTableData::create_bound_vspace(*pt_ref, target_thread);
-                        bound = true;
-                    }
-                }
-            }
-            if (!bound) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            }
+            target_thread->vspace_cslot.reset();
+            target_thread->vspace_cslot = PageTableData::create_bound_vspace(pt_cap, target_thread);
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -259,30 +218,16 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
                 effective_mask = (raw_mask == 0) ? DEFAULT_FAULT_EP_MASK : raw_mask;
             }
 
-            bool ok = true;
-            {
-                auto target_pin = receiver_slot.derive_unchecked();
-                std::optional<CapSlot> input_pin;
-                if (in.has_slot()) {
-                    input_pin = in.slot.derive_unchecked();
-                }
+            target_thread->fault_ep_mask = 0;
+            target_thread->fault_ep_cslot.reset();
 
-                target_thread->fault_ep_mask = 0;
-                target_thread->fault_ep_cslot.reset();
-
-                if (in.has_slot()) {
-                    ok = false;
-                    if (target_pin && target_pin->is_valid() && input_pin) {
-                        if (auto ep_ref = CapSlotRefOf<SendEndpointData>::try_from(*input_pin)) {
-                            target_thread->fault_ep_cslot = SendEndpointData::create_bound_fault_ep(*ep_ref, target_thread);
-                            target_thread->fault_ep_mask = effective_mask;
-                            ok = true;
-                        }
-                    }
+            if (in.has_slot()) {
+                auto ep_ref = CapSlotRefOf<SendEndpointData>::try_from(in.slot);
+                if (!ep_ref) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
-            }
-            if (!ok) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                target_thread->fault_ep_cslot = SendEndpointData::create_bound_fault_ep(*ep_ref, target_thread);
+                target_thread->fault_ep_mask = effective_mask;
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
@@ -298,31 +243,17 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
             }
             NotifMask effective_mask = notif_val.effective_mask;
 
-            bool ok = true;
-            {
-                auto target_pin = receiver_slot.derive_unchecked();
-                std::optional<CapSlot> input_pin;
-                if (in.has_slot()) {
-                    input_pin = in.slot.derive_unchecked();
-                }
+            target_thread->fault_notif_cslot.reset();
 
-                target_thread->fault_notif_cslot.reset();
-
-                if (in.has_slot()) {
-                    ok = false;
-                    if (target_pin && target_pin->is_valid() && input_pin) {
-                        if (auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(*input_pin)) {
-                            target_thread->fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, effective_mask);
-                            ok = true;
-                        }
-                    }
-                    if (ok && target_thread->state == ThreadState::BlockedOnFault) {
-                        target_thread->signal_fault_notif();
-                    }
+            if (in.has_slot()) {
+                auto notif_ref = CapSlotRefOf<SendNotificationData>::try_from(in.slot);
+                if (!notif_ref) {
+                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                 }
-            }
-            if (!ok) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                target_thread->fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_ref, effective_mask);
+                if (target_thread->state == ThreadState::BlockedOnFault) {
+                    target_thread->signal_fault_notif();
+                }
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
@@ -373,8 +304,6 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
                 cleanup_ipc_send_slot(target_thread, /*allow_auto_revoke=*/true);
                 return InvocationOutcome::payloadOnly(IpcPayload(0));
             }
-            auto target_pin = receiver_slot.derive_unchecked();
-            (void)target_pin;
             bool cancel_ok = target_thread->cancel_ipc(/*allow_auto_revoke=*/true);
             if (!cancel_ok) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
             return InvocationOutcome::payloadOnly(IpcPayload(0));
@@ -391,9 +320,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
 
             if (!tcb_cap.has_right(ObjectRights::Tcb::BIND_SCHED_NODE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (!in.has_slot()) {
-                return tcb_unbind_sched_node(&receiver_slot, target_thread);
+                return tcb_unbind_sched_node(target_thread);
             }
-            return tcb_bind_sched_node(&receiver_slot, target_thread, in.slot_ptr());
+            return tcb_bind_sched_node(target_thread, in.slot);
         }
 
         case TCBOp::GetId: {
