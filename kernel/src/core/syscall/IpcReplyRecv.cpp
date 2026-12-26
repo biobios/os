@@ -77,9 +77,10 @@ ReplyPhaseResult handle_normal_reply_phase(
     }
 
     bool client_has_send_cap = client->ipc_has_send_cap || !client->ipc_send_slot.is_null();
-    std::uint64_t client_id = client->id;
 
     {
+        RefPtr<Thread> client_pin =
+            (client->get_ref_count() > 0) ? ref_from_this(client) : RefPtr<Thread>{};
         // Step 2: Stack temporary derivation (placeholder is consumed uniformly in Step 5)
         std::optional<CapSlot> reply_cap_temp;
         if (cap_mode != IpcSendCapMode::NONE) {
@@ -113,11 +114,9 @@ ReplyPhaseResult handle_normal_reply_phase(
         }
 
         // Step 5: Uniform cleanup_ipc_send_slot, then consume placeholder & transfer cap if alive
-        bool client_alive = (client_id != 0 && get_thread_by_id(client_id) == client);
-        if (client_alive) {
+        if (client_pin && client->get_ref_count() > 1) {
             cleanup_ipc_send_slot(client, /*allow_auto_revoke=*/true);
-            client_alive = (get_thread_by_id(client_id) == client);
-            if (client_alive) {
+            if (client->get_ref_count() > 1) {
                 CapSlot* client_recv_slot = consume_or_release_recv_placeholder(client);
                 if (reply_cap_temp && reply_cap_temp->is_valid() && client_recv_slot && client_recv_slot->is_null()) {
                     if (auto derived = reply_cap_temp->derive_unchecked()) {

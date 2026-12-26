@@ -15,57 +15,6 @@
 
 namespace oz {
 
-static Thread* s_thread_list_head = nullptr;
-
-struct ThreadIterFrame {
-    Thread* next;
-    ThreadIterFrame* prev;
-};
-static ThreadIterFrame* s_active_thread_iters = nullptr;
-
-void register_thread(Thread* t) {
-    if (!t || t->is_registered_) return;
-    t->reg_prev_ = nullptr;
-    t->reg_next_ = s_thread_list_head;
-    if (s_thread_list_head) {
-        s_thread_list_head->reg_prev_ = t;
-    }
-    s_thread_list_head = t;
-    t->is_registered_ = true;
-}
-
-void for_each_registered_thread_impl(void (*callback)(Thread*, void*), void* data) {
-    if (!callback) return;
-    ThreadIterFrame frame{s_thread_list_head, s_active_thread_iters};
-    s_active_thread_iters = &frame;
-    while (frame.next != nullptr) {
-        Thread* t = frame.next;
-        frame.next = t->reg_next_;
-        callback(t, data);
-    }
-    s_active_thread_iters = frame.prev;
-}
-
-void unregister_thread(Thread* t) {
-    if (!t || !t->is_registered_) return;
-    for (ThreadIterFrame* f = s_active_thread_iters; f != nullptr; f = f->prev) {
-        if (f->next == t) {
-            f->next = t->reg_next_;
-        }
-    }
-    if (t->reg_prev_) {
-        t->reg_prev_->reg_next_ = t->reg_next_;
-    } else if (s_thread_list_head == t) {
-        s_thread_list_head = t->reg_next_;
-    }
-    if (t->reg_next_) {
-        t->reg_next_->reg_prev_ = t->reg_prev_;
-    }
-    t->reg_prev_ = nullptr;
-    t->reg_next_ = nullptr;
-    t->is_registered_ = false;
-}
-
 void unblock_thread_raw(Thread* t) {
     if (!t) return;
     if (!t->is_ipc_blocked()) return;
@@ -82,53 +31,9 @@ Thread* get_current_context() {
     return get_cpu_local().current_thread;
 }
 
-Thread* get_thread_by_id(std::uint64_t id) {
-    if (id == 0) return nullptr;
-    for (Thread* t = s_thread_list_head; t != nullptr; t = t->reg_next_) {
-        if (t->id == id) {
-            return t;
-        }
-    }
-    return nullptr;
-}
-
-void dump_threads() {
-    dprint("[Sched Dump] Registered threads:\n\r");
-    for (Thread* t = s_thread_list_head; t != nullptr; t = t->reg_next_) {
-        if (t->id != 0) {
-            dprint("  [TID ");
-            char buf[16];
-            int pos = 0;
-            std::uint64_t val = t->id;
-            if (val == 0) buf[pos++] = '0';
-            else {
-                char tmp[16];
-                int tpos = 0;
-                while (val > 0) { tmp[tpos++] = static_cast<char>('0' + (val % 10)); val /= 10; }
-                while (tpos > 0) buf[pos++] = tmp[--tpos];
-            }
-            buf[pos] = '\0';
-            dprint(buf);
-            dprint("] state=");
-            switch (t->state) {
-                case ThreadState::Runnable: dprint("Runnable"); break;
-                case ThreadState::BlockedOnRecv: dprint("BlockedOnRecv"); break;
-                case ThreadState::BlockedOnCall: dprint("BlockedOnCall"); break;
-                case ThreadState::BlockedOnNotif: dprint("BlockedOnNotif"); break;
-                case ThreadState::BlockedOnFault: dprint("BlockedOnFault"); break;
-                default: dprint("Unknown"); break;
-            }
-            dprint(" is_blocked=");
-            dprint(t->is_blocked() ? "1" : "0");
-            dprint("\n\r");
-        }
-    }
-}
-
 Thread::Thread(std::uint64_t id)
     : ObjectHeader(KernelObjectKind::TCB), id(id), state(ThreadState::Runnable) {
     init_user_context(0, 0);
-    register_thread(this);
 }
 
 void promote_call_subchain(CallNode* new_root) {
@@ -192,10 +97,10 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
 
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
     if (!t) return false;
-    std::uint64_t t_id = t->id;
+    RefPtr<Thread> t_pin = (t->get_ref_count() > 0) ? ref_from_this(t) : RefPtr<Thread>{};
     bool needs_cleanup_t = !t->ipc_send_slot.is_null();
     auto cleanup_t_if_alive = [&]() {
-        if (needs_cleanup_t && t_id != 0 && get_thread_by_id(t_id) == t) {
+        if (needs_cleanup_t) {
             cleanup_ipc_send_slot(t, /*allow_auto_revoke=*/false);
         }
     };
@@ -246,7 +151,8 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         t->call_root = nullptr;
 
         Thread* caller = as_thread(caller_node);
-        std::uint64_t caller_id = caller ? caller->id : 0;
+        RefPtr<Thread> caller_pin =
+            (caller && caller->get_ref_count() > 0) ? ref_from_this(caller) : RefPtr<Thread>{};
         SchedNodeNotifyTx call_tx(resolve_notify_sched_node(call_b));
         if (call_b) {
             call_b->thread = caller;
@@ -267,7 +173,22 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
         if (caller) {
             cleanup_ipc_send_slot(caller, /*allow_auto_revoke=*/false);
         }
-        bool caller_alive = (caller_id != 0 && get_thread_by_id(caller_id) == caller);
+        bool caller_alive = false;
+        bool caller_pending_drain_with_upstream = false;
+        if (caller) {
+            if (caller_pin) {
+                caller_alive = (caller->get_ref_count() > 1);
+                if (!caller_alive) {
+                    caller_pending_drain_with_upstream =
+                        is_in_destruction_drain() && (caller->call_prev != nullptr);
+                    caller_pin.reset();
+                }
+            } else {
+                // caller->get_ref_count() == 0: already queued in dead list during drain
+                caller_pending_drain_with_upstream =
+                    is_in_destruction_drain() && (caller->call_prev != nullptr);
+            }
+        }
         LeafSchedNodeKind after_kind = sched ? sched->classifyLeafSchedNode(call_b) : LeafSchedNodeKind::NotLeaf;
 
         if (before_kind != LeafSchedNodeKind::NotLeaf && after_kind == LeafSchedNodeKind::NotLeaf) {
@@ -275,26 +196,32 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                 handled_running_sched = true;
             }
         } else if (after_kind != LeafSchedNodeKind::NotLeaf) {
-            Thread* safe_caller = caller_alive ? caller : nullptr;
-            if (after_kind == LeafSchedNodeKind::CurrentDomainRunning &&
-                safe_caller && safe_caller->is_dispatchable()) {
-                handled_running_sched = true;
-                if (set_pending_decision && sched) {
-                    CpuLocal& cpu = get_cpu_local();
-                    if (t == cpu.current_thread && t->last_switched_in != 0) {
-                        sched->chargeAndPause(t, now);
-                    }
-                    sched->pending_destruction_decision = {safe_caller};
+            if (!caller_alive && !caller_pending_drain_with_upstream && call_b && call_b->thread != caller) {
+                if (after_kind == LeafSchedNodeKind::CurrentDomainRunning) {
+                    handled_running_sched = true;
                 }
-            } else if (!safe_caller || !safe_caller->is_dispatchable()) {
-                if (sched) {
-                    LeafDetachResult res = sched->detachAndUnwindLeafSchedNode(
-                        call_b, t,
-                        safe_caller ? UnwindReason::Blocked : UnwindReason::Orphaned,
-                        now, /*orphan_thread=*/safe_caller == nullptr,
-                        set_pending_decision);
-                    if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
-                        handled_running_sched = true;
+            } else {
+                Thread* safe_caller = (caller_alive || caller_pending_drain_with_upstream) ? caller : nullptr;
+                if (after_kind == LeafSchedNodeKind::CurrentDomainRunning &&
+                    safe_caller && safe_caller->is_dispatchable()) {
+                    handled_running_sched = true;
+                    if (set_pending_decision && sched) {
+                        CpuLocal& cpu = get_cpu_local();
+                        if (t == cpu.current_thread && t->last_switched_in != 0) {
+                            sched->chargeAndPause(t, now);
+                        }
+                        sched->pending_destruction_decision = {safe_caller};
+                    }
+                } else if (!safe_caller || !safe_caller->is_dispatchable()) {
+                    if (sched) {
+                        LeafDetachResult res = sched->detachAndUnwindLeafSchedNode(
+                            call_b, t,
+                            safe_caller ? UnwindReason::Blocked : UnwindReason::Orphaned,
+                            now, /*orphan_thread=*/safe_caller == nullptr,
+                            set_pending_decision);
+                        if (res.status == LeafDetachStatus::UnwoundCurrentDomain) {
+                            handled_running_sched = true;
+                        }
                     }
                 }
             }
@@ -306,8 +233,6 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
 }
 
 Thread::~Thread() {
-    unregister_thread(this);
-
     if (this->own_sched != nullptr) {
         kernel_panic("Thread::~Thread: destroyed while own_sched != nullptr");
     }

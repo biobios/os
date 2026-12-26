@@ -198,9 +198,6 @@ public:
 
     void detach_own_sched_binding();
 
-    Thread* reg_prev_{nullptr};
-    Thread* reg_next_{nullptr};
-    bool    is_registered_{false};
     std::uint32_t fault_ep_mask{0};
     TcbFaultInfo last_fault{};
 
@@ -265,8 +262,6 @@ inline void place_recv_placeholder(Thread* tcb, CapSlot* slot) {
     *slot = CapSlot::create<PlaceholderData>(&tcb->recv_placeholder_root, CapRights::NONE, tcb);
 }
 
-Thread* get_thread_by_id(std::uint64_t id);
-
 inline void cleanup_ipc_send_slot(Thread* tcb, bool allow_auto_revoke = false) {
     if (!tcb) return;
     bool auto_revoke = allow_auto_revoke && ((tcb->ipc_send_flags & IPC_SEND_FLAG_AUTOREVOKE) != 0);
@@ -274,12 +269,10 @@ inline void cleanup_ipc_send_slot(Thread* tcb, bool allow_auto_revoke = false) {
     tcb->ipc_send_flags = 0;
     if (!tcb->ipc_send_slot.is_null()) {
         if (auto_revoke) {
-            std::uint64_t tid = tcb->id;
-            bool was_registered = (tid != 0 && get_thread_by_id(tid) == tcb);
+            RefPtr<Thread> tcb_pin = (tcb->get_ref_count() > 0) ? ref_from_this(tcb) : RefPtr<Thread>{};
             tcb->ipc_send_slot.revoke_children();
-            if (was_registered && get_thread_by_id(tid) != tcb) {
-                return;
-            }
+            tcb->ipc_send_slot.reset();
+            return;
         }
         tcb->ipc_send_slot.reset();
     }
@@ -348,20 +341,6 @@ inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<i
     } else {
         enter_blocked_on_fault_from_ipc_cancel(dst);
     }
-}
-
-void register_thread(Thread* t);
-void unregister_thread(Thread* t);
-void dump_threads();
-
-void for_each_registered_thread_impl(void (*callback)(Thread*, void*), void* data);
-
-template <typename Fn>
-inline void for_each_registered_thread(Fn&& fn) {
-    auto cb = [](Thread* t, void* user) {
-        (*reinterpret_cast<std::decay_t<Fn>*>(user))(t);
-    };
-    for_each_registered_thread_impl(cb, const_cast<void*>(reinterpret_cast<const void*>(&fn)));
 }
 
 } // namespace oz
