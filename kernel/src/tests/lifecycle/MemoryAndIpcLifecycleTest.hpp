@@ -118,9 +118,25 @@ namespace oz {
         f_orig.reset();
         LC_CHECK_FALSE(!f_orig.is_null() || !(*pt->hw_table())[3].isPresent());
 
+        // Verify validate_index() boundary rejection & ShadowedPagingOps error paths on CPU page tables
+        RefPtr<PageTableObject> pml4_ref = test_ram->retype_pagetable(4);
+        LC_CHECK_FALSE(!pml4_ref);
+        PageTableObject* pml4 = pml4_ref.get();
+        CapSlot pd_cap_for_bounds = CapSlot::create<PageTableData>(
+            test_ram->children_root_ptr(), CapType::PageTable, CapRights::ALL, pd_ref);
+        LC_CHECK_FALSE(pml4->map_child_table(256, &pd_cap_for_bounds) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(pml4->unmap_entry(256) != SYS_ERR_INVALID);
+        pd_cap_for_bounds.reset();
+        LC_CHECK_FALSE(pd->map_child_table(512, &pt_cap) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(pd->unmap_entry(512) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(pt->map_frame(512, &f_copy, 0, 0x01) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(pt->unmap_entry(512) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(pt->unmap_entry(4) != SYS_ERR_INVALID);
+
         // Test explicit Unmap on pd & pt
         LC_CHECK_FALSE(pt->unmap_entry(3) != 0);
         LC_CHECK_FALSE((*pt->hw_table())[3].isPresent());
+        LC_CHECK_FALSE(pt->unmap_entry(3) != SYS_ERR_INVALID);
 
         LC_CHECK_FALSE(pd->unmap_entry(10) != 0);
         LC_CHECK_FALSE((*pd->hw_table())[10].isPresent());
@@ -289,14 +305,26 @@ namespace oz {
         LC_CHECK_FALSE(!(*iopt_l1->hw_table())[511].isPresent());
         auto iopt_root_ref_slot = CapSlotRefOf<IOPageTableData>::try_from(iopt_root_slot);
         LC_CHECK_FALSE(!iopt_root_ref_slot);
+        LC_CHECK_FALSE(!iopt_root->acquire_domain_id_for_bind());
+        LC_CHECK_FALSE(iopt_root->bound_group_count() != 1);
         bind_iopt_slot = IOPageTableData::create_bound_ioas(*iopt_root_ref_slot, &dummy_group);
         LC_CHECK_FALSE(bind_iopt_slot.type() != CapType::BoundIommuGroupIoas || bind_iopt_slot.get()->owner != &dummy_group);
+
+        // Verify IOPageTableObject validate_index() boundary rejection & ShadowedPagingOps error paths
+        LC_CHECK_FALSE(iopt_root->map_child_table(512, &iopt_l1_slot) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(iopt_root->map_child_table(511, &iopt_l1_slot) != SYS_ERR_BUSY);
+        LC_CHECK_FALSE(iopt_root->unmap_entry(512) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(iopt_root->unmap_entry(0) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(iopt_l1->map_frame(512, &dma_frame_slot, 0, IoMapFrameFlags::WRITE) != SYS_ERR_INVALID);
+        LC_CHECK_FALSE(iopt_l1->map_frame(511, &dma_frame_slot, 0, IoMapFrameFlags::WRITE) != SYS_ERR_BUSY);
+        LC_CHECK_FALSE(iopt_l1->unmap_entry(0) != SYS_ERR_INVALID);
 
         dma_frame_slot.revoke_children();
         LC_CHECK_FALSE((*iopt_l1->hw_table())[511].isPresent());
         dma_frame_slot.reset();
 
         bind_iopt_slot.reset();
+        LC_CHECK_FALSE(iopt_root->bound_group_count() != 0);
         iopt_l1_slot.revoke_children();
         LC_CHECK_FALSE((*iopt_root->hw_table())[511].isPresent());
         iopt_l1_slot.reset();

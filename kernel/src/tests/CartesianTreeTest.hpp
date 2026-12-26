@@ -105,6 +105,56 @@ inline int test_cartesian_tree_algorithms() {
         if (sb.cartesian_right != &sc || sc.cartesian_parent != &sb) return 36;
     }
 
+    // SchedNode::detachCalleeFromTree() tests (Issue 0123 / B4)
+    {
+        // Null callee returns nullptr
+        SchedNode da, db, dc;
+        SchedNode* tree_root = nullptr;
+        if (da.detachCalleeFromTree(tree_root, nullptr) != nullptr) return 38;
+
+        // Detach leaf callee (da -> db)
+        da.remaining_us = 100;
+        db.remaining_us = 50;
+        da.callee_sched = &db;
+        db.caller_sched = &da;
+        da.state = SchedNodeState::WAIT_RETURN;
+        db.state = SchedNodeState::RUNNING;
+        cartesianPush(tree_root, nullptr, &da);
+        cartesianPush(tree_root, &da, &db);
+
+        SchedNode* detached_leaf = da.detachCalleeFromTree(tree_root, &db);
+        if (detached_leaf != &db) return 39;
+        if (da.callee_sched != nullptr || db.caller_sched != nullptr || db.owner_domain != nullptr) return 40;
+        if (db.sub_min_sched != nullptr || db.tail_sched != nullptr) return 41;
+        if (db.state != SchedNodeState::WAIT_START || db.is_frozen_root()) return 42;
+        if (tree_root != &da) return 43;
+
+        // Detach intermediate callee (da -> db -> dc) -> db becomes frozen root
+        da.callee_sched = &db;
+        db.caller_sched = &da;
+        db.callee_sched = &dc;
+        dc.caller_sched = &db;
+        da.state = SchedNodeState::WAIT_RETURN;
+        db.state = SchedNodeState::WAIT_RETURN;
+        dc.state = SchedNodeState::RUNNING;
+        dc.remaining_us = 25;
+        cartesianPush(tree_root, &da, &db);
+        cartesianPush(tree_root, &db, &dc);
+
+        SchedNode* detached_mid = da.detachCalleeFromTree(tree_root, &dc);
+        if (detached_mid != &db) return 44;
+        if (da.callee_sched != nullptr || db.caller_sched != nullptr || db.owner_domain != nullptr) return 45;
+        if (db.sub_min_sched != &dc || db.tail_sched != &dc) return 46;
+        if (db.state != SchedNodeState::WAIT_START || !db.is_frozen_root()) return 47;
+        if (tree_root != &da) return 48;
+
+        // Clear links before local SchedNodes destruct
+        db.callee_sched = nullptr;
+        dc.caller_sched = nullptr;
+        db.sub_min_sched = nullptr;
+        db.tail_sched = nullptr;
+    }
+
     return 0;
 }
 

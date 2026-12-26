@@ -467,6 +467,31 @@ namespace oz {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Scheduler::computeElapsedUs() quotient/remainder & read-only mode (Issue 0123 / B4)
+    // -------------------------------------------------------------------------
+    {
+        std::uint64_t ticks_per_us = oz::x86_64::getTSCTicksPerUs();
+        if (ticks_per_us == 0) ticks_per_us = 1;
+
+        const std::uint64_t frac = ticks_per_us - 1;
+        const std::uint64_t delta = ticks_per_us * 5 + 1;
+        std::uint64_t rem = ~0ULL;
+        const std::uint64_t us_with_rem = Scheduler::computeElapsedUs(frac, delta, &rem);
+        const std::uint64_t us_readonly = Scheduler::computeElapsedUs(frac, delta, nullptr);
+        LC_CHECK(us_with_rem == 6);
+        LC_CHECK(rem == 0);
+        LC_CHECK(us_readonly == 6);
+
+        const std::uint64_t half = ticks_per_us / 2;
+        if (ticks_per_us > 1) {
+            std::uint64_t rem2 = ~0ULL;
+            const std::uint64_t us2 = Scheduler::computeElapsedUs(1, ticks_per_us * 3 + half, &rem2);
+            LC_CHECK(us2 == 3);
+            LC_CHECK(rem2 == half + 1);
+        }
+    }
+
     return LifecycleTestResult{};
 }
 

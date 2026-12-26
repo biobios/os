@@ -215,6 +215,8 @@ namespace oz {
             LC_CHECK_FALSE(!iopt_r || !notif_r);
 
             grp.add_ref();
+            LC_CHECK_FALSE(!(*iopt_r)->table->acquire_domain_id_for_bind());
+            LC_CHECK_FALSE((*iopt_r)->table->bound_group_count() != 1);
             grp.ioas_cslot = IOPageTableData::create_bound_ioas(*iopt_r, &grp);
             grp.fault_notif_cslot = SendNotificationData::create_bound_notif(*notif_r, NotifMask{0x1ULL, 0});
             grp.release();
@@ -222,6 +224,7 @@ namespace oz {
 
             // Explicit unbind / revoke cleans up
             LC_CHECK_FALSE(grp.unbind_ioas() != 0 || !grp.ioas_cslot.is_null());
+            LC_CHECK_FALSE((*iopt_r)->table->bound_group_count() != 0);
             notif_cap.revoke_children();
             LC_CHECK_FALSE(!grp.fault_notif_cslot.is_null());
             notif_cap.reset();
