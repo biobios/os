@@ -214,10 +214,8 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, CapSlot& receiver_
                     ctx != nullptr && ctx->last_switched_in != 0) {
                     const std::uint64_t now = oz::x86_64::rdtsc();
                     if (now >= ctx->last_switched_in) {
-                        std::uint64_t tsc_per_us = oz::x86_64::getTSCTicksPerUs();
-                        if (tsc_per_us == 0) tsc_per_us = 1;
-                        const std::uint64_t elapsed_us =
-                            (loc.domain->fractional_tsc + (now - ctx->last_switched_in)) / tsc_per_us;
+                        const std::uint64_t elapsed_us = Scheduler::computeElapsedUs(
+                            loc.domain->fractional_tsc, now - ctx->last_switched_in, nullptr);
                         remaining_us = (remaining_us > elapsed_us) ? (remaining_us - elapsed_us) : 0;
                     }
                 }

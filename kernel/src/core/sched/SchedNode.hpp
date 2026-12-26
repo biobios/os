@@ -87,6 +87,7 @@ public:
     static void on_tcb_cslot_released(SchedNode* sched, Thread* t);
     void detach_callee_link();
     void attach_prelinked_callee(SchedNode* child);
+    SchedNode* detachCalleeFromTree(SchedNode*& tree_root, SchedNode* old_tail);
 
 private:
     static void on_delegation_link_released(SchedNode* caller, SchedNode* callee);

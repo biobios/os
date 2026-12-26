@@ -42,6 +42,8 @@ private:
     std::uint64_t next_thread_id = 1;
 
     void detachIrqDomainNodes(SchedDomain* dom, SchedNode*& notify_s);
+    DispatchDecision handleExpiredRoot(
+        SchedDomain* dom, SchedNode* expired, Thread* prev_to_runnable);
 
 public:
     Scheduler() = default;
@@ -59,6 +61,10 @@ public:
     }
 
     void rearmLapicTimerFromCartesianRoot();
+    static std::uint64_t computeElapsedUs(
+        std::uint64_t fractional_tsc,
+        std::uint64_t delta_tsc,
+        std::uint64_t* out_remainder = nullptr);
     std::uint64_t chargeAndPause(Thread* cur, std::uint64_t now);
 
     Thread* unwindDomain(

@@ -1,7 +1,6 @@
 #include "core/device/IRQDispatch.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/cap/CapOperations.hpp"
-#include "core/sched/CartesianTree.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/KernelUtils.hpp"
 
@@ -40,28 +39,9 @@ SchedNode* IRQHandler::unlink_irq_callee() {
         kernel_panic("IRQHandler::unlink_irq_callee: unexpected bound delegation cslot on V_IRQ -> S");
     }
 
-    const bool has_child = (s->callee_sched != nullptr);
-    SchedNode* old_tail = domain.running_sched;
-    SchedNode* split_sub = (domain.cartesian_root != nullptr)
-                               ? cartesianSplitAt(domain.cartesian_root, s, 0)
-                               : nullptr;
-
-    virtual_sched.callee_sched = nullptr;
-    s->caller_sched = nullptr;
-    s->owner_domain = nullptr;
-
-    if (has_child) {
-        s->sub_min_sched = split_sub;
-        s->tail_sched = old_tail;
-        s->state = SchedNodeState::WAIT_START;
-    } else {
-        s->sub_min_sched = nullptr;
-        s->tail_sched = nullptr;
-        s->state = SchedNodeState::WAIT_START;
-    }
-
+    SchedNode* unlinked = virtual_sched.detachCalleeFromTree(domain.cartesian_root, domain.running_sched);
     domain.running_sched = &virtual_sched;
-    return s;
+    return unlinked;
 }
 
 void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {

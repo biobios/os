@@ -163,6 +163,31 @@ void SchedNode::on_tcb_cslot_released(SchedNode* sched, Thread* t) {
     Thread::on_own_sched_binding_released(t, sched);
 }
 
+SchedNode* SchedNode::detachCalleeFromTree(SchedNode*& tree_root, SchedNode* old_tail) {
+    SchedNode* callee = callee_sched;
+    if (!callee) {
+        return nullptr;
+    }
+    const bool has_child = (callee->callee_sched != nullptr);
+    SchedNode* split_sub = (tree_root != nullptr)
+                               ? cartesianSplitAt(tree_root, callee, 0)
+                               : nullptr;
+
+    callee_sched = nullptr;
+    callee->caller_sched = nullptr;
+    callee->owner_domain = nullptr;
+
+    if (has_child) {
+        callee->sub_min_sched = split_sub;
+        callee->tail_sched = old_tail;
+    } else {
+        callee->sub_min_sched = nullptr;
+        callee->tail_sched = nullptr;
+    }
+    callee->state = SchedNodeState::WAIT_START;
+    return callee;
+}
+
 void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee) {
     // Explicit unlink / unwind or peer CSlot reset already cleared caller->callee_sched.
     if (!caller || !callee || caller->callee_sched != callee) {
@@ -182,7 +207,6 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
     };
 
     SchedNodeChainLocation loc = locate_sched_node_chain(caller);
-    const bool has_child = (callee->callee_sched != nullptr);
 
     if (loc.domain != nullptr) {
         Scheduler& sched = Kernel::instance().getScheduler();
@@ -197,20 +221,7 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
             (void)sched.chargeAndPause(charge_t, oz::x86_64::rdtsc());
         }
 
-        SchedNode* split_sub = cartesianSplitAt(dom->cartesian_root, callee, 0);
-        caller->callee_sched = nullptr;
-        callee->caller_sched = nullptr;
-        callee->owner_domain = nullptr;
-
-        if (has_child) {
-            callee->sub_min_sched = split_sub;
-            callee->tail_sched = old_tail;
-            callee->state = SchedNodeState::WAIT_START;
-        } else {
-            callee->sub_min_sched = nullptr;
-            callee->tail_sched = nullptr;
-            callee->state = SchedNodeState::WAIT_START;
-        }
+        (void)caller->detachCalleeFromTree(dom->cartesian_root, old_tail);
 
         reset_peer_cslots(caller, callee);
 
@@ -232,20 +243,7 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
         SchedNodeNotifyTx root_tx(root);
         SchedNode* old_tail = root->tail_sched;
 
-        SchedNode* split_sub = cartesianSplitAt(root->sub_min_sched, callee, 0);
-        caller->callee_sched = nullptr;
-        callee->caller_sched = nullptr;
-        callee->owner_domain = nullptr;
-
-        if (has_child) {
-            callee->sub_min_sched = split_sub;
-            callee->tail_sched = old_tail;
-            callee->state = SchedNodeState::WAIT_START;
-        } else {
-            callee->sub_min_sched = nullptr;
-            callee->tail_sched = nullptr;
-            callee->state = SchedNodeState::WAIT_START;
-        }
+        (void)caller->detachCalleeFromTree(root->sub_min_sched, old_tail);
 
         reset_peer_cslots(caller, callee);
 
