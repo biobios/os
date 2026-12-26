@@ -1,9 +1,10 @@
 #include "core/sched/CpuLocal.hpp"
+#include "arch/x86_64/CpuContext.hpp"
+#include "arch/x86_64/MmuOps.hpp"
 #include "core/Kernel.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/mem/PageTableObject.hpp"
-#include "hardware/x86_64.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/Serial.hpp"
 #include "memory/Address.hpp"
@@ -12,44 +13,72 @@ void dprint(const char*);
 
 namespace oz {
 
-CpuLocal g_bsp_cpu_local{};
+namespace {
 
-alignas(16) static std::uint8_t s_bsp_kernel_stack[KERNEL_STACK_SIZE];
-alignas(16) static std::uint8_t s_bsp_df_ist_stack[DF_IST_STACK_SIZE];
-alignas(16) static std::uint8_t s_bsp_nmi_ist_stack[NMI_IST_STACK_SIZE];
-alignas(16) static std::uint8_t s_bsp_mc_ist_stack[MC_IST_STACK_SIZE];
+void charge_prev_thread(Thread* prev, std::uint64_t& now, bool update_scheduler_domain) {
+    if (!prev || prev->last_switched_in == 0) {
+        return;
+    }
+    if (now == 0) {
+        now = arch::read_cpu_timestamp();
+    }
+    std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
+    if (update_scheduler_domain) {
+        Kernel::instance().getScheduler().chargeAndPause(prev, now);
+    } else {
+        prev->total_cpu_tsc += slice;
+        prev->last_switched_in = 0;
+    }
+    prev->last_consumed_tsc = slice;
+}
+
+void save_and_charge_prev_thread(Thread* prev, std::uint64_t& now, bool update_scheduler_domain) {
+    if (!prev) {
+        return;
+    }
+    charge_prev_thread(prev, now, update_scheduler_domain);
+    arch::save_user_context(prev);
+}
+
+void switch_or_flush_address_space(CpuLocal& cpu, std::uint64_t target_cr3) {
+    if (target_cr3 != 0 && arch::switch_address_space(target_cr3)) {
+        cpu.tlb_flush_pending = false;
+    } else {
+        flush_tlb_if_pending();
+    }
+}
+
+} // namespace
+
+CpuLocal g_bsp_cpu_local{};
 
 [[noreturn]] void kernel_panic(const char* msg) {
     dprint("[KERNEL PANIC] ");
     dprint(msg ? msg : "unknown error");
     dprint("\n\r");
-    while (true) {
-        __asm__ volatile("cli; hlt");
-    }
+    arch::halt_forever();
 }
 
 std::uint64_t getDfIstStackTop() {
-    return reinterpret_cast<std::uintptr_t>(s_bsp_df_ist_stack + DF_IST_STACK_SIZE) & ~15ULL;
+    return arch::get_bsp_df_ist_stack_top();
 }
 
 std::uint64_t getNmiIstStackTop() {
-    return reinterpret_cast<std::uintptr_t>(s_bsp_nmi_ist_stack + NMI_IST_STACK_SIZE) & ~15ULL;
+    return arch::get_bsp_nmi_ist_stack_top();
 }
 
 std::uint64_t getMcIstStackTop() {
-    return reinterpret_cast<std::uintptr_t>(s_bsp_mc_ist_stack + MC_IST_STACK_SIZE) & ~15ULL;
+    return arch::get_bsp_mc_ist_stack_top();
 }
 
 void initCpuLocal() {
     g_bsp_cpu_local = CpuLocal{};
     g_bsp_cpu_local.self = &g_bsp_cpu_local;
-    g_bsp_cpu_local.kernel_stack_top = reinterpret_cast<std::uintptr_t>(s_bsp_kernel_stack + KERNEL_STACK_SIZE) & ~15ULL;
+    g_bsp_cpu_local.kernel_stack_top = arch::get_bsp_kernel_stack_top();
     g_bsp_cpu_local.kernel_cr3 = kernel_virt_to_phys(getMasterPML4()).raw();
     g_bsp_cpu_local.cpu_id = 0;
 
-    oz::x86_64::writeMSR(oz::x86_64::MSR_GS_BASE, reinterpret_cast<std::uint64_t>(&g_bsp_cpu_local));
-    oz::x86_64::writeMSR(oz::x86_64::MSR_KERNEL_GS_BASE, 0);
-    oz::x86_64::writeMSR(oz::x86_64::MSR_FS_BASE, 0);
+    arch::init_cpu_local_msrs(&g_bsp_cpu_local);
 }
 
 [[noreturn]] void dispatch_to_user(Thread* next) {
@@ -57,17 +86,8 @@ void initCpuLocal() {
     Thread* prev = cpu.current_thread;
     std::uint64_t now = 0;
 
-    auto charge_prev_if_needed = [&]() {
-        if (prev && prev->last_switched_in != 0) {
-            if (now == 0) now = oz::x86_64::rdtsc();
-            std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
-            Kernel::instance().getScheduler().chargeAndPause(prev, now);
-            prev->last_consumed_tsc = slice;
-        }
-    };
-
     if (prev && prev != next) {
-        charge_prev_if_needed();
+        charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
     }
 
     while (true) {
@@ -80,7 +100,7 @@ void initCpuLocal() {
             next->trap_frame.cs != USER_CS_SELECTOR ||
             next->trap_frame.ss != USER_DS_SELECTOR) {
             if (next == prev) {
-                charge_prev_if_needed();
+                charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
             }
             next->trap_frame.trap_num = 13;
             next->trap_frame.error_code = 0;
@@ -98,21 +118,16 @@ void initCpuLocal() {
     next->trap_frame.rflags = (next->trap_frame.rflags & USER_RFLAGS_MASK) | USER_RFLAGS_FIXED;
 
     if (now == 0) {
-        now = oz::x86_64::rdtsc();
+        now = arch::read_cpu_timestamp();
     }
 
     if (prev && prev != next) {
-        charge_prev_if_needed();
-        prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);
-        prev->user_gs_base = oz::x86_64::readMSR(oz::x86_64::MSR_KERNEL_GS_BASE);
-        oz::x86_64::fxsave64(&prev->fpu_state);
+        save_and_charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
     }
 
     if (prev != next) {
         next->last_switched_in = now;
-        oz::x86_64::writeMSR(oz::x86_64::MSR_FS_BASE, next->user_fs_base);
-        oz::x86_64::writeMSR(oz::x86_64::MSR_KERNEL_GS_BASE, next->user_gs_base);
-        oz::x86_64::fxrstor64(&next->fpu_state);
+        arch::restore_user_context(next);
     } else if (next->last_switched_in == 0) {
         next->last_switched_in = now;
     }
@@ -121,17 +136,11 @@ void initCpuLocal() {
     cpu.current_thread = next;
     cpu.current_trap_frame_end = tf_end;
     cpu.in_idle = false;
-    oz::x86_64::setKernelStack(tf_end);
+    arch::set_current_kernel_stack(tf_end);
 
     PhysFrame pml4 = next->get_pml4_phys();
     std::uint64_t target_cr3 = pml4 ? pml4.raw() : cpu.kernel_cr3;
-    std::uint64_t current_cr3 = oz::x86_64::readCR3() & ~0xFFFULL;
-    if (current_cr3 != target_cr3) {
-        oz::x86_64::writeCR3(target_cr3);
-        cpu.tlb_flush_pending = false;
-    } else {
-        flush_tlb_if_pending();
-    }
+    switch_or_flush_address_space(cpu, target_cr3);
 
     oz::iommu::flush_iotlb_if_pending();
     restore_trap_frame_and_iretq(&next->trap_frame);
@@ -140,32 +149,19 @@ void initCpuLocal() {
 [[noreturn]] void enter_idle_loop() {
     CpuLocal& cpu = get_cpu_local();
     Thread* prev = cpu.current_thread;
+    std::uint64_t now = 0;
     if (prev) {
-        if (prev->last_switched_in != 0) {
-            std::uint64_t now = oz::x86_64::rdtsc();
-            std::uint64_t slice = (now >= prev->last_switched_in) ? (now - prev->last_switched_in) : 0;
-            prev->total_cpu_tsc += slice;
-            prev->last_consumed_tsc = slice;
-            prev->last_switched_in = 0;
-        }
-        prev->user_fs_base = oz::x86_64::readMSR(oz::x86_64::MSR_FS_BASE);
-        prev->user_gs_base = oz::x86_64::readMSR(oz::x86_64::MSR_KERNEL_GS_BASE);
-        oz::x86_64::fxsave64(&prev->fpu_state);
+        save_and_charge_prev_thread(prev, now, /*update_scheduler_domain=*/false);
     }
 
     cpu.current_thread = nullptr;
     cpu.current_trap_frame_end = 0;
     cpu.in_idle = true;
-    oz::x86_64::setKernelStack(0);
+    arch::set_current_kernel_stack(0);
 
-    if (cpu.kernel_cr3 != 0 && (oz::x86_64::readCR3() & ~0xFFFULL) != cpu.kernel_cr3) {
-        oz::x86_64::writeCR3(cpu.kernel_cr3);
-        cpu.tlb_flush_pending = false;
-    } else {
-        flush_tlb_if_pending();
-    }
+    switch_or_flush_address_space(cpu, cpu.kernel_cr3);
     oz::iommu::flush_iotlb_if_pending();
-    oz::x86_64::stopLAPICTimer();
+    arch::stop_cpu_timer();
 
     reset_kernel_stack_and_jump(cpu.kernel_stack_top, &idle_loop_body);
 }
@@ -173,7 +169,7 @@ void initCpuLocal() {
 [[noreturn]] void idle_loop_body() {
     Scheduler& sched = Kernel::instance().getScheduler();
     while (true) {
-        __asm__ volatile("cli" ::: "memory");
+        arch::disable_interrupts();
         SchedNode* rb = sched.base_domain.root_sched;
         if (rb && rb->is_dispatch_ready() && rb->has_remaining_time()) {
             Thread* next = sched.prepareRootSchedNodeResume(rb);
@@ -181,7 +177,7 @@ void initCpuLocal() {
                 dispatch_to_user(next);
             }
         }
-        __asm__ volatile("sti; hlt" ::: "memory");
+        arch::enable_interrupts_and_halt();
     }
 }
 

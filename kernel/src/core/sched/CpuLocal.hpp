@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include "arch/x86_64/CpuContext.hpp"
 #include "arch/x86_64/TrapFrame.hpp"
 
 namespace oz {
@@ -29,12 +30,10 @@ static_assert(__builtin_offsetof(CpuLocal, kernel_stack_top) == 8);
 static_assert(__builtin_offsetof(CpuLocal, current_trap_frame_end) == 16);
 static_assert(__builtin_offsetof(CpuLocal, current_thread) == 24);
 static_assert(__builtin_offsetof(CpuLocal, self) == 32);
-static_assert(sizeof(CpuLocal) == 64);
+static_assert(sizeof(CpuLocal) % 64 == 0);
 
 inline CpuLocal& get_cpu_local() {
-    CpuLocal* ptr;
-    __asm__ volatile("movq %%gs:32, %0" : "=r"(ptr));
-    return *ptr;
+    return *oz::arch::read_cpu_local_ptr();
 }
 
 extern CpuLocal g_bsp_cpu_local;

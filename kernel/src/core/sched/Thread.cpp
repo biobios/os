@@ -8,6 +8,8 @@
 #include "core/Kernel.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/KernelUtils.hpp"
+#include "arch/x86_64/CpuContext.hpp"
+#include "arch/x86_64/MmuOps.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 
@@ -345,7 +347,7 @@ Thread::~Thread() {
     if (is_self) {
         cpu.current_thread = nullptr;
         cpu.current_trap_frame_end = 0;
-        oz::x86_64::setKernelStack(0);
+        oz::arch::set_current_kernel_stack(0);
     }
 
     // 内部 CSlot 解放前にフォールトマスクをクリア
@@ -362,7 +364,7 @@ void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     if (!t || !old_pt) return;
     PhysFrame my_phys = old_pt->phys_addr();
     if (t == get_cpu_local().current_thread &&
-        (x86_64::readCR3() & ~PAGE_MASK) == my_phys.raw()) {
+        arch::is_address_space_active(my_phys)) {
         Kernel::instance().getKernelSpace().activate();
     }
 }

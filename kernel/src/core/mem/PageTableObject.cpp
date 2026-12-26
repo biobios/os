@@ -5,7 +5,7 @@
 #include "core/sched/CpuLocal.hpp"
 #include "core/device/PciDevice.hpp"
 #include "core/Kernel.hpp"
-#include "hardware/x86_64.hpp"
+#include "arch/x86_64/MmuOps.hpp"
 #include <memory>
 
 namespace oz {
@@ -67,7 +67,7 @@ void mark_tlb_flush_pending() {
 void flush_tlb_if_pending() {
     CpuLocal& cpu = get_cpu_local();
     if (cpu.tlb_flush_pending) {
-        x86_64::writeCR3(x86_64::readCR3());
+        arch::flush_current_tlb();
         cpu.tlb_flush_pending = false;
     }
 }
@@ -109,7 +109,7 @@ PageTableObject::~PageTableObject() {
 }
 
 void PageTableObject::evict_pml4_from_cr3() {
-    if ((x86_64::readCR3() & ~PAGE_MASK) == hw_phys_.raw()) {
+    if (arch::is_address_space_active(hw_phys_)) {
         Kernel::instance().getKernelSpace().activate();
     }
 }
