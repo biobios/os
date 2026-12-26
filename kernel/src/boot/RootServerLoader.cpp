@@ -99,62 +99,41 @@ bool boot_map_user_page(PageTable* pml4, RamObject& boot_ram,
     return true;
 }
 
-} // namespace
-
-const oz_boot::BootModuleInfo* find_boot_module(const oz_boot::PlatformInfo* platform_info,
-                                                const char* name) {
-    if (!platform_info || !name) return nullptr;
-    std::uint64_t count = platform_info->num_modules;
-    if (count > 16) count = 16;
-    for (std::uint64_t i = 0; i < count; ++i) {
-        bool match = true;
-        int j = 0;
-        for (; j < 32 && name[j] != '\0'; ++j) {
-            if (platform_info->modules[i].name[j] != name[j]) {
-                match = false;
-                break;
-            }
-        }
-        if (match && j < 32 && name[j] == '\0' && platform_info->modules[i].name[j] == '\0') {
-            return &platform_info->modules[i];
-        }
-    }
-    return nullptr;
-}
-
-Thread* load_process_from_elf_buffer(RamObject& boot_ram,
-                                     const std::uint8_t* file_buf,
-                                     std::size_t file_size) {
+bool validate_elf_header(const std::uint8_t* file_buf,
+                         std::size_t file_size,
+                         elf::Elf64_Ehdr& out_ehdr) {
     if (!file_buf || file_size < sizeof(elf::Elf64_Ehdr)) {
-        return nullptr;
+        return false;
     }
 
     elf::Elf64_Ehdr ehdr{};
     __builtin_memcpy(&ehdr, file_buf, sizeof(ehdr));
     if (!elf::isValidElf(&ehdr)) {
-        return nullptr;
+        return false;
     }
     UserVirtAddr entry_va{};
     if (!UserVirtAddr::try_from(ehdr.e_entry, entry_va)) {
-        return nullptr;
+        return false;
     }
     if (ehdr.e_phentsize != sizeof(elf::Elf64_Phdr)) {
-        return nullptr;
+        return false;
     }
     if (ehdr.e_phoff > file_size) {
-        return nullptr;
+        return false;
     }
     std::size_t max_phnum = (file_size - ehdr.e_phoff) / sizeof(elf::Elf64_Phdr);
     if (ehdr.e_phnum > max_phnum) {
-        return nullptr;
+        return false;
     }
+    out_ehdr = ehdr;
+    return true;
+}
 
-    RefPtr<VSpace> vspace = boot_ram.retype_pagetable(4);
-    if (!vspace) return nullptr;
-    PageTable* pml4 = vspace->hw_table();
-
-    std::uintptr_t entry_point = ehdr.e_entry;
-
+bool load_elf_segments(PageTable* pml4,
+                       RamObject& boot_ram,
+                       const std::uint8_t* file_buf,
+                       std::size_t file_size,
+                       const elf::Elf64_Ehdr& ehdr) {
     for (std::uint16_t i = 0; i < ehdr.e_phnum; ++i) {
         elf::Elf64_Phdr phdr{};
         __builtin_memcpy(&phdr, file_buf + ehdr.e_phoff + static_cast<std::size_t>(i) * sizeof(phdr), sizeof(phdr));
@@ -168,14 +147,14 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
         std::uint64_t offset = phdr.p_offset;
 
         UserVirtAddr seg_va{};
-        if (filesz > memsz) return nullptr;
-        if (offset > file_size || filesz > file_size - offset) return nullptr;
-        if (!UserVirtAddr::try_from_range(vaddr, memsz, seg_va)) return nullptr;
+        if (filesz > memsz) return false;
+        if (offset > file_size || filesz > file_size - offset) return false;
+        if (!UserVirtAddr::try_from_range(vaddr, memsz, seg_va)) return false;
 
         std::uintptr_t vaddr_aligned = vaddr & ~0xFFFULL;
         std::uintptr_t vaddr_offset  = vaddr - vaddr_aligned;
         if (vaddr_offset > (~0ULL - 0xFFFULL) || memsz > (~0ULL - 0xFFFULL - vaddr_offset)) {
-            return nullptr;
+            return false;
         }
         std::uint64_t map_size = (memsz + vaddr_offset + 0xFFFULL) & ~0xFFFULL;
 
@@ -189,7 +168,7 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
 
         for (std::uint64_t p = 0; p < map_size; p += PAGE_SIZE) {
             UserVirtAddr page_va{};
-            if (!UserVirtAddr::try_from(vaddr_aligned + p, page_va)) return nullptr;
+            if (!UserVirtAddr::try_from(vaddr_aligned + p, page_va)) return false;
             std::uintptr_t page_vaddr = page_va.raw();
 
             PhysFrame pframe{};
@@ -205,11 +184,11 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
                 if (((existing.flags & seg_flags) & PageFlags::NoExecute) != PageFlags::None) {
                     merged_flags |= PageFlags::NoExecute;
                 }
-                if (!boot_map_user_page(pml4, boot_ram, page_va, pframe, merged_flags)) return nullptr;
+                if (!boot_map_user_page(pml4, boot_ram, page_va, pframe, merged_flags)) return false;
             } else {
                 virt_ptr = boot_ram.alloc_back_pages(1, pframe, true);
-                if (!virt_ptr) return nullptr;
-                if (!boot_map_user_page(pml4, boot_ram, page_va, pframe, seg_flags)) return nullptr;
+                if (!virt_ptr) return false;
+                if (!boot_map_user_page(pml4, boot_ram, page_va, pframe, seg_flags)) return false;
             }
 
             std::uint64_t page_vaddr_start = page_vaddr;
@@ -228,23 +207,31 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
             }
         }
     }
+    return true;
+}
 
+bool map_initial_user_stack(PageTable* pml4, RamObject& boot_ram) {
     PhysFrame stack_phys0{};
     void* stack_mem0 = boot_ram.alloc_back_pages(1, stack_phys0, true);
     PhysFrame stack_phys1{};
     void* stack_mem1 = boot_ram.alloc_back_pages(1, stack_phys1, true);
-    if (!stack_mem0 || !stack_mem1) return nullptr;
+    if (!stack_mem0 || !stack_mem1) return false;
 
     UserVirtAddr stack_va0{}, stack_va1{};
     if (!UserVirtAddr::try_from(0x700000000000ULL - 8192, stack_va0) ||
         !UserVirtAddr::try_from(0x700000000000ULL - 4096, stack_va1)) {
-        return nullptr;
+        return false;
     }
     constexpr PageFlags stack_flags =
         PageFlags::Present | PageFlags::Writable | PageFlags::User | PageFlags::NoExecute;
-    if (!boot_map_user_page(pml4, boot_ram, stack_va0, stack_phys0, stack_flags)) return nullptr;
-    if (!boot_map_user_page(pml4, boot_ram, stack_va1, stack_phys1, stack_flags)) return nullptr;
+    if (!boot_map_user_page(pml4, boot_ram, stack_va0, stack_phys0, stack_flags)) return false;
+    if (!boot_map_user_page(pml4, boot_ram, stack_va1, stack_phys1, stack_flags)) return false;
+    return true;
+}
 
+Thread* create_initial_user_thread(RamObject& boot_ram,
+                                   RefPtr<VSpace> vspace,
+                                   std::uintptr_t entry_point) {
     RefPtr<CNode> init_root_cnode = boot_ram.retype_cnode(12);
     if (!init_root_cnode) return nullptr;
     CNode* cnode_ptr = init_root_cnode.get();
@@ -277,6 +264,256 @@ Thread* load_process_from_elf_buffer(RamObject& boot_ram,
     thread_ptr->state = ThreadState::Runnable;
 
     return thread_ptr;
+}
+
+std::uint32_t transfer_remaining_ram_caps(CNode* init_root_cnode,
+                                          RamObject& boot_ram,
+                                          x86_64::FrameManager& fm,
+                                          CapRights ram_all) {
+    constexpr std::uint32_t ram_start_slot = CAP_RESERVED_SYSTEM_START;
+    std::uint32_t ram_count = 0;
+    auto add_ram_region = [&](std::uintptr_t rbase, std::size_t rsize) {
+        if (rsize < 64uz * 1024) return;
+        if (ram_start_slot + ram_count >= CAP_EXIT_NOTIF) return;
+        std::uintptr_t aligned_base = (rbase + 4095) & ~0xFFFULL;
+        std::uintptr_t aligned_end  = (rbase + rsize) & ~0xFFFULL;
+        if (aligned_end <= aligned_base) return;
+        std::size_t pages = (aligned_end - aligned_base) / 4096ULL;
+        if (pages < 16) return;
+        void* region_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
+        if (!region_meta) {
+            kernel_panic("Kernel: failed to allocate RamObject metadata");
+        }
+        RefPtr<RamObject> region_ram = make_ref_at<RamObject>(region_meta, PhysFrame::from_raw_checked(aligned_base), pages);
+        *init_root_cnode->getSlot(ram_start_slot + ram_count) = CapSlot::create<RamData>(nullptr, ram_all, std::move(region_ram));
+        ram_count++;
+    };
+    fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
+        if (!oz::iommu::is_drhd_mmio_overlap(base, size)) {
+            add_ram_region(base, size);
+            return;
+        }
+        // Split around any DRHD MMIO page overlapping this region
+        std::uintptr_t cur = base;
+        std::uintptr_t end = base + size;
+        while (cur < end) {
+            std::uintptr_t next_cut = end;
+            for (std::size_t i = 0; i < oz::iommu::drhd_count(); ++i) {
+                std::uintptr_t m_start = oz::iommu::drhd_mmio_base(i) & ~0xFFFULL;
+                std::uintptr_t m_end   = m_start + oz::iommu::drhd_mmio_size(i);
+                if (m_end > cur && m_start < next_cut) {
+                    if (m_start <= cur) {
+                        cur = m_end;
+                    } else {
+                        next_cut = m_start;
+                    }
+                }
+            }
+            if (cur < next_cut) {
+                add_ram_region(cur, next_cut - cur);
+                cur = next_cut;
+            }
+        }
+    });
+    dprint("[Kernel] Transferred system physical memory to Init as RAM caps.\n\r");
+    return ram_count;
+}
+
+void setup_boot_memory_caps(CNode* init_root_cnode,
+                            RamObject& boot_ram,
+                            const oz_boot::BootModuleInfo* initrd_file,
+                            x86_64::FrameManager& fm,
+                            const oz_boot::PlatformInfo* platform_info) {
+    // Setup 64MB RAM for Init (Slot 240 CAP_RAM)
+    auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
+    if (!ut_block) {
+        kernel_panic("Kernel: failed to allocate init 64MB RAM block");
+    }
+    PhysFrame ut_phys = fm.getPhysicalAddress(ut_block);
+    void* ram_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
+    if (!ram_meta) {
+        kernel_panic("Kernel: failed to allocate init RamObject metadata");
+    }
+    RefPtr<RamObject> init_ram = make_ref_at<RamObject>(ram_meta, ut_phys, 16384);
+    constexpr CapRights ram_all = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL);
+    *init_root_cnode->getSlot(CAP_RAM) = CapSlot::create<RamData>(nullptr, ram_all, std::move(init_ram));
+
+    // Allocate BootInfo frame BEFORE harvesting remaining physical memory
+    std::uint64_t initrd_offset = 0;
+    if (initrd_file && initrd_file->base_address) {
+        PhysAddr initrd_raw_phys = virt_to_phys_direct(VirtAddr::from_raw(initrd_file->base_address));
+        initrd_offset = initrd_raw_phys.raw() & PAGE_MASK;
+    }
+
+    auto* pfd = fm.allocatePages(1);
+    if (!pfd) {
+        kernel_panic("Kernel: failed to allocate BootInfo frame");
+    }
+    PhysFrame bootinfo_phys = fm.getPhysicalAddress(pfd);
+    if (!bootinfo_phys) {
+        kernel_panic("Kernel: invalid BootInfo physical address");
+    }
+    void* bootinfo_raw = phys_to_virt(bootinfo_phys);
+    __builtin_memset(bootinfo_raw, 0, PAGE_SIZE);
+    oz::BootInfo* bootinfo_virt = std::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
+    bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
+    bootinfo_virt->initrd_offset = initrd_offset;
+    bootinfo_virt->fb_phys_addr = platform_info->frame_buffer_base
+        ? virt_to_phys_direct(platform_info->frame_buffer_base).raw()
+        : 0;
+    bootinfo_virt->fb_size = platform_info->frame_buffer_size;
+    bootinfo_virt->fb_width = platform_info->frame_buffer_horizontal;
+    bootinfo_virt->fb_height = platform_info->frame_buffer_vertical;
+
+    // Transfer all remaining physical memory to Init as Ram capabilities (Slots 200..)
+    std::uint32_t ram_count = transfer_remaining_ram_caps(init_root_cnode, boot_ram, fm, ram_all);
+    if (bootinfo_virt) {
+        bootinfo_virt->ram_cap_start = CAP_RESERVED_SYSTEM_START;
+        bootinfo_virt->ram_cap_count = ram_count;
+
+        *init_root_cnode->getSlot(CAP_BOOTINFO) = CapSlot::create<FrameData>(nullptr, CapRights::ALL, bootinfo_phys.raw(), 1u, 0u);
+        dprint("[Kernel] BootInfo capability created.\n\r");
+    }
+
+    // Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
+    if (initrd_file && initrd_file->base_address) {
+        PhysAddr initrd_raw_phys = virt_to_phys_direct(VirtAddr::from_raw(initrd_file->base_address));
+        PhysAddr initrd_aligned_phys = initrd_raw_phys.align_down();
+        std::size_t initrd_pages = (initrd_file->size + initrd_offset + 4095) / 4096;
+        if (initrd_pages == 0) initrd_pages = 1;
+        CapRights ro_rights = CapRights::for_frame(
+            SlotRights::ALL,
+            CommRights::ALL,
+            ObjectRights::Memory::READ | ObjectRights::Memory::CACHED | ObjectRights::Memory::SUB_FRAME);
+        *init_root_cnode->getSlot(CAP_INITRD) = CapSlot::create<FrameData>(
+            nullptr, ro_rights, initrd_aligned_phys.raw(), static_cast<std::uint32_t>(initrd_pages), 0u);
+        dprint("[Kernel] InitRD Frame capability created (Slot 244).\n\r");
+    }
+
+    // Setup FrameBuffer Multi-page Device Frame capability (Slot 246)
+    std::uintptr_t fb_phys = platform_info->frame_buffer_base
+        ? virt_to_phys_direct(platform_info->frame_buffer_base).raw()
+        : 0;
+    std::uint64_t fb_size = platform_info->frame_buffer_size;
+    if (fb_phys != 0 && fb_size != 0) {
+        std::size_t fb_pages = (fb_size + 4095) / 4096;
+        *init_root_cnode->getSlot(CAP_FRAMEBUFFER) = CapSlot::create<FrameData>(
+            nullptr, CapRights::ALL, fb_phys, static_cast<std::uint32_t>(fb_pages), FRAME_FLAG_IS_DEVICE);
+        dprint("[Kernel] FrameBuffer Device Frame capability created (Slot 246).\n\r");
+    }
+}
+
+void setup_hardware_device_caps(CNode* init_root_cnode, RamObject& boot_ram) {
+    // DeviceControl root capability (Slot 241)
+    *init_root_cnode->getSlot(CAP_DEVICE_CONTROL) = CapSlot::create<DeviceControlData>(nullptr, CapRights::ALL);
+    dprint("[Kernel] DeviceControl root capability created (Slot 241).\n\r");
+
+    // Root IOPort capabilities (Slots 247 & 242), excluding PCI config ports 0xCF8..0xCFF
+    constexpr CapRights ioport_rights = CapRights::for_ioport(
+        SlotRights::DUPLICATE | SlotRights::REVOKE,
+        CommRights::ALL,
+        ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
+    *init_root_cnode->getSlot(CAP_ROOT_IOPORT) = CapSlot::create<IOPortData>(nullptr, ioport_rights, 0x0000u, 0x0CF8u);
+    *init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH) = CapSlot::create<IOPortData>(nullptr, ioport_rights, 0x0D00u, 0xF300u);
+    dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
+
+    // Root IRQ sub-CNode capability (Slot 249)
+    RefPtr<CNode> irq_cnode = boot_ram.retype_cnode(8);
+    if (!irq_cnode) {
+        kernel_panic("Kernel: failed to allocate root IRQ CNode");
+    }
+    CNode* irq_cnode_ptr = irq_cnode.get();
+    for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
+        g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
+        *irq_cnode_ptr->getSlot(v) = CapSlot::create<IRQHandlerData>(
+            nullptr, CapRights::ALL, static_cast<std::uint64_t>(v), &g_irq_handlers[v]);
+    }
+    *init_root_cnode->getSlot(CAP_IRQ_CNODE) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(irq_cnode));
+    dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
+}
+
+void setup_execution_control_caps(Thread* init_thread,
+                                  CNode* init_root_cnode,
+                                  RamObject& boot_ram,
+                                  Scheduler& scheduler) {
+    // Self CNode capability (Slot 245)
+    auto self_cnode_cap = init_thread->root_cslot.slot().derive();
+    if (!self_cnode_cap) {
+        kernel_panic("Kernel: failed to copy CAP_SELF_CNODE");
+    }
+    *init_root_cnode->getSlot(CAP_SELF_CNODE) = std::move(*self_cnode_cap);
+    dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
+
+    // Root SchedNode capability (Slot 248)
+    RefPtr<SchedNode> root_sched = boot_ram.retype_sched_node();
+    if (!root_sched) {
+        kernel_panic("Kernel: failed to allocate root sched_node");
+    }
+    SchedNode* root_sched_ptr = root_sched.get();
+    root_sched_ptr->is_infinite = true;
+    root_sched_ptr->set_remaining_time(~0ULL);
+    root_sched_ptr->thread = init_thread;
+    init_thread->own_sched = root_sched_ptr;
+    scheduler.base_domain = SchedDomain{};
+    scheduler.base_domain.root_sched = root_sched_ptr;
+    scheduler.current_domain = &scheduler.base_domain;
+    scheduler.base_domain.push_leaf(nullptr, root_sched_ptr);
+    *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
+    auto root_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE));
+    if (!root_sched_ref) {
+        kernel_panic("Kernel: failed to bind root sched_node");
+    }
+    init_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*root_sched_ref, init_thread);
+    auto self_tcb_ref = CapSlotRefOf<TcbData>::try_from(init_root_cnode->getSlot(CAP_SELF_TCB));
+    if (!self_tcb_ref) {
+        kernel_panic("Kernel: failed to bind root sched_node tcb_cslot");
+    }
+    root_sched_ptr->tcb_cslot = TcbData::create_bound_sched_tcb(*self_tcb_ref, root_sched_ptr);
+    dprint("[Kernel] Root SchedNode capability created (Slot 248).\n\r");
+}
+
+} // namespace
+
+const oz_boot::BootModuleInfo* find_boot_module(const oz_boot::PlatformInfo* platform_info,
+                                                const char* name) {
+    if (!platform_info || !name) return nullptr;
+    std::uint64_t count = platform_info->num_modules;
+    if (count > 16) count = 16;
+    for (std::uint64_t i = 0; i < count; ++i) {
+        bool match = true;
+        int j = 0;
+        for (; j < 32 && name[j] != '\0'; ++j) {
+            if (platform_info->modules[i].name[j] != name[j]) {
+                match = false;
+                break;
+            }
+        }
+        if (match && j < 32 && name[j] == '\0' && platform_info->modules[i].name[j] == '\0') {
+            return &platform_info->modules[i];
+        }
+    }
+    return nullptr;
+}
+
+Thread* load_process_from_elf_buffer(RamObject& boot_ram,
+                                     const std::uint8_t* file_buf,
+                                     std::size_t file_size) {
+    elf::Elf64_Ehdr ehdr{};
+    if (!validate_elf_header(file_buf, file_size, ehdr)) {
+        return nullptr;
+    }
+
+    RefPtr<VSpace> vspace = boot_ram.retype_pagetable(4);
+    if (!vspace) return nullptr;
+    PageTable* pml4 = vspace->hw_table();
+
+    if (!load_elf_segments(pml4, boot_ram, file_buf, file_size, ehdr)) {
+        return nullptr;
+    }
+    if (!map_initial_user_stack(pml4, boot_ram)) {
+        return nullptr;
+    }
+    return create_initial_user_thread(boot_ram, std::move(vspace), ehdr.e_entry);
 }
 
 Thread* load_root_server_from_initrd(RamObject& boot_ram,
@@ -328,191 +565,9 @@ void setup_root_server_caps(Thread* init_thread,
     if (!root_cap || !root_cap->cnode) return;
     CNode* init_root_cnode = root_cap->cnode.get();
 
-    // 2. Setup 64MB RAM for Init (Slot 240 CAP_RAM)
-    auto ut_block = fm.allocateBlock(14); // 16384 pages = 64MB
-    if (!ut_block) {
-        kernel_panic("Kernel: failed to allocate init 64MB RAM block");
-    }
-    PhysFrame ut_phys = fm.getPhysicalAddress(ut_block);
-    void* ram_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
-    if (!ram_meta) {
-        kernel_panic("Kernel: failed to allocate init RamObject metadata");
-    }
-    RefPtr<RamObject> init_ram = make_ref_at<RamObject>(ram_meta, ut_phys, 16384);
-    constexpr CapRights ram_all = CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL);
-    *init_root_cnode->getSlot(CAP_RAM) = CapSlot::create<RamData>(nullptr, ram_all, std::move(init_ram));
-
-    // 2.1 Allocate BootInfo frame BEFORE harvesting remaining physical memory
-    std::uint64_t initrd_offset = 0;
-    if (initrd_file && initrd_file->base_address) {
-        PhysAddr initrd_raw_phys = virt_to_phys_direct(VirtAddr::from_raw(initrd_file->base_address));
-        initrd_offset = initrd_raw_phys.raw() & PAGE_MASK;
-    }
-
-    auto* pfd = fm.allocatePages(1);
-    if (!pfd) {
-        kernel_panic("Kernel: failed to allocate BootInfo frame");
-    }
-    PhysFrame bootinfo_phys = fm.getPhysicalAddress(pfd);
-    if (!bootinfo_phys) {
-        kernel_panic("Kernel: invalid BootInfo physical address");
-    }
-    void* bootinfo_raw = phys_to_virt(bootinfo_phys);
-    __builtin_memset(bootinfo_raw, 0, PAGE_SIZE);
-    oz::BootInfo* bootinfo_virt = std::construct_at(reinterpret_cast<oz::BootInfo*>(bootinfo_raw));
-    bootinfo_virt->initrd_size = initrd_file ? initrd_file->size : 0;
-    bootinfo_virt->initrd_offset = initrd_offset;
-    bootinfo_virt->fb_phys_addr = platform_info->frame_buffer_base
-        ? virt_to_phys_direct(platform_info->frame_buffer_base).raw()
-        : 0;
-    bootinfo_virt->fb_size = platform_info->frame_buffer_size;
-    bootinfo_virt->fb_width = platform_info->frame_buffer_horizontal;
-    bootinfo_virt->fb_height = platform_info->frame_buffer_vertical;
-
-    // 2.5 Transfer all remaining physical memory to Init as Ram capabilities (Slots 200..)
-    std::uint32_t ram_start_slot = CAP_RESERVED_SYSTEM_START;
-    std::uint32_t ram_count = 0;
-    auto add_ram_region = [&](std::uintptr_t rbase, std::size_t rsize) {
-        if (rsize < 64uz * 1024) return;
-        if (ram_start_slot + ram_count >= CAP_EXIT_NOTIF) return;
-        std::uintptr_t aligned_base = (rbase + 4095) & ~0xFFFULL;
-        std::uintptr_t aligned_end  = (rbase + rsize) & ~0xFFFULL;
-        if (aligned_end <= aligned_base) return;
-        std::size_t pages = (aligned_end - aligned_base) / 4096ULL;
-        if (pages < 16) return;
-        void* region_meta = boot_ram.alloc_front(sizeof(RamObject), alignof(RamObject));
-        if (!region_meta) {
-            kernel_panic("Kernel: failed to allocate RamObject metadata");
-        }
-        RefPtr<RamObject> region_ram = make_ref_at<RamObject>(region_meta, PhysFrame::from_raw_checked(aligned_base), pages);
-        *init_root_cnode->getSlot(ram_start_slot + ram_count) = CapSlot::create<RamData>(nullptr, ram_all, std::move(region_ram));
-        ram_count++;
-    };
-    fm.forEachRemainingRegion([&](std::uintptr_t base, std::size_t size) {
-        if (!oz::iommu::is_drhd_mmio_overlap(base, size)) {
-            add_ram_region(base, size);
-            return;
-        }
-        // Split around any DRHD MMIO page overlapping this region
-        std::uintptr_t cur = base;
-        std::uintptr_t end = base + size;
-        while (cur < end) {
-            std::uintptr_t next_cut = end;
-            for (std::size_t i = 0; i < oz::iommu::drhd_count(); ++i) {
-                std::uintptr_t m_start = oz::iommu::drhd_mmio_base(i) & ~0xFFFULL;
-                std::uintptr_t m_end   = m_start + oz::iommu::drhd_mmio_size(i);
-                if (m_end > cur && m_start < next_cut) {
-                    if (m_start <= cur) {
-                        cur = m_end;
-                    } else {
-                        next_cut = m_start;
-                    }
-                }
-            }
-            if (cur < next_cut) {
-                add_ram_region(cur, next_cut - cur);
-                cur = next_cut;
-            }
-        }
-    });
-    dprint("[Kernel] Transferred system physical memory to Init as RAM caps.\n\r");
-
-    if (bootinfo_virt) {
-        bootinfo_virt->ram_cap_start = ram_start_slot;
-        bootinfo_virt->ram_cap_count = ram_count;
-
-        *init_root_cnode->getSlot(CAP_BOOTINFO) = CapSlot::create<FrameData>(nullptr, CapRights::ALL, bootinfo_phys.raw(), 1u, 0u);
-        dprint("[Kernel] BootInfo capability created.\n\r");
-    }
-
-    // 3. DeviceControl root capability (Slot 241)
-    *init_root_cnode->getSlot(CAP_DEVICE_CONTROL) = CapSlot::create<DeviceControlData>(nullptr, CapRights::ALL);
-    dprint("[Kernel] DeviceControl root capability created (Slot 241).\n\r");
-
-    // 6. Setup InitRD Read-Only Multi-page Frame capability (Slot 244)
-    if (initrd_file && initrd_file->base_address) {
-        PhysAddr initrd_raw_phys = virt_to_phys_direct(VirtAddr::from_raw(initrd_file->base_address));
-        PhysAddr initrd_aligned_phys = initrd_raw_phys.align_down();
-        std::size_t initrd_pages = (initrd_file->size + initrd_offset + 4095) / 4096;
-        if (initrd_pages == 0) initrd_pages = 1;
-        CapRights ro_rights = CapRights::for_frame(
-            SlotRights::ALL,
-            CommRights::ALL,
-            ObjectRights::Memory::READ | ObjectRights::Memory::CACHED | ObjectRights::Memory::SUB_FRAME);
-        *init_root_cnode->getSlot(CAP_INITRD) = CapSlot::create<FrameData>(
-            nullptr, ro_rights, initrd_aligned_phys.raw(), static_cast<std::uint32_t>(initrd_pages), 0u);
-        dprint("[Kernel] InitRD Frame capability created (Slot 244).\n\r");
-    }
-
-    // 7. Setup Self CNode capability (Slot 245)
-    auto self_cnode_cap = init_thread->root_cslot.slot().derive();
-    if (!self_cnode_cap) {
-        kernel_panic("Kernel: failed to copy CAP_SELF_CNODE");
-    }
-    *init_root_cnode->getSlot(CAP_SELF_CNODE) = std::move(*self_cnode_cap);
-    dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
-
-    // 8. Setup FrameBuffer Multi-page Device Frame capability (Slot 246)
-    std::uintptr_t fb_phys = platform_info->frame_buffer_base
-        ? virt_to_phys_direct(platform_info->frame_buffer_base).raw()
-        : 0;
-    std::uint64_t fb_size = platform_info->frame_buffer_size;
-    if (fb_phys != 0 && fb_size != 0) {
-        std::size_t fb_pages = (fb_size + 4095) / 4096;
-        *init_root_cnode->getSlot(CAP_FRAMEBUFFER) = CapSlot::create<FrameData>(
-            nullptr, CapRights::ALL, fb_phys, static_cast<std::uint32_t>(fb_pages), FRAME_FLAG_IS_DEVICE);
-        dprint("[Kernel] FrameBuffer Device Frame capability created (Slot 246).\n\r");
-    }
-
-    // 9. Setup Root IOPort capabilities (Slots 247 & 242), excluding PCI config ports 0xCF8..0xCFF
-    constexpr CapRights ioport_rights = CapRights::for_ioport(
-        SlotRights::DUPLICATE | SlotRights::REVOKE,
-        CommRights::ALL,
-        ObjectRights::IOPort::PORT_IN | ObjectRights::IOPort::PORT_OUT);
-    *init_root_cnode->getSlot(CAP_ROOT_IOPORT) = CapSlot::create<IOPortData>(nullptr, ioport_rights, 0x0000u, 0x0CF8u);
-    *init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH) = CapSlot::create<IOPortData>(nullptr, ioport_rights, 0x0D00u, 0xF300u);
-    dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
-
-    // 10. Setup Root SchedNode capability (Slot 248)
-    RefPtr<SchedNode> root_sched = boot_ram.retype_sched_node();
-    if (!root_sched) {
-        kernel_panic("Kernel: failed to allocate root sched_node");
-    }
-    SchedNode* root_sched_ptr = root_sched.get();
-    root_sched_ptr->is_infinite = true;
-    root_sched_ptr->set_remaining_time(~0ULL);
-    root_sched_ptr->thread = init_thread;
-    init_thread->own_sched = root_sched_ptr;
-    scheduler.base_domain = SchedDomain{};
-    scheduler.base_domain.root_sched = root_sched_ptr;
-    scheduler.current_domain = &scheduler.base_domain;
-    scheduler.base_domain.push_leaf(nullptr, root_sched_ptr);
-    *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
-    auto root_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE));
-    if (!root_sched_ref) {
-        kernel_panic("Kernel: failed to bind root sched_node");
-    }
-    init_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*root_sched_ref, init_thread);
-    auto self_tcb_ref = CapSlotRefOf<TcbData>::try_from(init_root_cnode->getSlot(CAP_SELF_TCB));
-    if (!self_tcb_ref) {
-        kernel_panic("Kernel: failed to bind root sched_node tcb_cslot");
-    }
-    root_sched_ptr->tcb_cslot = TcbData::create_bound_sched_tcb(*self_tcb_ref, root_sched_ptr);
-    dprint("[Kernel] Root SchedNode capability created (Slot 248).\n\r");
-
-    // 11. Setup Root IRQ sub-CNode capability (Slot 249)
-    RefPtr<CNode> irq_cnode = boot_ram.retype_cnode(8);
-    if (!irq_cnode) {
-        kernel_panic("Kernel: failed to allocate root IRQ CNode");
-    }
-    CNode* irq_cnode_ptr = irq_cnode.get();
-    for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
-        g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
-        *irq_cnode_ptr->getSlot(v) = CapSlot::create<IRQHandlerData>(
-            nullptr, CapRights::ALL, static_cast<std::uint64_t>(v), &g_irq_handlers[v]);
-    }
-    *init_root_cnode->getSlot(CAP_IRQ_CNODE) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(irq_cnode));
-    dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
+    setup_boot_memory_caps(init_root_cnode, boot_ram, initrd_file, fm, platform_info);
+    setup_hardware_device_caps(init_root_cnode, boot_ram);
+    setup_execution_control_caps(init_thread, init_root_cnode, boot_ram, scheduler);
 }
 
 } // namespace oz
