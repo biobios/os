@@ -45,6 +45,53 @@ SysInvokeResult sys_invoke_ipc(std::uint64_t ctrl_rax, std::uint64_t ep_cptr,
     return res;
 }
 
+std::int64_t sys_cnode_identify_cptr(std::uint64_t cnode_cptr, std::uint64_t target_cptr, CapInfo* info) {
+    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                              cnode_cptr,
+                              static_cast<std::uint64_t>(CNodeOp::Identify),
+                              target_cptr);
+    if (res.code < 0) return res.code;
+    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
+    if (info) {
+        info->type      = static_cast<std::uint8_t>(res.rdx & 0xFFULL);
+        info->level     = static_cast<std::uint8_t>((res.rdx >> 8) & 0xFFULL);
+        info->is_mapped = static_cast<std::uint8_t>((res.rdx >> 16) & 0xFFULL);
+        info->padding   = 0;
+        info->rights    = static_cast<std::uint32_t>((res.rdx >> 32) & 0xFFFFFFFFULL);
+        info->size      = res.r10;
+    }
+    return 0;
+}
+
+std::int64_t sys_cnode_write_cptr(std::uint64_t cnode_cptr, const char* buf, std::size_t len) {
+    if (!buf || len == 0) {
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cnode_cptr,
+                                  static_cast<std::uint64_t>(CNodeOp::Write),
+                                  0);
+        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+    }
+    std::size_t offset = 0;
+    while (offset < len) {
+        std::size_t chunk = (len - offset > 32) ? 32 : (len - offset);
+        std::uint64_t w[4] = {0, 0, 0, 0};
+        for (std::size_t i = 0; i < chunk; ++i) {
+            std::uint64_t byte = static_cast<std::uint8_t>(buf[offset + i]);
+            w[i / 8] |= (byte << ((i % 8) * 8));
+        }
+        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
+                                  cnode_cptr,
+                                  static_cast<std::uint64_t>(CNodeOp::Write),
+                                  chunk,
+                                  w[0], w[1], w[2], w[3],
+                                  0);
+        if (res.code < 0) return res.code;
+        if (static_cast<std::int64_t>(res.rsi) < 0) return static_cast<std::int64_t>(res.rsi);
+        offset += chunk;
+    }
+    return 0;
+}
+
 extern "C" {
 
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6) {
@@ -396,21 +443,7 @@ int sys_pt_unmap(std::uint32_t pt_cap, std::uint64_t index) {
 }
 
 static int cap_identify_cptr(std::uint64_t target_cptr, CapInfo* info) {
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                              CPTR_ROOT,
-                              static_cast<std::uint64_t>(CNodeOp::Identify),
-                              target_cptr);
-    if (res.code < 0) return static_cast<int>(res.code);
-    if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<int>(res.rsi);
-    if (info) {
-        info->type      = static_cast<std::uint8_t>(res.rdx & 0xFFULL);
-        info->level     = static_cast<std::uint8_t>((res.rdx >> 8) & 0xFFULL);
-        info->is_mapped = static_cast<std::uint8_t>((res.rdx >> 16) & 0xFFULL);
-        info->padding   = 0;
-        info->rights    = static_cast<std::uint32_t>((res.rdx >> 32) & 0xFFFFFFFFULL);
-        info->size      = res.r10;
-    }
-    return 0;
+    return static_cast<int>(sys_cnode_identify_cptr(CPTR_ROOT, target_cptr, info));
 }
 
 int sys_cap_identify(std::uint32_t cap_id, CapInfo* info) {
@@ -520,25 +553,7 @@ std::uint64_t sys_frame_size(std::uint32_t frame_cap) {
 
 int sys_debug_write(const char* buf, std::size_t len) {
     if (!buf || len == 0) return 0;
-    std::size_t offset = 0;
-    while (offset < len) {
-        std::size_t chunk = (len - offset > 32) ? 32 : (len - offset);
-        std::uint64_t w[4] = {0, 0, 0, 0};
-        for (std::size_t i = 0; i < chunk; ++i) {
-            std::uint64_t byte = static_cast<std::uint8_t>(buf[offset + i]);
-            w[i / 8] |= (byte << ((i % 8) * 8));
-        }
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                                  CPTR_ROOT,
-                                  static_cast<std::uint64_t>(CNodeOp::Write),
-                                  chunk,
-                                  w[0], w[1], w[2], w[3],
-                                  0);
-        if (res.code < 0) return static_cast<int>(res.code);
-        if (static_cast<std::int64_t>(res.rsi) < 0) return static_cast<int>(res.rsi);
-        offset += chunk;
-    }
-    return 0;
+    return static_cast<int>(sys_cnode_write_cptr(CPTR_ROOT, buf, len));
 }
 
 void sys_debug_print(const char* str) {

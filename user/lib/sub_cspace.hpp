@@ -4,6 +4,7 @@
 #include <oz/Cptr.hpp>
 #include <oz/SyscallNumbers.hpp>
 #include <oz/CapabilityTypes.hpp>
+#include "cap_handle_base.hpp"
 #include "cspace_allocator.hpp"
 #include <cstdint>
 #include <cstddef>
@@ -11,8 +12,6 @@
 #include <utility>
 
 namespace oz {
-
-class CapHandle;
 
 template <typename T>
 concept CSpaceSlotStrategy = requires(T strategy, const CapHandle& cnode, std::uint32_t slot, std::uint8_t sub_depth) {
@@ -63,7 +62,14 @@ public:
         return CSpaceSlotAllocator::INVALID_SLOT;
     }
 
-    void free_slot(const CapHandle& cnode, std::uint32_t slot, std::uint8_t sub_depth) noexcept;
+    void free_slot(const CapHandle& cnode, std::uint32_t slot, std::uint8_t sub_depth) noexcept {
+        if (slot < Slots) {
+            if (cnode.is_valid()) {
+                sys_invoke(cnode.cptr(), static_cast<std::uint64_t>(CNodeOp::Delete), encode_cptr(slot, sub_depth));
+            }
+            bitmap_[slot / 64] &= ~(1ULL << (slot % 64));
+        }
+    }
 
     bool is_full() const noexcept {
         for (std::size_t i = 0; i < WORDS; ++i) {
@@ -87,7 +93,9 @@ public:
           sub_depth_(sub_depth),
           strategy_(std::move(strategy)) {}
 
-    ~SubCSpace();
+    ~SubCSpace() {
+        cnode_cap_.reset();
+    }
 
     SubCSpace(const SubCSpace&) = delete;
     SubCSpace& operator=(const SubCSpace&) = delete;

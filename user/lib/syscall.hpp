@@ -89,6 +89,8 @@ inline constexpr std::uint32_t IPC_FLAG_CAP_COPY_DELETE = (1U << 4);
 std::uint32_t sys_ensure_intermediate_pt_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t virt_addr, std::uint32_t target_level);
 int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t ram_cptr, std::uint64_t cap_cptr,
                                         std::uint64_t virt_addr, std::uint64_t flags, std::uint64_t size = 4096);
+std::int64_t sys_cnode_identify_cptr(std::uint64_t cnode_cptr, std::uint64_t target_cptr, CapInfo* info);
+std::int64_t sys_cnode_write_cptr(std::uint64_t cnode_cptr, const char* buf, std::size_t len);
 
 extern "C" {
 
@@ -623,5 +625,4 @@ using ScopedCap = LinearCap<Tag>;
 
 } // namespace oz
 
-#include "cap_handle.hpp"
 

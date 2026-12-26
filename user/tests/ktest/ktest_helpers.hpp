@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syscall.hpp"
+#include "cap_handle.hpp"
 #include "ioas_manager.hpp"
 #include "sub_cspace.hpp"
 #include "vspace_manager.hpp"

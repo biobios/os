@@ -7,6 +7,9 @@
 #include <oz/IPCProtocol.hpp>
 #include <oz/SchedTypes.hpp>
 #include <oz/Result.hpp>
+#include "syscall.hpp"
+#include "cap_handle_base.hpp"
+#include "sub_cspace.hpp"
 #include "cspace_allocator.hpp"
 #include <cstdint>
 #include <cstddef>
@@ -15,171 +18,12 @@
 namespace oz {
 
 // ============================================================================
-// Base Capability Handle (RAII / Non-owning capability reference)
-// ============================================================================
-
-class CapHandle {
-protected:
-    std::uint64_t cptr_{0};       // 正規化された自己終了型 cptr (または生スロット番号)
-    bool          owning_{false}; // 所有権フラグ (true の場合デストラクタで削除 & スロット返却)
-
-public:
-    constexpr CapHandle() = default;
-    constexpr explicit CapHandle(std::uint64_t cptr, bool owning = false)
-        : cptr_(cptr), owning_(owning) {}
-
-    virtual ~CapHandle() {
-        reset();
-    }
-
-    // 所有権ファクトリ (正規化 cptr を受領)
-    static CapHandle borrow(std::uint64_t cptr) noexcept {
-        return CapHandle(cptr, false);
-    }
-    static CapHandle own(std::uint64_t cptr) noexcept {
-        return CapHandle(cptr, true);
-    }
-
-    // Root CNode スロットインデックス (0..4095, depth=12) からのヘルパーファクトリ
-    static CapHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return CapHandle(encode_cptr(slot, 12), false);
-    }
-    static CapHandle own_root_slot(std::uint32_t slot) noexcept {
-        return CapHandle(encode_cptr(slot, 12), true);
-    }
-
-    // コピー禁止 (一意所有権)
-    CapHandle(const CapHandle&) = delete;
-    CapHandle& operator=(const CapHandle&) = delete;
-
-    // ムーブセマンティクス
-    CapHandle(CapHandle&& other) noexcept
-        : cptr_(other.cptr_), owning_(other.owning_) {
-        other.cptr_ = 0;
-        other.owning_ = false;
-    }
-
-    CapHandle& operator=(CapHandle&& other) noexcept {
-        if (this != &other) {
-            reset();
-            cptr_ = other.cptr_;
-            owning_ = other.owning_;
-            other.cptr_ = 0;
-            other.owning_ = false;
-        }
-        return *this;
-    }
-
-    bool is_valid() const noexcept {
-        return cptr_ != CPTR_NULL && cptr_ != INVALID_CAP_ID;
-    }
-    bool is_owning() const noexcept { return owning_; }
-    explicit operator bool() const noexcept { return is_valid(); }
-
-    std::uint64_t cptr() const noexcept { return cptr_; }
-    std::uint32_t cap() const noexcept {
-        if (cptr_ < CSpaceSlotAllocator::MAX_SLOTS) return static_cast<std::uint32_t>(cptr_);
-        DecodedCptr dec = decode_cptr(cptr_);
-        if (dec.is_valid) return static_cast<std::uint32_t>(dec.address);
-        return static_cast<std::uint32_t>(cptr_);
-    }
-
-    std::uint64_t release() noexcept {
-        owning_ = false;
-        std::uint64_t res = cptr_;
-        cptr_ = 0;
-        return res;
-    }
-
-    void reset(std::uint64_t new_cptr = 0, bool new_owning = false) noexcept {
-        if (this->cptr_ == new_cptr) {
-            this->owning_ = new_owning;
-            return;
-        }
-        if (owning_ && is_valid() && cptr_ != CPTR_ROOT) {
-            std::uint64_t norm_cptr = to_root_cptr(cptr_);
-            DecodedCptr decoded = decode_cptr(norm_cptr);
-
-            // 1. システム予約領域 (スロット 0..249: CAP_SELF_VSPACE, UNTYPED 等) に対する誤削除を防止
-            bool is_reserved = (decoded.is_valid && decoded.depth == 12 &&
-                                decoded.address < CSpaceSlotAllocator::DYNAMIC_START);
-            if (!is_reserved) {
-                sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Delete), norm_cptr);
-            }
-
-            // 2. Root CNode (depth == 12) の動的払い出しスロット領域 (250..4095) であればビットマップへ返却
-            if (decoded.is_valid && decoded.depth == 12) {
-                if (decoded.address >= CSpaceSlotAllocator::DYNAMIC_START &&
-                    decoded.address < CSpaceSlotAllocator::MAX_SLOTS) {
-                    g_slot_allocator.free(static_cast<std::uint32_t>(decoded.address));
-                }
-            }
-        }
-        cptr_ = new_cptr;
-        owning_ = new_owning;
-    }
-
-    std::int64_t derive(std::uint64_t dest_cptr, std::uint32_t rights,
-                        std::uint64_t badge = 0, std::uint64_t parent_cptr = 0,
-                        std::uint64_t badge_hi = 0) const {
-        if (!is_valid()) return SYS_ERR_INVALID_CPTR;
-        if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
-        bool is_self = (parent_cptr == 0 || parent_cptr == cptr_);
-        IpcSendCapMode mode = is_self ? IpcSendCapMode::NONE : IpcSendCapMode::COPY_REVOKE;
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, mode),
-                                  cptr_,
-                                  static_cast<std::uint64_t>(GENERIC_OP_DERIVE),
-                                  rights,
-                                  badge,
-                                  badge_hi, 0,
-                                  is_self ? 0 : to_root_cptr(parent_cptr),
-                                  to_root_cptr(dest_cptr));
-        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
-    }
-};
-
-static_assert(sizeof(CapHandle) == 24, "CapHandle size must match vptr + 16 bytes payload");
-
-} // namespace oz
-
-#include "sub_cspace.hpp"
-
-namespace oz {
-
-template <std::size_t Slots>
-inline void BitmapSlotStrategy<Slots>::free_slot(const CapHandle& cnode, std::uint32_t slot, std::uint8_t sub_depth) noexcept {
-    if (slot < Slots) {
-        if (cnode.is_valid()) {
-            sys_invoke(cnode.cptr(), static_cast<std::uint64_t>(CNodeOp::Delete), encode_cptr(slot, sub_depth));
-        }
-        bitmap_[slot / 64] &= ~(1ULL << (slot % 64));
-    }
-}
-
-template <CSpaceSlotStrategy Strategy>
-inline SubCSpace<Strategy>::~SubCSpace() {
-    cnode_cap_.reset();
-}
-
-// ============================================================================
 // EndpointHandle
 // ============================================================================
 
-class EndpointHandle : public CapHandle {
+class EndpointHandle : public CapHandleMixin<EndpointHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit EndpointHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static EndpointHandle borrow(std::uint64_t cptr) noexcept { return EndpointHandle(cptr, false); }
-    static EndpointHandle own(std::uint64_t cptr) noexcept { return EndpointHandle(cptr, true); }
-
-    static EndpointHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return EndpointHandle(encode_cptr(slot, 12), false);
-    }
-    static EndpointHandle own_root_slot(std::uint32_t slot) noexcept {
-        return EndpointHandle(encode_cptr(slot, 12), true);
-    }
-
-    static EndpointHandle from(std::uint64_t cptr) { return EndpointHandle(cptr, false); }
+    using CapHandleMixin<EndpointHandle>::CapHandleMixin;
 
     static bool create_pair(EndpointHandle& ep0, EndpointHandle& ep1,
                             std::uint32_t ram_cap = CAP_RAM,
@@ -324,21 +168,9 @@ static_assert(sizeof(EndpointHandle) == sizeof(CapHandle), "Derived handle must 
 // RamHandle
 // ============================================================================
 
-class RamHandle : public CapHandle {
+class RamHandle : public CapHandleMixin<RamHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit RamHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static RamHandle borrow(std::uint64_t cptr) noexcept { return RamHandle(cptr, false); }
-    static RamHandle own(std::uint64_t cptr) noexcept { return RamHandle(cptr, true); }
-
-    static RamHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return RamHandle(encode_cptr(slot, 12), false);
-    }
-    static RamHandle own_root_slot(std::uint32_t slot) noexcept {
-        return RamHandle(encode_cptr(slot, 12), true);
-    }
-
-    static RamHandle from(std::uint64_t cptr) { return RamHandle(cptr, false); }
+    using CapHandleMixin<RamHandle>::CapHandleMixin;
     static RamHandle root_ram() { return RamHandle(encode_cptr(CAP_RAM, 12), false); }
 
     std::int64_t retype(CapType type, std::uint64_t arg, std::uint64_t target_slot_cptr) const {
@@ -408,21 +240,9 @@ static_assert(sizeof(RamHandle) == sizeof(CapHandle), "Derived handle must not a
 // RecvNotificationHandle / SendNotificationHandle
 // ============================================================================
 
-class SendNotificationHandle : public CapHandle {
+class SendNotificationHandle : public CapHandleMixin<SendNotificationHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit SendNotificationHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static SendNotificationHandle borrow(std::uint64_t cptr) noexcept { return SendNotificationHandle(cptr, false); }
-    static SendNotificationHandle own(std::uint64_t cptr) noexcept { return SendNotificationHandle(cptr, true); }
-
-    static SendNotificationHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return SendNotificationHandle(encode_cptr(slot, 12), false);
-    }
-    static SendNotificationHandle own_root_slot(std::uint32_t slot) noexcept {
-        return SendNotificationHandle(encode_cptr(slot, 12), true);
-    }
-
-    static SendNotificationHandle from(std::uint64_t cptr) { return SendNotificationHandle(cptr, false); }
+    using CapHandleMixin<SendNotificationHandle>::CapHandleMixin;
 
     std::int64_t signal(std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(SendNotificationOp::Signal), mask_lo, mask_hi);
@@ -430,21 +250,9 @@ public:
 };
 static_assert(sizeof(SendNotificationHandle) == sizeof(CapHandle), "Derived handle must not add members");
 
-class RecvNotificationHandle : public CapHandle {
+class RecvNotificationHandle : public CapHandleMixin<RecvNotificationHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit RecvNotificationHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static RecvNotificationHandle borrow(std::uint64_t cptr) noexcept { return RecvNotificationHandle(cptr, false); }
-    static RecvNotificationHandle own(std::uint64_t cptr) noexcept { return RecvNotificationHandle(cptr, true); }
-
-    static RecvNotificationHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return RecvNotificationHandle(encode_cptr(slot, 12), false);
-    }
-    static RecvNotificationHandle own_root_slot(std::uint32_t slot) noexcept {
-        return RecvNotificationHandle(encode_cptr(slot, 12), true);
-    }
-
-    static RecvNotificationHandle from(std::uint64_t cptr) { return RecvNotificationHandle(cptr, false); }
+    using CapHandleMixin<RecvNotificationHandle>::CapHandleMixin;
     static RecvNotificationHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_notification_create(ram_cap);
         if (slot == INVALID_CAP_ID) return RecvNotificationHandle{};
@@ -559,12 +367,9 @@ static_assert(sizeof(RecvNotificationHandle) == sizeof(CapHandle), "Derived hand
 // RecvEndpointHandle
 // ============================================================================
 
-class RecvEndpointHandle : public EndpointHandle {
+class RecvEndpointHandle : public CapHandleMixin<RecvEndpointHandle, EndpointHandle> {
 public:
-    using EndpointHandle::EndpointHandle;
-    explicit RecvEndpointHandle(CapHandle&& h) noexcept : EndpointHandle(std::move(h)) {}
-    static RecvEndpointHandle borrow(std::uint64_t cptr) noexcept { return RecvEndpointHandle(cptr, false); }
-    static RecvEndpointHandle own(std::uint64_t cptr) noexcept { return RecvEndpointHandle(cptr, true); }
+    using CapHandleMixin<RecvEndpointHandle, EndpointHandle>::CapHandleMixin;
 
     std::int64_t create_send_endpoint(std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL,
                                       std::uint64_t badge = 0, std::uint64_t mode = 0) const {
@@ -619,19 +424,9 @@ static_assert(sizeof(RecvEndpointHandle) == sizeof(CapHandle), "Derived handle m
 // FrameHandle
 // ============================================================================
 
-class FrameHandle : public CapHandle {
+class FrameHandle : public CapHandleMixin<FrameHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit FrameHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static FrameHandle borrow(std::uint64_t cptr) noexcept { return FrameHandle(cptr, false); }
-    static FrameHandle own(std::uint64_t cptr) noexcept { return FrameHandle(cptr, true); }
-
-    static FrameHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return FrameHandle(encode_cptr(slot, 12), false);
-    }
-    static FrameHandle own_root_slot(std::uint32_t slot) noexcept {
-        return FrameHandle(encode_cptr(slot, 12), true);
-    }
+    using CapHandleMixin<FrameHandle>::CapHandleMixin;
 
     std::int64_t derive_subframe(std::uint64_t offset_pages, std::uint64_t count_pages,
                                  std::uint32_t req_rights, std::uint64_t dest_cptr) const {
@@ -653,21 +448,9 @@ static_assert(sizeof(FrameHandle) == sizeof(CapHandle), "Derived handle must not
 // PageTableHandle / PageTable
 // ============================================================================
 
-class PageTableHandle : public CapHandle {
+class PageTableHandle : public CapHandleMixin<PageTableHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit PageTableHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static PageTableHandle borrow(std::uint64_t cptr) noexcept { return PageTableHandle(cptr, false); }
-    static PageTableHandle own(std::uint64_t cptr) noexcept { return PageTableHandle(cptr, true); }
-
-    static PageTableHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return PageTableHandle(encode_cptr(slot, 12), false);
-    }
-    static PageTableHandle own_root_slot(std::uint32_t slot) noexcept {
-        return PageTableHandle(encode_cptr(slot, 12), true);
-    }
-
-    static PageTableHandle from(std::uint64_t cptr) { return PageTableHandle(cptr, false); }
+    using CapHandleMixin<PageTableHandle>::CapHandleMixin;
     static PageTableHandle self_vspace() { return PageTableHandle(encode_cptr(CAP_SELF_VSPACE, 12), false); }
 
     std::int64_t map_frame(std::uint64_t index, std::uint64_t frame_cptr, std::uint64_t flags, std::uint64_t page_offset = 0) const {
@@ -720,21 +503,9 @@ using PageTable = PageTableHandle;
 // IOPageTableHandle / IOPageTable
 // ============================================================================
 
-class IOPageTableHandle : public CapHandle {
+class IOPageTableHandle : public CapHandleMixin<IOPageTableHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit IOPageTableHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static IOPageTableHandle borrow(std::uint64_t cptr) noexcept { return IOPageTableHandle(cptr, false); }
-    static IOPageTableHandle own(std::uint64_t cptr) noexcept { return IOPageTableHandle(cptr, true); }
-
-    static IOPageTableHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return IOPageTableHandle(encode_cptr(slot, 12), false);
-    }
-    static IOPageTableHandle own_root_slot(std::uint32_t slot) noexcept {
-        return IOPageTableHandle(encode_cptr(slot, 12), true);
-    }
-
-    static IOPageTableHandle from(std::uint64_t cptr) { return IOPageTableHandle(cptr, false); }
+    using CapHandleMixin<IOPageTableHandle>::CapHandleMixin;
 
     std::int64_t map_frame(std::uint64_t index, std::uint64_t frame_cptr, std::uint64_t io_flags, std::uint64_t page_offset = 0) const {
         if (frame_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
@@ -774,20 +545,10 @@ using IOPageTable = IOPageTableHandle;
 // VSpaceHandle
 // ============================================================================
 
-class VSpaceHandle : public PageTableHandle {
+class VSpaceHandle : public CapHandleMixin<VSpaceHandle, PageTableHandle> {
 public:
-    using PageTableHandle::PageTableHandle;
-    explicit VSpaceHandle(CapHandle&& h) noexcept : PageTableHandle(std::move(h)) {}
-    explicit VSpaceHandle(PageTableHandle&& h) noexcept : PageTableHandle(std::move(h)) {}
-    static VSpaceHandle borrow(std::uint64_t cptr) noexcept { return VSpaceHandle(cptr, false); }
-    static VSpaceHandle own(std::uint64_t cptr) noexcept { return VSpaceHandle(cptr, true); }
-
-    static VSpaceHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return VSpaceHandle(encode_cptr(slot, 12), false);
-    }
-    static VSpaceHandle own_root_slot(std::uint32_t slot) noexcept {
-        return VSpaceHandle(encode_cptr(slot, 12), true);
-    }
+    using CapHandleMixin<VSpaceHandle, PageTableHandle>::CapHandleMixin;
+    explicit VSpaceHandle(PageTableHandle&& h) noexcept : CapHandleMixin(static_cast<CapHandle&&>(h)) {}
     static VSpaceHandle self_vspace() noexcept { return VSpaceHandle(encode_cptr(CAP_SELF_VSPACE, 12), false); }
 };
 static_assert(sizeof(VSpaceHandle) == sizeof(CapHandle), "Derived handle must not add members");
@@ -796,21 +557,9 @@ static_assert(sizeof(VSpaceHandle) == sizeof(CapHandle), "Derived handle must no
 // TCBHandle / TCB
 // ============================================================================
 
-class TCBHandle : public CapHandle {
+class TCBHandle : public CapHandleMixin<TCBHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit TCBHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static TCBHandle borrow(std::uint64_t cptr) noexcept { return TCBHandle(cptr, false); }
-    static TCBHandle own(std::uint64_t cptr) noexcept { return TCBHandle(cptr, true); }
-
-    static TCBHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return TCBHandle(encode_cptr(slot, 12), false);
-    }
-    static TCBHandle own_root_slot(std::uint32_t slot) noexcept {
-        return TCBHandle(encode_cptr(slot, 12), true);
-    }
-
-    static TCBHandle from(std::uint64_t cptr) { return TCBHandle(cptr, false); }
+    using CapHandleMixin<TCBHandle>::CapHandleMixin;
     static TCBHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_tcb_create(ram_cap);
         if (slot == INVALID_CAP_ID) return TCBHandle{};
@@ -950,21 +699,9 @@ using TCB = TCBHandle;
 // SchedNodeHandle / SchedNode
 // ============================================================================
 
-class SchedNodeHandle : public CapHandle {
+class SchedNodeHandle : public CapHandleMixin<SchedNodeHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit SchedNodeHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static SchedNodeHandle borrow(std::uint64_t cptr) noexcept { return SchedNodeHandle(cptr, false); }
-    static SchedNodeHandle own(std::uint64_t cptr) noexcept { return SchedNodeHandle(cptr, true); }
-
-    static SchedNodeHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return SchedNodeHandle(encode_cptr(slot, 12), false);
-    }
-    static SchedNodeHandle own_root_slot(std::uint32_t slot) noexcept {
-        return SchedNodeHandle(encode_cptr(slot, 12), true);
-    }
-
-    static SchedNodeHandle from(std::uint64_t cptr) { return SchedNodeHandle(cptr, false); }
+    using CapHandleMixin<SchedNodeHandle>::CapHandleMixin;
     static SchedNodeHandle create(std::uint32_t ram_cap = CAP_RAM) {
         std::uint32_t slot = sys_sched_node_create(ram_cap);
         if (slot == INVALID_CAP_ID) return SchedNodeHandle{};
@@ -1023,21 +760,9 @@ using SchedNode = SchedNodeHandle;
 // CNodeHandle / CNode
 // ============================================================================
 
-class CNodeHandle : public CapHandle {
+class CNodeHandle : public CapHandleMixin<CNodeHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit CNodeHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static CNodeHandle borrow(std::uint64_t cptr) noexcept { return CNodeHandle(cptr, false); }
-    static CNodeHandle own(std::uint64_t cptr) noexcept { return CNodeHandle(cptr, true); }
-
-    static CNodeHandle borrow_root_slot(std::uint32_t slot) noexcept {
-        return CNodeHandle(encode_cptr(slot, 12), false);
-    }
-    static CNodeHandle own_root_slot(std::uint32_t slot) noexcept {
-        return CNodeHandle(encode_cptr(slot, 12), true);
-    }
-
-    static CNodeHandle from(std::uint64_t cptr) { return CNodeHandle(cptr, false); }
+    using CapHandleMixin<CNodeHandle>::CapHandleMixin;
     static CNodeHandle root() { return CNodeHandle(CPTR_ROOT, false); }
 
     static CNodeHandle create(std::uint8_t size_bits, std::uint32_t ram_cap = CAP_RAM) {
@@ -1078,50 +803,11 @@ public:
     }
 
     std::int64_t identify(std::uint64_t target_cptr, CapInfo* info) const {
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                                  cptr_,
-                                  static_cast<std::uint64_t>(CNodeOp::Identify),
-                                  target_cptr);
-        if (res.code < 0) return res.code;
-        if (static_cast<std::int64_t>(res.rsi) != 0) return static_cast<std::int64_t>(res.rsi);
-        if (info) {
-            info->type      = static_cast<std::uint8_t>(res.rdx & 0xFFULL);
-            info->level     = static_cast<std::uint8_t>((res.rdx >> 8) & 0xFFULL);
-            info->is_mapped = static_cast<std::uint8_t>((res.rdx >> 16) & 0xFFULL);
-            info->padding   = 0;
-            info->rights    = static_cast<std::uint32_t>((res.rdx >> 32) & 0xFFFFFFFFULL);
-            info->size      = res.r10;
-        }
-        return 0;
+        return sys_cnode_identify_cptr(cptr_, target_cptr, info);
     }
 
     std::int64_t write(const char* buf, std::size_t len) const {
-        if (!buf || len == 0) {
-            auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                                      cptr_,
-                                      static_cast<std::uint64_t>(CNodeOp::Write),
-                                      0);
-            return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
-        }
-        std::size_t offset = 0;
-        while (offset < len) {
-            std::size_t chunk = (len - offset > 32) ? 32 : (len - offset);
-            std::uint64_t w[4] = {0, 0, 0, 0};
-            for (std::size_t i = 0; i < chunk; ++i) {
-                std::uint64_t byte = static_cast<std::uint8_t>(buf[offset + i]);
-                w[i / 8] |= (byte << ((i % 8) * 8));
-            }
-            auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                                      cptr_,
-                                      static_cast<std::uint64_t>(CNodeOp::Write),
-                                      chunk,
-                                      w[0], w[1], w[2], w[3],
-                                      0);
-            if (res.code < 0) return res.code;
-            if (static_cast<std::int64_t>(res.rsi) < 0) return static_cast<std::int64_t>(res.rsi);
-            offset += chunk;
-        }
-        return 0;
+        return sys_cnode_write_cptr(cptr_, buf, len);
     }
 
     std::int64_t write(const char* str) const {
@@ -1139,10 +825,9 @@ using CNode = CNodeHandle;
 // IRQHandler
 // ============================================================================
 
-class IRQHandler : public CapHandle {
+class IRQHandler : public CapHandleMixin<IRQHandler> {
 public:
-    using CapHandle::CapHandle;
-    static IRQHandler from(std::uint64_t cptr) { return IRQHandler(cptr, false); }
+    using CapHandleMixin<IRQHandler>::CapHandleMixin;
 
     std::int64_t set_notification(std::uint64_t notif_cptr, std::uint64_t mask_lo, std::uint64_t mask_hi = 0) const {
         bool bind = (notif_cptr != 0 && notif_cptr != INVALID_CAP_ID);
@@ -1204,11 +889,9 @@ static_assert(sizeof(IRQHandler) == sizeof(CapHandle), "Derived handle must not 
 // IOPortHandle
 // ============================================================================
 
-class IOPortHandle : public CapHandle {
+class IOPortHandle : public CapHandleMixin<IOPortHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit IOPortHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static IOPortHandle from(std::uint64_t cptr) { return IOPortHandle(cptr, false); }
+    using CapHandleMixin<IOPortHandle>::CapHandleMixin;
 
     std::int64_t create(std::uint16_t base_port, std::uint32_t port_count, std::uint64_t dest_cptr) const {
         std::uint64_t dest = (dest_cptr != CPTR_NULL) ? to_root_cptr(dest_cptr) : CPTR_NULL;
@@ -1232,11 +915,9 @@ static_assert(sizeof(IOPortHandle) == sizeof(CapHandle), "Derived handle must no
 // DeviceControlHandle / IommuGroupHandle / DeviceHandle
 // ============================================================================
 
-class DeviceControlHandle : public CapHandle {
+class DeviceControlHandle : public CapHandleMixin<DeviceControlHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit DeviceControlHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static DeviceControlHandle from(std::uint64_t cptr) { return DeviceControlHandle(cptr, false); }
+    using CapHandleMixin<DeviceControlHandle>::CapHandleMixin;
 
     std::int64_t create_group(std::uint32_t group_id, std::uint64_t dest_cptr) const {
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
@@ -1250,11 +931,9 @@ public:
 };
 static_assert(sizeof(DeviceControlHandle) == sizeof(CapHandle));
 
-class IommuGroupHandle : public CapHandle {
+class IommuGroupHandle : public CapHandleMixin<IommuGroupHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit IommuGroupHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static IommuGroupHandle from(std::uint64_t cptr) { return IommuGroupHandle(cptr, false); }
+    using CapHandleMixin<IommuGroupHandle>::CapHandleMixin;
 
     std::int64_t bind_ioas(std::uint64_t root_iopt_cptr) const {
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
@@ -1294,11 +973,9 @@ public:
 };
 static_assert(sizeof(IommuGroupHandle) == sizeof(CapHandle));
 
-class DeviceHandle : public CapHandle {
+class DeviceHandle : public CapHandleMixin<DeviceHandle> {
 public:
-    using CapHandle::CapHandle;
-    explicit DeviceHandle(CapHandle&& h) noexcept : CapHandle(std::move(h)) {}
-    static DeviceHandle from(std::uint64_t cptr) { return DeviceHandle(cptr, false); }
+    using CapHandleMixin<DeviceHandle>::CapHandleMixin;
 
     std::int64_t set_bus_master(bool enable) const {
         return sys_invoke(cptr_, static_cast<std::uint64_t>(DeviceOp::SetBusMaster), enable ? 1ULL : 0ULL);
