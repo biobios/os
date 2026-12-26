@@ -217,9 +217,12 @@ struct ServerContext {
     CapHandle      received_cap{};
 
     template <typename T>
-    const T& get_payload() const {
-        static_assert(sizeof(T) <= 40, "Payload exceeds 40 bytes");
-        return *reinterpret_cast<const T*>(data);
+    T get_payload() const noexcept {
+        static_assert(sizeof(T) <= sizeof(data), "Payload exceeds 40 bytes");
+        static_assert(__is_trivially_copyable(T), "Payload must be trivially copyable");
+        T out{};
+        std::memcpy(&out, data, sizeof(T));
+        return out;
     }
 };
 
