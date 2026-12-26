@@ -28,6 +28,11 @@ endif()
 # Syscall & Slot Allocator library
 add_library(oz_syscall STATIC
     lib/syscall.cpp
+    lib/sys/sys_cap.cpp
+    lib/sys/sys_mem.cpp
+    lib/sys/sys_ipc.cpp
+    lib/sys/sys_sched.cpp
+    lib/sys/sys_device.cpp
     lib/malloc.cpp
     lib/cspace_allocator.cpp
     lib/crt0.cpp

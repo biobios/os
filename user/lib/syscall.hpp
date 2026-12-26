@@ -342,94 +342,27 @@ inline int sys_retype_recv_endpoint(std::uint32_t ram_cap, std::uint32_t target_
 }
 
 // CreateSendEndpoint: create root send endpoint from recv_ep (r13 = dest_cptr)
-inline int sys_recv_endpoint_create_sender(std::uint64_t recv_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0, std::uint64_t mode = 0) {
-    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                              to_root_cptr(recv_ep_cptr),
-                              static_cast<std::uint64_t>(RecvEndpointOp::CreateSendEndpoint),
-                              requested_rights.raw(),
-                              badge,
-                              mode,
-                              0,
-                              0,
-                              to_root_cptr(dest_cptr));
-    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
+int sys_recv_endpoint_create_sender(std::uint64_t recv_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0, std::uint64_t mode = 0);
 
 // DeriveSendEndpoint: derive sub-sender from existing send_ep using recv_ep authority (r12 = parent_send_ep_cptr, r13 = dest_cptr)
-inline int sys_recv_endpoint_derive_sender(std::uint64_t recv_ep_cptr, std::uint64_t parent_send_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0) {
-    if (parent_send_ep_cptr == CPTR_NULL || dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY_REVOKE),
-                              to_root_cptr(recv_ep_cptr),
-                              static_cast<std::uint64_t>(RecvEndpointOp::DeriveSendEndpoint),
-                              requested_rights.raw(),
-                              badge,
-                              0,
-                              0,
-                              to_root_cptr(parent_send_ep_cptr),
-                              to_root_cptr(dest_cptr));
-    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
+int sys_recv_endpoint_derive_sender(std::uint64_t recv_ep_cptr, std::uint64_t parent_send_ep_cptr, std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL, std::uint64_t badge = 0);
 
 // UnbindNotification from RecvEndpoint
-inline int sys_recv_endpoint_unbind_notification(std::uint64_t recv_ep_cptr) {
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                              to_root_cptr(recv_ep_cptr),
-                              static_cast<std::uint64_t>(RecvEndpointOp::UnbindNotification));
-    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
+int sys_recv_endpoint_unbind_notification(std::uint64_t recv_ep_cptr);
 
 // BindNotification to RecvEndpoint (r12 = send_notif_cptr, rdx = mask_lo, r10 = mask_hi)
-inline int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::uint64_t send_notif_cptr,
-                                               std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
-    if (send_notif_cptr == CPTR_NULL || send_notif_cptr == INVALID_CAP_ID) {
-        return sys_recv_endpoint_unbind_notification(recv_ep_cptr);
-    }
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY),
-                              to_root_cptr(recv_ep_cptr),
-                              static_cast<std::uint64_t>(RecvEndpointOp::BindNotification),
-                              mask_lo,
-                              mask_hi,
-                              0,
-                              0,
-                              to_root_cptr(send_notif_cptr),
-                              0);
-    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
+int sys_recv_endpoint_bind_notification(std::uint64_t recv_ep_cptr, std::uint64_t send_notif_cptr,
+                                        std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0);
 
 // CreateSendNotification: create root SendNotification from RecvNotification (r13 = dest_cptr)
-inline int sys_recv_notification_create_sender(std::uint64_t recv_notif_cptr, std::uint64_t dest_cptr,
-                                               CapRights requested_rights = CapRights::ALL,
-                                               std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
-    if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
-                              to_root_cptr(recv_notif_cptr),
-                              static_cast<std::uint64_t>(RecvNotificationOp::CreateSendNotification),
-                              requested_rights.raw(),
-                              mask_lo,
-                              mask_hi,
-                              0,
-                              0,
-                              to_root_cptr(dest_cptr));
-    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
+int sys_recv_notification_create_sender(std::uint64_t recv_notif_cptr, std::uint64_t dest_cptr,
+                                        CapRights requested_rights = CapRights::ALL,
+                                        std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0);
 
 // DeriveSendNotification: derive child SendNotification from existing SendNotification using RecvNotification authority
-inline int sys_recv_notification_derive_sender(std::uint64_t recv_notif_cptr, std::uint64_t parent_send_cptr,
-                                               std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL,
-                                               std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0) {
-    if (parent_send_cptr == CPTR_NULL || dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
-    auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, IpcSendCapMode::COPY_REVOKE),
-                              to_root_cptr(recv_notif_cptr),
-                              static_cast<std::uint64_t>(RecvNotificationOp::DeriveSendNotification),
-                              requested_rights.raw(),
-                              mask_lo,
-                              mask_hi,
-                              0,
-                              to_root_cptr(parent_send_cptr),
-                              to_root_cptr(dest_cptr));
-    return res.code != 0 ? static_cast<int>(res.code) : static_cast<int>(res.rsi);
-}
+int sys_recv_notification_derive_sender(std::uint64_t recv_notif_cptr, std::uint64_t parent_send_cptr,
+                                        std::uint64_t dest_cptr, CapRights requested_rights = CapRights::ALL,
+                                        std::uint64_t mask_lo = 0, std::uint64_t mask_hi = 0);
 
 inline int sys_cap_derive(std::uint32_t cap, std::uint32_t dest_slot, std::uint32_t rights) {
     return sys_cap_derive(cap, cap, dest_slot, rights, 0);
