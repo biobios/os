@@ -65,7 +65,7 @@ namespace ObjectRights {
         CACHED    = 1 << 3,
         NOCACHE   = 1 << 4,
         SUB_FRAME = 1 << 5,
-        ALL       = 0xFFFF,
+        ALL       = READ | WRITE | EXECUTE | CACHED | NOCACHE | SUB_FRAME,
     };
     // PageTable
     enum class PageTable : std::uint16_t {
@@ -73,7 +73,7 @@ namespace ObjectRights {
         MAP         = 1 << 0, // MapFrame / MapTable (親へのマッピング・子としての組込み許可)
         UNMAP       = 1 << 1, // Unmap (エントリ解除許可)
         BIND_VSPACE = 1 << 2, // TCBOp::SetVSpace (L4 VSpace としてのバインド許可)
-        ALL         = 0xFFFF,
+        ALL         = MAP | UNMAP | BIND_VSPACE,
     };
     // IOPageTable
     enum class IOPageTable : std::uint16_t {
@@ -81,7 +81,7 @@ namespace ObjectRights {
         MAP        = 1 << 0, // MapFrame / MapTable 許可
         UNMAP      = 1 << 1, // Unmap 許可
         BIND_GROUP = 1 << 2, // IommuGroupOp::BindIOAS でのルート IOAS バインド許可
-        ALL        = 0xFFFF,
+        ALL        = MAP | UNMAP | BIND_GROUP,
     };
     // TCB
     enum class Tcb : std::uint16_t {
@@ -91,7 +91,7 @@ namespace ObjectRights {
         BIND_SCHED_NODE = 1 << 2, // BindSchedNode
         CANCEL_IPC  = 1 << 3, // CancelIPC
         READ_STATE  = 1 << 4, // GetCPUTime, GetId, GetFaultInfo
-        ALL         = 0xFFFF,
+        ALL         = CONFIGURE | SET_CONTEXT | BIND_SCHED_NODE | CANCEL_IPC | READ_STATE,
     };
     // CNode
     enum class CNode : std::uint16_t {
@@ -100,7 +100,7 @@ namespace ObjectRights {
         INSERT = 1 << 1, // 空スロットへの Cap 挿入許可（Copy / Mint / Derive / IPC Recv / Retype）
         REMOVE = 1 << 2, // スロットからの Cap 削除・移動許可（Delete / Move / Swap / IPC CopyDelete）
         REVOKE = 1 << 3, // 配下スロットの操作用（将来拡張）
-        ALL    = 0xFFFF,
+        ALL    = LOOKUP | INSERT | REMOVE | REVOKE,
     };
     // Ram
     enum class Ram : std::uint16_t {
@@ -108,7 +108,7 @@ namespace ObjectRights {
         RETYPE = 1 << 0,
         SLICE  = 1 << 1,
         RESET  = 1 << 2,
-        ALL    = 0xFFFF,
+        ALL    = RETYPE | SLICE | RESET,
     };
     // 3: reserved (eliminated: ObjectSlab)
     // IOPort
@@ -116,15 +116,16 @@ namespace ObjectRights {
         NONE     = 0,
         PORT_IN  = 1 << 0,
         PORT_OUT = 1 << 1,
-        ALL      = 0xFFFF,
+        ALL      = PORT_IN | PORT_OUT,
     };
     // SchedNode
     enum class SchedNode : std::uint16_t {
         NONE       = 0,
         USE        = 1 << 0, // SchedNodeOp::Switch, TCBOp::BindSchedNode, IRQOp::BindSchedNode
+        // bit 1 is intentionally unused/reserved
         BIND_NOTIF = 1 << 2, // SchedNodeOp::BindNotif
         READ_STATE = 1 << 3, // SchedNodeOp::GetState
-        ALL        = 0xFFFF,
+        ALL        = USE | BIND_NOTIF | READ_STATE,
     };
     // RecvNotification
     enum class RecvNotification : std::uint16_t {
@@ -132,7 +133,7 @@ namespace ObjectRights {
         WAIT        = 1 << 0, // RecvNotificationOp::Wait, Poll
         CREATE_SEND = 1 << 1, // RecvNotificationOp::CreateSendNotification, DeriveSendNotification
         BIND_PARENT = 1 << 2, // RecvNotificationOp::BindParent, UnbindParent
-        ALL         = 0xFFFF,
+        ALL         = WAIT | CREATE_SEND | BIND_PARENT,
     };
     // IRQHandler
     enum class IRQHandler : std::uint16_t {
@@ -143,7 +144,7 @@ namespace ObjectRights {
         BIND_MSI         = 1 << 3, // DeviceOp::ConfigureMsi
         BIND_SCHED_NODE  = 1 << 4, // IRQOp::BindSchedNode
         ACK              = 1 << 5, // IRQOp::Ack
-        ALL              = 0xFFFF,
+        ALL              = CONFIGURE_BUDGET | TRIGGER | SET_NOTIFICATION | BIND_MSI | BIND_SCHED_NODE | ACK,
     };
     // RecvEndpoint
     enum class RecvEndpoint : std::uint16_t {
@@ -151,7 +152,7 @@ namespace ObjectRights {
         RECV        = 1 << 0, // Syscall::Recv / ReplyRecv
         CREATE_SEND = 1 << 1, // RecvEndpointOp::CreateSendEndpoint / DeriveSendEndpoint
         BIND_NOTIF  = 1 << 2, // RecvEndpointOp::BindNotification / UnbindNotification
-        ALL         = 0xFFFF,
+        ALL         = RECV | CREATE_SEND | BIND_NOTIF,
     };
     // IommuGroup
     enum class IommuGroup : std::uint16_t {
@@ -159,7 +160,7 @@ namespace ObjectRights {
         BIND_IOAS       = 1 << 0, // BindIOAS / UnbindIOAS
         CREATE_DEVICE   = 1 << 1, // CreateDevice
         SET_FAULT_NOTIF = 1 << 2, // SetFaultNotification / GetLastFault
-        ALL             = 0xFFFF,
+        ALL             = BIND_IOAS | CREATE_DEVICE | SET_FAULT_NOTIF,
     };
     // Device
     enum class Device : std::uint16_t {
@@ -170,7 +171,7 @@ namespace ObjectRights {
         BUS_MASTER    = 1 << 3, // SetBusMaster
         RESET         = 1 << 4, // Reset (FLR)
         CONFIGURE_IRQ = 1 << 5, // ConfigureMsi
-        ALL           = 0xFFFF,
+        ALL           = CONFIG_READ | CONFIG_WRITE | MAP_BAR | BUS_MASTER | RESET | CONFIGURE_IRQ,
     };
 } // namespace ObjectRights
 
@@ -423,15 +424,62 @@ enum class CapType : std::uint8_t {
     CdtRoot         = 0xF4, // カーネル内部専用: 親・兄弟を持たない純粋ルートアンカー
 };
 
+inline constexpr std::uint8_t CAP_TYPE_INTERNAL_BASE = 0xF0;
+
+// カーネル内部専用 CapType かどうかを判定する
+// （Placeholder=14, Bound* 20..31, および 0xF0..0xFF の CDT 専用ノード帯域）
+inline constexpr bool is_internal_cap_type(CapType t) {
+    if (static_cast<std::uint8_t>(t) >= CAP_TYPE_INTERNAL_BASE) {
+        return true;
+    }
+    switch (t) {
+        case CapType::Placeholder:
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
+        case CapType::BoundSendWaiter:
+        case CapType::BoundRecvWaiter:
+        case CapType::BoundNotifWaiter:
+        case CapType::BoundSchedCaller:
+        case CapType::BoundSchedTcb:
+        case CapType::PtTableShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+        case CapType::PtFrameShadow:
+        case CapType::CdtRoot:
+            return true;
+        case CapType::Null:
+        case CapType::Ram:
+        case CapType::IOPort:
+        case CapType::IRQHandler:
+        case CapType::Frame:
+        case CapType::PageTable:
+        case CapType::RecvEndpoint:
+        case CapType::SendEndpoint:
+        case CapType::RecvNotification:
+        case CapType::SchedNode:
+        case CapType::TCB:
+        case CapType::VSpace:
+        case CapType::CNode:
+        case CapType::IOPageTable:
+        case CapType::DeviceControl:
+        case CapType::IommuGroup:
+        case CapType::Device:
+        case CapType::SendNotification:
+            return false;
+    }
+    return false;
+}
+
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;
 
 // 互換性エイリアス: ObjectType を CapType と一本化
 using ObjectType = CapType;
 using KernelCapType = CapType;
-
-inline constexpr CapType to_cap_type(CapType t) {
-    return t;
-}
 
 inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
     switch (static_cast<CapType>(val)) {
@@ -448,10 +496,6 @@ inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
         default:
             return CapType::Null;
     }
-}
-
-inline constexpr CapType to_cap_type(std::uint32_t val) {
-    return to_retype_cap_type(val);
 }
 
 inline constexpr ObjectType to_object_type(CapType t) {
@@ -515,5 +559,7 @@ struct CapInfo {
     std::uint32_t rights{0};
     std::uint64_t size{0};
 };
+static_assert(__is_trivially_copyable(CapInfo));
+static_assert(sizeof(CapInfo) == 16);
 
 } // namespace oz
