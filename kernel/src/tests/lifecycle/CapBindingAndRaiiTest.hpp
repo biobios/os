@@ -112,6 +112,7 @@ namespace oz {
         };
         for (CapType bt : bound_types) {
             LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(bt)) != CapType::Null);
+            LC_CHECK_FALSE(!is_internal_cap_type(bt));
             CdtHeader hdr{};
             hdr.set_type(bt);
             LC_CHECK_FALSE(hdr.is_internal_cdt_node());

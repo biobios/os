@@ -113,6 +113,19 @@ namespace oz {
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::Ram)) != CapType::Null);
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::SendEndpoint)) != CapType::Null);
 
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::PtTableShadow));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::RamRoot));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::IoPtShadow));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::PtFrameShadow));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::CdtRoot));
+        LC_CHECK_FALSE(!is_internal_cap_type(static_cast<CapType>(0xFF)));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::Placeholder));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::Null));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::Frame));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::IOPageTable));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::DeviceControl));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::SendEndpoint));
+
         IOPageTableObject::IoShadow iopt_node =
             anchor.create_child_leaf<RefPtr<IOPageTableObject>>(CapType::IoPtShadow, 514, {});
         LC_CHECK_FALSE(!iopt_node.is_io_pt_shadow() || !iopt_node.is_shadow_node() || iopt_node.is_pt_table_shadow());

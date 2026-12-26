@@ -1,4 +1,6 @@
 #include "ktest_helpers.hpp"
+#include <oz/BootInfo.hpp>
+#include <oz/ELF.hpp>
 
 namespace oz::ktest {
 namespace {
@@ -1335,6 +1337,90 @@ static void run_strict_permission_model_tests() {
                     r_ro_w == oz::SYS_ERR_PERM && r_ro_x == oz::SYS_ERR_PERM && r_ro_ok == 0 &&
                     r_nx_x == oz::SYS_ERR_PERM && r_rw_ok == 0 &&
                     guard64 == oz::SYS_ERR_INVALID && guard63 == 0);
+    }
+
+    // 5. ABI layout, ObjectRights::*::ALL exact masks, to_oz_error mapping, and is_internal_cap_type
+    {
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::Memory::ALL) == 0x003F);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::PageTable::ALL) == 0x0007);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::IOPageTable::ALL) == 0x0007);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::Tcb::ALL) == 0x001F);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::CNode::ALL) == 0x000F);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::Ram::ALL) == 0x0007);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::IOPort::ALL) == 0x0003);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::SchedNode::ALL) == 0x000D);
+        static_assert((static_cast<std::uint16_t>(oz::ObjectRights::SchedNode::ALL) & (1u << 1)) == 0);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::RecvNotification::ALL) == 0x0007);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::IRQHandler::ALL) == 0x003F);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::RecvEndpoint::ALL) == 0x0007);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::IommuGroup::ALL) == 0x0007);
+        static_assert(static_cast<std::uint16_t>(oz::ObjectRights::Device::ALL) == 0x003F);
+
+        static_assert(sizeof(oz::RecvEndpointOp) == sizeof(std::uint32_t));
+        static_assert(oz::elf::EI_NIDENT == 16);
+        static_assert(__is_trivially_copyable(oz::CapInfo) && sizeof(oz::CapInfo) == 16);
+        static_assert(__is_trivially_copyable(oz::TcbFaultInfo) && sizeof(oz::TcbFaultInfo) == 40);
+        static_assert(__is_trivially_copyable(oz::BootInfo) && sizeof(oz::BootInfo) == 48);
+
+        auto check_err_map = [](int err, oz::OzError expected) -> bool {
+            return oz::to_oz_error(err) == expected &&
+                   oz::to_oz_error(oz::make_recv_phase_error(err)) == expected;
+        };
+        bool err_map_ok =
+            (oz::to_oz_error(0) == oz::OzError::Success) &&
+            check_err_map(oz::SYS_ERR_INVALID, oz::OzError::InvalidArgument) &&
+            check_err_map(oz::SYS_ERR_WOULDBLOCK, oz::OzError::WouldBlock) &&
+            check_err_map(oz::SYS_ERR_CANCELLED, oz::OzError::ChannelClosed) &&
+            check_err_map(oz::SYS_ERR_DEADLK, oz::OzError::Deadlock) &&
+            check_err_map(oz::SYS_ERR_INVALID_TYPE, oz::OzError::InvalidArgument) &&
+            check_err_map(oz::SYS_ERR_BUSY, oz::OzError::AlreadyExists) &&
+            check_err_map(oz::SYS_ERR_INVALID_STATE, oz::OzError::InvalidArgument) &&
+            check_err_map(oz::SYS_ERR_PERM, oz::OzError::PermissionDenied) &&
+            check_err_map(oz::SYS_ERR_NO_MEMORY, oz::OzError::OutOfMemory) &&
+            check_err_map(oz::SYS_ERR_INVALID_CPTR, oz::OzError::InvalidCptr) &&
+            check_err_map(oz::SYS_ERR_LOOKUP_GUARD_MISMATCH, oz::OzError::InvalidCptr) &&
+            check_err_map(oz::SYS_ERR_LOOKUP_NOT_CNODE, oz::OzError::InvalidCptr) &&
+            check_err_map(oz::SYS_ERR_NO_SLOTS, oz::OzError::OutOfSlots) &&
+            check_err_map(oz::SYS_ERR_NOT_SUPPORTED, oz::OzError::NotSupported) &&
+            check_err_map(oz::SYS_ERR_PEER_CLOSED, oz::OzError::ChannelClosed) &&
+            check_err_map(-99, oz::OzError::SystemError);
+
+        bool internal_ok =
+            !oz::is_internal_cap_type(oz::CapType::Null) &&
+            !oz::is_internal_cap_type(oz::CapType::Ram) &&
+            !oz::is_internal_cap_type(oz::CapType::Frame) &&
+            !oz::is_internal_cap_type(oz::CapType::TCB) &&
+            !oz::is_internal_cap_type(oz::CapType::SendEndpoint) &&
+            !oz::is_internal_cap_type(oz::CapType::SendNotification) &&
+            !oz::is_internal_cap_type(oz::CapType::Device) &&
+            oz::is_internal_cap_type(oz::CapType::Placeholder) &&
+            oz::is_internal_cap_type(oz::CapType::BoundThreadVSpace) &&
+            oz::is_internal_cap_type(oz::CapType::BoundSchedTcb) &&
+            oz::is_internal_cap_type(oz::CapType::PtTableShadow) &&
+            oz::is_internal_cap_type(oz::CapType::RamRoot) &&
+            oz::is_internal_cap_type(oz::CapType::IoPtShadow) &&
+            oz::is_internal_cap_type(oz::CapType::PtFrameShadow) &&
+            oz::is_internal_cap_type(oz::CapType::CdtRoot) &&
+            oz::is_internal_cap_type(static_cast<oz::CapType>(0xFF));
+
+        std::uint32_t ram_copy_slot = oz::g_slot_allocator.allocate_one();
+        clear_slot(ram_copy_slot);
+        std::uint32_t ram_all_raw = oz::CapRights::for_ram(
+            oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::Ram::ALL).raw();
+        std::uint32_t ram_bad_bit3 = oz::CapRights::from_parts(
+            oz::SlotRights::ALL, oz::CommRights::ALL, static_cast<std::uint16_t>(1u << 3)).raw();
+        std::uint32_t ram_bad_bit15 = oz::CapRights::from_parts(
+            oz::SlotRights::ALL, oz::CommRights::ALL, static_cast<std::uint16_t>(1u << 15)).raw();
+        int copy_bad3 = oz::sys_cap_copy(ram_copy_slot, oz::CAP_RAM, ram_bad_bit3);
+        int copy_bad15 = oz::sys_cap_copy(ram_copy_slot, oz::CAP_RAM, ram_bad_bit15);
+        int copy_ok = oz::sys_cap_copy(ram_copy_slot, oz::CAP_RAM, ram_all_raw);
+        if (copy_ok == 0) {
+            oz::sys_cap_delete(ram_copy_slot);
+        }
+        oz::g_slot_allocator.free(ram_copy_slot);
+
+        TEST_REPORT("KTEST", "ABI static asserts, ObjectRights::ALL masks, to_oz_error, and is_internal_cap_type",
+                    err_map_ok && internal_ok && copy_bad3 != 0 && copy_bad15 != 0 && copy_ok == 0);
     }
 }
 
