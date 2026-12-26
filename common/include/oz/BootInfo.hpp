@@ -14,5 +14,7 @@ struct BootInfo {
     std::uint32_t ram_cap_start;     // First slot of Ram caps given to init
     std::uint32_t ram_cap_count;     // Number of Ram caps
 };
+static_assert(__is_trivially_copyable(BootInfo));
+static_assert(sizeof(BootInfo) == 48);
 
 } // namespace oz

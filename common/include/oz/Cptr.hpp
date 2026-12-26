@@ -22,10 +22,10 @@ inline constexpr DecodedCptr decode_cptr(std::uint64_t packed_cptr) {
         return {0, 0, true, true};   // Root CSlot 直接指定
     }
 
-    // 63 - clz = 最上位の 1 が立っているビット位置 (depth: 1..63)
-    std::uint8_t depth = static_cast<std::uint8_t>(63 - __builtin_clzll(packed_cptr));
-    std::uint64_t mask = (depth == 64) ? ~0ULL : ((1ULL << depth) - 1);
-    std::uint64_t address = packed_cptr & mask;
+    // packed_cptr != 0 かつ != 1 のため、最上位ビット位置 depth の値域は 1..63 となる
+    const std::uint8_t depth = static_cast<std::uint8_t>(63 - __builtin_clzll(packed_cptr));
+    const std::uint64_t mask = (1ULL << depth) - 1;
+    const std::uint64_t address = packed_cptr & mask;
 
     return {address, depth, false, true};
 }

@@ -105,6 +105,8 @@ struct TcbFaultInfo {
     std::uint64_t rip{0};
     std::uint64_t rsp{0};
 };
+static_assert(__is_trivially_copyable(TcbFaultInfo));
+static_assert(sizeof(TcbFaultInfo) == 40);
 
 enum class RecvNotificationOp : std::uint32_t {
     // Wait:                   CapMode=NONE -> out: (rsi=0, rdx=mask_lo, r10=mask_hi) | req: RecvNotification WAIT
@@ -177,7 +179,7 @@ inline constexpr std::uint64_t READ  = 0x01ULL;
 inline constexpr std::uint64_t WRITE = 0x02ULL;
 } // namespace IoMapFrameFlags
 
-enum class RecvEndpointOp : std::uint64_t {
+enum class RecvEndpointOp : std::uint32_t {
     // CreateSendEndpoint: CapMode=NONE, rdx=requested_rights, r10=badge, r8=mode, r13=dest_cptr
     //                     -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: RecvEP CREATE_SEND & DUPLICATE, out親 INSERT
     CreateSendEndpoint = 1,

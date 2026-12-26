@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ErrorCodes.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <utility>
@@ -26,44 +27,27 @@ enum class OzError : std::int32_t {
     SystemError,
 };
 
-// ReplyRecv Phase 2 error offset contract
-constexpr int SYS_ERR_RECV_PHASE_OFFSET = -100;
-
-inline constexpr int make_recv_phase_error(int err) noexcept {
-    return (err < 0) ? (err + SYS_ERR_RECV_PHASE_OFFSET) : err;
-}
-
-inline constexpr bool is_reply_completed_error(std::int64_t code) noexcept {
-    return code < SYS_ERR_RECV_PHASE_OFFSET;
-}
-
-inline constexpr int unwrap_recv_phase_error(std::int64_t code) noexcept {
-    return is_reply_completed_error(code)
-        ? static_cast<int>(code - SYS_ERR_RECV_PHASE_OFFSET)
-        : static_cast<int>(code);
-}
-
 // カーネル負数エラーコード (SYS_ERR_*) から OzError への統一マッピングヘルパー
 inline constexpr OzError to_oz_error(std::int64_t sys_ret) noexcept {
     if (sys_ret >= 0) return OzError::Success;
     switch (unwrap_recv_phase_error(sys_ret)) {
-        case -1:  return OzError::InvalidArgument;   // SYS_ERR_INVALID
-        case -2:  return OzError::WouldBlock;        // SYS_ERR_WOULDBLOCK
-        case -3:  return OzError::ChannelClosed;     // SYS_ERR_CANCELLED
-        case -4:  return OzError::Deadlock;          // SYS_ERR_DEADLK
-        case -5:  return OzError::InvalidArgument;   // SYS_ERR_INVALID_TYPE
-        case -6:  return OzError::AlreadyExists;     // SYS_ERR_BUSY / SYS_ERR_SLOT_OCCUPIED
-        case -7:  return OzError::InvalidArgument;   // SYS_ERR_INVALID_STATE
-        case -8:  return OzError::PermissionDenied;  // SYS_ERR_PERM
-        case -9:  return OzError::OutOfMemory;       // SYS_ERR_NO_MEMORY
-        case -10: // SYS_ERR_INVALID_CPTR
-        case -11: // SYS_ERR_LOOKUP_GUARD_MISMATCH
-        case -12: // SYS_ERR_LOOKUP_NOT_CNODE
+        case SYS_ERR_INVALID:       return OzError::InvalidArgument;
+        case SYS_ERR_WOULDBLOCK:    return OzError::WouldBlock;
+        case SYS_ERR_CANCELLED:     return OzError::ChannelClosed;
+        case SYS_ERR_DEADLK:        return OzError::Deadlock;
+        case SYS_ERR_INVALID_TYPE:  return OzError::InvalidArgument;
+        case SYS_ERR_BUSY:          return OzError::AlreadyExists;
+        case SYS_ERR_INVALID_STATE: return OzError::InvalidArgument;
+        case SYS_ERR_PERM:          return OzError::PermissionDenied;
+        case SYS_ERR_NO_MEMORY:     return OzError::OutOfMemory;
+        case SYS_ERR_INVALID_CPTR:
+        case SYS_ERR_LOOKUP_GUARD_MISMATCH:
+        case SYS_ERR_LOOKUP_NOT_CNODE:
             return OzError::InvalidCptr;
-        case -13: return OzError::OutOfSlots;        // SYS_ERR_NO_SLOTS
-        case -14: return OzError::NotSupported;      // SYS_ERR_NOT_SUPPORTED
-        case -15: return OzError::ChannelClosed;     // SYS_ERR_PEER_CLOSED
-        default:  return OzError::SystemError;
+        case SYS_ERR_NO_SLOTS:      return OzError::OutOfSlots;
+        case SYS_ERR_NOT_SUPPORTED: return OzError::NotSupported;
+        case SYS_ERR_PEER_CLOSED:   return OzError::ChannelClosed;
+        default:                    return OzError::SystemError;
     }
 }
 

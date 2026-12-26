@@ -13,7 +13,7 @@ using Elf64_Sword = std::int32_t;
 using Elf64_Xword = std::uint64_t;
 using Elf64_Sxword = std::int64_t;
 
-#define EI_NIDENT 16
+inline constexpr std::size_t EI_NIDENT = 16;
 
 struct Elf64_Ehdr {
     unsigned char e_ident[EI_NIDENT];

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "ErrorCodes.hpp"
 #include <cstdint>
 
 namespace oz {
