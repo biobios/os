@@ -59,7 +59,7 @@ void restore_user_context(Thread* next) {
 }
 
 void set_current_kernel_stack(std::uint64_t rsp0) {
-    oz::x86_64::setKernelStack(rsp0);
+    oz::x86_64::setKernelStackForCpu(get_cpu_local().cpu_id, rsp0);
 }
 
 void stop_cpu_timer() {

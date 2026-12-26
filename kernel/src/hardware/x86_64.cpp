@@ -7,32 +7,40 @@
 #include "utils/utils.hpp"
 
 namespace {
-    alignas(16) std::uint64_t gdt[8] = {
-        0x0000000000000000, /* 0: NULL descriptor */
-        0x00af9a000000ffff, /* 1: Kernel Code 64-bit */
-        0x00cf93000000ffff, /* 2: Kernel Data */
-        0x00cffa000000ffff, /* 3: User Code 32-bit (for sysret) */
-        0x00cff2000000ffff, /* 4: User Data */
-        0x00affa000000ffff, /* 5: User Code 64-bit */
-        0x0000000000000000, /* 6: TSS Low */
-        0x0000000000000000  /* 7: TSS High */
+    // SMP classification: per-CPU indexed by cpu_id; written only by the owning CPU.
+    struct alignas(64) PerCpuDescriptorState {
+        alignas(16) std::uint64_t gdt[8];
+        oz::x86_64::TaskStateSegment tss;
     };
-    oz::x86_64::TaskStateSegment tss = {};
+
+    PerCpuDescriptorState s_per_cpu_desc[oz::x86_64::MAX_CPUS]{};
 }
 
-void oz::x86_64::initGDTR(const IstStacks& ist) {
-    std::uint64_t tss_addr = reinterpret_cast<std::uint64_t>(&tss);
+void oz::x86_64::initGDTR(const IstStacks& ist, std::uint32_t cpu_id) {
+    if (cpu_id >= MAX_CPUS) {
+        oz::kernel_panic("initGDTR: cpu_id out of range");
+    }
+    PerCpuDescriptorState& desc = s_per_cpu_desc[cpu_id];
+    desc.gdt[0] = 0x0000000000000000; /* 0: NULL descriptor */
+    desc.gdt[1] = 0x00af9a000000ffff; /* 1: Kernel Code 64-bit */
+    desc.gdt[2] = 0x00cf93000000ffff; /* 2: Kernel Data */
+    desc.gdt[3] = 0x00cffa000000ffff; /* 3: User Code 32-bit (for sysret) */
+    desc.gdt[4] = 0x00cff2000000ffff; /* 4: User Data */
+    desc.gdt[5] = 0x00affa000000ffff; /* 5: User Code 64-bit */
+
+    std::uint64_t tss_addr = reinterpret_cast<std::uint64_t>(&desc.tss);
     std::uint64_t base_low = tss_addr & 0xffff;
     std::uint64_t base_mid = (tss_addr >> 16) & 0xff;
     std::uint64_t base_high = (tss_addr >> 24) & 0xff;
     std::uint64_t base_upper32 = tss_addr >> 32;
 
-    gdt[6] = 0x0000890000000067 | (base_low << 16) | (base_mid << 32) | (base_high << 56);
-    gdt[7] = base_upper32;
-    tss.iomap_base = sizeof(tss);
-    tss.ist[0] = ist.df_stack_top;
-    tss.ist[1] = ist.nmi_stack_top;
-    tss.ist[2] = ist.mc_stack_top;
+    desc.gdt[6] = 0x0000890000000067 | (base_low << 16) | (base_mid << 32) | (base_high << 56);
+    desc.gdt[7] = base_upper32;
+    desc.tss = {};
+    desc.tss.iomap_base = sizeof(desc.tss);
+    desc.tss.ist[0] = ist.df_stack_top;
+    desc.tss.ist[1] = ist.nmi_stack_top;
+    desc.tss.ist[2] = ist.mc_stack_top;
 
     // GDTR requires 10 bytes: 2 bytes limit, 8 bytes base
     #pragma pack(push, 1)
@@ -42,8 +50,8 @@ void oz::x86_64::initGDTR(const IstStacks& ist) {
     } gdtr;
     #pragma pack(pop)
     
-    gdtr.limit = sizeof(gdt) - 1;
-    gdtr.base = reinterpret_cast<std::uint64_t>(gdt);
+    gdtr.limit = sizeof(desc.gdt) - 1;
+    gdtr.base = reinterpret_cast<std::uint64_t>(desc.gdt);
 
     __asm__ volatile("lgdt %[gdtr]" ::[gdtr] "m"(gdtr) : "memory");
 
@@ -71,8 +79,15 @@ void oz::x86_64::initGDTR(const IstStacks& ist) {
     __asm__ volatile("ltr %%ax" :: "a"(TSS_SELECTOR) : "memory");
 }
 
+void oz::x86_64::setKernelStackForCpu(std::uint32_t cpu_id, std::uint64_t rsp) {
+    if (cpu_id >= MAX_CPUS) {
+        oz::kernel_panic("setKernelStackForCpu: cpu_id out of range");
+    }
+    s_per_cpu_desc[cpu_id].tss.rsp0 = rsp;
+}
+
 void oz::x86_64::setKernelStack(std::uint64_t rsp) {
-    tss.rsp0 = rsp;
+    setKernelStackForCpu(0, rsp);
 }
 
 namespace {
@@ -85,6 +100,7 @@ namespace {
         std::uint32_t reserved;
     };
 
+    // SMP classification: post-boot read-only (populated during initIDTR()).
     InterruptDescriptor idt[oz::x86_64::MAX_INTERRUPTS_COUNT];
 }
 
@@ -116,9 +132,9 @@ std::uint8_t oz::x86_64::getIdtEntryIst(std::uint8_t vector) {
     return static_cast<std::uint8_t>(idt[vector].flags & 0x7U);
 }
 
-std::uint64_t oz::x86_64::getTssIst(std::uint8_t ist_index) {
-    if (ist_index == 0 || ist_index > 7) return 0;
-    return tss.ist[ist_index - 1];
+std::uint64_t oz::x86_64::getTssIst(std::uint8_t ist_index, std::uint32_t cpu_id) {
+    if (ist_index == 0 || ist_index > 7 || cpu_id >= MAX_CPUS) return 0;
+    return s_per_cpu_desc[cpu_id].tss.ist[ist_index - 1];
 }
 
 namespace {
@@ -132,6 +148,7 @@ constexpr std::uint32_t  LAPIC_REG_INIT_CNT  = 0x380U;
 constexpr std::uint32_t  LAPIC_REG_CURR_CNT  = 0x390U;
 constexpr std::uint32_t  LAPIC_REG_DIV_CFG   = 0x3E0U;
 
+// SMP classification: post-boot read-only (set once during initLAPIC()).
 volatile std::uint32_t* s_lapic_base = nullptr;
 
 inline volatile std::uint32_t* lapic_reg(std::uint32_t offset) {
@@ -279,6 +296,7 @@ std::uint8_t oz::x86_64::getLocalAPICID() {
     return static_cast<std::uint8_t>(ebx >> 24);
 }
 
+// SMP classification: post-boot read-only (calibrated once on BSP in calibrateTimers()).
 static std::uint64_t s_lapic_ticks_per_us = 100;
 static std::uint64_t s_tsc_ticks_per_us = 1000;
 

@@ -211,7 +211,7 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
     if (loc.domain != nullptr) {
         Scheduler& sched = Kernel::instance().getScheduler();
         SchedDomain* dom = loc.domain;
-        const bool is_current = (dom == sched.current_domain);
+        const bool is_current = (dom == sched.currentDomain());
         SchedNode* old_tail = dom->running_sched;
         if (is_current) {
             CpuLocal& cpu = get_cpu_local();
@@ -232,7 +232,7 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
         dom->running_sched = caller;
         Thread* next = sched.unwindDomain(dom, caller, UnwindReason::Revoked);
         if (is_current) {
-            sched.pending_destruction_decision = {next};
+            sched.setPendingDestructionDecision({next});
         }
         return;
     }
@@ -294,8 +294,8 @@ SchedNode::~SchedNode() {
 
     reset_to_wait_start(/*clear_remaining=*/false);
 
-    if (sched.base_domain.root_sched == this) {
-        sched.base_domain.root_sched = nullptr;
+    if (sched.baseDomain().root_sched == this) {
+        sched.baseDomain().root_sched = nullptr;
     }
 }
 

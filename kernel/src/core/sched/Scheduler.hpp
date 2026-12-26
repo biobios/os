@@ -8,6 +8,7 @@
 #include "core/ipc/Notification.hpp"
 #include "core/sched/CartesianTree.hpp"
 #include "hardware/x86_64.hpp"
+#include <atomic>
 #include <cstdint>
 
 void dprint(const char*);
@@ -39,7 +40,7 @@ struct LeafDetachResult {
 
 class Scheduler {
 private:
-    std::uint64_t next_thread_id = 1;
+    std::atomic<std::uint64_t> next_thread_id{1};
 
     void detachIrqDomainNodes(SchedDomain* dom, SchedNode*& notify_s);
     DispatchDecision handleExpiredRoot(
@@ -48,15 +49,25 @@ private:
 public:
     Scheduler() = default;
 
-    std::uint64_t allocateThreadId() { return next_thread_id++; }
+    std::uint64_t allocateThreadId() {
+        return next_thread_id.fetch_add(1, std::impl::memory_order::relaxed);
+    }
 
-    SchedDomain  base_domain{};
-    SchedDomain* current_domain{&base_domain};
-    DispatchDecision pending_destruction_decision{};
+    SchedDomain& baseDomain() { return get_cpu_local().sched.base_domain; }
+    const SchedDomain& baseDomain() const { return get_cpu_local().sched.base_domain; }
+    SchedDomain*& currentDomain() { return get_cpu_local().sched.current_domain; }
+    SchedDomain* currentDomain() const { return get_cpu_local().sched.current_domain; }
+    DispatchDecision& pendingDestructionDecision() {
+        return get_cpu_local().sched.pending_destruction_decision;
+    }
+    void setPendingDestructionDecision(DispatchDecision d) {
+        get_cpu_local().sched.pending_destruction_decision = d;
+    }
 
     DispatchDecision takePendingDestructionDecision() {
-        DispatchDecision d = pending_destruction_decision;
-        pending_destruction_decision = {};
+        DispatchDecision& pending = get_cpu_local().sched.pending_destruction_decision;
+        DispatchDecision d = pending;
+        pending = {};
         return d;
     }
 

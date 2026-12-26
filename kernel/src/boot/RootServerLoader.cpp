@@ -454,10 +454,10 @@ void setup_execution_control_caps(Thread* init_thread,
     root_sched_ptr->set_remaining_time(~0ULL);
     root_sched_ptr->thread = init_thread;
     init_thread->own_sched = root_sched_ptr;
-    scheduler.base_domain = SchedDomain{};
-    scheduler.base_domain.root_sched = root_sched_ptr;
-    scheduler.current_domain = &scheduler.base_domain;
-    scheduler.base_domain.push_leaf(nullptr, root_sched_ptr);
+    scheduler.baseDomain() = SchedDomain{};
+    scheduler.baseDomain().root_sched = root_sched_ptr;
+    scheduler.currentDomain() = &scheduler.baseDomain();
+    scheduler.baseDomain().push_leaf(nullptr, root_sched_ptr);
     *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(nullptr, CapRights::ALL, std::move(root_sched));
     auto root_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE));
     if (!root_sched_ref) {

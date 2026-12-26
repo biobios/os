@@ -46,7 +46,7 @@ RefPtr<SchedNode> SchedDomain::pop_leaf(SchedNode* leaf, bool orphan_thread) {
 }
 
 void Scheduler::rearmLapicTimerFromCartesianRoot() {
-    SchedNode* root = current_domain->cartesian_root;
+    SchedNode* root = currentDomain()->cartesian_root;
     if (root && !root->is_infinite) {
         std::uint64_t eff = root->get_effective_remaining();
         if (eff == 0) {
@@ -75,19 +75,20 @@ std::uint64_t Scheduler::computeElapsedUs(
 }
 
 std::uint64_t Scheduler::chargeAndPause(Thread* cur, std::uint64_t now) {
+    SchedDomain* dom = currentDomain();
     std::uint64_t elapsed_us = 0;
     if (cur && cur->last_switched_in != 0 && now >= cur->last_switched_in) {
         std::uint64_t delta_tsc = now - cur->last_switched_in;
         elapsed_us = computeElapsedUs(
-            current_domain->fractional_tsc, delta_tsc, &current_domain->fractional_tsc);
+            dom->fractional_tsc, delta_tsc, &dom->fractional_tsc);
 
         cur->total_cpu_tsc += delta_tsc;
     }
     if (cur) {
         cur->last_switched_in = 0;
     }
-    if (current_domain->cartesian_root && elapsed_us > 0) {
-        current_domain->cartesian_root->lazy_delta += elapsed_us;
+    if (dom->cartesian_root && elapsed_us > 0) {
+        dom->cartesian_root->lazy_delta += elapsed_us;
     }
     return elapsed_us;
 }
@@ -111,10 +112,10 @@ DispatchDecision Scheduler::pushIrqDomain(
 
     SchedDomain* dom = &irq->domain;
     dom->reset_runtime_state();
-    dom->prev_domain = current_domain;
+    dom->prev_domain = currentDomain();
     dom->root_sched = &irq->virtual_sched;
     dom->owner_irq = irq;
-    current_domain = dom;
+    currentDomain() = dom;
 
     SchedNode* v_irq = &irq->virtual_sched;
     if (!target_sched->caller_cslot.is_null()) {
@@ -176,7 +177,7 @@ Thread* Scheduler::finishAndPopIrqDomain(SchedDomain* dom, SchedNode* notify_s) 
 
     detachIrqDomainNodes(dom, notify_s);
 
-    current_domain = dom->prev_domain ? dom->prev_domain : &base_domain;
+    currentDomain() = dom->prev_domain ? dom->prev_domain : &baseDomain();
     dom->reset_runtime_state();
 
     complete_irq_domain_exit(irq, notify_s);
@@ -206,7 +207,7 @@ Thread* Scheduler::unwindDomain(
         return nullptr;
     }
     (void)reason;
-    const bool is_current = (dom == current_domain);
+    const bool is_current = (dom == currentDomain());
     RefPtr<SchedNode> cur_caller = caller_s ? ref_from_this(caller_s) : RefPtr<SchedNode>{};
     RefPtr<SchedNode> notify_pin = unwound_callee ? ref_from_this(unwound_callee) : RefPtr<SchedNode>{};
     while (cur_caller != nullptr) {
@@ -267,10 +268,10 @@ LeafSchedNodeKind Scheduler::classifyLeafSchedNode(SchedNode* node) const {
         return LeafSchedNodeKind::NotLeaf;
     }
     SchedNodeChainLocation loc = locate_sched_node_chain(node);
-    if (loc.domain != nullptr && loc.domain == current_domain && loc.domain->running_sched == node) {
+    if (loc.domain != nullptr && loc.domain == currentDomain() && loc.domain->running_sched == node) {
         return LeafSchedNodeKind::CurrentDomainRunning;
     }
-    if (loc.domain != nullptr && loc.domain != current_domain && loc.domain->running_sched == node) {
+    if (loc.domain != nullptr && loc.domain != currentDomain() && loc.domain->running_sched == node) {
         return LeafSchedNodeKind::PausedDomainRunning;
     }
     if (loc.frozen_root != nullptr && loc.frozen_root != node && loc.frozen_root->tail_sched == node) {
@@ -291,7 +292,7 @@ LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
         return {};
     }
     SchedNodeChainLocation loc = locate_sched_node_chain(node);
-    if (loc.domain != nullptr && loc.domain == current_domain && loc.domain->running_sched == node) {
+    if (loc.domain != nullptr && loc.domain == currentDomain() && loc.domain->running_sched == node) {
         CpuLocal& cpu = get_cpu_local();
         Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                ? cpu.current_thread
@@ -300,11 +301,11 @@ LeafDetachResult Scheduler::detachAndUnwindLeafSchedNode(
         RefPtr<SchedNode> caller_s = loc.domain->pop_leaf(node, orphan_thread);
         Thread* next = unwindDomain(loc.domain, caller_s.get(), reason);
         if (set_pending_decision) {
-            pending_destruction_decision = {next};
+            setPendingDestructionDecision({next});
         }
         return {LeafDetachStatus::UnwoundCurrentDomain, next};
     }
-    if (loc.domain != nullptr && loc.domain != current_domain && loc.domain->running_sched == node) {
+    if (loc.domain != nullptr && loc.domain != currentDomain() && loc.domain->running_sched == node) {
         RefPtr<SchedNode> caller_s = loc.domain->pop_leaf(node, orphan_thread);
         unwindDomain(loc.domain, caller_s.get(), reason);
         return {LeafDetachStatus::UnwoundPausedDomain, nullptr};
@@ -324,13 +325,13 @@ Thread* Scheduler::popSchedNodeAndReturnToCaller(
     bool orphan_node)
 {
     (void)chargeAndPause(current, now);
-    RefPtr<SchedNode> caller_s = current_domain->pop_leaf(node, orphan_node);
-    return unwindDomain(current_domain, caller_s.get(), reason);
+    RefPtr<SchedNode> caller_s = currentDomain()->pop_leaf(node, orphan_node);
+    return unwindDomain(currentDomain(), caller_s.get(), reason);
 }
 
 void Scheduler::unlinkPausedDomain(SchedDomain* d) {
-    if (!d || d == &base_domain) return;
-    SchedDomain* curr = current_domain;
+    if (!d || d == &baseDomain()) return;
+    SchedDomain* curr = currentDomain();
     while (curr && curr->prev_domain != d) {
         curr = curr->prev_domain;
     }
@@ -383,7 +384,7 @@ DispatchDecision Scheduler::handleExpiredRoot(
 
 DispatchDecision Scheduler::resolveCurrentDispatch(
     Thread* prev_cur, SchedNode* prev_sched, DispatchDecision pending) {
-    SchedDomain* dom = current_domain;
+    SchedDomain* dom = currentDomain();
     CpuLocal& cpu = get_cpu_local();
 
     if (pending.next == nullptr &&
@@ -440,7 +441,7 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
 }
 
 SchedNode* Scheduler::spliceFrozenSubchain(SchedNode* caller_s, SchedNode* frozen_root) {
-    SchedDomain* dom = current_domain;
+    SchedDomain* dom = currentDomain();
     SchedNode* true_target = frozen_root->tail_sched ? frozen_root->tail_sched : frozen_root;
 
     frozen_root->caller_sched = caller_s;
@@ -481,7 +482,7 @@ Thread* Scheduler::prepareRootSchedNodeResume(SchedNode* rb) {
     if (!rb->is_dispatch_ready()) return nullptr;
     if (!actual_target) return nullptr;
 
-    SchedDomain* dom = current_domain;
+    SchedDomain* dom = currentDomain();
     dom->push_leaf(nullptr, rb);
 
     rearmLapicTimerFromCartesianRoot();
@@ -494,7 +495,7 @@ DispatchDecision Scheduler::tick() {
         return {nullptr};
     }
 
-    SchedDomain* dom = current_domain;
+    SchedDomain* dom = currentDomain();
     std::uint64_t now = oz::x86_64::rdtsc();
 
     if (dom->cartesian_root) {

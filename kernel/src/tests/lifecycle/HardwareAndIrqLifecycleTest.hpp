@@ -1,5 +1,6 @@
 #pragma once
 
+#include "arch/x86_64/MmuOps.hpp"
 #include "tests/lifecycle/LifecycleTestSupport.hpp"
 #include "core/cap/Capability.hpp"
 #include "core/cap/CapOperations.hpp"
@@ -658,6 +659,25 @@ namespace oz {
             flush_tlb_if_pending();
             LC_CHECK_FALSE(get_cpu_local().tlb_flush_pending);
             get_cpu_local().tlb_flush_pending = saved_pending;
+        }
+
+        // Per-CPU TSS/IST, Scheduler execution state, atomic thread IDs, and MmuOps
+        {
+            LC_CHECK_FALSE(oz::x86_64::getTssIst(1, 0) != oz::getDfIstStackTop());
+            LC_CHECK_FALSE(oz::x86_64::getTssIst(2, 0) != oz::getNmiIstStackTop());
+            LC_CHECK_FALSE(oz::x86_64::getTssIst(3, 0) != oz::getMcIstStackTop());
+            LC_CHECK_FALSE(oz::x86_64::getTssIst(1, oz::x86_64::MAX_CPUS) != 0);
+
+            Scheduler& sched = Kernel::instance().getScheduler();
+            LC_CHECK_FALSE(&sched.baseDomain() != &get_cpu_local().sched.base_domain);
+
+            std::uint64_t tid1 = sched.allocateThreadId();
+            std::uint64_t tid2 = sched.allocateThreadId();
+            LC_CHECK_FALSE(tid2 != tid1 + 1);
+
+            PhysFrame active_pml4{};
+            LC_CHECK_FALSE(!PhysFrame::try_from_raw(oz::x86_64::readCR3() & ~PAGE_MASK, active_pml4));
+            LC_CHECK_FALSE(!oz::arch::is_address_space_active(active_pml4));
         }
     }
 

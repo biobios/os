@@ -2,6 +2,9 @@
 
 namespace oz {
 
+// SMP classification (runtime-mutable, single-core BSP in Issue 0125):
+// - g_dead_head / g_dead_tail / g_in_drain: move to CpuLocal per-CPU drain state (Issue 0138).
+// - g_revoke_root: move to per-CPU + pre-order revoke (Issue 0139).
 static CdtRoot       g_revoke_root{};
 static ObjectHeader* g_dead_head = nullptr;
 static ObjectHeader* g_dead_tail = nullptr;

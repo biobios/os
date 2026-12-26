@@ -55,7 +55,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     }
     SchedNodeChainLocation loc_a = locate_sched_node_chain(caller_node);
     const bool a_is_active_leaf = (loc_a.domain != nullptr &&
-                                   loc_a.domain == sched.current_domain &&
+                                   loc_a.domain == sched.currentDomain() &&
                                    loc_a.domain->running_sched == caller_node);
     const bool a_is_standalone_wait = (caller_node->get_state() == SchedNodeState::WAIT_START &&
                                        !caller_node->is_frozen_root() &&
@@ -126,7 +126,7 @@ InvocationOutcome sys_sched_node_switch_handler(
     if (callee_node->is_frozen_root()) {
         sched.spliceFrozenSubchain(caller_node, callee_node);
     } else {
-        sched.current_domain->push_leaf(caller_node, callee_node);
+        sched.currentDomain()->push_leaf(caller_node, callee_node);
     }
     // Return payloadOnly(0) so finalize_kernel_invocation writes immediate success to cur
     // before resolveCurrentDispatch switches to callee's tail or immediately unwinds back to A.
@@ -202,7 +202,7 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, CapSlot& receiver_
                 }
                 remaining_us = node->get_effective_remaining();
                 Scheduler& sched = Kernel::instance().getScheduler();
-                if (loc.domain != nullptr && loc.domain == sched.current_domain &&
+                if (loc.domain != nullptr && loc.domain == sched.currentDomain() &&
                     ctx != nullptr && ctx->last_switched_in != 0) {
                     const std::uint64_t now = oz::x86_64::rdtsc();
                     if (now >= ctx->last_switched_in) {

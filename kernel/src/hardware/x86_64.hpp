@@ -1,8 +1,10 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 namespace oz::x86_64 {
 
+inline constexpr std::size_t MAX_CPUS = 64;
 constexpr std::uint64_t MAX_INTERRUPTS_COUNT = 256;
 
 constexpr std::uint32_t MSR_EFER = 0xC0000080;
@@ -86,12 +88,13 @@ struct IstStacks {
     std::uint64_t mc_stack_top{0};
 };
 
-void initGDTR(const IstStacks& ist);
+void initGDTR(const IstStacks& ist, std::uint32_t cpu_id = 0);
+void setKernelStackForCpu(std::uint32_t cpu_id, std::uint64_t rsp);
 void setKernelStack(std::uint64_t rsp);
 void setInterruptDescriptor(std::uint8_t index, void* handler, std::uint8_t ist = 0);
 void initIDTR(void* const (&trap_stubs)[MAX_INTERRUPTS_COUNT]);
 std::uint8_t getIdtEntryIst(std::uint8_t vector);
-std::uint64_t getTssIst(std::uint8_t ist_index);
+std::uint64_t getTssIst(std::uint8_t ist_index, std::uint32_t cpu_id = 0);
 __attribute__((no_caller_saved_registers))
 void notifyEndOfInterrupt();
 void setPageMap(const void* map);

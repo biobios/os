@@ -6,6 +6,7 @@
 
 namespace oz {
 
+// SMP classification: static backing array; per-IRQHandler mutable state is protected by Rank 2 object lock (Issue 0140).
 IRQHandler g_irq_handlers[256];
 
 IRQHandler::~IRQHandler() {
@@ -61,7 +62,7 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
         return;
     }
 
-    const bool is_current = (sched->current_domain == &owner->domain);
+    const bool is_current = (sched->currentDomain() == &owner->domain);
     if (is_current) {
         const std::uint64_t now = oz::x86_64::rdtsc();
         CpuLocal& cpu = get_cpu_local();
@@ -70,7 +71,7 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
                                : (owner->domain.running_sched ? owner->domain.running_sched->thread : nullptr);
         (void)sched->chargeAndPause(charge_t, now);
         Thread* next = sched->finishAndPopIrqDomain(&owner->domain, target);
-        sched->pending_destruction_decision = {next};
+        sched->setPendingDestructionDecision({next});
     } else {
         sched->finishPausedIrqDomain(&owner->domain, target);
     }
@@ -78,6 +79,9 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
 
 namespace irq {
 
+// SMP classification:
+// - dispatch_table: runtime-mutable (register/unregister synchronized via Rank 2 lock in Issue 0140).
+// - unblock_fn: post-boot read-only (set once during Kernel::initSyscallAndStubs()).
 static IRQHandler* dispatch_table[256] = {};
 static void (*unblock_fn)(Thread*) = nullptr;
 

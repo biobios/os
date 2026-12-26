@@ -72,11 +72,16 @@ std::uint64_t getMcIstStackTop() {
 }
 
 void initCpuLocal() {
-    g_bsp_cpu_local = CpuLocal{};
-    g_bsp_cpu_local.self = &g_bsp_cpu_local;
+    g_bsp_cpu_local.scratch_user_rsp = 0;
     g_bsp_cpu_local.kernel_stack_top = arch::get_bsp_kernel_stack_top();
+    g_bsp_cpu_local.current_trap_frame_end = 0;
+    g_bsp_cpu_local.current_thread = nullptr;
+    g_bsp_cpu_local.self = &g_bsp_cpu_local;
     g_bsp_cpu_local.kernel_cr3 = kernel_virt_to_phys(getMasterPML4()).raw();
     g_bsp_cpu_local.cpu_id = 0;
+    g_bsp_cpu_local.in_idle = false;
+    g_bsp_cpu_local.tlb_flush_pending = false;
+    g_bsp_cpu_local.sched.reset();
 
     arch::init_cpu_local_msrs(&g_bsp_cpu_local);
 }
@@ -170,7 +175,7 @@ void initCpuLocal() {
     Scheduler& sched = Kernel::instance().getScheduler();
     while (true) {
         arch::disable_interrupts();
-        SchedNode* rb = sched.base_domain.root_sched;
+        SchedNode* rb = get_cpu_local().sched.base_domain.root_sched;
         if (rb && rb->is_dispatch_ready() && rb->has_remaining_time()) {
             Thread* next = sched.prepareRootSchedNodeResume(rb);
             if (next) {

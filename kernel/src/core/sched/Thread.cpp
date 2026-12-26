@@ -69,7 +69,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
 
     bool self_leaf_handback = (cur != nullptr && cur == leaf &&
                                b != nullptr && sched != nullptr &&
-                               sched->current_domain->running_sched == b);
+                               sched->currentDomain()->running_sched == b);
     if (b != nullptr) {
         if (b->get_state() == SchedNodeState::WAIT_RETURN || b->is_frozen_root()) {
             return SYS_ERR_BUSY;
@@ -210,7 +210,7 @@ bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision) {
                         if (t == cpu.current_thread && t->last_switched_in != 0) {
                             sched->chargeAndPause(t, now);
                         }
-                        sched->pending_destruction_decision = {safe_caller};
+                        sched->setPendingDestructionDecision({safe_caller});
                     }
                 } else if (!safe_caller || !safe_caller->is_dispatchable()) {
                     if (sched) {
@@ -241,8 +241,8 @@ Thread::~Thread() {
     }
 
     Scheduler* sched = g_scheduler_ptr;
-    if (sched && sched->pending_destruction_decision.next == this) {
-        sched->pending_destruction_decision = {};
+    if (sched && sched->pendingDestructionDecision().next == this) {
+        sched->setPendingDestructionDecision({});
     }
 
     CpuLocal& cpu = get_cpu_local();
@@ -263,8 +263,8 @@ Thread::~Thread() {
                       /*orphan_thread=*/true, /*set_pending_decision=*/is_self)
                 : LeafDetachResult{};
             if (res.status == LeafDetachStatus::NotLeaf && is_self &&
-                sched->pending_destruction_decision.next == nullptr) {
-                sched->pending_destruction_decision = {nullptr};
+                sched->pendingDestructionDecision().next == nullptr) {
+                sched->setPendingDestructionDecision({nullptr});
             }
         }
     }

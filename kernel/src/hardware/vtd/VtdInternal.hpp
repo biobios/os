@@ -186,6 +186,11 @@ struct FstsReg {
 };
 
 // Shared state defined in VtdInit.cpp
+// SMP classification:
+// - Post-boot read-only: g_drhd_count, g_iommu_enabled, g_iommu_pt_levels, g_iommu_aw_bits,
+//   g_iommu_caching_mode, g_iommu_non_coherent, g_iommu_has_rwbf, g_max_domains.
+// - Mixed: g_drhds (topology/table pointers post-boot read-only; QI/IRTE runtime state
+//   protected by Rank 7 hardware leaf lock in Issue 0140+).
 extern DrhdUnit      g_drhds[MAX_DRHD_UNITS];
 extern std::size_t   g_drhd_count;
 extern bool          g_iommu_enabled;
@@ -197,12 +202,14 @@ extern bool          g_iommu_has_rwbf;
 extern std::uint16_t g_max_domains;
 
 // Shared state defined in VtdInvalidation.cpp
+// SMP classification: runtime-mutable (Rank 7 hardware leaf lock in Issue 0140+).
 extern bool g_context_cache_flush_pending;
 extern bool g_iotlb_flush_pending;
 extern bool g_iec_flush_pending;
 extern bool g_wbf_pending;
 
 // Shared state defined in VtdDomain.cpp
+// SMP classification: runtime-mutable (Rank 7 hardware leaf lock in Issue 0140+).
 extern std::uint64_t g_did_bitmap[DID_BITMAP_WORDS];
 extern std::uint64_t g_pending_free_did_bitmap[DID_BITMAP_WORDS];
 

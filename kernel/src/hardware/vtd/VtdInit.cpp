@@ -12,6 +12,11 @@
 
 namespace oz::iommu::detail {
 
+// SMP classification:
+// - Post-boot read-only: g_drhd_count, g_iommu_enabled, g_iommu_pt_levels, g_iommu_aw_bits,
+//   g_iommu_caching_mode, g_iommu_non_coherent, g_iommu_has_rwbf, g_max_domains.
+// - Mixed: g_drhds (topology/table pointers post-boot read-only; QI/IRTE runtime fields
+//   protected by Rank 7 hardware leaf lock in Issue 0140+).
 DrhdUnit      g_drhds[MAX_DRHD_UNITS]{};
 std::size_t   g_drhd_count         = 0;
 bool          g_iommu_enabled      = false;
