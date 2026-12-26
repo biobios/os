@@ -45,15 +45,62 @@ namespace {
 
     BlockHeader* block_list_head = nullptr;
     BlockHeader* block_list_tail = nullptr;
-    
-    [[maybe_unused]] static constexpr std::uint32_t CAP_SELF_VSPACE = 0;
-    [[maybe_unused]] static constexpr std::uint32_t CAP_RAM_SLOT = 240;
 
     // Helper to check if block B immediately follows block A in virtual address space
     inline bool are_physically_adjacent(const BlockHeader* a, const BlockHeader* b) {
         if (!a || !b) return false;
         const auto* a_end = reinterpret_cast<const std::uint8_t*>(a) + sizeof(BlockHeader) + a->size;
         return a_end == reinterpret_cast<const std::uint8_t*>(b);
+    }
+
+    BlockHeader* split_block(BlockHeader* block, std::size_t size) {
+        if (block->size < size + sizeof(BlockHeader) + 16) {
+            return nullptr;
+        }
+        std::size_t remaining_size = block->size - size - sizeof(BlockHeader);
+        auto* next_block = reinterpret_cast<BlockHeader*>(
+            reinterpret_cast<std::uint8_t*>(block) + sizeof(BlockHeader) + size
+        );
+        next_block->size = remaining_size;
+        next_block->is_free = true;
+        next_block->magic = BLOCK_MAGIC;
+        next_block->next = block->next;
+        next_block->prev = block;
+        if (block->next) {
+            block->next->prev = next_block;
+        } else {
+            block_list_tail = next_block;
+        }
+        block->next = next_block;
+        block->size = size;
+        return next_block;
+    }
+
+    BlockHeader* append_and_coalesce(void* raw_chunk, std::size_t alloc_bytes) {
+        auto* new_chunk = reinterpret_cast<BlockHeader*>(raw_chunk);
+        new_chunk->size = alloc_bytes - sizeof(BlockHeader);
+        new_chunk->is_free = true;
+        new_chunk->magic = BLOCK_MAGIC;
+        new_chunk->next = nullptr;
+        new_chunk->prev = block_list_tail;
+
+        if (block_list_tail) {
+            block_list_tail->next = new_chunk;
+        } else {
+            block_list_head = new_chunk;
+        }
+        block_list_tail = new_chunk;
+
+        if (new_chunk->prev && new_chunk->prev->magic == BLOCK_MAGIC && new_chunk->prev->is_free &&
+            are_physically_adjacent(new_chunk->prev, new_chunk)) {
+            BlockHeader* prev_block = new_chunk->prev;
+            prev_block->size += sizeof(BlockHeader) + new_chunk->size;
+            prev_block->next = nullptr;
+            block_list_tail = prev_block;
+            new_chunk->magic = 0;
+            new_chunk = prev_block;
+        }
+        return new_chunk;
     }
 }
 
@@ -67,25 +114,7 @@ void* malloc(std::size_t size) {
     BlockHeader* curr = block_list_head;
     while (curr) {
         if (curr->magic == BLOCK_MAGIC && curr->is_free && curr->size >= size) {
-            // Split block if remaining space can hold a new BlockHeader + at least 16 bytes payload
-            if (curr->size >= size + sizeof(BlockHeader) + 16) {
-                std::size_t remaining_size = curr->size - size - sizeof(BlockHeader);
-                auto* new_block = reinterpret_cast<BlockHeader*>(
-                    reinterpret_cast<std::uint8_t*>(curr) + sizeof(BlockHeader) + size
-                );
-                new_block->size = remaining_size;
-                new_block->is_free = true;
-                new_block->magic = BLOCK_MAGIC;
-                new_block->next = curr->next;
-                new_block->prev = curr;
-                if (curr->next) {
-                    curr->next->prev = new_block;
-                } else {
-                    block_list_tail = new_block;
-                }
-                curr->next = new_block;
-                curr->size = size;
-            }
+            split_block(curr, size);
             curr->is_free = false;
             return reinterpret_cast<void*>(reinterpret_cast<std::uint8_t*>(curr) + sizeof(BlockHeader));
         }
@@ -101,47 +130,8 @@ void* malloc(std::size_t size) {
     auto acquire_res = oz::get_heap_provider()->acquire_pages(pages);
     if (!acquire_res.is_ok()) return nullptr;
 
-    auto* new_chunk = reinterpret_cast<BlockHeader*>(acquire_res.value());
-
-    new_chunk->size = alloc_bytes - sizeof(BlockHeader);
-    new_chunk->is_free = true;
-    new_chunk->magic = BLOCK_MAGIC;
-    new_chunk->next = nullptr;
-    new_chunk->prev = block_list_tail;
-
-    if (block_list_tail) {
-        block_list_tail->next = new_chunk;
-    } else {
-        block_list_head = new_chunk;
-    }
-    block_list_tail = new_chunk;
-
-    // Check if new chunk can be coalesced with previous adjacent free block
-    if (new_chunk->prev && new_chunk->prev->magic == BLOCK_MAGIC && new_chunk->prev->is_free &&
-        are_physically_adjacent(new_chunk->prev, new_chunk)) {
-        BlockHeader* prev_block = new_chunk->prev;
-        prev_block->size += sizeof(BlockHeader) + new_chunk->size;
-        prev_block->next = nullptr;
-        block_list_tail = prev_block;
-        new_chunk->magic = 0;
-        new_chunk = prev_block;
-    }
-
-    // Split block if remaining space is sufficient
-    if (new_chunk->size >= size + sizeof(BlockHeader) + 16) {
-        std::size_t remaining_size = new_chunk->size - size - sizeof(BlockHeader);
-        auto* split_block = reinterpret_cast<BlockHeader*>(
-            reinterpret_cast<std::uint8_t*>(new_chunk) + sizeof(BlockHeader) + size
-        );
-        split_block->size = remaining_size;
-        split_block->is_free = true;
-        split_block->magic = BLOCK_MAGIC;
-        split_block->next = nullptr;
-        split_block->prev = new_chunk;
-        new_chunk->next = split_block;
-        block_list_tail = split_block;
-        new_chunk->size = size;
-    }
+    BlockHeader* new_chunk = append_and_coalesce(acquire_res.value(), alloc_bytes);
+    split_block(new_chunk, size);
 
     new_chunk->is_free = false;
     return reinterpret_cast<void*>(reinterpret_cast<std::uint8_t*>(new_chunk) + sizeof(BlockHeader));
@@ -229,40 +219,12 @@ void* aligned_alloc(std::size_t alignment, std::size_t size) {
             if (find_aligned_offset(curr, new_hdr_addr, payload_addr)) {
                 if (new_hdr_addr != reinterpret_cast<std::uintptr_t>(curr)) {
                     std::size_t front_payload_size = new_hdr_addr - reinterpret_cast<std::uintptr_t>(curr) - sizeof(BlockHeader);
-                    auto* new_block = reinterpret_cast<BlockHeader*>(new_hdr_addr);
-                    new_block->size = curr->size - (new_hdr_addr - reinterpret_cast<std::uintptr_t>(curr));
-                    new_block->is_free = true;
-                    new_block->magic = BLOCK_MAGIC;
-                    new_block->next = curr->next;
-                    new_block->prev = curr;
-                    if (curr->next) {
-                        curr->next->prev = new_block;
-                    } else {
-                        block_list_tail = new_block;
-                    }
-                    curr->next = new_block;
-                    curr->size = front_payload_size;
-                    curr = new_block;
+                    BlockHeader* aligned_block = split_block(curr, front_payload_size);
+                    if (!aligned_block) return nullptr;
+                    curr = aligned_block;
                 }
 
-                if (curr->size >= size + sizeof(BlockHeader) + 16) {
-                    std::size_t remaining_size = curr->size - size - sizeof(BlockHeader);
-                    auto* split_block = reinterpret_cast<BlockHeader*>(
-                        reinterpret_cast<std::uint8_t*>(curr) + sizeof(BlockHeader) + size
-                    );
-                    split_block->size = remaining_size;
-                    split_block->is_free = true;
-                    split_block->magic = BLOCK_MAGIC;
-                    split_block->next = curr->next;
-                    split_block->prev = curr;
-                    if (curr->next) {
-                        curr->next->prev = split_block;
-                    } else {
-                        block_list_tail = split_block;
-                    }
-                    curr->next = split_block;
-                    curr->size = size;
-                }
+                split_block(curr, size);
                 curr->is_free = false;
                 return reinterpret_cast<void*>(payload_addr);
             }
@@ -278,30 +240,7 @@ void* aligned_alloc(std::size_t alignment, std::size_t size) {
     auto acquire_res = oz::get_heap_provider()->acquire_pages(pages);
     if (!acquire_res.is_ok()) return nullptr;
 
-    auto* new_chunk = reinterpret_cast<BlockHeader*>(acquire_res.value());
-
-    new_chunk->size = alloc_bytes - sizeof(BlockHeader);
-    new_chunk->is_free = true;
-    new_chunk->magic = BLOCK_MAGIC;
-    new_chunk->next = nullptr;
-    new_chunk->prev = block_list_tail;
-
-    if (block_list_tail) {
-        block_list_tail->next = new_chunk;
-    } else {
-        block_list_head = new_chunk;
-    }
-    block_list_tail = new_chunk;
-
-    if (new_chunk->prev && new_chunk->prev->magic == BLOCK_MAGIC && new_chunk->prev->is_free &&
-        are_physically_adjacent(new_chunk->prev, new_chunk)) {
-        BlockHeader* prev_block = new_chunk->prev;
-        prev_block->size += sizeof(BlockHeader) + new_chunk->size;
-        prev_block->next = nullptr;
-        block_list_tail = prev_block;
-        new_chunk->magic = 0;
-        new_chunk = prev_block;
-    }
+    BlockHeader* new_chunk = append_and_coalesce(acquire_res.value(), alloc_bytes);
 
     std::uintptr_t new_hdr_addr = 0;
     std::uintptr_t payload_addr = 0;
@@ -311,40 +250,12 @@ void* aligned_alloc(std::size_t alignment, std::size_t size) {
 
     if (new_hdr_addr != reinterpret_cast<std::uintptr_t>(new_chunk)) {
         std::size_t front_payload_size = new_hdr_addr - reinterpret_cast<std::uintptr_t>(new_chunk) - sizeof(BlockHeader);
-        auto* new_block = reinterpret_cast<BlockHeader*>(new_hdr_addr);
-        new_block->size = new_chunk->size - (new_hdr_addr - reinterpret_cast<std::uintptr_t>(new_chunk));
-        new_block->is_free = true;
-        new_block->magic = BLOCK_MAGIC;
-        new_block->next = new_chunk->next;
-        new_block->prev = new_chunk;
-        if (new_chunk->next) {
-            new_chunk->next->prev = new_block;
-        } else {
-            block_list_tail = new_block;
-        }
-        new_chunk->next = new_block;
-        new_chunk->size = front_payload_size;
-        new_chunk = new_block;
+        BlockHeader* aligned_block = split_block(new_chunk, front_payload_size);
+        if (!aligned_block) return nullptr;
+        new_chunk = aligned_block;
     }
 
-    if (new_chunk->size >= size + sizeof(BlockHeader) + 16) {
-        std::size_t remaining_size = new_chunk->size - size - sizeof(BlockHeader);
-        auto* split_block = reinterpret_cast<BlockHeader*>(
-            reinterpret_cast<std::uint8_t*>(new_chunk) + sizeof(BlockHeader) + size
-        );
-        split_block->size = remaining_size;
-        split_block->is_free = true;
-        split_block->magic = BLOCK_MAGIC;
-        split_block->next = new_chunk->next;
-        split_block->prev = new_chunk;
-        if (new_chunk->next) {
-            new_chunk->next->prev = split_block;
-        } else {
-            block_list_tail = split_block;
-        }
-        new_chunk->next = split_block;
-        new_chunk->size = size;
-    }
+    split_block(new_chunk, size);
 
     new_chunk->is_free = false;
     return reinterpret_cast<void*>(payload_addr);

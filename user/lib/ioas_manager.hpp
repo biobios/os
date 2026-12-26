@@ -22,16 +22,14 @@ public:
         }
         CapInfo info{};
         if (sys_cap_identify(root_iopt_, &info) != 0 || info.level < 1 || info.level > 4) {
-            sys_cap_delete(root_iopt_);
-            g_slot_allocator.free(root_iopt_);
+            release_iopt_cap(root_iopt_);
             root_iopt_ = INVALID_CAP_ID;
             return false;
         }
         levels_ = info.level;
 
         if (sys_iommu_group_bind_ioas(iommu_group_cap_, root_iopt_) != 0) {
-            sys_cap_delete(root_iopt_);
-            g_slot_allocator.free(root_iopt_);
+            release_iopt_cap(root_iopt_);
             root_iopt_ = INVALID_CAP_ID;
             return false;
         }
@@ -89,6 +87,16 @@ private:
         }
     }
 
+    static void release_iopt_cap(std::uint32_t cap) noexcept {
+        if (cap == INVALID_CAP_ID) return;
+        int res = sys_cap_delete(cap);
+        // sys_cap_delete() already frees the dynamic slot on success (res == 0).
+        // Only reclaim the slot manually if the kernel reports it is already empty.
+        if (res == SYS_ERR_INVALID_CPTR) {
+            g_slot_allocator.free(cap);
+        }
+    }
+
     std::uint32_t ensure_l1(std::uint64_t iova) {
         if (levels_ == 1) return root_iopt_;
 
@@ -104,8 +112,7 @@ private:
                 child_cap = sys_io_pagetable_alloc(ram_cap_, child_lvl);
                 if (child_cap == INVALID_CAP_ID) return INVALID_CAP_ID;
                 if (sys_iopt_map_table(parent_cap, idx, child_cap) != 0) {
-                    sys_cap_delete(child_cap);
-                    g_slot_allocator.free(child_cap);
+                    release_iopt_cap(child_cap);
                     return INVALID_CAP_ID;
                 }
                 insert_cached(child_lvl, prefix, child_cap);
