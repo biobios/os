@@ -120,15 +120,24 @@ static void run_cap_handle_raii_tests() {
         TEST_REPORT("KTEST", "CapHandle reset self-assignment protection", preserved && deleted);
     }
 
-    // 8. Base class pointer polymorphic deletion
+    // 8. Non-polymorphic 16-byte layout & value-type move upcast cleanup
     {
+        static_assert(sizeof(oz::CapHandle) == 16, "CapHandle must be 16 bytes without vptr");
+        static_assert(!__is_polymorphic(oz::CapHandle), "CapHandle must be non-polymorphic");
+        static_assert(sizeof(oz::RecvNotificationHandle) == sizeof(oz::CapHandle));
+        static_assert(sizeof(oz::RecvEndpointHandle) == sizeof(oz::CapHandle));
+        static_assert(sizeof(oz::VSpaceHandle) == sizeof(oz::CapHandle));
+
         std::uint32_t notif_raw = oz::sys_notification_create(oz::CAP_RAM);
-        oz::CapHandle* base_ptr = new oz::RecvNotificationHandle(notif_raw, true);
-        delete base_ptr; // Must invoke virtual ~CapHandle()
+        {
+            oz::RecvNotificationHandle derived(notif_raw, true);
+            oz::CapHandle base_handle(static_cast<oz::CapHandle&&>(derived));
+            (void)base_handle;
+        }
 
         CapInfo info{};
         bool deleted_ok = (oz::sys_cap_identify(notif_raw, &info) != 0);
-        TEST_REPORT("KTEST", "CapHandle base class pointer polymorphic deletion", deleted_ok);
+        TEST_REPORT("KTEST", "CapHandle non-virtual 16B layout & move upcast cleanup", deleted_ok);
     }
 
     // 9. High 64-bit cptr safety (allocator guard)
@@ -150,6 +159,32 @@ static void run_cap_handle_raii_tests() {
         bool ops_ok = (sig_ret == 0 && poll_ret == 0 && lo == 0x999 && hi == 0x888);
 
         TEST_REPORT("KTEST", "CapHandle typed wrapper functionality", created_ok && ops_ok);
+    }
+
+    // 11. root_slot() / cap() depth-12 guard against multi-level CPtr truncation
+    {
+        oz::CapHandle null_h{};
+        oz::CapHandle raw_h = oz::CapHandle::borrow(42);
+        oz::CapHandle root_h = oz::CapHandle::borrow_root_slot(300);
+        oz::CapHandle multi_h = oz::CapHandle::borrow(oz::encode_cptr(0x12345ULL, 20));
+        bool guard_ok = (null_h.root_slot() == 0 && null_h.cap() == 0) &&
+                        (raw_h.root_slot() == 42 && raw_h.cap() == 42) &&
+                        (root_h.root_slot() == 300 && root_h.cap() == 300) &&
+                        (multi_h.root_slot() == oz::INVALID_CAP_ID && multi_h.cap() == oz::INVALID_CAP_ID);
+        TEST_REPORT("KTEST", "CapHandle root_slot/cap multi-level CPtr guard", guard_ok);
+    }
+
+    // 12. ServerContext::get_payload<T>() returns trivially-copyable value via memcpy
+    {
+        oz::ipc::ServerContext ctx{};
+        oz::ipc::PageFaultMessage expected{0xDEAD0000ULL, 0x06ULL, 0x401234ULL, 0x7000FFF0ULL};
+        std::memcpy(ctx.data, &expected, sizeof(expected));
+        auto got = ctx.get_payload<oz::ipc::PageFaultMessage>();
+        bool payload_ok = (got.fault_vaddr == expected.fault_vaddr &&
+                           got.error_code == expected.error_code &&
+                           got.fault_rip == expected.fault_rip &&
+                           got.fault_rsp == expected.fault_rsp);
+        TEST_REPORT("KTEST", "ServerContext::get_payload value-copy integrity", payload_ok);
     }
 }
 
