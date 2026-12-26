@@ -1,4 +1,5 @@
 #include "core/mem/PageTableObject.hpp"
+#include "core/mem/ShadowedPagingOps.hpp"
 #include "core/cap/Capability.hpp"
 #include <oz/SyscallNumbers.hpp>
 #include "core/sched/CpuLocal.hpp"
@@ -8,6 +9,56 @@
 #include <memory>
 
 namespace oz {
+
+namespace {
+
+struct CpuTableShadowTraits {
+    using Body       = PageTableObject::TableBody;
+    using HwTable    = PageTable;
+    using HwFlags    = PageFlags;
+    using Shadow     = PageTableObject::TableShadow;
+    using ShadowData = RefPtr<PageTableObject>;
+
+    static constexpr CapType     SHADOW_CAP_TYPE = CapType::PtTableShadow;
+    static constexpr std::size_t ENTRY_COUNT     = PageTable::ENTRY_COUNT;
+
+    static bool is_shadow_present(const Shadow& s) { return s.is_pt_table_shadow(); }
+    static bool is_shadow_link(const CdtLink* link) { return link->is_pt_table_shadow(); }
+    static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
+        (*hw)[idx].set(target_phys, flags);
+    }
+    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
+        if ((*hw)[idx].isPresent()) {
+            (*hw)[idx].clear();
+            mark_tlb_flush_pending();
+        }
+    }
+};
+
+struct CpuFrameShadowTraits {
+    using Body       = PageTableObject::FrameBody;
+    using HwTable    = PageTable;
+    using HwFlags    = PageFlags;
+    using Shadow     = PageTableObject::FrameShadow;
+    using ShadowData = RefPtr<PciDeviceEntry>;
+
+    static constexpr CapType     SHADOW_CAP_TYPE = CapType::PtFrameShadow;
+    static constexpr std::size_t ENTRY_COUNT     = PageTable::ENTRY_COUNT;
+
+    static bool is_shadow_present(const Shadow& s) { return s.is_pt_frame_shadow(); }
+    static bool is_shadow_link(const CdtLink* link) { return link->is_pt_frame_shadow(); }
+    static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
+        (*hw)[idx].set(target_phys, flags);
+    }
+    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
+        if ((*hw)[idx].isPresent()) {
+            (*hw)[idx].clear();
+            mark_tlb_flush_pending();
+        }
+    }
+};
+
+} // namespace
 
 void mark_tlb_flush_pending() {
     get_cpu_local().tlb_flush_pending = true;
@@ -63,61 +114,54 @@ void PageTableObject::evict_pml4_from_cr3() {
     }
 }
 
-int PageTableObject::map_child_table(std::uint64_t idx, CapSlot* child_slot) {
-    if (level_ == 1 || !child_slot) return static_cast<int>(SYS_ERR_INVALID);
+int PageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
+    if (level_ == 1 || !child_slot) return SYS_ERR_INVALID;
     const auto* child = child_slot->as<PageTableData>();
-    if (!child) return static_cast<int>(SYS_ERR_INVALID);
+    if (!child) return SYS_ERR_INVALID;
 
     auto* child_pt = child->self_pt.get();
-    if (!child_pt || level_ != child_pt->level() + 1) return static_cast<int>(SYS_ERR_INVALID);
-    if (level_ == 4 && idx >= 256) return static_cast<int>(SYS_ERR_INVALID);
-    if (idx >= 512) return static_cast<int>(SYS_ERR_INVALID);
+    if (!child_pt || level_ != child_pt->level() + 1) return SYS_ERR_INVALID;
 
-    PageTable* hw = &table_body()->hw;
-    TableShadow* shadow = &table_shadow_slots()[idx];
-    if ((*hw)[idx].isPresent() || shadow->is_pt_table_shadow()) {
-        return static_cast<int>(SYS_ERR_BUSY);
-    }
+    std::size_t valid_idx = 0;
+    if (!validate_index(idx, valid_idx)) return SYS_ERR_INVALID;
 
     // Intermediate page table entries stay Present | User | Writable (no NX propagation);
     // effective R/W/X/CacheDisable permissions are enforced solely at L1 leaf frames.
     PageFlags pflags = PageFlags::Present | PageFlags::User | PageFlags::Writable;
 
-    (*hw)[idx].set(child_pt->phys_addr(), pflags);
-
-    *shadow = child_slot->create_child_leaf<RefPtr<PageTableObject>>(
-        CapType::PtTableShadow, static_cast<std::uint16_t>(idx), child->self_pt);
-
-    return 0;
+    return ShadowedPagingOps<CpuTableShadowTraits>::map_shadow_entry(
+        &table_body()->hw, table_shadow_slots(), valid_idx,
+        child_pt->phys_addr(), pflags, child_slot, child->self_pt);
 }
 
-int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
-    if (level_ != 1 || pt_idx >= 512 || !frame_slot) return static_cast<int>(SYS_ERR_INVALID);
+int PageTableObject::map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags) {
+    std::size_t valid_idx = 0;
+    if (level_ != 1 || !frame_slot || !validate_index(pt_idx, valid_idx)) return SYS_ERR_INVALID;
     if ((req_flags & ~(MapFrameFlags::WRITABLE | MapFrameFlags::EXECUTABLE | MapFrameFlags::NO_CACHE)) != 0) {
-        return static_cast<int>(SYS_ERR_INVALID);
+        return SYS_ERR_INVALID;
     }
     auto frame_opt = CapSlotRefOf<FrameData>::try_from(frame_slot);
-    if (!frame_opt) return static_cast<int>(SYS_ERR_INVALID);
+    if (!frame_opt) return SYS_ERR_INVALID;
     auto frame = *frame_opt;
     if (!frame.has_right(ObjectRights::Memory::READ)) {
-        return static_cast<int>(SYS_ERR_PERM);
+        return SYS_ERR_PERM;
     }
-    if (page_offset >= frame->page_count) return static_cast<int>(SYS_ERR_INVALID);
+    if (page_offset >= frame->page_count) return SYS_ERR_INVALID;
 
     PageTable* hw = &frame_body()->hw;
-    FrameShadow* shadow = &frame_shadow_slots()[pt_idx];
-    if ((*hw)[pt_idx].isPresent() || shadow->is_pt_frame_shadow()) {
-        return static_cast<int>(SYS_ERR_BUSY);
+    FrameShadow* slots = frame_shadow_slots();
+    if (ShadowedPagingOps<CpuFrameShadowTraits>::is_occupied(hw, slots, valid_idx)) {
+        return SYS_ERR_BUSY;
     }
 
     if ((req_flags & MapFrameFlags::WRITABLE) && !frame.has_right(ObjectRights::Memory::WRITE)) {
-        return static_cast<int>(SYS_ERR_PERM);
+        return SYS_ERR_PERM;
     }
     if ((req_flags & MapFrameFlags::EXECUTABLE) && !frame.has_right(ObjectRights::Memory::EXECUTE)) {
-        return static_cast<int>(SYS_ERR_PERM);
+        return SYS_ERR_PERM;
     }
     if ((req_flags & MapFrameFlags::NO_CACHE) && !frame.has_right(ObjectRights::Memory::NOCACHE)) {
-        return static_cast<int>(SYS_ERR_PERM);
+        return SYS_ERR_PERM;
     }
 
     PageFlags pflags = PageFlags::Present | PageFlags::User;
@@ -137,68 +181,30 @@ int PageTableObject::map_frame(std::uint64_t pt_idx, CapSlot* frame_slot, std::u
     PhysFrame target_phys{};
     if (!PhysFrame::try_from_raw(frame->phys_base, base_frame) ||
         !base_frame.try_next(page_offset, target_phys)) {
-        return static_cast<int>(SYS_ERR_INVALID);
+        return SYS_ERR_INVALID;
     }
-    (*hw)[pt_idx].set(target_phys, pflags);
 
-    *shadow = frame_slot->create_child_leaf<RefPtr<PciDeviceEntry>>(
-        CapType::PtFrameShadow, static_cast<std::uint16_t>(pt_idx), frame->owner_device);
-
-    return 0;
+    return ShadowedPagingOps<CpuFrameShadowTraits>::map_shadow_entry(
+        hw, slots, valid_idx, target_phys, pflags, frame_slot, frame->owner_device);
 }
 
 int PageTableObject::unmap_entry(std::size_t idx) {
-    if (idx >= 512 || (level_ == 4 && idx >= 256)) return static_cast<int>(SYS_ERR_INVALID);
+    std::size_t valid_idx = 0;
+    if (!validate_index(idx, valid_idx)) return SYS_ERR_INVALID;
     if (level_ == 1) {
-        FrameShadow* shadow = &frame_shadow_slots()[idx];
-        if (!shadow->is_pt_frame_shadow()) {
-            return static_cast<int>(SYS_ERR_INVALID);
-        }
-        shadow->reset();
-    } else {
-        TableShadow* shadow = &table_shadow_slots()[idx];
-        if (!shadow->is_pt_table_shadow()) {
-            return static_cast<int>(SYS_ERR_INVALID);
-        }
-        shadow->reset();
+        return ShadowedPagingOps<CpuFrameShadowTraits>::unmap_shadow_entry(
+            frame_shadow_slots(), valid_idx);
     }
-    return 0;
+    return ShadowedPagingOps<CpuTableShadowTraits>::unmap_shadow_entry(
+        table_shadow_slots(), valid_idx);
 }
 
 void pt_table_shadow_release(CdtLink* link) {
-    if (!link || !link->is_pt_table_shadow()) return;
-    auto* node = reinterpret_cast<PageTableObject::TableShadow*>(link);
-
-    std::size_t idx = node->pt_shadow_index();
-    RefPtr<PageTableObject> child_pt = node->take_data();
-
-    if (idx < 512) {
-        PageTable* hw = PageTableObject::TableBody::hw_from_shadow_node(node, idx);
-        if ((*hw)[idx].isPresent()) {
-            (*hw)[idx].clear();
-            mark_tlb_flush_pending();
-        }
-    }
-
-    detail::CdtAccess::clear_fields(node);
+    ShadowedPagingOps<CpuTableShadowTraits>::release_shadow_node(link);
 }
 
 void pt_frame_shadow_release(CdtLink* link) {
-    if (!link || !link->is_pt_frame_shadow()) return;
-    auto* node = reinterpret_cast<PageTableObject::FrameShadow*>(link);
-
-    std::size_t idx = node->pt_shadow_index();
-    RefPtr<PciDeviceEntry> owner_dev = node->take_data();
-
-    if (idx < 512) {
-        PageTable* hw = PageTableObject::FrameBody::hw_from_shadow_node(node, idx);
-        if ((*hw)[idx].isPresent()) {
-            (*hw)[idx].clear();
-            mark_tlb_flush_pending();
-        }
-    }
-
-    detail::CdtAccess::clear_fields(node);
+    ShadowedPagingOps<CpuFrameShadowTraits>::release_shadow_node(link);
 }
 
 } // namespace oz

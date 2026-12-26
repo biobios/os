@@ -54,8 +54,8 @@ public:
         return frame_body()->shadow.slots;
     }
 
-    [[nodiscard]] int map_child_table(std::uint64_t idx, CapSlot* child_slot);
-    [[nodiscard]] int map_frame(std::uint64_t pt_idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags);
+    [[nodiscard]] int map_child_table(std::size_t idx, CapSlot* child_slot);
+    [[nodiscard]] int map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags);
     [[nodiscard]] int unmap_entry(std::size_t idx);
 
     bool validate_index(std::uint64_t idx, std::size_t& out_index) const {
