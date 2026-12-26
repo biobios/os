@@ -4,6 +4,7 @@
 #include "hardware/x86_64.hpp"
 #include "drivers/pci/PCIe.hpp"
 #include "drivers/pci/PciEcamView.hpp"
+#include "drivers/pci/PciEnum.hpp"
 
 #ifndef SIZE_MAX
 #define SIZE_MAX (~static_cast<std::size_t>(0))
@@ -423,55 +424,31 @@ void init(void* rsdp_virt, const BootTableAllocator& alloc) {
     }
 
     // Pre-allocate Context Tables per discovered PCI function (and bridge alias bus)
-    if (mcfg) {
-        std::size_t mcfg_cnt = mcfg->size();
-        for (std::size_t i = 0; i < mcfg_cnt; ++i) {
-            auto* desc = mcfg->getDescription(i);
-            std::uint64_t base_addr = desc->getBaseAddress();
-            if (base_addr == 0 || (base_addr & 0xFFFULL) != 0) continue;
-            std::uint16_t seg = desc->PCISegmentGroupNumber;
-            for (std::uint32_t b = desc->StartPCIBusNumber; b <= desc->EndPCIBusNumber; ++b) {
-                for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                    auto f0_cfg = pci::PciEcamView::from_phys(
-                        PhysAddr::from_raw(desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, 0)));
-                    std::uint16_t f0_vid = f0_cfg.read16(0x00);
-                    if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
+    pci::for_each_mcfg_function(mcfg, [&](const pci::PciFunctionVisit& v) {
+        if (!ensure_context_table(v.segment, v.bus, v.dev, v.func, alloc)) {
+            kernel_panic("IOMMU: failed to pre-allocate Context Table");
+        }
 
-                    std::uint8_t max_func = (f0_cfg.read8(0x0E) & 0x80U) ? 8 : 1;
-                    for (std::uint8_t func = 0; func < max_func; ++func) {
-                        auto cfg = pci::PciEcamView::from_phys(
-                            PhysAddr::from_raw(desc->getEcamPhys(static_cast<std::uint8_t>(b), dev, func)));
-                        std::uint16_t vid = cfg.read16(0x00);
-                        if (vid == 0xFFFFU || vid == 0x0000U) continue;
-
-                        if (!ensure_context_table(seg, static_cast<std::uint8_t>(b), dev, func, alloc)) {
-                            kernel_panic("IOMMU: failed to pre-allocate Context Table");
-                        }
-
-                        // Pre-allocate Context Table for secondary bus of legacy PCI-to-PCI, PCIe-to-PCI(7), or Reverse(8) bridges
-                        std::uint8_t ht = cfg.read8(0x0E) & 0x7FU;
-                        if (ht != 0) {
-                            std::uint8_t pcie_off = 0;
-                            bool has_pcie_cap = cfg.find_std_cap(0x10, pcie_off);
-                            std::uint8_t port_type = 0;
-                            if (has_pcie_cap) {
-                                std::uint16_t pcie_caps = cfg.read16(static_cast<std::uint16_t>(pcie_off + 2));
-                                port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
-                            }
-                            if (!has_pcie_cap || port_type == 7 || port_type == 8) {
-                                std::uint8_t sec_bus = cfg.read8(0x19);
-                                if (sec_bus != 0) {
-                                    if (!ensure_context_table(seg, sec_bus, 0, 0, alloc)) {
-                                        kernel_panic("IOMMU: failed to pre-allocate alias Context Table");
-                                    }
-                                }
-                            }
-                        }
+        // Pre-allocate Context Table for secondary bus of legacy PCI-to-PCI, PCIe-to-PCI(7), or Reverse(8) bridges
+        std::uint8_t ht = v.cfg.read8(0x0E) & 0x7FU;
+        if (ht != 0) {
+            std::uint8_t pcie_off = 0;
+            bool has_pcie_cap = v.cfg.find_std_cap(0x10, pcie_off);
+            std::uint8_t port_type = 0;
+            if (has_pcie_cap) {
+                std::uint16_t pcie_caps = v.cfg.read16(static_cast<std::uint16_t>(pcie_off + 2));
+                port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
+            }
+            if (!has_pcie_cap || port_type == 7 || port_type == 8) {
+                std::uint8_t sec_bus = v.cfg.read8(0x19);
+                if (sec_bus != 0) {
+                    if (!ensure_context_table(v.segment, sec_bus, 0, 0, alloc)) {
+                        kernel_panic("IOMMU: failed to pre-allocate alias Context Table");
                     }
                 }
             }
         }
-    }
+    });
 
     g_iommu_enabled = true;
     flush_iotlb_if_pending();

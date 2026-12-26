@@ -2,6 +2,7 @@
 #include "drivers/pci/PCI.hpp"
 #include "drivers/pci/PCIe.hpp"
 #include "drivers/pci/PciEcamView.hpp"
+#include "drivers/pci/PciEnum.hpp"
 #include "hardware/ACPI.hpp"
 #include "hardware/ACPIUtils.hpp"
 #include "hardware/IOMMU.hpp"
@@ -109,103 +110,80 @@ void DeviceManager::init(void* rsdp_virt) {
         return;
     }
 
-    std::size_t mcfg_cnt = mcfg->size();
-    for (std::size_t m = 0; m < mcfg_cnt; ++m) {
-        auto* desc = mcfg->getDescription(m);
-        std::uint64_t base_addr = desc->getBaseAddress();
-        if (base_addr == 0 || (base_addr & 0xFFFULL) != 0) continue;
-        std::uint16_t seg = desc->PCISegmentGroupNumber;
+    pci::for_each_mcfg_function(mcfg, [&](const pci::PciFunctionVisit& v) {
+        if (device_count_ >= MAX_PCI_DEVICES) {
+            kernel_panic("DeviceManager: MAX_PCI_DEVICES exceeded");
+        }
 
-        for (std::uint32_t bus = desc->StartPCIBusNumber; bus <= desc->EndPCIBusNumber; ++bus) {
-            for (std::uint8_t dev = 0; dev < 32; ++dev) {
-                auto f0_cfg = pci::PciEcamView::from_phys(
-                    PhysAddr::from_raw(desc->getEcamPhys(static_cast<std::uint8_t>(bus), dev, 0)));
-                std::uint16_t f0_vid = f0_cfg.read16(0x00);
-                if (f0_vid == 0xFFFFU || f0_vid == 0x0000U) continue;
+        const pci::PciEcamView cfg = v.cfg;
+        PciDeviceEntry& e = devices_[device_count_++];
+        e.segment = v.segment;
+        e.bus = v.bus;
+        e.dev = v.dev;
+        e.func = v.func;
+        e.vendor_id = v.vendor_id;
+        e.device_id = cfg.read16(0x02);
+        e.prog_if = cfg.read8(0x09);
+        e.sub_class = cfg.read8(0x0A);
+        e.base_class = cfg.read8(0x0B);
+        e.header_type = cfg.read8(0x0E) & 0x7FU;
+        e.is_bridge = (e.header_type != 0);
+        e.is_multifunction = v.is_multifunction;
+        e.config_virt = cfg.base;
 
-                std::uint8_t f0_ht = f0_cfg.read8(0x0E);
-                bool multi = (f0_ht & 0x80U) != 0;
-                std::uint8_t max_func = multi ? 8 : 1;
+        // Standard capabilities: PCIe (0x10), MSI (0x05), MSI-X (0x11)
+        std::uint8_t cap_off = 0;
+        if (cfg.find_std_cap(0x10, cap_off)) {
+            e.is_pcie = true;
+            e.pcie_cap_offset = cap_off;
+            std::uint16_t pcie_caps = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
+            e.device_port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
+            std::uint32_t dev_caps = cfg.read32(static_cast<std::uint16_t>(cap_off + 4));
+            e.has_flr = (dev_caps & (1U << 28)) != 0;
+        }
 
-                for (std::uint8_t func = 0; func < max_func; ++func) {
-                    pci::PciEcamView cfg{f0_cfg.base + (static_cast<std::uintptr_t>(func) << 12)};
-                    std::uint16_t vid = cfg.read16(0x00);
-                    if (vid == 0xFFFFU || vid == 0x0000U) continue;
-                    if (device_count_ >= MAX_PCI_DEVICES) {
-                        kernel_panic("DeviceManager: MAX_PCI_DEVICES exceeded");
-                    }
+        if (cfg.find_std_cap(PCI::CapabilityID_MSI, cap_off)) {
+            e.msi.present = true;
+            e.msi.cap_offset = cap_off;
+            std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
+            e.msi.is_64bit = (mc & (1U << 7)) != 0;
+            e.msi.per_vector_mask = (mc & (1U << 8)) != 0;
+            // Disable MSI initially until configured by driver/kernel
+            cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~1U));
+        }
 
-                    PciDeviceEntry& e = devices_[device_count_++];
-                    e.segment = seg;
-                    e.bus = static_cast<std::uint8_t>(bus);
-                    e.dev = dev;
-                    e.func = func;
-                    e.vendor_id = vid;
-                    e.device_id = cfg.read16(0x02);
-                    e.prog_if = cfg.read8(0x09);
-                    e.sub_class = cfg.read8(0x0A);
-                    e.base_class = cfg.read8(0x0B);
-                    e.header_type = cfg.read8(0x0E) & 0x7FU;
-                    e.is_bridge = (e.header_type != 0);
-                    e.is_multifunction = multi;
-                    e.config_virt = cfg.base;
+        if (cfg.find_std_cap(PCI::CapabilityID_MSIX, cap_off)) {
+            e.msix.present = true;
+            e.msix.cap_offset = cap_off;
+            std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
+            e.msix.num_vectors = static_cast<std::uint16_t>((mc & 0x07FFU) + 1U);
+            std::uint32_t tbl = cfg.read32(static_cast<std::uint16_t>(cap_off + 4));
+            std::uint32_t pba = cfg.read32(static_cast<std::uint16_t>(cap_off + 8));
+            e.msix.table_bar = static_cast<std::uint8_t>(tbl & 0x7U);
+            e.msix.table_offset = tbl & ~0x7U;
+            e.msix.pba_bar = static_cast<std::uint8_t>(pba & 0x7U);
+            e.msix.pba_offset = pba & ~0x7U;
+            // Disable MSI-X initially
+            cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~(1U << 15)));
+        }
 
-                    // Standard capabilities: PCIe (0x10), MSI (0x05), MSI-X (0x11)
-                    std::uint8_t cap_off = 0;
-                    if (cfg.find_std_cap(0x10, cap_off)) {
-                        e.is_pcie = true;
-                        e.pcie_cap_offset = cap_off;
-                        std::uint16_t pcie_caps = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
-                        e.device_port_type = static_cast<std::uint8_t>((pcie_caps >> 4) & 0xFU);
-                        std::uint32_t dev_caps = cfg.read32(static_cast<std::uint16_t>(cap_off + 4));
-                        e.has_flr = (dev_caps & (1U << 28)) != 0;
-                    }
+        // PCIe Extended Capabilities: enable ACS (0x000D) and disable ATS (0x000F)
+        configure_pcie_acs_and_ats(e, false);
 
-                    if (cfg.find_std_cap(PCI::CapabilityID_MSI, cap_off)) {
-                        e.msi.present = true;
-                        e.msi.cap_offset = cap_off;
-                        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
-                        e.msi.is_64bit = (mc & (1U << 7)) != 0;
-                        e.msi.per_vector_mask = (mc & (1U << 8)) != 0;
-                        // Disable MSI initially until configured by driver/kernel
-                        cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~1U));
-                    }
-
-                    if (cfg.find_std_cap(PCI::CapabilityID_MSIX, cap_off)) {
-                        e.msix.present = true;
-                        e.msix.cap_offset = cap_off;
-                        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(cap_off + 2));
-                        e.msix.num_vectors = static_cast<std::uint16_t>((mc & 0x07FFU) + 1U);
-                        std::uint32_t tbl = cfg.read32(static_cast<std::uint16_t>(cap_off + 4));
-                        std::uint32_t pba = cfg.read32(static_cast<std::uint16_t>(cap_off + 8));
-                        e.msix.table_bar = static_cast<std::uint8_t>(tbl & 0x7U);
-                        e.msix.table_offset = tbl & ~0x7U;
-                        e.msix.pba_bar = static_cast<std::uint8_t>(pba & 0x7U);
-                        e.msix.pba_offset = pba & ~0x7U;
-                        // Disable MSI-X initially
-                        cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~(1U << 15)));
-                    }
-
-                    // PCIe Extended Capabilities: enable ACS (0x000D) and disable ATS (0x000F)
-                    configure_pcie_acs_and_ats(e, false);
-
-                    if (e.is_bridge) {
-                        e.secondary_bus = cfg.read8(0x19);
-                        e.subordinate_bus = cfg.read8(0x1A);
-                        // Ensure bridge Memory Space + Bus Master forwarding is active
-                        std::uint16_t bcmd = cfg.read16(0x04);
-                        cfg.write16(0x04, static_cast<std::uint16_t>(bcmd | 0x0006U));
-                    } else {
-                        // Cache BARs once at boot while Memory/IO/BME are off, then leave BME=0
-                        probe_device_bars(e);
-                        if (e.msix.present && !e.is_msix_table_valid()) {
-                            e.msix.present = false;
-                        }
-                    }
-                }
+        if (e.is_bridge) {
+            e.secondary_bus = cfg.read8(0x19);
+            e.subordinate_bus = cfg.read8(0x1A);
+            // Ensure bridge Memory Space + Bus Master forwarding is active
+            std::uint16_t bcmd = cfg.read16(0x04);
+            cfg.write16(0x04, static_cast<std::uint16_t>(bcmd | 0x0006U));
+        } else {
+            // Cache BARs once at boot while Memory/IO/BME are off, then leave BME=0
+            probe_device_bars(e);
+            if (e.msix.present && !e.is_msix_table_valid()) {
+                e.msix.present = false;
             }
         }
-    }
+    });
 
     // Build IOMMU Groups via union-find over discovered PCI functions
     std::size_t uf[MAX_PCI_DEVICES]{};

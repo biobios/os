@@ -37,7 +37,10 @@ struct MemorymappedConfigurationSpaceDescriptionTable {
     MemorymappedConfigurationSpaceDescription* getDescription(std::size_t index) {
         return &reinterpret_cast<MemorymappedConfigurationSpaceDescription*>(this + 1)[index];
     }
-    std::size_t size() {
+    const MemorymappedConfigurationSpaceDescription* getDescription(std::size_t index) const {
+        return &reinterpret_cast<const MemorymappedConfigurationSpaceDescription*>(this + 1)[index];
+    }
+    std::size_t size() const {
         if (SDTH.Length < sizeof(MemorymappedConfigurationSpaceDescriptionTable)) {
             return 0;
         }
