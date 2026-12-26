@@ -149,7 +149,7 @@ void DeviceManager::init(void* rsdp_virt) {
             e.msi.is_64bit = (mc & (1U << 7)) != 0;
             e.msi.per_vector_mask = (mc & (1U << 8)) != 0;
             // Disable MSI initially until configured by driver/kernel
-            cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~1U));
+            e.disable_msi_capability();
         }
 
         if (cfg.find_std_cap(PCI::CapabilityID_MSIX, cap_off)) {
@@ -164,7 +164,7 @@ void DeviceManager::init(void* rsdp_virt) {
             e.msix.pba_bar = static_cast<std::uint8_t>(pba & 0x7U);
             e.msix.pba_offset = pba & ~0x7U;
             // Disable MSI-X initially
-            cfg.write16(static_cast<std::uint16_t>(cap_off + 2), static_cast<std::uint16_t>(mc & ~(1U << 15)));
+            e.disable_msix_capability();
         }
 
         // PCIe Extended Capabilities: enable ACS (0x000D) and disable ATS (0x000F)

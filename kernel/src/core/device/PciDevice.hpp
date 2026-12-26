@@ -102,6 +102,8 @@ struct PciDeviceEntry {
     int  derive_bar_frame(std::size_t bar_idx, CapSlot* device_slot, CapSlot* dst_slot);
     int  read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const;
     int  write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val);
+    void disable_msix_capability();
+    void disable_msi_capability();
     [[nodiscard]] int configure_msi(std::size_t msi_idx, CapSlot* irq_slot);
 
     static void on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq);

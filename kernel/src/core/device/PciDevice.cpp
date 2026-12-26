@@ -351,6 +351,119 @@ int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::
     return SYS_ERR_PERM;
 }
 
+namespace {
+
+struct MsiMessage {
+    iommu::UniqueIrte irte{};
+    std::uint64_t     addr{0};
+    std::uint32_t     data{0};
+};
+
+int allocate_msi_message(const PciDeviceEntry& dev, std::uint8_t vec, MsiMessage& out) {
+    out = MsiMessage{};
+    std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
+    if (iommu::is_enabled()) {
+        std::uint16_t sid = dev.effective_source_id();
+        out.irte = iommu::UniqueIrte::allocate(dev.segment, sid, vec, apic_id, false);
+        if (!out.irte) {
+            return SYS_ERR_NO_SLOTS;
+        }
+        // Synchronously flush Interrupt Entry Cache so IRTE is visible before MSI fires
+        iommu::mark_iec_flush_pending();
+        iommu::flush_iotlb_if_pending();
+
+        // Remappable Interrupt Format (Intel VT-d §5.1.2.2): SHV=0, IntFmt=1 (bit 4)
+        std::uint32_t handle = static_cast<std::uint32_t>(out.irte.index());
+        out.addr = 0xFEE00000ULL
+                 | (1ULL << 4)
+                 | (static_cast<std::uint64_t>(handle & 0x7FFFU) << 5)
+                 | (static_cast<std::uint64_t>((handle >> 15) & 0x1U) << 2);
+        out.data = 0;
+    } else {
+        out.addr = PCI::x86_64::makeMSIMessageAddress(apic_id);
+        out.data = PCI::x86_64::makeMSIMessageData(vec);
+    }
+    return 0;
+}
+
+void program_msix_entry(PciDeviceEntry& dev, std::size_t msi_idx, IRQHandler& handler,
+                        const MsiMessage& msg, pci::PciEcamView cfg, std::uint16_t cmd) {
+    // Ensure Memory Space is enabled so MSI-X table MMIO writes reach the device
+    if ((cmd & 0x0002U) == 0) {
+        cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10) | 0x0002U));
+    }
+    auto* tbl = phys_to_virt<volatile PCI::MSIX::TableEntry>(
+        PhysAddr::from_raw(dev.bars[dev.msix.table_bar].phys_base).add(dev.msix.table_offset));
+    tbl[msi_idx].Vector_Control = 1; // Mask vector before reprogramming address/data
+    __asm__ volatile("" ::: "memory");
+    tbl[msi_idx].MessageAddressLower32Bits = static_cast<std::uint32_t>(msg.addr);
+    tbl[msi_idx].MessageAddressUpper32Bits = static_cast<std::uint32_t>(msg.addr >> 32);
+    tbl[msi_idx].MessageData = msg.data;
+    __asm__ volatile("" ::: "memory");
+    auto msix_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
+        auto* d = static_cast<PciDeviceEntry*>(ctx);
+        if (!d || !d->config_virt || !d->is_msix_table_valid() || idx >= d->msix.num_vectors) return;
+        pci::PciEcamView d_cfg{d->config_virt};
+        if ((d_cfg.read16(0x04) & 0x0002U) == 0) return;
+        auto* t = phys_to_virt<volatile PCI::MSIX::TableEntry>(
+            PhysAddr::from_raw(d->bars[d->msix.table_bar].phys_base).add(d->msix.table_offset));
+        t[idx].Vector_Control = masked ? 1U : 0U;
+    };
+    handler.setHwMaskOwner(&dev, msi_idx, msix_hw_mask);
+    tbl[msi_idx].Vector_Control = handler.isMasked() ? 1U : 0U;
+
+    std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev.msix.cap_offset + 2));
+    mc = static_cast<std::uint16_t>((mc & ~(1U << 14)) | (1U << 15)); // Enable=1, FunctionMask=0
+    cfg.write16(static_cast<std::uint16_t>(dev.msix.cap_offset + 2), mc);
+}
+
+void program_classic_msi(PciDeviceEntry& dev, std::size_t msi_idx, IRQHandler& handler,
+                         const MsiMessage& msg, pci::PciEcamView cfg) {
+    auto msi_pvm_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
+        auto* d = static_cast<PciDeviceEntry*>(ctx);
+        if (!d || !d->config_virt || !d->msi.present || !d->msi.per_vector_mask || idx != 0) return;
+        std::uint16_t mask_off = static_cast<std::uint16_t>(d->msi.cap_offset + (d->msi.is_64bit ? 16U : 12U));
+        pci::PciEcamView{d->config_virt}.write32(mask_off, masked ? 1U : 0U);
+    };
+    handler.setHwMaskOwner(&dev, msi_idx, dev.msi.per_vector_mask ? msi_pvm_hw_mask : nullptr);
+    std::uint32_t init_pvm = handler.isMasked() ? 1U : 0U;
+    cfg.write32(static_cast<std::uint16_t>(dev.msi.cap_offset + 4), static_cast<std::uint32_t>(msg.addr));
+    if (dev.msi.is_64bit) {
+        cfg.write32(static_cast<std::uint16_t>(dev.msi.cap_offset + 8), static_cast<std::uint32_t>(msg.addr >> 32));
+        cfg.write16(static_cast<std::uint16_t>(dev.msi.cap_offset + 12), static_cast<std::uint16_t>(msg.data));
+        if (dev.msi.per_vector_mask) {
+            cfg.write32(static_cast<std::uint16_t>(dev.msi.cap_offset + 16), init_pvm);
+        }
+    } else {
+        cfg.write16(static_cast<std::uint16_t>(dev.msi.cap_offset + 8), static_cast<std::uint16_t>(msg.data));
+        if (dev.msi.per_vector_mask) {
+            cfg.write32(static_cast<std::uint16_t>(dev.msi.cap_offset + 12), init_pvm);
+        }
+    }
+    std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev.msi.cap_offset + 2));
+    // Clear Multiple Message Enable (bits [6:4]) and set MSI Enable (bit 0)
+    cfg.write16(static_cast<std::uint16_t>(dev.msi.cap_offset + 2),
+                static_cast<std::uint16_t>((mc & ~(0x7U << 4)) | 1U));
+}
+
+} // namespace
+
+void PciDeviceEntry::disable_msix_capability() {
+    if (!msix.present || !config_virt) return;
+    pci::PciEcamView cfg{config_virt};
+    std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msix.cap_offset + 2));
+    cfg.write16(static_cast<std::uint16_t>(msix.cap_offset + 2),
+                static_cast<std::uint16_t>(mc & ~(1U << 15)));
+}
+
+void PciDeviceEntry::disable_msi_capability() {
+    if (!msi.present || !config_virt) return;
+    pci::PciEcamView cfg{config_virt};
+    std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msi.cap_offset + 2));
+    cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 2),
+                static_cast<std::uint16_t>(mc & ~1U));
+}
+
 int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
     if (flr_in_progress) return SYS_ERR_BUSY;
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
@@ -394,31 +507,9 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
 
     // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding.
     // UniqueIrte automatically releases the newly allocated IRTE on any early return (deferred IEC flush).
-    iommu::UniqueIrte new_irte{};
-    std::uint64_t msg_addr = 0;
-    std::uint32_t msg_data = 0;
-    std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
-    std::uint16_t sid = effective_source_id();
-
-    if (iommu::is_enabled()) {
-        new_irte = iommu::UniqueIrte::allocate(segment, sid, vec, apic_id, false);
-        if (!new_irte) {
-            return SYS_ERR_NO_SLOTS;
-        }
-        // Synchronously flush Interrupt Entry Cache so IRTE is visible before MSI fires
-        iommu::mark_iec_flush_pending();
-        iommu::flush_iotlb_if_pending();
-
-        // Remappable Interrupt Format (Intel VT-d §5.1.2.2): SHV=0, IntFmt=1 (bit 4)
-        std::uint32_t handle = static_cast<std::uint32_t>(new_irte.index());
-        msg_addr = 0xFEE00000ULL
-                 | (1ULL << 4)
-                 | (static_cast<std::uint64_t>(handle & 0x7FFFU) << 5)
-                 | (static_cast<std::uint64_t>((handle >> 15) & 0x1U) << 2);
-        msg_data = 0;
-    } else {
-        msg_addr = PCI::x86_64::makeMSIMessageAddress(apic_id);
-        msg_data = PCI::x86_64::makeMSIMessageData(vec);
+    MsiMessage msg{};
+    if (int err = allocate_msi_message(*this, vec, msg); err != 0) {
+        return err;
     }
 
     if (!irq_slot || !rebind_cslot<IRQHandlerData>(
@@ -426,7 +517,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
         return SYS_ERR_INVALID;
     }
 
-    irte_handles[msi_idx] = std::move(new_irte);
+    irte_handles[msi_idx] = std::move(msg.irte);
     irq_active[msi_idx] = true;
 
     // Suppress legacy INTx when MSI/MSI-X is active
@@ -435,60 +526,9 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
     cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10)));
 
     if (use_msix) {
-        // Ensure Memory Space is enabled so MSI-X table MMIO writes reach the device
-        if ((cmd & 0x0002U) == 0) {
-            cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10) | 0x0002U));
-        }
-        auto* tbl = phys_to_virt<volatile PCI::MSIX::TableEntry>(
-            PhysAddr::from_raw(bars[msix.table_bar].phys_base).add(msix.table_offset));
-        tbl[msi_idx].Vector_Control = 1; // Mask vector before reprogramming address/data
-        __asm__ volatile("" ::: "memory");
-        tbl[msi_idx].MessageAddressLower32Bits = static_cast<std::uint32_t>(msg_addr);
-        tbl[msi_idx].MessageAddressUpper32Bits = static_cast<std::uint32_t>(msg_addr >> 32);
-        tbl[msi_idx].MessageData = msg_data;
-        __asm__ volatile("" ::: "memory");
-        auto msix_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
-            auto* d = static_cast<PciDeviceEntry*>(ctx);
-            if (!d || !d->config_virt || !d->is_msix_table_valid() || idx >= d->msix.num_vectors) return;
-            pci::PciEcamView d_cfg{d->config_virt};
-            if ((d_cfg.read16(0x04) & 0x0002U) == 0) return;
-            auto* t = phys_to_virt<volatile PCI::MSIX::TableEntry>(
-                PhysAddr::from_raw(d->bars[d->msix.table_bar].phys_base).add(d->msix.table_offset));
-            t[idx].Vector_Control = masked ? 1U : 0U;
-        };
-        handler.setHwMaskOwner(this, msi_idx, msix_hw_mask);
-        tbl[msi_idx].Vector_Control = handler.isMasked() ? 1U : 0U;
-
-        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msix.cap_offset + 2));
-        mc = static_cast<std::uint16_t>((mc & ~(1U << 14)) | (1U << 15)); // Enable=1, FunctionMask=0
-        cfg.write16(static_cast<std::uint16_t>(msix.cap_offset + 2), mc);
+        program_msix_entry(*this, msi_idx, handler, msg, cfg, cmd);
     } else {
-        // Classic MSI
-        auto msi_pvm_hw_mask = [](void* ctx, std::size_t idx, bool masked) {
-            auto* d = static_cast<PciDeviceEntry*>(ctx);
-            if (!d || !d->config_virt || !d->msi.present || !d->msi.per_vector_mask || idx != 0) return;
-            std::uint16_t mask_off = static_cast<std::uint16_t>(d->msi.cap_offset + (d->msi.is_64bit ? 16U : 12U));
-            pci::PciEcamView{d->config_virt}.write32(mask_off, masked ? 1U : 0U);
-        };
-        handler.setHwMaskOwner(this, msi_idx, msi.per_vector_mask ? msi_pvm_hw_mask : nullptr);
-        std::uint32_t init_pvm = handler.isMasked() ? 1U : 0U;
-        cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 4), static_cast<std::uint32_t>(msg_addr));
-        if (msi.is_64bit) {
-            cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint32_t>(msg_addr >> 32));
-            cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 12), static_cast<std::uint16_t>(msg_data));
-            if (msi.per_vector_mask) {
-                cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 16), init_pvm);
-            }
-        } else {
-            cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 8), static_cast<std::uint16_t>(msg_data));
-            if (msi.per_vector_mask) {
-                cfg.write32(static_cast<std::uint16_t>(msi.cap_offset + 12), init_pvm);
-            }
-        }
-        std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msi.cap_offset + 2));
-        // Clear Multiple Message Enable (bits [6:4]) and set MSI Enable (bit 0)
-        cfg.write16(static_cast<std::uint16_t>(msi.cap_offset + 2),
-                    static_cast<std::uint16_t>((mc & ~(0x7U << 4)) | 1U));
+        program_classic_msi(*this, msi_idx, handler, msg, cfg);
     }
 
     return 0;
@@ -511,14 +551,10 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
                         PhysAddr::from_raw(dev->bars[dev->msix.table_bar].phys_base).add(dev->msix.table_offset));
                     tbl[i].Vector_Control = 1; // Mask vector
                 } else {
-                    std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
-                    cfg.write16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
-                                static_cast<std::uint16_t>(mc & ~(1U << 15)));
+                    dev->disable_msix_capability();
                 }
             } else if (dev->msi.present && i == 0 && cfg) {
-                std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msi.cap_offset + 2));
-                cfg.write16(static_cast<std::uint16_t>(dev->msi.cap_offset + 2),
-                            static_cast<std::uint16_t>(mc & ~1U));
+                dev->disable_msi_capability();
             }
 
             dev->irte_handles[i].reset();
@@ -531,10 +567,7 @@ void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_
             if (dev->irq_active[i]) { any_active = true; break; }
         }
         if (!any_active) {
-            pci::PciEcamView cfg{dev->config_virt};
-            std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2));
-            cfg.write16(static_cast<std::uint16_t>(dev->msix.cap_offset + 2),
-                        static_cast<std::uint16_t>(mc & ~(1U << 15)));
+            dev->disable_msix_capability();
         }
     }
 }
