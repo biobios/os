@@ -8,6 +8,7 @@
 #include <oz/Result.hpp>
 #include "cspace_allocator.hpp"
 #include "syscall.hpp"
+#include "detail/invoke_helpers.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <utility>
@@ -138,15 +139,14 @@ public:
         if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
         bool is_self = (parent_cptr == 0 || parent_cptr == cptr_);
         IpcSendCapMode mode = is_self ? IpcSendCapMode::NONE : IpcSendCapMode::COPY_REVOKE;
-        auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call, false, mode),
-                                  cptr_,
-                                  static_cast<std::uint64_t>(GENERIC_OP_DERIVE),
-                                  rights,
-                                  badge,
-                                  badge_hi, 0,
-                                  is_self ? 0 : to_root_cptr(parent_cptr),
-                                  to_root_cptr(dest_cptr));
-        return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
+        return detail::invoke_derive_out(cptr_,
+                                         static_cast<std::uint64_t>(GENERIC_OP_DERIVE),
+                                         dest_cptr,
+                                         rights,
+                                         badge,
+                                         badge_hi, 0,
+                                         is_self ? 0 : parent_cptr,
+                                         mode);
     }
 };
 
