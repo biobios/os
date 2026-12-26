@@ -276,7 +276,7 @@ static void run_code_review_regression_tests() {
         bool created_520 = (sub_ram != oz::INVALID_CAP_ID && sub_cn != oz::INVALID_CAP_ID);
 
         for (std::uint32_t i = 0; i < 520 && created_520; ++i) {
-            int r = oz::sys_ram_retype(sub_ram, oz::ObjectType::TCB, 0, sub_cn, i, 10);
+            int r = oz::sys_ram_retype(sub_ram, oz::CapType::TCB, 0, sub_cn, i, 10);
             if (r != 0) created_520 = false;
         }
 
@@ -335,7 +335,7 @@ static void run_code_review_regression_tests() {
 
         // High-1: self-referential RamOp::Reset
         std::uint32_t rr_ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
-        std::uint32_t rr_cn = oz::sys_ram_retype(rr_ram, oz::ObjectType::CNode, 4);
+        std::uint32_t rr_cn = oz::sys_ram_retype(rr_ram, oz::CapType::CNode, 4);
         int ins_rr = oz::sys_cspace_cap_insert(rr_cn, 0, rr_ram, oz::CapRights::ALL.raw(), 4);
         int rst_rr = oz::sys_ram_reset(rr_ram);
         std::uint64_t tot_b = 0, rem_b = 0, rem_p = 0;
@@ -711,7 +711,7 @@ static void run_code_review_regression_tests() {
         std::uint32_t child_sliced = oz::sys_ram_slice(r_slice_only, 4);
         std::uint32_t esc_slot = oz::g_slot_allocator.allocate_one();
         clear_slot(esc_slot);
-        int child_retype_perm = oz::sys_ram_retype(child_sliced, oz::ObjectType::Frame, 1, oz::CAP_SELF_CSPACE, esc_slot);
+        int child_retype_perm = oz::sys_ram_retype(child_sliced, oz::CapType::Frame, 1, oz::CAP_SELF_CSPACE, esc_slot);
         int child_reset_perm = oz::sys_ram_reset(child_sliced);
         oz::sys_cap_delete(child_sliced);
         oz::sys_cap_delete(r_slice_only);
@@ -1671,12 +1671,12 @@ void run_hardening_suite2_regression_tests() {
             oz::to_root_cptr(ep_s), static_cast<std::uint64_t>(oz::RecvEndpointOp::DeriveSendEndpoint),
             hi_rights, 0, 0, 0, oz::to_root_cptr(ep_c), oz::to_root_cptr(tmp));
 
-        // RamOp::Retype(ObjectType::VSpace): 0 and 4 allowed; 1, 3, 5 rejected
+        // RamOp::Retype(CapType::VSpace): 0 and 4 allowed; 1, 3, 5 rejected
         auto vs_retype = [&](std::uint64_t lvl) -> std::int64_t {
             auto res = oz::sys_invoke_ipc(
                 oz::pack_ipc_ctrl(oz::Syscall::Call),
                 oz::to_root_cptr(ram), static_cast<std::uint64_t>(oz::RamOp::Retype),
-                static_cast<std::uint64_t>(oz::ObjectType::VSpace), lvl, 0, 0, 0, oz::to_root_cptr(tmp));
+                static_cast<std::uint64_t>(oz::CapType::VSpace), lvl, 0, 0, 0, oz::to_root_cptr(tmp));
             if (res.code == 0 && res.has_cap) oz::sys_cap_delete(tmp);
             return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
         };

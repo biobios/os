@@ -359,15 +359,15 @@ static void run_ram_slab_shadow_pt_tests() {
         };
 
         bool non_zero_arg_rejected =
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvEndpoint), 1) == oz::SYS_ERR_INVALID) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::RecvNotification), 1) == oz::SYS_ERR_INVALID) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::SchedNode), 1) == oz::SYS_ERR_INVALID) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::TCB), 1) == oz::SYS_ERR_INVALID);
+            (call_retype(static_cast<std::uint64_t>(oz::CapType::RecvEndpoint), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::CapType::RecvNotification), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::CapType::SchedNode), 1) == oz::SYS_ERR_INVALID) &&
+            (call_retype(static_cast<std::uint64_t>(oz::CapType::TCB), 1) == oz::SYS_ERR_INVALID);
 
         bool invalid_type_rejected =
             (call_retype(3 /* eliminated ObjectSlab */, 256) == oz::SYS_ERR_INVALID_TYPE) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::SendEndpoint), 0) == oz::SYS_ERR_INVALID_TYPE) &&
-            (call_retype(static_cast<std::uint64_t>(oz::ObjectType::Placeholder), 0) == oz::SYS_ERR_INVALID_TYPE);
+            (call_retype(static_cast<std::uint64_t>(oz::CapType::SendEndpoint), 0) == oz::SYS_ERR_INVALID_TYPE) &&
+            (call_retype(static_cast<std::uint64_t>(oz::CapType::Placeholder), 0) == oz::SYS_ERR_INVALID_TYPE);
 
         if (slot_tmp != oz::INVALID_CAP_ID) oz::g_slot_allocator.free(slot_tmp);
         TEST_REPORT("KTEST", "RamOp::Retype arg!=0 (SYS_ERR_INVALID) & CapType(3)/SendEP rejected",

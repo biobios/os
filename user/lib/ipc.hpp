@@ -455,7 +455,7 @@ public:
         page_count_ = (size_bytes + 4095) / 4096;
         if (page_count_ == 0) page_count_ = 1;
 
-        auto retype_res = ram.retype(ObjectType::Frame, page_count_);
+        auto retype_res = ram.retype(CapType::Frame, page_count_);
         if (!retype_res.is_ok()) return retype_res.error();
         buffer_cap_ = std::move(retype_res.value());
         is_bundle_ = false;

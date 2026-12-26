@@ -105,7 +105,7 @@ void sys_park(std::uint32_t tcb_cap = CAP_SELF_TCB);
 std::size_t sys_write(const char* str);
 
 // RAM memory management
-int sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
+int sys_ram_retype(std::uint32_t ram_cap, CapType target_type, std::uint64_t arg, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
 int sys_ram_slice(std::uint32_t ram_cap, std::uint64_t page_count, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits = 12);
 int sys_ram_reset(std::uint32_t ram_cap);
 int sys_ram_get_info(std::uint32_t ram_cap, std::uint64_t* out_total_bytes, std::uint64_t* out_remaining_bytes, std::uint64_t* out_remaining_pages = nullptr);
@@ -259,7 +259,7 @@ inline int sys_recv(std::uint32_t ep_cap, IPCMessage* recv_msg, std::uint32_t fl
     return sys_reply_and_recv(ep_cap, nullptr, recv_msg, flags, recv_slot);
 }
 
-inline std::uint32_t sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg) {
+inline std::uint32_t sys_ram_retype(std::uint32_t ram_cap, CapType target_type, std::uint64_t arg) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
     int res = sys_ram_retype(ram_cap, target_type, arg, CAP_SELF_CSPACE, slot);
@@ -320,7 +320,7 @@ inline bool sys_endpoint_create(std::uint32_t ram_cap, std::uint32_t* out_cap0, 
 
 inline std::uint32_t sys_frame_alloc(std::uint32_t ram_cap, std::uint64_t num_pages) {
     if (num_pages == 0) return INVALID_CAP_ID;
-    return sys_ram_retype(ram_cap, ObjectType::Frame, num_pages);
+    return sys_ram_retype(ram_cap, CapType::Frame, num_pages);
 }
 
 inline std::uint32_t sys_cap_mint(std::uint32_t src_cap, std::uint32_t new_rights, std::uint64_t badge = 0, std::uint64_t badge_hi = 0) {
@@ -341,10 +341,10 @@ inline int sys_cnode_derive(std::uint32_t src_cap, std::uint32_t dest_slot, std:
 
 // Retype / create a RecvEndpoint directly via RamOp::Retype
 inline std::uint32_t sys_retype_recv_endpoint(std::uint32_t ram_cap) {
-    return sys_ram_retype(ram_cap, ObjectType::RecvEndpoint, 0);
+    return sys_ram_retype(ram_cap, CapType::RecvEndpoint, 0);
 }
 inline int sys_retype_recv_endpoint(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_ram_retype(ram_cap, ObjectType::RecvEndpoint, 0, target_cspace, target_slot);
+    return sys_ram_retype(ram_cap, CapType::RecvEndpoint, 0, target_cspace, target_slot);
 }
 
 // CreateSendEndpoint: create root send endpoint from recv_ep (r13 = dest_cptr)
@@ -471,7 +471,7 @@ inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uin
 }
 
 inline int sys_cspace_create(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_ram_retype(ram_cap, ObjectType::CNode, 12, target_cspace, target_slot);
+    return sys_ram_retype(ram_cap, CapType::CNode, 12, target_cspace, target_slot);
 }
 
 inline std::uint32_t sys_cspace_create(std::uint32_t ram_cap) {
@@ -487,7 +487,7 @@ inline std::uint32_t sys_cspace_create(std::uint32_t ram_cap) {
 }
 
 inline int sys_notification_create(std::uint32_t ram_cap, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_ram_retype(ram_cap, ObjectType::RecvNotification, 0, target_cspace, target_slot);
+    return sys_ram_retype(ram_cap, CapType::RecvNotification, 0, target_cspace, target_slot);
 }
 
 inline std::uint32_t sys_notification_create(std::uint32_t ram_cap) {
@@ -534,15 +534,15 @@ inline int sys_notification_create_pair(std::uint32_t ram_cap, std::uint32_t* ou
 }
 
 inline std::uint32_t sys_tcb_create(std::uint32_t ram_cap) {
-    return sys_ram_retype(ram_cap, ObjectType::TCB, 0);
+    return sys_ram_retype(ram_cap, CapType::TCB, 0);
 }
 
 inline std::uint32_t sys_sched_node_create(std::uint32_t ram_cap) {
-    return sys_ram_retype(ram_cap, ObjectType::SchedNode, 0);
+    return sys_ram_retype(ram_cap, CapType::SchedNode, 0);
 }
 
 inline int sys_cnode_create(std::uint32_t ram_cap, std::uint8_t size_bits, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    return sys_ram_retype(ram_cap, ObjectType::CNode, size_bits, target_cspace, target_slot);
+    return sys_ram_retype(ram_cap, CapType::CNode, size_bits, target_cspace, target_slot);
 }
 
 inline std::uint32_t sys_cnode_create(std::uint32_t ram_cap, std::uint8_t size_bits) {

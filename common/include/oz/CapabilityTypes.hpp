@@ -477,10 +477,6 @@ inline constexpr bool is_internal_cap_type(CapType t) {
 
 inline constexpr std::uint8_t MAX_CNODE_SIZE_BITS = 20;
 
-// 互換性エイリアス: ObjectType を CapType と一本化
-using ObjectType = CapType;
-using KernelCapType = CapType;
-
 inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
     switch (static_cast<CapType>(val)) {
         case CapType::Frame:
@@ -496,10 +492,6 @@ inline constexpr CapType to_retype_cap_type(std::uint32_t val) {
         default:
             return CapType::Null;
     }
-}
-
-inline constexpr ObjectType to_object_type(CapType t) {
-    return t;
 }
 
 // System reserved capability slots and well-known slots
@@ -547,9 +539,6 @@ inline constexpr CapID CAP_ROOT_SCHED_NODE = static_cast<CapID>(WellKnownSlot::R
 inline constexpr CapID CAP_IRQ_CNODE    = static_cast<CapID>(WellKnownSlot::IrqCNode);
 inline constexpr CapID CAP_NULL         = 0;
 inline constexpr std::uint64_t EXIT_NOTIF_EXITED_BIT = (1ULL << 32);
-
-inline constexpr std::uint8_t CAP_TYPE_FRAME     = static_cast<std::uint8_t>(CapType::Frame);
-inline constexpr std::uint8_t CAP_TYPE_PAGETABLE = static_cast<std::uint8_t>(CapType::PageTable);
 
 struct CapInfo {
     std::uint8_t  type{0};

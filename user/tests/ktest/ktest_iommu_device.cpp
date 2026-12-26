@@ -18,9 +18,9 @@ void run_iommu_and_device_capability_tests() {
         int id_res = oz::sys_cap_identify(root_iopt, &root_info);
 
         std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
-        int r_dc  = oz::sys_ram_retype(io_ram, oz::ObjectType::DeviceControl, 0, oz::CAP_SELF_CSPACE, tmp_slot);
-        int r_grp = oz::sys_ram_retype(io_ram, oz::ObjectType::IommuGroup, 0, oz::CAP_SELF_CSPACE, tmp_slot);
-        int r_dev = oz::sys_ram_retype(io_ram, oz::ObjectType::Device, 0, oz::CAP_SELF_CSPACE, tmp_slot);
+        int r_dc  = oz::sys_ram_retype(io_ram, oz::CapType::DeviceControl, 0, oz::CAP_SELF_CSPACE, tmp_slot);
+        int r_grp = oz::sys_ram_retype(io_ram, oz::CapType::IommuGroup, 0, oz::CAP_SELF_CSPACE, tmp_slot);
+        int r_dev = oz::sys_ram_retype(io_ram, oz::CapType::Device, 0, oz::CAP_SELF_CSPACE, tmp_slot);
         oz::g_slot_allocator.free(tmp_slot);
 
         bool ok = (io_ram != oz::INVALID_CAP_ID) &&

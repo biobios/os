@@ -194,7 +194,7 @@ enum class RecvEndpointOp : std::uint32_t {
 };
 
 enum class RamOp : std::uint32_t {
-    // Retype:  CapMode=NONE, rdx=ObjectType, r10=arg, r13=dest_cptr
+    // Retype:  CapMode=NONE, rdx=CapType, r10=arg, r13=dest_cptr
     //          -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0) | req: Ram RETYPE, out親 INSERT
     Retype  = 1,
     // Slice:   CapMode=NONE, rdx=page_count (0で残り全量), r13=dest_cptr

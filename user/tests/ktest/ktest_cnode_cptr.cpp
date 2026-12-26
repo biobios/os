@@ -256,7 +256,7 @@ void run_invocation_pipeline_tests() {
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM,
             static_cast<std::uint64_t>(oz::RamOp::Retype),
-            static_cast<std::uint64_t>(oz::ObjectType::RecvNotification),
+            static_cast<std::uint64_t>(oz::CapType::RecvNotification),
             0, 0, 0, 0,
             oz::to_root_cptr(target_slot)
         );
@@ -895,7 +895,7 @@ static void m11_proxy_server_worker() {
             }
         } else if (req.badge == M11_PROXY_RAM && req.rsi == static_cast<std::uint64_t>(oz::RamOp::Retype)) {
             status = oz::RamHandle::borrow(g_m11_real_ram).retype(
-                static_cast<oz::ObjectType>(req.rdx), req.r10, out_cptr);
+                static_cast<oz::CapType>(req.rdx), req.r10, out_cptr);
             if (status == 0) attach_out = true;
         } else if (req.badge == M11_PROXY_RECVEP &&
                    req.rsi == static_cast<std::uint64_t>(oz::RecvEndpointOp::CreateSendEndpoint)) {
@@ -985,7 +985,7 @@ static void run_kernel_invocation_unification_tests() {
             clear_slot(s_d1);
             clear_slot(s_d2);
 
-            std::int64_t r_ret = oz::RamHandle::borrow(h_ram).retype(oz::ObjectType::Frame, 1, s_fr);
+            std::int64_t r_ret = oz::RamHandle::borrow(h_ram).retype(oz::CapType::Frame, 1, s_fr);
             std::int64_t r_cse = oz::RecvEndpointHandle::borrow(h_rep).create_send_endpoint(s_se, oz::CapRights::ALL, 0x321, 0);
             std::uint32_t d1_rights = oz::CapRights::for_recv_notification(oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::RecvNotification::WAIT).raw();
             std::uint32_t d2_rights = oz::CapRights::for_send_notification(oz::SlotRights::ALL, oz::CommRights::ALL).raw();
@@ -1236,16 +1236,16 @@ static void run_kernel_invocation_unification_tests() {
         auto t1_no_ins = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM, static_cast<std::uint64_t>(oz::RamOp::Retype),
-            static_cast<std::uint64_t>(oz::ObjectType::Frame), 1, 0, 0, 0,
+            static_cast<std::uint64_t>(oz::CapType::Frame), 1, 0, 0, 0,
             oz::compose_cptr(cnode_ro, 1, 4));
         auto t1_root = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM, static_cast<std::uint64_t>(oz::RamOp::Retype),
-            static_cast<std::uint64_t>(oz::ObjectType::Frame), 1, 0, 0, 0, oz::CPTR_ROOT);
+            static_cast<std::uint64_t>(oz::CapType::Frame), 1, 0, 0, 0, oz::CPTR_ROOT);
         auto t1_null = oz::sys_invoke_ipc(
             oz::pack_ipc_ctrl(oz::Syscall::Call),
             oz::CAP_RAM, static_cast<std::uint64_t>(oz::RamOp::Retype),
-            static_cast<std::uint64_t>(oz::ObjectType::Frame), 1, 0, 0, 0, 0);
+            static_cast<std::uint64_t>(oz::CapType::Frame), 1, 0, 0, 0, 0);
 
         // Tier 2 method error with CapMode != NONE must zero r12 on return
         std::uint32_t pt = oz::sys_pagetable_alloc(oz::CAP_RAM, 1);
@@ -1341,7 +1341,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         constexpr std::size_t kDepth = 300;
         std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
         std::uint32_t sentinel_notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
+        std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::CapType::RecvEndpoint, 0);
         int bind_res = ktest_bind_ep_notif(leaf_ep, sentinel_notif, 0x1111);
 
         std::uint32_t head_cn = oz::sys_cnode_create(ram, 1);
@@ -1359,7 +1359,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
                 chain_ok = false;
                 break;
             }
-            if (oz::sys_ram_retype(ram, oz::ObjectType::CNode, 1, cur_cn, 0, 1) != 0) {
+            if (oz::sys_ram_retype(ram, oz::CapType::CNode, 1, cur_cn, 0, 1) != 0) {
                 oz::g_slot_allocator.free(next_cn);
                 chain_ok = false;
                 break;
@@ -1412,7 +1412,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         constexpr std::size_t kDepth = 300;
         std::uint32_t ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
         std::uint32_t sentinel_notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
+        std::uint32_t leaf_ep = oz::sys_ram_retype(ram, oz::CapType::RecvEndpoint, 0);
         int bind_res = ktest_bind_ep_notif(leaf_ep, sentinel_notif, 0x2222);
 
         std::uint32_t head_cn = oz::sys_cnode_create(ram, 1);
@@ -1425,7 +1425,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
         for (std::size_t i = 1; i < kDepth && reset_chain_ok; ++i) {
             std::uint32_t next_cn = oz::g_slot_allocator.allocate_one();
             if (next_cn == oz::INVALID_CAP_ID ||
-                oz::sys_ram_retype(ram, oz::ObjectType::CNode, 1, cur_cn, 0, 1) != 0) {
+                oz::sys_ram_retype(ram, oz::CapType::CNode, 1, cur_cn, 0, 1) != 0) {
                 if (next_cn != oz::INVALID_CAP_ID) oz::g_slot_allocator.free(next_cn);
                 reset_chain_ok = false;
                 break;
@@ -1465,7 +1465,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
 
         // 300-deep CDT derivation chain inside a 512-slot CNode
         std::uint32_t flat_cn = oz::sys_cnode_create(ram, 9);
-        std::uint32_t ep_cdt = oz::sys_ram_retype(ram, oz::ObjectType::RecvEndpoint, 0);
+        std::uint32_t ep_cdt = oz::sys_ram_retype(ram, oz::CapType::RecvEndpoint, 0);
         std::uint32_t notif_cdt = oz::sys_notification_create(oz::CAP_RAM);
         bool cdt_ok = (flat_cn != oz::INVALID_CAP_ID && ep_cdt != oz::INVALID_CAP_ID &&
                        notif_cdt != oz::INVALID_CAP_ID &&
@@ -1519,7 +1519,7 @@ static void run_o1_revoke_and_deep_cnode_tests() {
     {
         std::uint32_t self_ram = oz::sys_ram_slice(oz::CAP_RAM, 16);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t ep = oz::sys_ram_retype(self_ram, oz::ObjectType::RecvEndpoint, 0);
+        std::uint32_t ep = oz::sys_ram_retype(self_ram, oz::CapType::RecvEndpoint, 0);
         std::uint32_t inner_cn = oz::sys_cnode_create(self_ram, 2);
 
         bool setup_ok = (self_ram != oz::INVALID_CAP_ID && notif != oz::INVALID_CAP_ID &&

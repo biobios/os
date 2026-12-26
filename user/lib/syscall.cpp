@@ -107,7 +107,7 @@ namespace {
     }
 } // namespace
 
-int sys_ram_retype(std::uint32_t ram_cap, ObjectType target_type, std::uint64_t arg, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
+int sys_ram_retype(std::uint32_t ram_cap, CapType target_type, std::uint64_t arg, std::uint32_t target_cspace, std::uint32_t target_slot, std::uint8_t child_size_bits) {
     std::uint64_t dest_cptr = make_target_cptr(target_cspace, target_slot, child_size_bits);
     if (dest_cptr == CPTR_NULL) return SYS_ERR_INVALID_CPTR;
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
@@ -178,7 +178,7 @@ int sys_endpoint_create(std::uint32_t ram_cap,
     if (!is_valid_endpoint_pair(mode0, mode1)) return -1;
     (void)mode1;
     // slot0: sender, slot1: receiver
-    int res = sys_ram_retype(ram_cap, ObjectType::RecvEndpoint, 0, target_cs1, slot1);
+    int res = sys_ram_retype(ram_cap, CapType::RecvEndpoint, 0, target_cs1, slot1);
     if (res != 0) return res;
 
     std::uint64_t recv_cptr = make_target_cptr(target_cs1, slot1, 12);
@@ -418,12 +418,12 @@ int sys_cap_identify(std::uint32_t cap_id, CapInfo* info) {
 }
 
 std::uint32_t sys_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level) {
-    ObjectType t = (level == 4) ? ObjectType::VSpace : ObjectType::PageTable;
+    CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
     return sys_ram_retype(ram_cap, t, level);
 }
 
 std::uint32_t sys_io_pagetable_alloc(std::uint32_t ram_cap, std::uint32_t level) {
-    return sys_ram_retype(ram_cap, ObjectType::IOPageTable, level);
+    return sys_ram_retype(ram_cap, CapType::IOPageTable, level);
 }
 
 int sys_iopt_map_table(std::uint32_t parent_iopt_cap, std::uint64_t index, std::uint32_t child_iopt_cap) {
@@ -920,7 +920,7 @@ int sys_tcb_get_id(std::uint32_t tcb_cap, std::uint64_t* out_id) {
 static std::uint32_t pagetable_alloc_cptr(std::uint64_t ram_cptr, std::uint32_t level) {
     std::uint32_t slot = g_slot_allocator.allocate_one();
     if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-    ObjectType t = (level == 4) ? ObjectType::VSpace : ObjectType::PageTable;
+    CapType t = (level == 4) ? CapType::VSpace : CapType::PageTable;
     auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                               frame_cap_to_cptr(ram_cptr),
                               static_cast<std::uint64_t>(RamOp::Retype),
@@ -995,11 +995,11 @@ int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t 
     CapInfo info{};
     int id_res = cap_identify_cptr(norm_cap_cptr, &info);
     if (id_res != 0) {
-        info.type = CAP_TYPE_FRAME;
+        info.type = static_cast<std::uint8_t>(CapType::Frame);
         info.size = 4096;
     }
 
-    if (info.type == CAP_TYPE_FRAME) {
+    if (info.type == static_cast<std::uint8_t>(CapType::Frame)) {
         std::uint64_t cap_pages = (info.size > 0) ? ((info.size + 4095) / 4096) : 1;
         std::uint64_t req_pages = (size > 0) ? ((size + 4095) / 4096) : cap_pages;
         std::uint64_t num_pages = (req_pages <= cap_pages) ? req_pages : cap_pages;
@@ -1022,7 +1022,7 @@ int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t 
             }
         }
         return 0;
-    } else if (info.type == CAP_TYPE_PAGETABLE) {
+    } else if (info.type == static_cast<std::uint8_t>(CapType::PageTable)) {
         if (info.level == 1 || info.level == 2) {
             std::uint32_t target_level = (info.level == 1) ? 2 : 3;
             std::uint32_t parent_pt_cap = sys_ensure_intermediate_pt_cptr(vspace_cap, ram_cptr, virt_addr, target_level);

@@ -341,7 +341,7 @@ public:
     static RamHandle from(std::uint64_t cptr) { return RamHandle(cptr, false); }
     static RamHandle root_ram() { return RamHandle(encode_cptr(CAP_RAM, 12), false); }
 
-    std::int64_t retype(ObjectType type, std::uint64_t arg, std::uint64_t target_slot_cptr) const {
+    std::int64_t retype(CapType type, std::uint64_t arg, std::uint64_t target_slot_cptr) const {
         std::uint64_t dest = (target_slot_cptr != CPTR_NULL) ? to_root_cptr(target_slot_cptr) : CPTR_NULL;
         auto res = sys_invoke_ipc(pack_ipc_ctrl(Syscall::Call),
                                   cptr_,
@@ -353,7 +353,7 @@ public:
         return res.code < 0 ? res.code : static_cast<std::int64_t>(res.rsi);
     }
 
-    Result<CapHandle> retype(ObjectType type, std::uint64_t arg) {
+    Result<CapHandle> retype(CapType type, std::uint64_t arg) {
         if (!is_valid()) return OzError::InvalidCptr;
         std::uint32_t slot = g_slot_allocator.allocate_one();
         if (slot == CSpaceSlotAllocator::INVALID_SLOT) {
@@ -399,7 +399,7 @@ public:
     }
 
     Result<CapHandle> retype_cnode(std::uint8_t size_bits) {
-        return retype(ObjectType::CNode, size_bits);
+        return retype(CapType::CNode, size_bits);
     }
 };
 static_assert(sizeof(RamHandle) == sizeof(CapHandle), "Derived handle must not add members");
