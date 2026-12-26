@@ -1,6 +1,6 @@
 #include "syscall.hpp"
 #include "heap_provider.hpp"
-#include "../src/common/ipc/StartupInfo.hpp"
+#include "startup_info.hpp"
 #include <new>
 
 namespace oz {

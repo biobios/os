@@ -1,9 +1,8 @@
 #pragma once
 #include "syscall.hpp"
 #include "cap_handle.hpp"
-#include "../src/common/ipc/StartupInfo.hpp"
-#include "../src/common/ipc/Protocol.hpp"
-#include "../src/common/utils/utils.hpp"
+#include "startup_info.hpp"
+#include "Protocol.hpp"
 #include <oz/Result.hpp>
 #include <cstdint>
 #include <cstddef>

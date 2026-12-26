@@ -7,7 +7,7 @@
 #include "vspace_manager.hpp"
 #include "heap_provider.hpp"
 #include "ipc.hpp"
-#include "io.hpp"
+#include "../../src/common/ipc/io.hpp"
 #include <oz/Result.hpp>
 #include <new>
 #include "../common/test_harness.hpp"

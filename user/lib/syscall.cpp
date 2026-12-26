@@ -92,6 +92,43 @@ std::int64_t sys_cnode_write_cptr(std::uint64_t cnode_cptr, const char* buf, std
     return 0;
 }
 
+namespace {
+    struct PtCacheEntry {
+        std::uint32_t vspace_cap{0};
+        std::uint32_t pt_cap{0};
+        std::uint8_t  level{0}; // 1: PT, 2: PD, 3: PDPT
+        bool          valid{false};
+        std::uint64_t va_prefix{0};
+    };
+    constexpr std::size_t PT_CACHE_SIZE = 1024;
+    PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
+} // namespace
+
+void pt_cache_release_vspace(std::uint32_t vspace_cap) {
+    for (std::size_t i = 0; i < PT_CACHE_SIZE; ++i) {
+        if (g_pt_cache[i].valid && g_pt_cache[i].vspace_cap == vspace_cap) {
+            sys_cap_delete(g_pt_cache[i].pt_cap);
+            g_pt_cache[i].valid = false;
+        }
+    }
+}
+
+std::uint32_t pt_cache_delegate_vspace(std::uint32_t vspace_cap, std::uint32_t dest_cspace,
+                                       std::uint32_t start_slot, std::uint32_t end_slot) {
+    std::uint32_t next_slot = start_slot;
+    for (std::size_t i = 0; i < PT_CACHE_SIZE && next_slot <= end_slot; ++i) {
+        if (g_pt_cache[i].valid && g_pt_cache[i].vspace_cap == vspace_cap) {
+            if (sys_cspace_cap_insert(dest_cspace, next_slot, g_pt_cache[i].pt_cap,
+                                      static_cast<std::uint32_t>(CapRights::ALL.raw())) == 0) {
+                next_slot++;
+                sys_cap_delete(g_pt_cache[i].pt_cap);
+            }
+            g_pt_cache[i].valid = false;
+        }
+    }
+    return next_slot;
+}
+
 extern "C" {
 
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6) {
@@ -359,8 +396,6 @@ std::size_t sys_write(const char* str) {
     return 0;
 }
 
-
-PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
 
 static inline std::size_t pt_cache_hash(std::uint32_t vspace_cap, std::uint8_t level, std::uint64_t va_prefix) {
     std::uint64_t h = (static_cast<std::uint64_t>(vspace_cap) << 32) ^ (static_cast<std::uint64_t>(level) << 24) ^ va_prefix;

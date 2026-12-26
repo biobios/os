@@ -1,6 +1,6 @@
 #include "syscall.hpp"
 #include "../common/ipc/StartupInfo.hpp"
-#include "../../lib/io.hpp"
+#include "../common/ipc/io.hpp"
 
 // Sandboxed Process Manifest: No ambient VFS root authority
 OZ_MANIFEST((oz::ProcessManifest{

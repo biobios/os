@@ -3,7 +3,7 @@
 #include "../common/ipc/StartupInfo.hpp"
 #include "../common/utils/utils.hpp"
 #include <oz/Font.hpp>
-#include "../../lib/io.hpp"
+#include "../common/ipc/io.hpp"
 
 struct Pixel {
     std::uint8_t b{0};

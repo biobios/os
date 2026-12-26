@@ -2,8 +2,7 @@
 
 #include "syscall.hpp"
 #include <oz/ELF.hpp>
-#include "../src/common/utils/utils.hpp"
-#include "../src/common/ipc/StartupInfo.hpp"
+#include "startup_info.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -191,12 +190,7 @@ inline SpawnedProcess spawn_process(
     }
 
     auto fail_cleanup = [&]() {
-        for (std::size_t i = 0; i < PT_CACHE_SIZE; ++i) {
-            if (g_pt_cache[i].valid && g_pt_cache[i].vspace_cap == result.vspace_cap) {
-                sys_cap_delete(g_pt_cache[i].pt_cap);
-                g_pt_cache[i].valid = false;
-            }
-        }
+        pt_cache_release_vspace(result.vspace_cap);
         if (result.tcb_cap != static_cast<std::uint32_t>(-1) && result.tcb_cap != 0) {
             sys_cap_delete(result.tcb_cap);
         }
@@ -303,17 +297,7 @@ inline SpawnedProcess spawn_process(
     }
 
     // 子プロセス中間テーブルの所有権移譲 (Slot 64〜127: CAP_PT_DELEGATE_START..CAP_PT_DELEGATE_END)
-    std::uint32_t child_res_slot = CAP_PT_DELEGATE_START;
-    for (std::size_t i = 0; i < PT_CACHE_SIZE && child_res_slot <= CAP_PT_DELEGATE_END; ++i) {
-        if (g_pt_cache[i].valid && g_pt_cache[i].vspace_cap == result.vspace_cap) {
-            if (sys_cspace_cap_insert(result.cspace_cap, child_res_slot, g_pt_cache[i].pt_cap,
-                                      static_cast<std::uint32_t>(CapRights::ALL.raw())) == 0) {
-                child_res_slot++;
-                sys_cap_delete(g_pt_cache[i].pt_cap);
-            }
-            g_pt_cache[i].valid = false;
-        }
-    }
+    pt_cache_delegate_vspace(result.vspace_cap, result.cspace_cap, CAP_PT_DELEGATE_START, CAP_PT_DELEGATE_END);
 
     // 5. Insert child's VSpace into its own CNode at Slot 0 (CAP_SELF_VSPACE)
     if (sys_cspace_cap_insert(result.cspace_cap, CAP_SELF_VSPACE, result.vspace_cap,

@@ -11,15 +11,6 @@
 
 namespace oz {
 
-struct PtCacheEntry {
-    std::uint32_t vspace_cap{0};
-    std::uint32_t pt_cap{0};
-    std::uint8_t  level{0}; // 1: PT, 2: PD, 3: PDPT
-    bool          valid{false};
-    std::uint64_t va_prefix{0};
-};
-static constexpr std::size_t PT_CACHE_SIZE = 1024;
-
 struct alignas(8) IpcRegs {
     std::uint64_t rax;
     std::uint64_t rdi;
@@ -91,10 +82,11 @@ int sys_vspace_map_with_pagetables_cptr(std::uint32_t vspace_cap, std::uint64_t 
                                         std::uint64_t virt_addr, std::uint64_t flags, std::uint64_t size = 4096);
 std::int64_t sys_cnode_identify_cptr(std::uint64_t cnode_cptr, std::uint64_t target_cptr, CapInfo* info);
 std::int64_t sys_cnode_write_cptr(std::uint64_t cnode_cptr, const char* buf, std::size_t len);
+void pt_cache_release_vspace(std::uint32_t vspace_cap);
+std::uint32_t pt_cache_delegate_vspace(std::uint32_t vspace_cap, std::uint32_t dest_cspace,
+                                       std::uint32_t start_slot, std::uint32_t end_slot);
 
 extern "C" {
-
-extern PtCacheEntry g_pt_cache[PT_CACHE_SIZE];
 
 [[deprecated("Use sys_invoke or sys_invoke_ipc for pure IPC ABI")]]
 std::uint64_t syscall(std::uint64_t number, std::uint64_t arg1, std::uint64_t arg2, std::uint64_t arg3, std::uint64_t arg4, std::uint64_t arg5, std::uint64_t arg6);
@@ -624,5 +616,4 @@ template <typename Tag = void>
 using ScopedCap = LinearCap<Tag>;
 
 } // namespace oz
-
 

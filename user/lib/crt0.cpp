@@ -1,7 +1,7 @@
 #include "syscall.hpp"
 #include "cspace_allocator.hpp"
 #include "heap_provider.hpp"
-#include "../src/common/ipc/StartupInfo.hpp"
+#include "startup_info.hpp"
 
 extern "C" {
     void* __dso_handle = nullptr;
