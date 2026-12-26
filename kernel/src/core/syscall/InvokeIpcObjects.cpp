@@ -5,24 +5,14 @@
 namespace oz {
 
 InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::RecvNotification) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto notif_opt = CapSlotRefOf<RecvNotificationData>::try_from(receiver_slot);
-    if (!notif_opt || !(*notif_opt)->notification) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
-    auto notif_cap = *notif_opt;
-    auto* notif = notif_cap->notification.get();
-
-    auto op = static_cast<RecvNotificationOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == RecvNotificationOp::Derive) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-    switch (op) {
+    return dispatch_typed_invocation<RecvNotificationData, RecvNotificationOp>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<RecvNotificationData>& notif_cap, RecvNotificationOp op) -> InvocationOutcome {
+            if (!notif_cap->notification) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            auto* notif = notif_cap->notification.get();
+            switch (op) {
         case RecvNotificationOp::Wait: {
             if (!notif_cap.has_right(ObjectRights::RecvNotification::WAIT)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -136,27 +126,19 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, CapSlot& re
 
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::SendNotification) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    const auto* notif_cap = receiver_slot.as<SendNotificationData>();
-    if (!notif_cap || !notif_cap->notification) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
-    auto* notif = notif_cap->notification.get();
-
-    auto op = static_cast<SendNotificationOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == SendNotificationOp::Derive) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-    switch (op) {
+    return dispatch_typed_invocation<SendNotificationData, SendNotificationOp>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<SendNotificationData>& notif_cap, SendNotificationOp op) -> InvocationOutcome {
+            if (!notif_cap->notification) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            auto* notif = notif_cap->notification.get();
+            switch (op) {
         case SendNotificationOp::Signal: {
             const NotifMask cap_mask{notif_cap->mask[0], notif_cap->mask[1]};
             const NotifMask eff = cap_mask.non_zero()
@@ -170,29 +152,19 @@ InvocationOutcome dispatch_send_notification_invocation(Thread* ctx, CapSlot& re
 
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::RecvEndpoint) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto recv_opt = CapSlotRefOf<RecvEndpointData>::try_from(receiver_slot);
-    if (!recv_opt || !(*recv_opt)->endpoint) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
-    auto recv_cap = *recv_opt;
-    Endpoint* ep = recv_cap->endpoint.get();
-
-    if (args.op == GENERIC_OP_DERIVE) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-
-    auto op = static_cast<RecvEndpointOp>(args.op);
-    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-    switch (op) {
+    return dispatch_typed_invocation<RecvEndpointData, RecvEndpointOp>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<RecvEndpointData>& recv_cap, RecvEndpointOp op) -> InvocationOutcome {
+            if (!recv_cap->endpoint) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            Endpoint* ep = recv_cap->endpoint.get();
+            switch (op) {
         case RecvEndpointOp::CreateSendEndpoint: {
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
@@ -285,7 +257,8 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, CapSlot& receiv
 
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 } // namespace oz

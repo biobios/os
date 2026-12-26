@@ -158,9 +158,37 @@ constexpr bool op_accepts_input_cap(TCBOp op) {
            op == TCBOp::BindSchedNode;
 }
 
+constexpr bool op_accepts_input_cap(IOPortOp) {
+    return false;
+}
+
+constexpr bool op_accepts_input_cap(DeviceControlOp) {
+    return false;
+}
+
+constexpr bool op_accepts_input_cap(RamOp) {
+    return false;
+}
+
+constexpr bool op_accepts_input_cap(FrameOp) {
+    return false;
+}
+
 template <typename OpEnum>
 [[nodiscard]] inline int require_no_input_cap_unless_accepted(OpEnum op, const InvocationArgs& args) {
     return op_accepts_input_cap(op) ? 0 : require_no_input_cap(args);
+}
+
+template <typename OpEnum>
+constexpr bool is_derive_op(std::uint64_t raw_op, OpEnum op) {
+    if (raw_op == GENERIC_OP_DERIVE) {
+        return true;
+    }
+    if constexpr (requires { OpEnum::Derive; }) {
+        return op == OpEnum::Derive;
+    } else {
+        return false;
+    }
 }
 
 // Pre-validates r13 output/recv CSlot before any object-side side effects.
@@ -229,6 +257,30 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot& receiver_slo
     }
     *out.slot = std::move(*derived);
     return InvocationOutcome::capAttached();
+}
+
+template <typename CapDataT, typename OpEnum, typename HandlerFn>
+inline InvocationOutcome dispatch_typed_invocation(
+    Thread* ctx,
+    CapSlot& receiver_slot,
+    const InvocationArgs& args,
+    HandlerFn&& handler) {
+    if (!CapTraits<CapDataT>::matches(receiver_slot.type())) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    auto cap_opt = CapSlotRefOf<CapDataT>::try_from(receiver_slot);
+    if (!cap_opt) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+    }
+    auto cap = *cap_opt;
+    const auto op = static_cast<OpEnum>(args.op);
+    if (is_derive_op(args.op, op)) {
+        return handle_object_derive(ctx, receiver_slot, args);
+    }
+    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
+        return InvocationOutcome::tier1Error(err);
+    }
+    return handler(cap, op);
 }
 
 } // namespace oz

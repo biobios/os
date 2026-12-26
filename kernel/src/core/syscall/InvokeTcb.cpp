@@ -111,22 +111,14 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
 } // namespace
 
 InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::TCB) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto tcb_opt = CapSlotRefOf<TcbData>::try_from(receiver_slot);
-    if (!tcb_opt || !(*tcb_opt)->tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto tcb_cap = *tcb_opt;
-    Thread* target_thread = tcb_cap->tcb.get();
-
-    auto op = static_cast<TCBOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == TCBOp::Derive) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-    switch (op) {
+    return dispatch_typed_invocation<TcbData, TCBOp>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<TcbData>& tcb_cap, TCBOp op) -> InvocationOutcome {
+            if (!tcb_cap->tcb) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            Thread* target_thread = tcb_cap->tcb.get();
+            switch (op) {
         case TCBOp::SetCSpace: {
             auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
@@ -332,7 +324,8 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, CapSlot& receiver_slot, c
 
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 } // namespace oz

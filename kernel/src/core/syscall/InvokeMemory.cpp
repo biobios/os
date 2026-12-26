@@ -17,9 +17,6 @@ struct CpuPtTraits {
     static constexpr auto MAP_RIGHT   = ObjectRights::PageTable::MAP;
     static constexpr auto UNMAP_RIGHT = ObjectRights::PageTable::UNMAP;
 
-    static constexpr bool is_valid_cap_type(CapType t) {
-        return CapTraits<CapData>::matches(t);
-    }
     static ObjectType* extract_obj(CapSlotRefOf<CapData> cap) {
         return cap->self_pt.get();
     }
@@ -33,9 +30,6 @@ struct IoPtTraits {
     static constexpr auto MAP_RIGHT   = ObjectRights::IOPageTable::MAP;
     static constexpr auto UNMAP_RIGHT = ObjectRights::IOPageTable::UNMAP;
 
-    static constexpr bool is_valid_cap_type(CapType t) {
-        return CapTraits<CapData>::matches(t);
-    }
     static ObjectType* extract_obj(CapSlotRefOf<CapData> cap) {
         return cap->table.get();
     }
@@ -44,27 +38,14 @@ struct IoPtTraits {
 template <typename Traits>
 InvocationOutcome dispatch_table_invocation(
     Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (!Traits::is_valid_cap_type(receiver_slot.type())) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto cap_opt = CapSlotRefOf<typename Traits::CapData>::try_from(receiver_slot);
-    if (!cap_opt) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
-    auto cap = *cap_opt;
-    typename Traits::ObjectType* obj = Traits::extract_obj(cap);
-    if (!obj) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
-
-    auto op = static_cast<typename Traits::OpEnum>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == Traits::OpEnum::Derive) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-    if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-    switch (op) {
+    return dispatch_typed_invocation<typename Traits::CapData, typename Traits::OpEnum>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<typename Traits::CapData>& cap, typename Traits::OpEnum op) -> InvocationOutcome {
+            typename Traits::ObjectType* obj = Traits::extract_obj(cap);
+            if (!obj) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            switch (op) {
         case Traits::OpEnum::MapFrame: {
             auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
             if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
@@ -118,7 +99,8 @@ InvocationOutcome dispatch_table_invocation(
 
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 }  // namespace
@@ -132,24 +114,14 @@ InvocationOutcome dispatch_iopt_invocation(Thread* ctx, CapSlot& receiver_slot, 
 }
 
 InvocationOutcome dispatch_ram_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::Ram) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
-    auto ram_opt = CapSlotRefOf<RamData>::try_from(receiver_slot);
-    if (!ram_opt || !(*ram_opt)->ram) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto ram_cap = *ram_opt;
-    RamObject* ram = ram_cap->ram.get();
-
-    auto op = static_cast<RamOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == RamOp::Derive) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-
-    if (auto err = require_no_input_cap(args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-
-    switch (op) {
+    return dispatch_typed_invocation<RamData, RamOp>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<RamData>& ram_cap, RamOp op) -> InvocationOutcome {
+            if (!ram_cap->ram) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            RamObject* ram = ram_cap->ram.get();
+            switch (op) {
         case RamOp::Retype: {
             auto out = resolve_invocation_output_slot(ctx, args, true);
             if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
@@ -308,31 +280,19 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, CapSlot& receiver_slot, c
 
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 InvocationOutcome dispatch_frame_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::Frame) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-    }
+    return dispatch_typed_invocation<FrameData, FrameOp>(
+        ctx, receiver_slot, args,
+        [&](CapSlotRefOf<FrameData>& frame, FrameOp op) -> InvocationOutcome {
+            if (!frame.has_right(ObjectRights::Memory::READ) && op != FrameOp::DeriveSubFrame) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            }
 
-    auto op = static_cast<FrameOp>(args.op);
-    if (args.op == GENERIC_OP_DERIVE || op == FrameOp::Derive) {
-        return handle_object_derive(ctx, receiver_slot, args);
-    }
-
-    if (auto err = require_no_input_cap(args); err != 0) {
-        return InvocationOutcome::tier1Error(err);
-    }
-
-    auto frame_opt = CapSlotRefOf<FrameData>::try_from(receiver_slot);
-    if (!frame_opt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    auto frame = *frame_opt;
-    if (!frame.has_right(ObjectRights::Memory::READ) && op != FrameOp::DeriveSubFrame) {
-        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
-    }
-
-    switch (op) {
+            switch (op) {
         case FrameOp::GetPhys:
             return InvocationOutcome::payloadOnly(IpcPayload(0, static_cast<std::uint64_t>(frame->phys_base)));
         case FrameOp::GetSize:
@@ -372,7 +332,8 @@ InvocationOutcome dispatch_frame_invocation(Thread* ctx, CapSlot& receiver_slot,
         }
         default:
             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-    }
+            }
+        });
 }
 
 } // namespace oz
