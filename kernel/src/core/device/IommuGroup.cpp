@@ -50,6 +50,12 @@ void IommuGroupEntry::release() {
 }
 
 int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
+    if (!iopt_slot) {
+        return SYS_ERR_INVALID_TYPE;
+    }
+    ByteSpinlockGuard g_src(iopt_slot->slot_lock(), LockRank::Rank1_CapSlot, "iommu_bind_ioas_slot");
+    SpinlockGuard g(state_lock_);
+
     auto iopt_opt = CapSlotRefOf<IOPageTableData>::try_from(iopt_slot);
     if (!iopt_opt) {
         return SYS_ERR_INVALID_TYPE;
@@ -109,51 +115,95 @@ int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
         alias_done = i + 1;
     }
 
-    ioas_cslot = IOPageTableData::create_bound_ioas(iopt_cap, this);
+    {
+        ByteSpinlockGuard g_cdt(iopt->cdt_lock(), LockRank::Rank6_Cdt, "iommu_bind_ioas_cdt");
+        ioas_cslot = IOPageTableData::create_bound_ioas(iopt_cap, this);
+    }
     ctx_rollback.dismiss();
     did_rollback.dismiss();
     return 0;
 }
 
 int IommuGroupEntry::unbind_ioas() {
-    if (ioas_cslot.is_null()) {
-        return SYS_ERR_INVALID_STATE;
+    DetachedCapSlot old_ioas{};
+    {
+        SpinlockGuard g(state_lock_);
+        if (ioas_cslot.is_null()) {
+            return SYS_ERR_INVALID_STATE;
+        }
+        ByteSpinlockGuard g_cdt(
+            cdt_lock_for_slot(ioas_cslot.slot()), LockRank::Rank6_Cdt, "iommu_unbind_ioas_cdt");
+        ioas_cslot.detach_into(old_ioas);
     }
-    ioas_cslot.reset();
+    old_ioas.reset();
     return 0;
 }
 
 int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask) {
-    auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
-    if (notif_val.error != 0) {
-        return notif_val.error;
-    }
-    mask = notif_val.effective_mask;
+    DetachedCapSlot old_notif{};
+    int err = 0;
+    {
+        ScopedLockSet<ByteSpinlock, 1> g_src(
+            LockRank::Rank1_CapSlot, "iommu_fault_notif_slot", 0,
+            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
+        if (notif_val.error != 0) {
+            return notif_val.error;
+        }
+        mask = notif_val.effective_mask;
 
-    if (!rebind_cslot<SendNotificationData>(
-            fault_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask)) {
-        return SYS_ERR_INVALID;
+        SpinlockGuard g(state_lock_);
+        if (!fault_notif_cslot.is_null()) {
+            ByteSpinlockGuard g_old(
+                cdt_lock_for_slot(fault_notif_cslot.slot()), LockRank::Rank6_Cdt, "iommu_unbind_fnotif_cdt");
+            fault_notif_cslot.detach_into(old_notif);
+        }
+        if (notif_slot && !notif_slot->is_null()) {
+            auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+            if (!src_ref || !(*src_ref)->notification) {
+                err = SYS_ERR_INVALID;
+            } else {
+                ByteSpinlockGuard g_cdt(
+                    (*src_ref)->notification->cdt_lock(), LockRank::Rank6_Cdt, "iommu_bind_fnotif_cdt");
+                fault_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
+                if (fault_notif_cslot.is_null()) {
+                    err = SYS_ERR_INVALID;
+                }
+            }
+        }
     }
-    return 0;
+    old_notif.reset();
+    return err;
 }
 
 void IommuGroupEntry::record_and_notify_fault(std::uint16_t source_id, std::uint64_t fault_addr,
                                               std::uint8_t reason, bool is_read) {
-    last_fault_addr = fault_addr;
-    last_fault_info = (1ULL << 63)
-                    | (is_read ? (1ULL << 62) : 0ULL)
-                    | (static_cast<std::uint64_t>(reason) << 32)
-                    | static_cast<std::uint64_t>(source_id);
-    if (const auto* cap = fault_notif_cslot.get()) {
-        const NotifMask m{cap->mask[0], cap->mask[1]};
-        if (cap->notification && m.non_zero()) {
-            cap->notification->signal(m.lo, m.hi);
+    RefPtr<Notification> notif{};
+    NotifMask mask{};
+    {
+        SpinlockGuard g(state_lock_);
+        last_fault_addr = fault_addr;
+        last_fault_info = (1ULL << 63)
+                        | (is_read ? (1ULL << 62) : 0ULL)
+                        | (static_cast<std::uint64_t>(reason) << 32)
+                        | static_cast<std::uint64_t>(source_id);
+        if (const auto* cap = fault_notif_cslot.get()) {
+            NotifMask m{cap->mask[0], cap->mask[1]};
+            if (cap->notification && m.non_zero()) {
+                notif = cap->notification;
+                mask = m;
+            }
         }
+    }
+    if (notif) {
+        notif->signal(mask.lo, mask.hi);
     }
 }
 
 void IommuGroupEntry::on_ioas_cslot_released(IommuGroupEntry* grp, IOPageTableObject* old_iopt) {
     if (!grp) return;
+
+    SpinlockGuard g(grp->state_lock_);
 
     // 1. Clear Bus Master Enable on all endpoints in this group immediately
     for (std::size_t i = 0; i < grp->device_count; ++i) {

@@ -258,7 +258,18 @@ bool init_drhd_unit(DrhdUnit& u, const BootTableAllocator& alloc) {
             dprint("[IOMMU] ERROR: GCMD.SIRTP timeout\n\r");
             return false;
         }
-        if (!qi_flush_sync(u, true, true, true)) {
+        std::uint32_t err_fsts = 0;
+        bool flush_ok = false;
+        {
+            SpinlockGuard g(g_vtd_lock);
+            flush_ok = qi_flush_sync(u, true, true, true, err_fsts);
+        }
+        if (err_fsts != 0) {
+            dprint("[IOMMU] ERROR: QI error during SIRTP flush FSTS=0x");
+            dprint_hex(err_fsts);
+            dprint("\n\r");
+        }
+        if (!flush_ok) {
             return false;
         }
         // Ensure CFI = 0 (Compatibility Format Interrupts blocked) while enabling IRE
@@ -267,7 +278,18 @@ bool init_drhd_unit(DrhdUnit& u, const BootTableAllocator& alloc) {
             return false;
         }
     } else {
-        if (!qi_flush_sync(u, true, true, false)) {
+        std::uint32_t err_fsts = 0;
+        bool flush_ok = false;
+        {
+            SpinlockGuard g(g_vtd_lock);
+            flush_ok = qi_flush_sync(u, true, true, false, err_fsts);
+        }
+        if (err_fsts != 0) {
+            dprint("[IOMMU] ERROR: QI error during init flush FSTS=0x");
+            dprint_hex(err_fsts);
+            dprint("\n\r");
+        }
+        if (!flush_ok) {
             return false;
         }
     }
@@ -329,13 +351,16 @@ void init(void* rsdp_virt, const BootTableAllocator& alloc) {
     g_iommu_non_coherent = false;
     g_iommu_has_rwbf = false;
     g_max_domains = MAX_DOMAINS;
-    g_context_cache_flush_pending = false;
-    g_iotlb_flush_pending = false;
-    g_iec_flush_pending = false;
-    g_wbf_pending = false;
-    for (auto& w : g_pending_free_did_bitmap) w = 0;
-    for (auto& w : g_did_bitmap) w = 0;
-    g_did_bitmap[0] |= 1ULL; // Domain ID 0 reserved (unassigned)
+    {
+        SpinlockGuard g(g_vtd_lock);
+        g_context_cache_flush_pending = false;
+        g_iotlb_flush_pending = false;
+        g_iec_flush_pending = false;
+        g_wbf_pending = false;
+        for (auto& w : g_pending_free_did_bitmap) w = 0;
+        for (auto& w : g_did_bitmap) w = 0;
+        g_did_bitmap[0] |= 1ULL; // Domain ID 0 reserved (unassigned)
+    }
 
     if (!rsdp_virt) return;
     auto* rsdp = reinterpret_cast<ACPI::RootSystemDescriptionPointer*>(rsdp_virt);

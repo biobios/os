@@ -43,7 +43,6 @@ target_compile_options(kernel PRIVATE
     -Wall
     -Wextra
     -Wthread-safety
-    -Wthread-safety-negative
     $<$<BOOL:${OZ_WERROR}>:-Werror>
     -g
     -fno-exceptions

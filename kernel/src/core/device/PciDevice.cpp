@@ -155,7 +155,7 @@ void PciDeviceEntry::release() {
     if (group) group->release();
 }
 
-void PciDeviceEntry::set_bus_master(bool enable) {
+void PciDeviceEntry::set_bus_master_locked(bool enable) {
     pci::PciEcamView cfg{config_virt};
     if (!cfg || is_bridge) return;
     std::uint16_t cmd = cfg.read16(0x04);
@@ -167,7 +167,12 @@ void PciDeviceEntry::set_bus_master(bool enable) {
     cfg.write16(0x04, cmd);
 }
 
-void PciDeviceEntry::restore_cached_bars() {
+void PciDeviceEntry::set_bus_master(bool enable) {
+    SpinlockGuard g(state_lock_);
+    set_bus_master_locked(enable);
+}
+
+void PciDeviceEntry::restore_cached_bars_locked() {
     pci::PciEcamView cfg{config_virt};
     if (!cfg || is_bridge) return;
     std::uint16_t cmd = cfg.read16(0x04);
@@ -179,6 +184,11 @@ void PciDeviceEntry::restore_cached_bars() {
     for (std::uint8_t b = 0; b < 6; ++b) {
         cfg.write32(static_cast<std::uint16_t>(0x10 + b * 4), raw_bars[b]);
     }
+}
+
+void PciDeviceEntry::restore_cached_bars() {
+    SpinlockGuard g(state_lock_);
+    restore_cached_bars_locked();
 }
 
 bool PciDeviceEntry::is_msix_table_valid() const {
@@ -195,37 +205,60 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
         return SYS_ERR_NOT_SUPPORTED;
     }
     if (phase == 0) {
-        if (flr_in_progress) {
-            return SYS_ERR_BUSY;
+        DetachedCapSlot detached_irqs[MAX_DEVICE_IRQS]{};
+        {
+            SpinlockGuard g(state_lock_);
+            if (flr_in_progress) {
+                return SYS_ERR_BUSY;
+            }
+            set_bus_master_locked(false);
+            for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+                if (!irq_cslots[i].is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        cdt_lock_for_slot(irq_cslots[i].slot()),
+                        LockRank::Rank6_Cdt, "pci_flr_detach_irq_cdt");
+                    irq_cslots[i].detach_into(detached_irqs[i]);
+                }
+            }
         }
-        set_bus_master(false);
         for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-            if (!irq_cslots[i].is_null()) {
-                irq_cslots[i].reset();
+            detached_irqs[i].reset();
+        }
+        bool tp_timeout = false;
+        {
+            SpinlockGuard g(state_lock_);
+            if (flr_in_progress) {
+                return SYS_ERR_BUSY;
+            }
+            set_bus_master_locked(false);
+            pci::PciEcamView cfg{config_virt};
+            std::uint16_t dev_sts_off  = static_cast<std::uint16_t>(pcie_cap_offset + 0x0A);
+            std::uint16_t dev_ctrl_off = static_cast<std::uint16_t>(pcie_cap_offset + 0x08);
+            // Wait for Transactions Pending (bit 5) to clear
+            bool tp_cleared = false;
+            for (int i = 0; i < 100000; ++i) {
+                if ((cfg.read16(dev_sts_off) & (1U << 5)) == 0) {
+                    tp_cleared = true;
+                    break;
+                }
+                __asm__ volatile("pause");
+            }
+            if (!tp_cleared) {
+                tp_timeout = true;
+            } else {
+                std::uint16_t dev_ctrl = cfg.read16(dev_ctrl_off);
+                cfg.write16(dev_ctrl_off, static_cast<std::uint16_t>(dev_ctrl | (1U << 15)));
+                flr_start_tsc = oz::x86_64::rdtsc();
+                flr_in_progress = true;
             }
         }
-        pci::PciEcamView cfg{config_virt};
-        std::uint16_t dev_sts_off  = static_cast<std::uint16_t>(pcie_cap_offset + 0x0A);
-        std::uint16_t dev_ctrl_off = static_cast<std::uint16_t>(pcie_cap_offset + 0x08);
-        // Wait for Transactions Pending (bit 5) to clear
-        bool tp_cleared = false;
-        for (int i = 0; i < 100000; ++i) {
-            if ((cfg.read16(dev_sts_off) & (1U << 5)) == 0) {
-                tp_cleared = true;
-                break;
-            }
-            __asm__ volatile("pause");
-        }
-        if (!tp_cleared) {
+        if (tp_timeout) {
             dprint("[DeviceManager] WARNING: FLR Transactions Pending timeout\n\r");
             return SYS_ERR_BUSY;
         }
-        std::uint16_t dev_ctrl = cfg.read16(dev_ctrl_off);
-        cfg.write16(dev_ctrl_off, static_cast<std::uint16_t>(dev_ctrl | (1U << 15)));
-        flr_start_tsc = oz::x86_64::rdtsc();
-        flr_in_progress = true;
         return 0;
     } else if (phase == 1) {
+        SpinlockGuard g(state_lock_);
         if (!flr_in_progress) {
             return SYS_ERR_INVALID_STATE;
         }
@@ -236,7 +269,7 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
         if (now >= flr_start_tsc && (now - flr_start_tsc) < required_ticks) {
             return SYS_ERR_BUSY;
         }
-        restore_cached_bars();
+        restore_cached_bars_locked();
         configure_pcie_acs_and_ats(*this, true);
         flr_in_progress = false;
         return 0;
@@ -297,6 +330,7 @@ int PciDeviceEntry::derive_bar_frame(std::size_t bar_idx, CapSlot* device_slot, 
 }
 
 int PciDeviceEntry::read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const {
+    SpinlockGuard g(state_lock_);
     if (flr_in_progress) return SYS_ERR_BUSY;
     pci::PciEcamView cfg{config_virt};
     if (!cfg) return SYS_ERR_INVALID;
@@ -311,6 +345,7 @@ int PciDeviceEntry::read_config(std::uint16_t offset, std::uint8_t width, std::u
 }
 
 int PciDeviceEntry::write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val) {
+    SpinlockGuard g(state_lock_);
     if (flr_in_progress) return SYS_ERR_BUSY;
     pci::PciEcamView cfg{config_virt};
     if (!cfg) return SYS_ERR_INVALID;
@@ -409,8 +444,8 @@ void program_msix_entry(PciDeviceEntry& dev, std::size_t msi_idx, IRQHandler& ha
             PhysAddr::from_raw(d->bars[d->msix.table_bar].phys_base).add(d->msix.table_offset));
         t[idx].Vector_Control = masked ? 1U : 0U;
     };
-    handler.setHwMaskOwner(&dev, msi_idx, msix_hw_mask);
-    tbl[msi_idx].Vector_Control = handler.isMasked() ? 1U : 0U;
+    handler.setHwMaskOwner_locked(&dev, msi_idx, msix_hw_mask);
+    tbl[msi_idx].Vector_Control = handler.isMasked_locked() ? 1U : 0U;
 
     std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(dev.msix.cap_offset + 2));
     mc = static_cast<std::uint16_t>((mc & ~(1U << 14)) | (1U << 15)); // Enable=1, FunctionMask=0
@@ -425,8 +460,8 @@ void program_classic_msi(PciDeviceEntry& dev, std::size_t msi_idx, IRQHandler& h
         std::uint16_t mask_off = static_cast<std::uint16_t>(d->msi.cap_offset + (d->msi.is_64bit ? 16U : 12U));
         pci::PciEcamView{d->config_virt}.write32(mask_off, masked ? 1U : 0U);
     };
-    handler.setHwMaskOwner(&dev, msi_idx, dev.msi.per_vector_mask ? msi_pvm_hw_mask : nullptr);
-    std::uint32_t init_pvm = handler.isMasked() ? 1U : 0U;
+    handler.setHwMaskOwner_locked(&dev, msi_idx, dev.msi.per_vector_mask ? msi_pvm_hw_mask : nullptr);
+    std::uint32_t init_pvm = handler.isMasked_locked() ? 1U : 0U;
     cfg.write32(static_cast<std::uint16_t>(dev.msi.cap_offset + 4), static_cast<std::uint32_t>(msg.addr));
     if (dev.msi.is_64bit) {
         cfg.write32(static_cast<std::uint16_t>(dev.msi.cap_offset + 8), static_cast<std::uint32_t>(msg.addr >> 32));
@@ -448,7 +483,7 @@ void program_classic_msi(PciDeviceEntry& dev, std::size_t msi_idx, IRQHandler& h
 
 } // namespace
 
-void PciDeviceEntry::disable_msix_capability() {
+void PciDeviceEntry::disable_msix_capability_locked() {
     if (!msix.present || !config_virt) return;
     pci::PciEcamView cfg{config_virt};
     std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msix.cap_offset + 2));
@@ -456,7 +491,12 @@ void PciDeviceEntry::disable_msix_capability() {
                 static_cast<std::uint16_t>(mc & ~(1U << 15)));
 }
 
-void PciDeviceEntry::disable_msi_capability() {
+void PciDeviceEntry::disable_msix_capability() {
+    SpinlockGuard g(state_lock_);
+    disable_msix_capability_locked();
+}
+
+void PciDeviceEntry::disable_msi_capability_locked() {
     if (!msi.present || !config_virt) return;
     pci::PciEcamView cfg{config_virt};
     std::uint16_t mc = cfg.read16(static_cast<std::uint16_t>(msi.cap_offset + 2));
@@ -464,111 +504,176 @@ void PciDeviceEntry::disable_msi_capability() {
                 static_cast<std::uint16_t>(mc & ~1U));
 }
 
+void PciDeviceEntry::disable_msi_capability() {
+    SpinlockGuard g(state_lock_);
+    disable_msi_capability_locked();
+}
+
 int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
-    if (flr_in_progress) return SYS_ERR_BUSY;
     if (msi_idx >= MAX_DEVICE_IRQS || !config_virt || is_bridge) {
         return SYS_ERR_INVALID;
     }
 
-    if (!irq_slot || irq_slot->is_null()) {
-        irq_cslots[msi_idx].reset();
+    if (!irq_slot) {
+        DetachedCapSlot old_irq{};
+        {
+            SpinlockGuard g(state_lock_);
+            if (flr_in_progress) return SYS_ERR_BUSY;
+            if (!irq_cslots[msi_idx].is_null()) {
+                ByteSpinlockGuard g_cdt(
+                    cdt_lock_for_slot(irq_cslots[msi_idx].slot()),
+                    LockRank::Rank6_Cdt, "pci_unbind_irq_cdt");
+                irq_cslots[msi_idx].detach_into(old_irq);
+            }
+        }
+        old_irq.reset();
         return 0;
     }
 
-    auto irq_opt = CapSlotRefOf<IRQHandlerData>::try_from(irq_slot);
-    if (!irq_opt) {
-        return SYS_ERR_INVALID_TYPE;
-    }
-    auto irq_cap = *irq_opt;
-    if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_MSI)) {
-        return SYS_ERR_PERM;
-    }
-    std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
-    if (!oz::irq::isValidUserVector(vec)) {
-        return SYS_ERR_INVALID;
-    }
-    IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vec];
+    DetachedCapSlot old_irq{};
+    iommu::UniqueIrte old_irte{};
+    IRQHandler* prev_handler = nullptr;
+    IRQHandler* new_handler = nullptr;
+    int err = 0;
+    {
+        ByteSpinlockGuard g_src(irq_slot->slot_lock(), LockRank::Rank1_CapSlot, "pci_cfg_msi_slot");
+        if (irq_slot->is_null()) {
+            SpinlockGuard g(state_lock_);
+            if (flr_in_progress) return SYS_ERR_BUSY;
+            if (!irq_cslots[msi_idx].is_null()) {
+                ByteSpinlockGuard g_cdt(
+                    cdt_lock_for_slot(irq_cslots[msi_idx].slot()),
+                    LockRank::Rank6_Cdt, "pci_unbind_irq_cdt");
+                irq_cslots[msi_idx].detach_into(old_irq);
+            }
+        } else {
+            SpinlockGuard g_dev(state_lock_);
+            if (flr_in_progress) return SYS_ERR_BUSY;
 
-    if (handler.hasHwMaskOwner() && !handler.isHwMaskOwnedBy(this, msi_idx)) {
-        return SYS_ERR_BUSY;
+            auto irq_opt = CapSlotRefOf<IRQHandlerData>::try_from(irq_slot);
+            if (!irq_opt) {
+                return SYS_ERR_INVALID_TYPE;
+            }
+            auto irq_cap = *irq_opt;
+            if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_MSI)) {
+                return SYS_ERR_PERM;
+            }
+            std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
+            if (!oz::irq::isValidUserVector(vec)) {
+                return SYS_ERR_INVALID;
+            }
+            IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vec];
+            new_handler = &handler;
+
+            bool use_msix = is_msix_table_valid() && (msi_idx < msix.num_vectors);
+            bool use_msi = !use_msix && msi.present && (msi_idx == 0);
+            if (!use_msix && !use_msi) {
+                return SYS_ERR_NOT_SUPPORTED;
+            }
+
+            // Reject irq_slot if it is the existing irq_cslot or a CDT descendant of it.
+            if (!irq_cslots[msi_idx].is_null() && irq_slot->is_descendant_of(irq_cslots[msi_idx].slot())) {
+                return SYS_ERR_INVALID;
+            }
+
+            SpinlockGuard g_irq(handler.state_lock());
+            if (handler.hasHwMaskOwner_locked() && !handler.isHwMaskOwnedBy_locked(this, msi_idx)) {
+                return SYS_ERR_BUSY;
+            }
+
+            // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding.
+            MsiMessage msg{};
+            if (int alloc_err = allocate_msi_message(*this, vec, msg); alloc_err != 0) {
+                return alloc_err;
+            }
+
+            if (!irq_cslots[msi_idx].is_null()) {
+                if (const auto* old_cap = irq_cslots[msi_idx].get()) {
+                    prev_handler = old_cap->handler;
+                }
+                old_irte = std::move(irte_handles[msi_idx]);
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(irq_cslots[msi_idx].slot()),
+                    LockRank::Rank6_Cdt, "pci_unbind_old_irq_cdt");
+                irq_cslots[msi_idx].detach_into(old_irq);
+            }
+            {
+                ByteSpinlockGuard g_new(handler.cdt_lock(), LockRank::Rank6_Cdt, "pci_bind_irq_cdt");
+                irq_cslots[msi_idx] = IRQHandlerData::create_bound_device_irq(irq_cap, this);
+                if (irq_cslots[msi_idx].is_null()) {
+                    err = SYS_ERR_INVALID;
+                }
+            }
+            if (err == 0) {
+                irte_handles[msi_idx] = std::move(msg.irte);
+                irq_active[msi_idx] = true;
+
+                // Suppress legacy INTx when MSI/MSI-X is active
+                pci::PciEcamView cfg{config_virt};
+                std::uint16_t cmd = cfg.read16(0x04);
+                cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10)));
+
+                if (use_msix) {
+                    program_msix_entry(*this, msi_idx, handler, msg, cfg, cmd);
+                } else {
+                    program_classic_msi(*this, msi_idx, handler, msg, cfg);
+                }
+            }
+        }
     }
 
-    bool use_msix = is_msix_table_valid() && (msi_idx < msix.num_vectors);
-    bool use_msi = !use_msix && msi.present && (msi_idx == 0);
-    if (!use_msix && !use_msi) {
-        return SYS_ERR_NOT_SUPPORTED;
+    if (prev_handler && prev_handler != new_handler) {
+        SpinlockGuard g_prev(prev_handler->state_lock());
+        prev_handler->clearHwMaskOwner_locked(this, msi_idx);
     }
-
-    // Reject irq_slot if it is the existing irq_cslot or a CDT descendant of it;
-    // otherwise releasing irq_cslots[msi_idx] would invalidate irq_slot before binding.
-    if (!irq_cslots[msi_idx].is_null() && irq_slot->is_descendant_of(irq_cslots[msi_idx].slot())) {
-        return SYS_ERR_INVALID;
-    }
-
-    // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding.
-    // UniqueIrte automatically releases the newly allocated IRTE on any early return (deferred IEC flush).
-    MsiMessage msg{};
-    if (int err = allocate_msi_message(*this, vec, msg); err != 0) {
-        return err;
-    }
-
-    if (!irq_slot || !rebind_cslot<IRQHandlerData>(
-            irq_cslots[msi_idx], irq_slot, &IRQHandlerData::create_bound_device_irq, this)) {
-        return SYS_ERR_INVALID;
-    }
-
-    irte_handles[msi_idx] = std::move(msg.irte);
-    irq_active[msi_idx] = true;
-
-    // Suppress legacy INTx when MSI/MSI-X is active
-    pci::PciEcamView cfg{config_virt};
-    std::uint16_t cmd = cfg.read16(0x04);
-    cfg.write16(0x04, static_cast<std::uint16_t>(cmd | (1U << 10)));
-
-    if (use_msix) {
-        program_msix_entry(*this, msi_idx, handler, msg, cfg, cmd);
-    } else {
-        program_classic_msi(*this, msi_idx, handler, msg, cfg);
-    }
-
-    return 0;
+    old_irq.reset();
+    old_irte.reset();
+    return err;
 }
 
 void PciDeviceEntry::on_irq_cslot_released(PciDeviceEntry* dev, IRQHandler* old_irq) {
     if (!dev) return;
-    for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-        if (dev->irq_active[i] && dev->irq_cslots[i].is_null()) {
-            dev->irq_active[i] = false;
-            if (old_irq) {
-                old_irq->clearHwMaskOwner(dev, i);
-            }
-
-            pci::PciEcamView cfg{dev->config_virt};
-            if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && cfg) {
-                std::uint16_t cmd = cfg.read16(0x04);
-                if (cmd & 0x0002U) {
-                    auto* tbl = phys_to_virt<volatile PCI::MSIX::TableEntry>(
-                        PhysAddr::from_raw(dev->bars[dev->msix.table_bar].phys_base).add(dev->msix.table_offset));
-                    tbl[i].Vector_Control = 1; // Mask vector
-                } else {
-                    dev->disable_msix_capability();
+    iommu::UniqueIrte old_irtes[MAX_DEVICE_IRQS]{};
+    {
+        SpinlockGuard g_dev(dev->state_lock_);
+        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+            if (dev->irq_active[i] && dev->irq_cslots[i].is_null()) {
+                dev->irq_active[i] = false;
+                if (old_irq) {
+                    SpinlockGuard g_irq(old_irq->state_lock());
+                    old_irq->clearHwMaskOwner_locked(dev, i);
                 }
-            } else if (dev->msi.present && i == 0 && cfg) {
-                dev->disable_msi_capability();
-            }
 
-            dev->irte_handles[i].reset();
+                pci::PciEcamView cfg{dev->config_virt};
+                if (dev->is_msix_table_valid() && i < dev->msix.num_vectors && cfg) {
+                    std::uint16_t cmd = cfg.read16(0x04);
+                    if (cmd & 0x0002U) {
+                        auto* tbl = phys_to_virt<volatile PCI::MSIX::TableEntry>(
+                            PhysAddr::from_raw(dev->bars[dev->msix.table_bar].phys_base).add(dev->msix.table_offset));
+                        tbl[i].Vector_Control = 1; // Mask vector
+                    } else {
+                        dev->disable_msix_capability_locked();
+                    }
+                } else if (dev->msi.present && i == 0 && cfg) {
+                    dev->disable_msi_capability_locked();
+                }
+
+                old_irtes[i] = std::move(dev->irte_handles[i]);
+            }
+        }
+
+        if (dev->msix.present && dev->config_virt) {
+            bool any_active = false;
+            for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+                if (dev->irq_active[i]) { any_active = true; break; }
+            }
+            if (!any_active) {
+                dev->disable_msix_capability_locked();
+            }
         }
     }
-
-    if (dev->msix.present && dev->config_virt) {
-        bool any_active = false;
-        for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
-            if (dev->irq_active[i]) { any_active = true; break; }
-        }
-        if (!any_active) {
-            dev->disable_msix_capability();
-        }
+    for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
+        old_irtes[i].reset();
     }
 }
 

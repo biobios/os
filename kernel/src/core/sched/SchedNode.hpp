@@ -8,6 +8,7 @@ namespace oz {
 
 class Thread;
 class Notification;
+class DeferredSignalList;
 struct SchedDomain;
 struct SchedNodeChainLocation;
 
@@ -37,6 +38,8 @@ class SchedNode : public ObjectHeader {
     friend int test_cartesian_tree_algorithms();
 
 public:
+    mutable Spinlock state_lock_{LockRank::Rank4_SchedNode, "sched_node_state", 0};
+
     // --- タイムスライス・仮想時間 ---
     std::uint64_t remaining_us{0};               // メモリ上の記録残り時間 (us: RemainingTime)
 
@@ -93,6 +96,8 @@ public:
 
     SchedNode();
     ~SchedNode();
+
+    Spinlock& state_lock() const noexcept { return state_lock_; }
 
     SchedNodeState get_state() const { return state; }
     SchedNode* get_caller() const { return caller_sched; }
@@ -176,6 +181,7 @@ public:
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
 
+    void collect_bound_notif_locked(DeferredSignalList& out) const;
     void signal_bound_notif();
 };
 

@@ -1,6 +1,7 @@
 #include "core/sched/Thread.hpp"
 #include "core/sched/CpuLocal.hpp"
 #include "core/cap/Capability.hpp"
+#include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/sched/SchedNode.hpp"
@@ -295,19 +296,19 @@ void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     }
 }
 
-void Thread::signal_fault_notif() {
-    Notification* n = get_fault_notif();
-    NotifMask m = get_fault_notif_mask();
-    if (n && m.non_zero()) {
-        n->signal(m.lo, m.hi);
+bool Thread::collect_fault_notif_locked(DeferredSignalList& out) const {
+    const auto* cap = fault_notif_cslot.get();
+    if (!cap || !cap->notification) {
+        return false;
     }
+    const NotifMask m{cap->mask[0], cap->mask[1]};
+    if (m.non_zero()) {
+        (void)out.push(cap->notification, m);
+    }
+    return true;
 }
 
-void Thread::notify_or_log_fault() {
-    if (get_fault_notif() != nullptr) {
-        signal_fault_notif();
-        return;
-    }
+void Thread::log_unhandled_fault() const {
     char hexBuf[17];
     dprint("[Kernel] Unhandled user fault -> BlockedOnFault: TID=");
     dprint_dec(id);
@@ -330,27 +331,99 @@ void Thread::notify_or_log_fault() {
     dprint("\n\r");
 }
 
+void Thread::signal_fault_notif() {
+    DeferredSignalList deferred{};
+    {
+        SpinlockGuard g(state_lock_);
+        (void)collect_fault_notif_locked(deferred);
+    }
+    deferred.flush();
+}
+
+void Thread::notify_or_log_fault() {
+    DeferredSignalList deferred{};
+    bool need_log = false;
+    {
+        SpinlockGuard g(state_lock_);
+        if (!collect_fault_notif_locked(deferred)) {
+            need_log = true;
+        }
+    }
+    if (need_log) {
+        log_unhandled_fault();
+    } else {
+        deferred.flush();
+    }
+}
+
 void Thread::on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep) {
     if (!t) return;
-    t->fault_ep_mask = 0;
-    if (!old_ep) return;
-    if (t->state == ThreadState::BlockedOnCall && t->blocking_ep == old_ep &&
-        t->is_in_fault_ipc()) {
-        old_ep->remove_send_waiter(t);
-        t->blocking_ep = nullptr;
-        enter_blocked_on_fault_from_ipc_cancel(t);
+    if (!old_ep) {
+        SpinlockGuard g_t(t->state_lock_);
+        t->fault_ep_mask = 0;
+        return;
+    }
+    DeferredSignalList deferred{};
+    bool need_log = false;
+    {
+        SpinlockGuard g_ep(old_ep->state_lock());
+        SpinlockGuard g_t(t->state_lock_);
+        t->fault_ep_mask = 0;
+        if (t->state == ThreadState::BlockedOnCall && t->blocking_ep == old_ep &&
+            t->is_in_fault_ipc()) {
+            old_ep->remove_send_waiter_locked(t);
+            t->blocking_ep = nullptr;
+            enter_blocked_on_fault_locked(t, deferred, need_log);
+        }
+    }
+    if (need_log) {
+        t->log_unhandled_fault();
+    } else {
+        deferred.flush();
     }
 }
 
 void Thread::detach_own_sched_binding() {
     RefPtr<Thread> self_pin = ref_from_this(this);
-    SchedNode* old_sched = own_sched ? own_sched : get_bound_own_sched();
-    RefPtr<SchedNode> sched_pin = old_sched ? ref_from_this(old_sched) : RefPtr<SchedNode>{};
-    own_sched = nullptr;
-    own_sched_cslot.reset();
-    if (old_sched && old_sched->get_bound_tcb() == this) {
-        old_sched->tcb_cslot.reset();
+    RefPtr<SchedNode> sched_pin{};
+    {
+        SpinlockGuard g_t(state_lock_);
+        SchedNode* old_sched = own_sched ? own_sched : get_bound_own_sched();
+        if (old_sched && old_sched->get_ref_count() > 0) {
+            sched_pin = ref_from_this(old_sched);
+        }
     }
+
+    DetachedCapSlot old_own_cslot{};
+    DetachedCapSlot old_tcb_cslot{};
+    if (sched_pin) {
+        SpinlockGuard g_s(sched_pin->state_lock());
+        SpinlockGuard g_t(state_lock_);
+        own_sched = nullptr;
+        if (!own_sched_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(own_sched_cslot.slot()),
+                LockRank::Rank6_Cdt, "tcb_detach_own_sched_cdt");
+            own_sched_cslot.detach_into(old_own_cslot);
+        }
+        if (sched_pin->get_bound_tcb() == this && !sched_pin->tcb_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(sched_pin->tcb_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_detach_tcb_cdt");
+            sched_pin->tcb_cslot.detach_into(old_tcb_cslot);
+        }
+    } else {
+        SpinlockGuard g_t(state_lock_);
+        own_sched = nullptr;
+        if (!own_sched_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(own_sched_cslot.slot()),
+                LockRank::Rank6_Cdt, "tcb_detach_own_sched_cdt");
+            own_sched_cslot.detach_into(old_own_cslot);
+        }
+    }
+    old_own_cslot.reset();
+    old_tcb_cslot.reset();
 }
 
 void Thread::on_own_sched_cslot_released(Thread* t, SchedNode* old_sched) {
@@ -358,22 +431,42 @@ void Thread::on_own_sched_cslot_released(Thread* t, SchedNode* old_sched) {
 }
 
 void Thread::on_own_sched_binding_released(Thread* t, SchedNode* old_sched) {
-    if (!t || !old_sched || t->own_sched != old_sched) return;
+    if (!t || !old_sched) return;
 
     RefPtr<Thread> thread_pin = ref_from_this(t);
     RefPtr<SchedNode> sched_pin = ref_from_this(old_sched);
 
-    Thread* effective_t = t->get_call_leaf();
-    t->own_sched = nullptr;
-
-    if (t->get_bound_own_sched() == old_sched) {
-        t->own_sched_cslot.reset();
+    DetachedCapSlot old_own_cslot{};
+    DetachedCapSlot old_tcb_cslot{};
+    Thread* effective_t = nullptr;
+    bool was_running = false;
+    {
+        SpinlockGuard g_s(old_sched->state_lock());
+        SpinlockGuard g_t(t->state_lock_);
+        if (t->own_sched != old_sched) {
+            return;
+        }
+        effective_t = t->get_call_leaf();
+        t->own_sched = nullptr;
+        if (t->get_bound_own_sched() == old_sched && !t->own_sched_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(t->own_sched_cslot.slot()),
+                LockRank::Rank6_Cdt, "tcb_rel_own_sched_cdt");
+            t->own_sched_cslot.detach_into(old_own_cslot);
+        }
+        if (old_sched->get_bound_tcb() == t && !old_sched->tcb_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(old_sched->tcb_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_rel_tcb_cdt");
+            old_sched->tcb_cslot.detach_into(old_tcb_cslot);
+        }
+        was_running = (old_sched->get_state() == SchedNodeState::RUNNING);
     }
-    if (old_sched->get_bound_tcb() == t) {
-        old_sched->tcb_cslot.reset();
-    }
 
-    if (old_sched->get_state() == SchedNodeState::RUNNING) {
+    old_own_cslot.reset();
+    old_tcb_cslot.reset();
+
+    if (was_running) {
         Scheduler& sched = Kernel::instance().getScheduler();
         (void)sched.detachAndUnwindLeafSchedNode(
             old_sched, effective_t, UnwindReason::Orphaned, oz::x86_64::rdtsc(),
@@ -381,55 +474,254 @@ void Thread::on_own_sched_binding_released(Thread* t, SchedNode* old_sched) {
     }
 }
 
-bool Thread::detach_ipc_wait_state() {
-    if (!is_ipc_blocked()) {
-        return false;
-    }
-    if (blocking_ep) {
-        if (state == ThreadState::BlockedOnRecv) {
-            blocking_ep->remove_recv_waiter(this);
-        } else if (state == ThreadState::BlockedOnCall) {
-            blocking_ep->remove_send_waiter(this);
+namespace {
+
+bool cancel_ipc_two_phase(Thread* self, bool raw, bool allow_auto_revoke) {
+    if (!self) return false;
+    constexpr std::size_t MAX_RELOCK_ATTEMPTS = 8;
+
+    for (std::size_t attempt = 0; attempt < MAX_RELOCK_ATTEMPTS; ++attempt) {
+        RefPtr<Endpoint> ep_pin{};
+        RefPtr<Notification> notif_pin{};
+        bool was_notif = false;
+
+        // Phase 1 (R5): inspect wait state and pin blocking EP/Notification
+        {
+            SpinlockGuard g_t(self->state_lock());
+            if (!self->is_ipc_blocked()) {
+                return false;
+            }
+            was_notif = (self->state == ThreadState::BlockedOnNotif);
+            if (self->blocking_ep && self->blocking_ep->get_ref_count() > 0) {
+                ep_pin = ref_from_this(self->blocking_ep);
+            } else if (self->blocking_notif && self->blocking_notif->get_ref_count() > 0) {
+                notif_pin = ref_from_this(self->blocking_notif);
+            }
         }
-        blocking_ep = nullptr;
+
+        // Phase 2 (R2/R3 -> R5 -> R6): re-verify wait state and detach into outer DetachedCapSlots
+        DetachedCapSlot old_wait_cslot{};
+        DetachedCapSlot old_ph{};
+        DeferredSignalList deferred{};
+        bool need_log = false;
+        bool detached = false;
+        bool retry = false;
+
+        if (ep_pin) {
+            SpinlockGuard g_ep(ep_pin->state_lock());
+            SpinlockGuard g_t(self->state_lock());
+            if (!self->is_ipc_blocked()) {
+                return false;
+            }
+            if (self->blocking_ep != ep_pin.get()) {
+                retry = true;
+            } else {
+                was_notif = (self->state == ThreadState::BlockedOnNotif);
+                if (self->state == ThreadState::BlockedOnRecv) {
+                    ep_pin->remove_recv_waiter_locked(self);
+                } else if (self->state == ThreadState::BlockedOnCall) {
+                    ep_pin->remove_send_waiter_locked(self);
+                }
+                self->blocking_ep = nullptr;
+                if (!self->ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        ep_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_cancel_ep_wait_cdt");
+                    self->ipc_wait_cslot.detach_into(old_wait_cslot);
+                }
+                (void)consume_or_release_recv_placeholder_locked_tcb(self, old_ph);
+                if (was_notif) {
+                    set_invocation_result_words(self, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
+                } else {
+                    complete_ipc_cancel_status_locked(self, deferred, need_log, static_cast<int>(SYS_ERR_CANCELLED));
+                }
+                oz::unblock_thread_raw(self);
+                detached = true;
+            }
+        } else if (notif_pin) {
+            SpinlockGuard g_n(notif_pin->state_lock());
+            SpinlockGuard g_t(self->state_lock());
+            if (!self->is_ipc_blocked()) {
+                return false;
+            }
+            if (self->blocking_notif != notif_pin.get()) {
+                retry = true;
+            } else {
+                was_notif = (self->state == ThreadState::BlockedOnNotif);
+                notif_pin->remove_waiter_locked(self);
+                self->blocking_notif = nullptr;
+                if (!self->ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        notif_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_cancel_notif_wait_cdt");
+                    self->ipc_wait_cslot.detach_into(old_wait_cslot);
+                }
+                (void)consume_or_release_recv_placeholder_locked_tcb(self, old_ph);
+                if (was_notif) {
+                    set_invocation_result_words(self, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
+                } else {
+                    complete_ipc_cancel_status_locked(self, deferred, need_log, static_cast<int>(SYS_ERR_CANCELLED));
+                }
+                oz::unblock_thread_raw(self);
+                detached = true;
+            }
+        } else {
+            SpinlockGuard g_t(self->state_lock());
+            if (!self->is_ipc_blocked()) {
+                return false;
+            }
+            if (self->blocking_ep != nullptr || self->blocking_notif != nullptr) {
+                retry = true;
+            } else {
+                was_notif = (self->state == ThreadState::BlockedOnNotif);
+                if (!self->ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        cdt_lock_for_slot(self->ipc_wait_cslot),
+                        LockRank::Rank6_Cdt, "tcb_cancel_wait_cdt");
+                    self->ipc_wait_cslot.detach_into(old_wait_cslot);
+                }
+                (void)consume_or_release_recv_placeholder_locked_tcb(self, old_ph);
+                if (was_notif) {
+                    set_invocation_result_words(self, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
+                } else {
+                    complete_ipc_cancel_status_locked(self, deferred, need_log, static_cast<int>(SYS_ERR_CANCELLED));
+                }
+                oz::unblock_thread_raw(self);
+                detached = true;
+            }
+        }
+
+        if (retry) {
+            continue;
+        }
+        if (!detached) {
+            return false;
+        }
+
+        old_wait_cslot.reset();
+        old_ph.reset();
+        cleanup_ipc_send_slot(self, allow_auto_revoke);
+
+        if (!raw) {
+            RefPtr<SchedNode> active_pin{};
+            {
+                SpinlockGuard g_t(self->state_lock());
+                SchedNode* active_s = self->get_active_sched();
+                if (active_s && active_s->get_ref_count() > 0) {
+                    active_pin = ref_from_this(active_s);
+                }
+            }
+            if (active_pin) {
+                SchedNode* notify_target = resolve_notify_sched_node(active_pin.get());
+                if (notify_target && notify_target->get_ref_count() > 0) {
+                    RefPtr<SchedNode> target_pin = ref_from_this(notify_target);
+                    SpinlockGuard g_s(target_pin->state_lock());
+                    if (target_pin->dispatch_state() == SchedNodeDispatchState::Ready) {
+                        target_pin->collect_bound_notif_locked(deferred);
+                    }
+                }
+            }
+        }
+
+        if (need_log) {
+            self->log_unhandled_fault();
+        }
+        deferred.flush();
+        return true;
     }
-    if (blocking_notif) {
-        blocking_notif->remove_waiter(this);
-        blocking_notif = nullptr;
+
+    kernel_panic("Thread::cancel_ipc: exceeded relock retry limit");
+}
+
+} // namespace
+
+bool Thread::detach_ipc_wait_state() {
+    constexpr std::size_t MAX_RELOCK_ATTEMPTS = 8;
+    for (std::size_t attempt = 0; attempt < MAX_RELOCK_ATTEMPTS; ++attempt) {
+        RefPtr<Endpoint> ep_pin{};
+        RefPtr<Notification> notif_pin{};
+        {
+            SpinlockGuard g_t(state_lock_);
+            if (!is_ipc_blocked()) {
+                return false;
+            }
+            if (blocking_ep && blocking_ep->get_ref_count() > 0) {
+                ep_pin = ref_from_this(blocking_ep);
+            } else if (blocking_notif && blocking_notif->get_ref_count() > 0) {
+                notif_pin = ref_from_this(blocking_notif);
+            }
+        }
+
+        DetachedCapSlot old_wait_cslot{};
+        DetachedCapSlot old_ph{};
+        bool retry = false;
+
+        if (ep_pin) {
+            SpinlockGuard g_ep(ep_pin->state_lock());
+            SpinlockGuard g_t(state_lock_);
+            if (!is_ipc_blocked()) return false;
+            if (blocking_ep != ep_pin.get()) {
+                retry = true;
+            } else {
+                if (state == ThreadState::BlockedOnRecv) {
+                    ep_pin->remove_recv_waiter_locked(this);
+                } else if (state == ThreadState::BlockedOnCall) {
+                    ep_pin->remove_send_waiter_locked(this);
+                }
+                blocking_ep = nullptr;
+                if (!ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        ep_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_detach_ep_wait_cdt");
+                    ipc_wait_cslot.detach_into(old_wait_cslot);
+                }
+                (void)consume_or_release_recv_placeholder_locked_tcb(this, old_ph);
+            }
+        } else if (notif_pin) {
+            SpinlockGuard g_n(notif_pin->state_lock());
+            SpinlockGuard g_t(state_lock_);
+            if (!is_ipc_blocked()) return false;
+            if (blocking_notif != notif_pin.get()) {
+                retry = true;
+            } else {
+                notif_pin->remove_waiter_locked(this);
+                blocking_notif = nullptr;
+                if (!ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        notif_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_detach_notif_wait_cdt");
+                    ipc_wait_cslot.detach_into(old_wait_cslot);
+                }
+                (void)consume_or_release_recv_placeholder_locked_tcb(this, old_ph);
+            }
+        } else {
+            SpinlockGuard g_t(state_lock_);
+            if (!is_ipc_blocked()) return false;
+            if (blocking_ep != nullptr || blocking_notif != nullptr) {
+                retry = true;
+            } else {
+                if (!ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(
+                        cdt_lock_for_slot(ipc_wait_cslot),
+                        LockRank::Rank6_Cdt, "tcb_detach_wait_cdt");
+                    ipc_wait_cslot.detach_into(old_wait_cslot);
+                }
+                (void)consume_or_release_recv_placeholder_locked_tcb(this, old_ph);
+            }
+        }
+
+        if (retry) {
+            continue;
+        }
+        old_wait_cslot.reset();
+        old_ph.reset();
+        return true;
     }
-    ipc_wait_cslot.reset();
-    consume_or_release_recv_placeholder(this);
-    return true;
+    kernel_panic("Thread::detach_ipc_wait_state: exceeded relock retry limit");
 }
 
 bool Thread::cancel_ipc_raw() {
-    const bool was_notif = (state == ThreadState::BlockedOnNotif);
-    if (!detach_ipc_wait_state()) {
-        return false;
-    }
-    if (was_notif) {
-        set_invocation_result_words(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
-    } else {
-        complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
-    }
-    oz::unblock_thread_raw(this);
-    cleanup_ipc_send_slot(this, /*allow_auto_revoke=*/false);
-    return true;
+    return cancel_ipc_two_phase(this, /*raw=*/true, /*allow_auto_revoke=*/false);
 }
 
 bool Thread::cancel_ipc(bool allow_auto_revoke) {
-    const bool was_notif = (state == ThreadState::BlockedOnNotif);
-    if (!detach_ipc_wait_state()) {
-        return false;
-    }
-    if (was_notif) {
-        set_invocation_result_words(this, static_cast<std::uint64_t>(SYS_ERR_CANCELLED), 0, 0);
-    } else {
-        complete_ipc_cancel_status(this, static_cast<int>(SYS_ERR_CANCELLED));
-    }
-    oz::unblock_thread(this);
-    cleanup_ipc_send_slot(this, allow_auto_revoke);
-    return true;
+    return cancel_ipc_two_phase(this, /*raw=*/false, allow_auto_revoke);
 }
 
 } // namespace oz

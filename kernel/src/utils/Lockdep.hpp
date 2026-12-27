@@ -16,6 +16,16 @@ enum class LockRank : std::uint8_t {
     Rank7_HwLeaf       = 7, // Vtd / Serial leaf hardware locks
 };
 
+namespace LockSubRank {
+inline constexpr std::uint8_t Endpoint     = 0;
+inline constexpr std::uint8_t IommuGroup   = 0;
+inline constexpr std::uint8_t PciDevice    = 1;
+inline constexpr std::uint8_t IoApicGsi    = 1;
+inline constexpr std::uint8_t IRQHandler   = 2;
+inline constexpr std::uint8_t PageTableL4  = 3; // 3 + (4 - level) -> L4=3, L3=4, L2=5, L1=6
+inline constexpr std::uint8_t IOPtBase     = 3; // 3 + (pt_levels - level)
+} // namespace LockSubRank
+
 #ifdef OZ_LOCKDEP
 
 enum class LockdepViolation : std::uint8_t {

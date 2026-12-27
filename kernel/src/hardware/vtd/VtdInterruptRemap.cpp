@@ -25,6 +25,7 @@ std::optional<std::uint16_t> allocate_irte_raw(std::uint16_t segment, std::uint1
     DrhdUnit* u = find_drhd_for_device(segment, bus, dev, func);
     if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return std::nullopt;
 
+    SpinlockGuard g(g_vtd_lock);
     for (std::size_t idx = 0; idx < IRTE_COUNT; ++idx) {
         std::size_t w = idx / 64;
         std::size_t b = idx % 64;
@@ -38,7 +39,7 @@ std::optional<std::uint16_t> allocate_irte_raw(std::uint16_t segment, std::uint1
             std::uint64_t hi = static_cast<std::uint64_t>(source_id)          // SID [15:0]
                              | (1ULL << 18);                                  // SVT=01b, SQ=00b
             publish_vtd_entry(*u, u->irte_table_virt[idx], lo, hi);
-            mark_iec_flush_pending();
+            g_iec_flush_pending = true;
             return static_cast<std::uint16_t>(idx);
         }
     }
@@ -54,10 +55,11 @@ void free_irte_raw(std::uint16_t segment, std::uint16_t source_id, std::uint16_t
     if (!u || !u->active || !u->has_ir || !u->irte_table_virt) return;
 
     std::size_t idx = static_cast<std::size_t>(irte_index);
+    SpinlockGuard g(g_vtd_lock);
     clear_vtd_entry(*u, u->irte_table_virt[idx]);
     // Defer clearing irte_used_bitmap until qi_flush_sync(..., inv_iec=true) succeeds
     u->pending_free_irte_bitmap[idx / 64] |= (1ULL << (idx % 64));
-    mark_iec_flush_pending();
+    g_iec_flush_pending = true;
 }
 
 } // namespace
@@ -88,65 +90,99 @@ void set_fault_callback(FaultCallbackFn cb) {
 void handle_fault_interrupt() {
     static std::uint64_t s_fault_log_count = 0;
     constexpr std::size_t MAX_DRAIN_ITERS = 64;
+    constexpr std::size_t MAX_BATCH_FAULTS = 32;
 
-    for (std::size_t u_idx = 0; u_idx < g_drhd_count; ++u_idx) {
-        DrhdUnit& u = g_drhds[u_idx];
-        if (!u.active) continue;
+    struct CollectedFault {
+        std::uint16_t segment{0};
+        std::uint16_t sid{0};
+        std::uint64_t addr{0};
+        std::uint8_t  reason{0};
+        bool          is_read{false};
+    };
 
-        std::uint32_t pre_fsts = FstsReg::read(u);
-        if (FstsReg::has_qi_error(pre_fsts)) {
-            dprint("[IOMMU] ERROR: QI error detected in fault interrupt FSTS=0x");
-            dprint_hex(pre_fsts);
-            dprint("\n\r");
-            kernel_panic("IOMMU: QI error in fault interrupt");
+    CollectedFault batch[MAX_BATCH_FAULTS]{};
+    std::size_t batch_count = 0;
+    bool qi_err = false;
+    std::uint32_t err_fsts = 0;
+    bool qi_err_in_drain = false;
+
+    // Collect fault records and clear HW RW1C bits under g_vtd_lock (Rank 7 leaf).
+    // Logging (Rank 7 Serial) and callbacks (Rank 2 IommuGroup) run strictly after unlock.
+    {
+        SpinlockGuard g(g_vtd_lock);
+        for (std::size_t u_idx = 0; u_idx < g_drhd_count && !qi_err; ++u_idx) {
+            DrhdUnit& u = g_drhds[u_idx];
+            if (!u.active) continue;
+
+            std::uint32_t pre_fsts = FstsReg::read(u);
+            if (FstsReg::has_qi_error(pre_fsts)) {
+                qi_err = true;
+                err_fsts = pre_fsts;
+                qi_err_in_drain = false;
+                break;
+            }
+
+            std::size_t iter = 0;
+            do {
+                for (std::uint16_t i = 0; i < u.nfr_count; ++i) {
+                    std::uintptr_t fr_off = static_cast<std::uintptr_t>(u.fro_offset) + static_cast<std::uintptr_t>(i) * 16ULL;
+                    std::uint64_t hi = mmio_read64(u, fr_off + 8);
+                    if ((hi & (1ULL << 63)) == 0) continue;
+
+                    std::uint64_t lo = mmio_read64(u, fr_off);
+                    if (batch_count < MAX_BATCH_FAULTS) {
+                        batch[batch_count++] = CollectedFault{
+                            .segment = u.segment,
+                            .sid = static_cast<std::uint16_t>(hi & 0xFFFFULL),
+                            .addr = lo & ~0xFFFULL,
+                            .reason = static_cast<std::uint8_t>((hi >> 32) & 0xFFULL),
+                            .is_read = (hi & (1ULL << 62)) != 0,
+                        };
+                    }
+
+                    clear_fault_record_overflow(u, i);
+                }
+
+                std::uint32_t post_fsts = FstsReg::read(u);
+                if (FstsReg::has_qi_error(post_fsts)) {
+                    qi_err = true;
+                    err_fsts = post_fsts;
+                    qi_err_in_drain = true;
+                    break;
+                }
+                FstsReg::clear_fault_rw1c(u, post_fsts);
+                ++iter;
+            } while (FstsReg::has_pending_fault(FstsReg::read(u)) && iter < MAX_DRAIN_ITERS);
         }
+    }
 
-        std::size_t iter = 0;
-        do {
-            for (std::uint16_t i = 0; i < u.nfr_count; ++i) {
-                std::uintptr_t fr_off = static_cast<std::uintptr_t>(u.fro_offset) + static_cast<std::uintptr_t>(i) * 16ULL;
-                std::uint64_t hi = mmio_read64(u, fr_off + 8);
-                if ((hi & (1ULL << 63)) == 0) continue;
+    if (qi_err) {
+        dprint(qi_err_in_drain
+                   ? "[IOMMU] ERROR: QI error detected during fault drain FSTS=0x"
+                   : "[IOMMU] ERROR: QI error detected in fault interrupt FSTS=0x");
+        dprint_hex(err_fsts);
+        dprint("\n\r");
+        kernel_panic("IOMMU: QI error in fault interrupt");
+    }
 
-                std::uint64_t lo = mmio_read64(u, fr_off);
-                bool is_read = (hi & (1ULL << 62)) != 0;
-                std::uint8_t reason = static_cast<std::uint8_t>((hi >> 32) & 0xFFULL);
-                std::uint16_t sid = static_cast<std::uint16_t>(hi & 0xFFFFULL);
-                std::uint64_t fi = lo & ~0xFFFULL;
-
-                ++s_fault_log_count;
-                if (s_fault_log_count <= 16 || (s_fault_log_count & 0x3FFULL) == 0) {
-                    dprint("[IOMMU FAULT] seg=");
-                    dprint_dec(u.segment);
-                    dprint(" sid=0x");
-                    dprint_hex(sid);
-                    dprint(" reason=0x");
-                    dprint_hex(reason);
-                    dprint(is_read ? " R" : " W");
-                    dprint(" addr=0x");
-                    dprint_hex(fi);
-                    dprint("\n\r");
-                }
-
-                // Clear F bit (RW1C)
-                clear_fault_record_overflow(u, i);
-
-                if (g_fault_callback) {
-                    g_fault_callback(u.segment, sid, fi, reason, is_read);
-                }
-            }
-
-            // Re-read FSTS after clearing fault records and clear only Fault RW1C bits
-            std::uint32_t post_fsts = FstsReg::read(u);
-            if (FstsReg::has_qi_error(post_fsts)) {
-                dprint("[IOMMU] ERROR: QI error detected during fault drain FSTS=0x");
-                dprint_hex(post_fsts);
-                dprint("\n\r");
-                kernel_panic("IOMMU: QI error in fault interrupt");
-            }
-            FstsReg::clear_fault_rw1c(u, post_fsts);
-            ++iter;
-        } while (FstsReg::has_pending_fault(FstsReg::read(u)) && iter < MAX_DRAIN_ITERS);
+    for (std::size_t i = 0; i < batch_count; ++i) {
+        const CollectedFault& f = batch[i];
+        ++s_fault_log_count;
+        if (s_fault_log_count <= 16 || (s_fault_log_count & 0x3FFULL) == 0) {
+            dprint("[IOMMU FAULT] seg=");
+            dprint_dec(f.segment);
+            dprint(" sid=0x");
+            dprint_hex(f.sid);
+            dprint(" reason=0x");
+            dprint_hex(f.reason);
+            dprint(f.is_read ? " R" : " W");
+            dprint(" addr=0x");
+            dprint_hex(f.addr);
+            dprint("\n\r");
+        }
+        if (g_fault_callback) {
+            g_fault_callback(f.segment, f.sid, f.addr, f.reason, f.is_read);
+        }
     }
 }
 

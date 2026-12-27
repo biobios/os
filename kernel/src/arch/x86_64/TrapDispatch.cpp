@@ -13,6 +13,7 @@
 #include "core/sched/Scheduler.hpp"
 #include "core/sched/Thread.hpp"
 #include "hardware/IOMMU.hpp"
+#include "hardware/Serial.hpp"
 #include "hardware/x86_64.hpp"
 #include "utils/utils.hpp"
 
@@ -20,30 +21,30 @@ namespace {
 
 [[noreturn]] void dumpTrapAndHalt(const char* name, const oz::TrapFrame* tf) {
     char hexStr[17];
-    dprint("\n\nEXCEPTION: ");
-    dprint(name ? name : "Unknown");
-    dprint("\nVector: 0x");
+    oz::hardware::Serial::writeStringUnlocked("\n\nEXCEPTION: ");
+    oz::hardware::Serial::writeStringUnlocked(name ? name : "Unknown");
+    oz::hardware::Serial::writeStringUnlocked("\nVector: 0x");
     oz::utils::to_hex(tf->trap_num, hexStr);
-    dprint(hexStr);
-    dprint("\nRIP: 0x");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nRIP: 0x");
     oz::utils::to_hex(tf->rip, hexStr);
-    dprint(hexStr);
-    dprint("\nCS: 0x");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nCS: 0x");
     oz::utils::to_hex(tf->cs, hexStr);
-    dprint(hexStr);
-    dprint("\nRFLAGS: 0x");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nRFLAGS: 0x");
     oz::utils::to_hex(tf->rflags, hexStr);
-    dprint(hexStr);
-    dprint("\nRSP: 0x");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nRSP: 0x");
     oz::utils::to_hex(tf->rsp, hexStr);
-    dprint(hexStr);
-    dprint("\nSS: 0x");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nSS: 0x");
     oz::utils::to_hex(tf->ss, hexStr);
-    dprint(hexStr);
-    dprint("\nError Code: 0x");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nError Code: 0x");
     oz::utils::to_hex(tf->error_code, hexStr);
-    dprint(hexStr);
-    dprint("\nHALT.\n");
+    oz::hardware::Serial::writeStringUnlocked(hexStr);
+    oz::hardware::Serial::writeStringUnlocked("\nHALT.\n");
     while (true) { __asm__ volatile("cli; hlt"); }
 }
 
@@ -87,9 +88,9 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
             std::uint64_t cr2;
             __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
             char hexStr[17];
-            dprint("\nCR2: 0x");
+            oz::hardware::Serial::writeStringUnlocked("\nCR2: 0x");
             oz::utils::to_hex(cr2, hexStr);
-            dprint(hexStr);
+            oz::hardware::Serial::writeStringUnlocked(hexStr);
             dumpTrapAndHalt("#PF Kernel Page Fault", tf);
         }
         dumpTrapAndHalt(exceptionName(vec), tf);

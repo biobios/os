@@ -1,6 +1,8 @@
 #include "core/mem/IOPageTableObject.hpp"
+#include "core/mem/RamObject.hpp"
 #include "core/mem/ShadowedPagingOps.hpp"
 #include "core/cap/Capability.hpp"
+#include "core/device/DeviceManager.hpp"
 #include <oz/ErrorCodes.hpp>
 #include <oz/SyscallNumbers.hpp>
 #include "hardware/IOMMU.hpp"
@@ -10,6 +12,16 @@
 namespace oz {
 
 namespace {
+
+ByteSpinlock& cdt_lock_for_io_frame_owner(const FrameOwnerRef& owner) noexcept {
+    if (owner.is_ram()) {
+        return owner.ram()->children_root_ptr()->cdt_lock();
+    }
+    if (owner.is_device()) {
+        return DeviceManager::instance().device_cdt_lock();
+    }
+    return boot_frame_cdt_root_ptr()->cdt_lock();
+}
 
 struct IoPtShadowTraits {
     using Owner      = IOPageTableObject;
@@ -27,12 +39,20 @@ struct IoPtShadowTraits {
         return IOPageTableObject::from_table_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
+    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+        return data->cdt_lock();
+    }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         hw->map_entry(idx, target_phys, flags);
     }
-    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
-        hw->unmap_entry(idx);
+    static bool hw_unmap_entry(HwTable* hw, std::size_t idx) {
+        if ((*hw)[idx].isPresent()) {
+            hw->unmap_entry(idx);
+            return true;
+        }
+        return false;
     }
+    static void after_unmap_unlocked() noexcept {}
 };
 
 struct IoPtFrameShadowTraits {
@@ -51,12 +71,20 @@ struct IoPtFrameShadowTraits {
         return IOPageTableObject::from_frame_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
+    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+        return cdt_lock_for_io_frame_owner(data);
+    }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         hw->map_entry(idx, target_phys, flags);
     }
-    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
-        hw->unmap_entry(idx);
+    static bool hw_unmap_entry(HwTable* hw, std::size_t idx) {
+        if ((*hw)[idx].isPresent()) {
+            hw->unmap_entry(idx);
+            return true;
+        }
+        return false;
     }
+    static void after_unmap_unlocked() noexcept {}
 };
 
 } // namespace
@@ -112,7 +140,10 @@ IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
       hw_phys_(hw_phys),
       bound_group_count_(0),
       domain_id_{},
-      level_(level) {
+      level_(level),
+      state_lock_(LockRank::Rank2_ObjectState, "iopt_state",
+                  static_cast<std::uint8_t>(LockSubRank::IOPtBase +
+                      (level <= iommu::pt_levels() ? (iommu::pt_levels() - level) : 0))) {
     IoPageTable* hw = std::construct_at(phys_to_virt<IoPageTable>(hw_phys_));
     hw->clear_all();
     if (level_ == 1) {
@@ -140,7 +171,8 @@ int IOPageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
     IOPageTableObject* child_iopt = child->table.get();
     if (level_ != child_iopt->level() + 1) return SYS_ERR_INVALID;
 
-    return ShadowedPagingOps<IoPtShadowTraits>::map_shadow_entry(
+    SpinlockGuard g_iopt(state_lock_);
+    return ShadowedPagingOps<IoPtShadowTraits>::map_shadow_entry_locked(
         hw_table(), shadow_slots(), valid_idx, child_iopt->phys_addr(),
         IoPageTableEntry::READ | IoPageTableEntry::WRITE, child_slot, child->table);
 }
@@ -173,9 +205,6 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlot* frame_slot, std::uint
 
     IoPageTable* hw = hw_table();
     FrameShadow* slots = frame_shadow_slots();
-    if (ShadowedPagingOps<IoPtFrameShadowTraits>::is_occupied(hw, slots, valid_idx)) {
-        return SYS_ERR_BUSY;
-    }
 
     std::uint64_t pte_flags = 0;
     if (io_map_flags & IoMapFrameFlags::READ)  pte_flags |= IoPageTableEntry::READ;
@@ -189,7 +218,8 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlot* frame_slot, std::uint
     }
 
     FrameOwnerRef owner_ref = frame->owner_ram ? FrameOwnerRef(frame->owner_ram) : FrameOwnerRef{};
-    return ShadowedPagingOps<IoPtFrameShadowTraits>::map_shadow_entry(
+    SpinlockGuard g_iopt(state_lock_);
+    return ShadowedPagingOps<IoPtFrameShadowTraits>::map_shadow_entry_locked(
         hw, slots, valid_idx, target_phys, pte_flags, frame_slot, std::move(owner_ref));
 }
 
@@ -197,12 +227,15 @@ int IOPageTableObject::unmap_entry(std::size_t idx) {
     std::size_t valid_idx = 0;
     if (!validate_index(idx, valid_idx)) return SYS_ERR_INVALID;
     if (level_ == 1) {
-        return ShadowedPagingOps<IoPtFrameShadowTraits>::unmap_shadow_entry(frame_shadow_slots(), valid_idx);
+        return ShadowedPagingOps<IoPtFrameShadowTraits>::unmap_shadow_entry(
+            this, frame_shadow_slots(), valid_idx);
     }
-    return ShadowedPagingOps<IoPtShadowTraits>::unmap_shadow_entry(table_shadow_slots(), valid_idx);
+    return ShadowedPagingOps<IoPtShadowTraits>::unmap_shadow_entry(
+        this, table_shadow_slots(), valid_idx);
 }
 
 bool IOPageTableObject::acquire_domain_id_for_bind() {
+    SpinlockGuard g(state_lock_);
     if (bound_group_count_ == 0xFFFFFFFFu) {
         kernel_panic("IOPageTableObject: bound_group_count overflow");
     }
@@ -220,6 +253,7 @@ bool IOPageTableObject::acquire_domain_id_for_bind() {
 }
 
 void IOPageTableObject::release_domain_id_for_unbind() {
+    SpinlockGuard g(state_lock_);
     if (bound_group_count_ == 0) {
         kernel_panic("IOPageTableObject: bound_group_count underflow");
     }

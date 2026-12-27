@@ -38,6 +38,7 @@ void did_bitmap_reclaim_pending(std::uint64_t (&used_bitmap)[DID_BITMAP_WORDS],
 namespace {
 
 std::optional<std::uint16_t> allocate_domain_id_raw() {
+    SpinlockGuard g(g_vtd_lock);
     for (std::uint16_t did = 1; did < g_max_domains; ++did) {
         std::size_t w = did / 64;
         std::size_t b = did % 64;
@@ -51,9 +52,10 @@ std::optional<std::uint16_t> allocate_domain_id_raw() {
 
 void defer_free_domain_id_raw(std::uint16_t did) {
     if (did == 0 || did >= g_max_domains) return;
+    SpinlockGuard g(g_vtd_lock);
     did_bitmap_mark_pending(g_pending_free_did_bitmap, did, g_max_domains);
-    mark_context_cache_flush_pending();
-    mark_iotlb_flush_pending();
+    g_context_cache_flush_pending = true;
+    g_iotlb_flush_pending = true;
 }
 
 } // namespace
@@ -91,11 +93,12 @@ bool set_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev
     // Write hi first (DID + AW), then lo (SLPTPTR + Present)
     std::uint64_t lo = (slpt_phys & ~0xFFFULL) | 0x1ULL;
     std::uint64_t hi = (static_cast<std::uint64_t>(did) << 8) | static_cast<std::uint64_t>(g_iommu_aw_bits & 0x7U);
+    SpinlockGuard g(g_vtd_lock);
     publish_vtd_entry(*u, ctx_tbl[idx], lo, hi);
 
     if (g_iommu_caching_mode) {
-        mark_context_cache_flush_pending();
-        mark_iotlb_flush_pending();
+        g_context_cache_flush_pending = true;
+        g_iotlb_flush_pending = true;
     }
     return true;
 }
@@ -109,9 +112,10 @@ void clear_context_entry(std::uint16_t segment, std::uint8_t bus, std::uint8_t d
     if (!ctx_tbl) return;
 
     std::size_t idx = (static_cast<std::size_t>(dev) << 3) | static_cast<std::size_t>(func);
+    SpinlockGuard g(g_vtd_lock);
     clear_vtd_entry(*u, ctx_tbl[idx]);
-    mark_context_cache_flush_pending();
-    mark_iotlb_flush_pending();
+    g_context_cache_flush_pending = true;
+    g_iotlb_flush_pending = true;
 }
 
 } // namespace oz::iommu

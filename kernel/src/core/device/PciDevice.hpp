@@ -39,6 +39,7 @@ struct MsiInfo {
 struct IommuGroupEntry;
 
 struct PciDeviceEntry {
+    mutable Spinlock   state_lock_{LockRank::Rank2_ObjectState, "pci_device_state", LockSubRank::PciDevice};
     BoundDeviceIrqSlot irq_cslots[MAX_DEVICE_IRQS]{};
 
     std::uintptr_t    config_virt{0};
@@ -94,16 +95,22 @@ struct PciDeviceEntry {
 
     bool is_msix_table_valid() const;
 
+    Spinlock& state_lock() const noexcept { return state_lock_; }
+
     void add_ref();
     void release();
 
+    void set_bus_master_locked(bool enable);
     void set_bus_master(bool enable);
+    void restore_cached_bars_locked();
     void restore_cached_bars();
     int  reset_flr(std::uint64_t phase);
     int  derive_bar_frame(std::size_t bar_idx, CapSlot* device_slot, CapSlot* dst_slot);
     int  read_config(std::uint16_t offset, std::uint8_t width, std::uint32_t& out_val) const;
     int  write_config(std::uint16_t offset, std::uint8_t width, std::uint32_t val);
+    void disable_msix_capability_locked();
     void disable_msix_capability();
+    void disable_msi_capability_locked();
     void disable_msi_capability();
     [[nodiscard]] int configure_msi(std::size_t msi_idx, CapSlot* irq_slot);
 

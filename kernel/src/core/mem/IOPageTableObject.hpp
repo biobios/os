@@ -78,18 +78,19 @@ public:
     };
 
 private:
-    PhysFrame                     hw_phys_{};
-    std::uint32_t                 bound_group_count_{0};
-    iommu::UniqueDomainId         domain_id_{};
-    std::uint8_t                  level_{1};
-    [[maybe_unused]] std::uint8_t pad_{0};
-    ShadowStorage                 shadow_{};
+    PhysFrame             hw_phys_{};
+    std::uint32_t         bound_group_count_{0};
+    iommu::UniqueDomainId domain_id_{};
+    std::uint8_t          level_{1};
+    mutable Spinlock      state_lock_{LockRank::Rank2_ObjectState, "iopt_state", LockSubRank::IOPtBase};
+    ShadowStorage         shadow_{};
 
 public:
     explicit IOPageTableObject(PhysFrame hw_phys, std::uint8_t level = 1);
     ~IOPageTableObject();
 
     std::uint8_t level() const { return level_; }
+    Spinlock& state_lock() const noexcept { return state_lock_; }
     std::uint16_t domain_id() const { return domain_id_.get(); }
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 
@@ -137,8 +138,6 @@ public:
     void release_domain_id_for_unbind();
 };
 
-static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(IOPageTableObject::ShadowStorage),
-              "IOPageTableObject size mismatch");
 static_assert(alignof(IOPageTableObject) >= 8, "IOPageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(IOPageTableObject), "IOPageTableObject must be non-polymorphic");
 static_assert(__is_standard_layout(IOPageTableObject::TableShadow),

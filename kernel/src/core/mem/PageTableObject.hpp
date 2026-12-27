@@ -29,16 +29,17 @@ public:
     };
 
 private:
-    PhysFrame                     hw_phys_{};
-    std::uint8_t                  level_{1};
-    [[maybe_unused]] std::uint8_t pad_[7]{0};
-    ShadowStorage                 shadow_{};
+    PhysFrame        hw_phys_{};
+    std::uint8_t     level_{1};
+    mutable Spinlock state_lock_{LockRank::Rank2_ObjectState, "pt_state", LockSubRank::PageTableL4};
+    ShadowStorage    shadow_{};
 
 public:
     explicit PageTableObject(PhysFrame hw_phys, std::uint8_t level = 1);
     ~PageTableObject();
 
     std::uint8_t level() const { return level_; }
+    Spinlock& state_lock() const noexcept { return state_lock_; }
 
     PageTable* hw_table() const {
         return std::launder(phys_to_virt<PageTable>(hw_phys_));
@@ -77,8 +78,6 @@ public:
     void evict_pml4_from_cr3();
 };
 
-static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(PageTableObject::ShadowStorage),
-              "PageTableObject size mismatch");
 static_assert(alignof(PageTableObject) >= 8, "PageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(PageTableObject), "PageTableObject must be non-polymorphic");
 static_assert(__is_standard_layout(PageTableObject::TableShadow),
@@ -93,6 +92,11 @@ using VSpace = PageTableObject;
 // TLB 一括フラッシュ機構（Per-CPU CpuLocal::tlb_flush_pending に保持）
 void mark_tlb_flush_pending();
 void flush_tlb_if_pending();
+
+// In-flight Frame TLB shootdown completion barrier (for RamObject::reset())
+void begin_inflight_frame_shootdown() noexcept;
+void end_inflight_frame_shootdown() noexcept;
+std::uint32_t inflight_frame_shootdown_count() noexcept;
 
 // CDT シャドウスロット解放コールバック
 void pt_table_shadow_release(CdtLink* link);

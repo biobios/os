@@ -2,6 +2,8 @@
 
 namespace oz::iommu::detail {
 
+Spinlock g_vtd_lock{LockRank::Rank7_HwLeaf, "vtd_hw"};
+
 bool g_context_cache_flush_pending = false;
 bool g_iotlb_flush_pending         = false;
 bool g_iec_flush_pending           = false;
@@ -67,7 +69,8 @@ void register_invalidate_context_and_iotlb(const DrhdUnit& u) {
     }
 }
 
-bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec) {
+bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec, std::uint32_t& out_err_fsts) {
+    out_err_fsts = 0;
     if (!u.has_qi || !u.qi_ring_virt || !u.qi_wait_virt) {
         if (inv_ctx || inv_iotlb) {
             register_invalidate_context_and_iotlb(u);
@@ -108,14 +111,12 @@ bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec) {
         }
         std::uint32_t fsts = FstsReg::read(u);
         if (FstsReg::has_qi_error(fsts)) {
-            dprint("[IOMMU] ERROR: QI fault detected FSTS=0x");
-            dprint_hex(fsts);
-            dprint("\n\r");
+            out_err_fsts = fsts;
             return false;
         }
         __asm__ volatile("pause");
     }
-    dprint("[IOMMU] WARNING: QI wait timeout!\n\r");
+    out_err_fsts = 0xFFFFFFFFu;
     return false;
 }
 
@@ -135,63 +136,99 @@ void clflush_range(const void* addr, std::size_t bytes) {
     __asm__ volatile("mfence" ::: "memory");
 }
 
-void mark_context_cache_flush_pending() { g_context_cache_flush_pending = true; }
-void mark_iotlb_flush_pending()         { g_iotlb_flush_pending = true; }
-void mark_iec_flush_pending()           { g_iec_flush_pending = true; }
-void mark_wbf_pending()                 { if (g_iommu_has_rwbf) g_wbf_pending = true; }
+void mark_context_cache_flush_pending() {
+    SpinlockGuard g(g_vtd_lock);
+    g_context_cache_flush_pending = true;
+}
+void mark_iotlb_flush_pending() {
+    SpinlockGuard g(g_vtd_lock);
+    g_iotlb_flush_pending = true;
+}
+void mark_iec_flush_pending() {
+    SpinlockGuard g(g_vtd_lock);
+    g_iec_flush_pending = true;
+}
+void mark_wbf_pending() {
+    if (!g_iommu_has_rwbf) return;
+    SpinlockGuard g(g_vtd_lock);
+    g_wbf_pending = true;
+}
 
 void flush_iotlb_if_pending() {
-    bool has_pending_irtes = false;
-    for (std::size_t i = 0; i < g_drhd_count && !has_pending_irtes; ++i) {
-        for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {
-            if (g_drhds[i].pending_free_irte_bitmap[w] != 0) {
-                has_pending_irtes = true;
-                break;
+    bool failed = false;
+    std::size_t failed_idx = 0;
+    std::uint32_t failed_fsts = 0;
+    std::uint32_t qi_err_fsts = 0;
+
+    {
+        SpinlockGuard g(g_vtd_lock);
+        bool has_pending_irtes = false;
+        for (std::size_t i = 0; i < g_drhd_count && !has_pending_irtes; ++i) {
+            for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {
+                if (g_drhds[i].pending_free_irte_bitmap[w] != 0) {
+                    has_pending_irtes = true;
+                    break;
+                }
+            }
+        }
+
+        bool has_pending_dids = did_bitmap_has_pending(g_pending_free_did_bitmap);
+        bool need_ctx   = g_context_cache_flush_pending || has_pending_dids;
+        bool need_iotlb = g_iotlb_flush_pending || has_pending_dids;
+        bool need_iec   = g_iec_flush_pending || has_pending_irtes;
+        bool need_qi    = need_ctx || need_iotlb || need_iec;
+
+        if (!need_qi && !g_wbf_pending) {
+            return;
+        }
+
+        if (g_iommu_enabled) {
+            for (std::size_t i = 0; i < g_drhd_count; ++i) {
+                if (!g_drhds[i].active) continue;
+                flush_write_buffer(g_drhds[i]);
+                if (need_qi && !qi_flush_sync(g_drhds[i], need_ctx, need_iotlb, need_iec, qi_err_fsts)) {
+                    failed = true;
+                    failed_idx = i;
+                    failed_fsts = FstsReg::read(g_drhds[i]);
+                    break;
+                }
+            }
+        }
+
+        if (!failed) {
+            g_context_cache_flush_pending = false;
+            g_iotlb_flush_pending = false;
+            g_iec_flush_pending = false;
+            g_wbf_pending = false;
+
+            did_bitmap_reclaim_pending(g_did_bitmap, g_pending_free_did_bitmap);
+
+            for (std::size_t i = 0; i < g_drhd_count; ++i) {
+                for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {
+                    std::uint64_t mask = g_drhds[i].pending_free_irte_bitmap[w];
+                    if (mask != 0) {
+                        g_drhds[i].irte_used_bitmap[w] &= ~mask;
+                        g_drhds[i].pending_free_irte_bitmap[w] = 0;
+                    }
+                }
             }
         }
     }
 
-    bool has_pending_dids = did_bitmap_has_pending(g_pending_free_did_bitmap);
-    bool need_ctx   = g_context_cache_flush_pending || has_pending_dids;
-    bool need_iotlb = g_iotlb_flush_pending || has_pending_dids;
-    bool need_iec   = g_iec_flush_pending || has_pending_irtes;
-    bool need_qi    = need_ctx || need_iotlb || need_iec;
-
-    if (!need_qi && !g_wbf_pending) {
-        return;
-    }
-
-    if (g_iommu_enabled) {
-        for (std::size_t i = 0; i < g_drhd_count; ++i) {
-            if (!g_drhds[i].active) continue;
-            flush_write_buffer(g_drhds[i]);
-            if (need_qi && !qi_flush_sync(g_drhds[i], need_ctx, need_iotlb, need_iec)) {
-                std::uint32_t fsts = FstsReg::read(g_drhds[i]);
-                dprint("[IOMMU] ERROR: qi_flush_sync failed on DRHD ");
-                dprint_dec(i);
-                dprint(" FSTS=0x");
-                dprint_hex(fsts);
-                dprint("\n\r");
-                kernel_panic("IOMMU: QI flush failed");
-            }
+    if (failed) {
+        if (qi_err_fsts == 0xFFFFFFFFu) {
+            dprint("[IOMMU] WARNING: QI wait timeout!\n\r");
+        } else if (qi_err_fsts != 0) {
+            dprint("[IOMMU] ERROR: QI fault detected FSTS=0x");
+            dprint_hex(qi_err_fsts);
+            dprint("\n\r");
         }
-    }
-
-    g_context_cache_flush_pending = false;
-    g_iotlb_flush_pending = false;
-    g_iec_flush_pending = false;
-    g_wbf_pending = false;
-
-    did_bitmap_reclaim_pending(g_did_bitmap, g_pending_free_did_bitmap);
-
-    for (std::size_t i = 0; i < g_drhd_count; ++i) {
-        for (std::size_t w = 0; w < IRTE_COUNT / 64; ++w) {
-            std::uint64_t mask = g_drhds[i].pending_free_irte_bitmap[w];
-            if (mask != 0) {
-                g_drhds[i].irte_used_bitmap[w] &= ~mask;
-                g_drhds[i].pending_free_irte_bitmap[w] = 0;
-            }
-        }
+        dprint("[IOMMU] ERROR: qi_flush_sync failed on DRHD ");
+        dprint_dec(failed_idx);
+        dprint(" FSTS=0x");
+        dprint_hex(failed_fsts);
+        dprint("\n\r");
+        kernel_panic("IOMMU: QI flush failed");
     }
 }
 

@@ -14,6 +14,8 @@ namespace oz {
 
 class Endpoint;
 class Notification;
+class DeferredSignalList;
+class DetachedCapSlot;
 class Thread;
 struct DispatchDecision;
 
@@ -58,6 +60,8 @@ static_assert(sizeof(CallNode) == 40, "CallNode size must remain 40 bytes");
 
 class alignas(64) Thread : public ObjectHeader, public CallNode {
 public:
+    mutable Spinlock state_lock_{LockRank::Rank5_Tcb, "tcb_state", 0};
+
     std::uint64_t id{0};
     ThreadState state{ThreadState::Runnable};
 
@@ -133,8 +137,12 @@ public:
         const auto* cap = fault_notif_cslot.get();
         return cap ? NotifMask{cap->mask[0], cap->mask[1]} : NotifMask{};
     }
+    bool collect_fault_notif_locked(DeferredSignalList& out) const;
+    void log_unhandled_fault() const;
     void signal_fault_notif();
     void notify_or_log_fault();
+
+    Spinlock& state_lock() const noexcept { return state_lock_; }
 
     static void on_vspace_cslot_released(Thread* t, PageTableObject* old_pt);
     static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
@@ -254,15 +262,26 @@ static_assert((__builtin_offsetof(Thread, fpu_state) % 16) == 0,
               "Thread::fpu_state must be 16-byte aligned for fxsave64/fxrstor64");
 #pragma GCC diagnostic pop
 
-inline CapSlot* consume_or_release_recv_placeholder(Thread* tcb) {
+inline CapSlot* consume_or_release_recv_placeholder_locked_tcb(
+    Thread* tcb, DetachedCapSlot& out_detached) {
     if (!tcb) return nullptr;
+    ByteSpinlockGuard g_ph(
+        tcb->recv_placeholder_root.cdt_lock(), LockRank::Rank6_Cdt, "tcb_placeholder_cdt");
     CdtLink* node = tcb->recv_placeholder_root.first_child();
     if (!node) return nullptr;
     auto* ph = reinterpret_cast<CapSlot*>(node);
     if (auto* ph_data = ph->as<PlaceholderData>()) {
         ph_data->owner_thread = nullptr;
     }
-    ph->reset();
+    ph->detach_into(out_detached);
+    return ph;
+}
+
+inline CapSlot* consume_or_release_recv_placeholder(Thread* tcb) {
+    if (!tcb) return nullptr;
+    DetachedCapSlot detached{};
+    CapSlot* ph = consume_or_release_recv_placeholder_locked_tcb(tcb, detached);
+    detached.reset();
     return ph;
 }
 
@@ -333,14 +352,34 @@ inline void set_ipc_status_only(Thread* dst, std::uint64_t rax_status) {
     dst->trap_frame.rax = rax_status;
 }
 
-inline void enter_blocked_on_fault_from_ipc_cancel(Thread* t) {
+inline void enter_blocked_on_fault_locked(
+    Thread* t, DeferredSignalList& out_deferred, bool& out_need_log) {
     if (!t) return;
     t->capture_fault_info();
     t->state = ThreadState::BlockedOnFault;
-    t->notify_or_log_fault();
+    if (!t->collect_fault_notif_locked(out_deferred)) {
+        out_need_log = true;
+    }
 }
 
-inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<int>(SYS_ERR_CANCELLED)) {
+inline void enter_blocked_on_fault_from_ipc_cancel(Thread* t) {
+    if (!t) return;
+    DeferredSignalList deferred{};
+    bool need_log = false;
+    {
+        SpinlockGuard g(t->state_lock());
+        enter_blocked_on_fault_locked(t, deferred, need_log);
+    }
+    if (need_log) {
+        t->log_unhandled_fault();
+    } else {
+        deferred.flush();
+    }
+}
+
+inline void complete_ipc_cancel_status_locked(
+    Thread* dst, DeferredSignalList& out_deferred, bool& out_need_log,
+    int base_err = static_cast<int>(SYS_ERR_CANCELLED)) {
     if (!dst) return;
     bool apply_offset = dst->ipc_reply_completed;
     dst->ipc_reply_completed = false;
@@ -348,7 +387,22 @@ inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<i
         int code = apply_offset ? make_recv_phase_error(base_err) : base_err;
         dst->trap_frame.rax = static_cast<std::uint64_t>(static_cast<std::int64_t>(code));
     } else {
-        enter_blocked_on_fault_from_ipc_cancel(dst);
+        enter_blocked_on_fault_locked(dst, out_deferred, out_need_log);
+    }
+}
+
+inline void complete_ipc_cancel_status(Thread* dst, int base_err = static_cast<int>(SYS_ERR_CANCELLED)) {
+    if (!dst) return;
+    DeferredSignalList deferred{};
+    bool need_log = false;
+    {
+        SpinlockGuard g(dst->state_lock());
+        complete_ipc_cancel_status_locked(dst, deferred, need_log, base_err);
+    }
+    if (need_log) {
+        dst->log_unhandled_fault();
+    } else {
+        deferred.flush();
     }
 }
 

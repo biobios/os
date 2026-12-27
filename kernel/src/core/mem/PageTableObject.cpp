@@ -1,16 +1,31 @@
 #include "core/mem/PageTableObject.hpp"
+#include "core/mem/RamObject.hpp"
 #include "core/mem/ShadowedPagingOps.hpp"
 #include "core/cap/Capability.hpp"
 #include <oz/SyscallNumbers.hpp>
 #include "core/sched/CpuLocal.hpp"
+#include "core/device/DeviceManager.hpp"
 #include "core/device/PciDevice.hpp"
 #include "core/Kernel.hpp"
 #include "arch/x86_64/MmuOps.hpp"
+#include <atomic>
 #include <memory>
 
 namespace oz {
 
 namespace {
+
+std::atomic<std::uint32_t> g_inflight_frame_shootdowns{0};
+
+ByteSpinlock& cdt_lock_for_frame_owner(const FrameOwnerRef& owner) noexcept {
+    if (owner.is_ram()) {
+        return owner.ram()->children_root_ptr()->cdt_lock();
+    }
+    if (owner.is_device()) {
+        return DeviceManager::instance().device_cdt_lock();
+    }
+    return boot_frame_cdt_root_ptr()->cdt_lock();
+}
 
 struct CpuTableShadowTraits {
     using Owner      = PageTableObject;
@@ -28,14 +43,22 @@ struct CpuTableShadowTraits {
         return PageTableObject::from_table_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
+    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+        return data->cdt_lock();
+    }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         (*hw)[idx].set(target_phys, flags);
     }
-    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
+    static bool hw_unmap_entry(HwTable* hw, std::size_t idx) {
         if ((*hw)[idx].isPresent()) {
             (*hw)[idx].clear();
             mark_tlb_flush_pending();
+            return true;
         }
+        return false;
+    }
+    static void after_unmap_unlocked() noexcept {
+        flush_tlb_if_pending();
     }
 };
 
@@ -55,18 +78,46 @@ struct CpuFrameShadowTraits {
         return PageTableObject::from_frame_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
+    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+        return cdt_lock_for_frame_owner(data);
+    }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         (*hw)[idx].set(target_phys, flags);
     }
-    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
+    static bool hw_unmap_entry(HwTable* hw, std::size_t idx) {
         if ((*hw)[idx].isPresent()) {
+            begin_inflight_frame_shootdown();
             (*hw)[idx].clear();
             mark_tlb_flush_pending();
+            return true;
         }
+        return false;
+    }
+    static void after_unmap_unlocked() noexcept {
+        flush_tlb_if_pending();
+        end_inflight_frame_shootdown();
     }
 };
 
 } // namespace
+
+void begin_inflight_frame_shootdown() noexcept {
+    std::uint32_t prev = g_inflight_frame_shootdowns.fetch_add(1, std::impl::memory_order::acq_rel);
+    if (prev == 0xFFFFFFFFu) {
+        kernel_panic("g_inflight_frame_shootdowns overflow");
+    }
+}
+
+void end_inflight_frame_shootdown() noexcept {
+    std::uint32_t prev = g_inflight_frame_shootdowns.fetch_sub(1, std::impl::memory_order::release);
+    if (prev == 0) {
+        kernel_panic("g_inflight_frame_shootdowns underflow");
+    }
+}
+
+std::uint32_t inflight_frame_shootdown_count() noexcept {
+    return g_inflight_frame_shootdowns.load(std::impl::memory_order::acquire);
+}
 
 PageTableObject* PageTableObject::from_table_shadow(TableShadow* node, std::size_t idx) noexcept {
     TableShadow* base = node - idx;
@@ -103,7 +154,9 @@ void flush_tlb_if_pending() {
 PageTableObject::PageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys),
-      level_(level) {
+      level_(level),
+      state_lock_(LockRank::Rank2_ObjectState, "pt_state",
+                  static_cast<std::uint8_t>(LockSubRank::PageTableL4 + (level <= 4 ? (4 - level) : 0))) {
     PageTable* hw = std::construct_at(phys_to_virt<PageTable>(hw_phys_));
     hw->clear();
     if (level_ == 1) {
@@ -158,7 +211,8 @@ int PageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
     // effective R/W/X/CacheDisable permissions are enforced solely at L1 leaf frames.
     PageFlags pflags = PageFlags::Present | PageFlags::User | PageFlags::Writable;
 
-    return ShadowedPagingOps<CpuTableShadowTraits>::map_shadow_entry(
+    SpinlockGuard g_pt(state_lock_);
+    return ShadowedPagingOps<CpuTableShadowTraits>::map_shadow_entry_locked(
         hw_table(), table_shadow_slots(), valid_idx,
         child_pt->phys_addr(), pflags, child_slot, child->self_pt);
 }
@@ -179,9 +233,6 @@ int PageTableObject::map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uin
 
     PageTable* hw = hw_table();
     FrameShadow* slots = frame_shadow_slots();
-    if (ShadowedPagingOps<CpuFrameShadowTraits>::is_occupied(hw, slots, valid_idx)) {
-        return SYS_ERR_BUSY;
-    }
 
     if ((req_flags & MapFrameFlags::WRITABLE) && !frame.has_right(ObjectRights::Memory::WRITE)) {
         return SYS_ERR_PERM;
@@ -217,7 +268,8 @@ int PageTableObject::map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uin
         ? FrameOwnerRef(frame->owner_device)
         : (frame->owner_ram ? FrameOwnerRef(frame->owner_ram) : FrameOwnerRef{});
 
-    return ShadowedPagingOps<CpuFrameShadowTraits>::map_shadow_entry(
+    SpinlockGuard g_pt(state_lock_);
+    return ShadowedPagingOps<CpuFrameShadowTraits>::map_shadow_entry_locked(
         hw, slots, valid_idx, target_phys, pflags, frame_slot, std::move(owner_ref));
 }
 
@@ -226,10 +278,10 @@ int PageTableObject::unmap_entry(std::size_t idx) {
     if (!validate_index(idx, valid_idx)) return SYS_ERR_INVALID;
     if (level_ == 1) {
         return ShadowedPagingOps<CpuFrameShadowTraits>::unmap_shadow_entry(
-            frame_shadow_slots(), valid_idx);
+            this, frame_shadow_slots(), valid_idx);
     }
     return ShadowedPagingOps<CpuTableShadowTraits>::unmap_shadow_entry(
-        table_shadow_slots(), valid_idx);
+        this, table_shadow_slots(), valid_idx);
 }
 
 void pt_table_shadow_release(CdtLink* link) {

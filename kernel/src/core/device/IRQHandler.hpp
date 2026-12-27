@@ -22,6 +22,8 @@ public:
     std::uint64_t     per_irq_limit_us{0};          // Per-interrupt time limit (0 = unlimited, clamped by V_IRQ.remaining_us)
 
 private:
+    mutable Spinlock state_lock_{LockRank::Rank2_ObjectState, "irq_handler_state", LockSubRank::IRQHandler};
+
     using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
     HwMaskFn    hw_mask_fn_{nullptr};
     void*       hw_owner_ctx_{nullptr};
@@ -46,6 +48,7 @@ public:
     void init(std::uint8_t vec) {
         if (!initialized_) {
             new (&cdt_root_) CdtRoot{};
+            new (&state_lock_) Spinlock(LockRank::Rank2_ObjectState, "irq_handler_state", LockSubRank::IRQHandler);
             new (&virtual_sched) SchedNode();
             new (&irq_notif_cslot) SendNotifSlot{};
             new (&sched_cslot) BoundIrqSchedSlot{};
@@ -87,48 +90,85 @@ public:
         return domain.prev_domain != nullptr || virtual_sched.is_in_chain();
     }
 
+    Spinlock& state_lock() const noexcept { return state_lock_; }
     CdtRoot* cdt_root_ptr() noexcept { return &cdt_root_; }
     ByteSpinlock& cdt_lock() noexcept {
         return cdt_root_.cdt_lock();
     }
 
     std::uint8_t get_vector() const { return vector; }
-    bool isRegistered() const { return is_registered_; }
-    bool isMasked() const { return is_masked; }
+    bool isRegistered_locked() const { return is_registered_; }
+    bool isRegistered() const {
+        SpinlockGuard g(state_lock_);
+        return is_registered_;
+    }
+    bool isMasked_locked() const { return is_masked; }
+    bool isMasked() const {
+        SpinlockGuard g(state_lock_);
+        return is_masked;
+    }
 
-    SchedNode* get_bound_sched() const {
+    SchedNode* get_bound_sched_locked() const {
         const auto* cap = sched_cslot.get();
         return cap ? cap->sched_node.get() : nullptr;
     }
+    SchedNode* get_bound_sched() const {
+        SpinlockGuard g(state_lock_);
+        return get_bound_sched_locked();
+    }
 
-    void setHwMaskOwner(void* ctx, std::size_t idx, HwMaskFn fn) {
+    void setHwMaskOwner_locked(void* ctx, std::size_t idx, HwMaskFn fn) {
         hw_owner_ctx_ = ctx;
         hw_owner_idx_ = idx;
         hw_mask_fn_ = fn;
     }
-    void clearHwMaskOwner(void* ctx, std::size_t idx) {
+    void setHwMaskOwner(void* ctx, std::size_t idx, HwMaskFn fn) {
+        SpinlockGuard g(state_lock_);
+        setHwMaskOwner_locked(ctx, idx, fn);
+    }
+    void clearHwMaskOwner_locked(void* ctx, std::size_t idx) {
         if (hw_owner_ctx_ == ctx && hw_owner_idx_ == idx) {
             hw_owner_ctx_ = nullptr;
             hw_owner_idx_ = 0;
             hw_mask_fn_ = nullptr;
         }
     }
-    bool hasHwMaskOwner() const { return hw_owner_ctx_ != nullptr; }
-    bool isHwMaskOwnedBy(const void* ctx, std::size_t idx) const {
+    void clearHwMaskOwner(void* ctx, std::size_t idx) {
+        SpinlockGuard g(state_lock_);
+        clearHwMaskOwner_locked(ctx, idx);
+    }
+    bool hasHwMaskOwner_locked() const { return hw_owner_ctx_ != nullptr; }
+    bool hasHwMaskOwner() const {
+        SpinlockGuard g(state_lock_);
+        return hasHwMaskOwner_locked();
+    }
+    bool isHwMaskOwnedBy_locked(const void* ctx, std::size_t idx) const {
         return hw_owner_ctx_ == ctx && hw_owner_idx_ == idx;
     }
+    bool isHwMaskOwnedBy(const void* ctx, std::size_t idx) const {
+        SpinlockGuard g(state_lock_);
+        return isHwMaskOwnedBy_locked(ctx, idx);
+    }
 
-    void mask() {
+    void mask_locked() {
         is_masked = true;
         if (hw_mask_fn_ && hw_owner_ctx_) {
             hw_mask_fn_(hw_owner_ctx_, hw_owner_idx_, true);
         }
     }
-    void unmask() {
+    void mask() {
+        SpinlockGuard g(state_lock_);
+        mask_locked();
+    }
+    void unmask_locked() {
         is_masked = false;
         if (hw_mask_fn_ && hw_owner_ctx_) {
             hw_mask_fn_(hw_owner_ctx_, hw_owner_idx_, false);
         }
+    }
+    void unmask() {
+        SpinlockGuard g(state_lock_);
+        unmask_locked();
     }
 
     // Bind event SendNotification (128-bit mask)
@@ -139,11 +179,20 @@ public:
     [[nodiscard]] bool bindSchedNode(CapSlot* sched_slot);
 
     void signalEventNotif(DeferredSchedNotify* deferred_notify = nullptr) {
-        if (const auto* cap = irq_notif_cslot.get()) {
-            const NotifMask m{cap->mask[0], cap->mask[1]};
-            if (cap->notification && m.non_zero()) {
-                cap->notification->signal(m.lo, m.hi, deferred_notify);
+        RefPtr<Notification> notif{};
+        NotifMask mask{};
+        {
+            SpinlockGuard g(state_lock_);
+            if (const auto* cap = irq_notif_cslot.get()) {
+                NotifMask m{cap->mask[0], cap->mask[1]};
+                if (cap->notification && m.non_zero()) {
+                    notif = cap->notification;
+                    mask = m;
+                }
             }
+        }
+        if (notif) {
+            notif->signal(mask.lo, mask.hi, deferred_notify);
         }
     }
 
@@ -155,7 +204,7 @@ public:
     static void on_sched_cslot_released(IRQHandler* owner, SchedNode* target);
 
     // Register / unregister this handler with the kernel interrupt system
-    [[nodiscard]] bool registerHandler() {
+    [[nodiscard]] bool registerHandler_locked() {
         if (is_registered_) return true;
         if (oz::irq::registerHandler(vector, this)) {
             is_registered_ = true;
@@ -163,12 +212,20 @@ public:
         }
         return false;
     }
+    [[nodiscard]] bool registerHandler() {
+        SpinlockGuard g(state_lock_);
+        return registerHandler_locked();
+    }
 
-    bool unregisterHandler() {
+    bool unregisterHandler_locked() {
         if (!is_registered_) return false;
         oz::irq::unregisterHandler(vector, this);
         is_registered_ = false;
         return true;
+    }
+    bool unregisterHandler() {
+        SpinlockGuard g(state_lock_);
+        return unregisterHandler_locked();
     }
 };
 

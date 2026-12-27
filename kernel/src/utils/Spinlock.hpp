@@ -4,6 +4,7 @@
 #include "utils/Lockdep.hpp"
 #include <atomic>
 #include <cstdint>
+#include <type_traits>
 
 namespace oz {
 
@@ -331,5 +332,108 @@ public:
     std::uint8_t sub_rank = 0) noexcept {
     return ScopedLockPair<ByteSpinlock>(a, b, rank, name, sub_rank);
 }
+
+// Acquire up to MaxN same-rank locks in ascending lock_address() order, skipping nullptr
+// and deduplicating identical addresses. Releases in strict reverse LIFO order.
+template <typename LockT, std::size_t MaxN = 4>
+class [[nodiscard]] ScopedLockSet {
+    static_assert(MaxN >= 1, "ScopedLockSet requires MaxN >= 1");
+
+private:
+    LockT*      locks_[MaxN]{};
+    std::size_t count_{0};
+
+    void sort_and_dedup(std::size_t n) noexcept {
+        for (std::size_t i = 1; i < n; ++i) {
+            LockT* key = locks_[i];
+            const std::uintptr_t key_addr = key->lock_address();
+            std::size_t j = i;
+            while (j > 0 && locks_[j - 1]->lock_address() > key_addr) {
+                locks_[j] = locks_[j - 1];
+                --j;
+            }
+            locks_[j] = key;
+        }
+        std::size_t unique = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (unique == 0 || locks_[i]->lock_address() != locks_[unique - 1]->lock_address()) {
+                locks_[unique++] = locks_[i];
+            }
+        }
+        count_ = unique;
+    }
+
+public:
+    ScopedLockSet() noexcept = default;
+
+    template <typename... PtrArgs>
+        requires std::is_same_v<LockT, Spinlock> && (sizeof...(PtrArgs) <= MaxN)
+    explicit ScopedLockSet(PtrArgs... ptrs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        std::size_t n = 0;
+        auto push = [&](Spinlock* p) noexcept {
+            if (p != nullptr) {
+                locks_[n++] = p;
+            }
+        };
+        (push(ptrs), ...);
+        sort_and_dedup(n);
+        for (std::size_t i = 0; i < count_; ++i) {
+            locks_[i]->lock();
+        }
+    }
+
+    template <typename... PtrArgs>
+        requires std::is_same_v<LockT, Spinlock> && (sizeof...(PtrArgs) <= MaxN)
+    explicit ScopedLockSet(std::uint8_t sub_rank, PtrArgs... ptrs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        std::size_t n = 0;
+        auto push = [&](Spinlock* p) noexcept {
+            if (p != nullptr) {
+                locks_[n++] = p;
+            }
+        };
+        (push(ptrs), ...);
+        sort_and_dedup(n);
+        for (std::size_t i = 0; i < count_; ++i) {
+            locks_[i]->lock(sub_rank);
+        }
+    }
+
+    template <typename... PtrArgs>
+        requires std::is_same_v<LockT, ByteSpinlock> && (sizeof...(PtrArgs) <= MaxN)
+    explicit ScopedLockSet(LockRank rank,
+                           const char* name,
+                           std::uint8_t sub_rank,
+                           PtrArgs... ptrs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        std::size_t n = 0;
+        auto push = [&](ByteSpinlock* p) noexcept {
+            if (p != nullptr) {
+                locks_[n++] = p;
+            }
+        };
+        (push(ptrs), ...);
+        sort_and_dedup(n);
+        for (std::size_t i = 0; i < count_; ++i) {
+            locks_[i]->lock(rank, sub_rank, name);
+        }
+    }
+
+    ~ScopedLockSet() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        unlock_all();
+    }
+
+    void unlock_all() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        while (count_ > 0) {
+            locks_[--count_]->unlock();
+            locks_[count_] = nullptr;
+        }
+    }
+
+    std::size_t locked_count() const noexcept { return count_; }
+
+    ScopedLockSet(const ScopedLockSet&) = delete;
+    ScopedLockSet& operator=(const ScopedLockSet&) = delete;
+    ScopedLockSet(ScopedLockSet&&) = delete;
+    ScopedLockSet& operator=(ScopedLockSet&&) = delete;
+};
 
 } // namespace oz

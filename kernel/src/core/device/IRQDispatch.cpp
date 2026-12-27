@@ -3,6 +3,7 @@
 #include "core/cap/CapOperations.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/KernelUtils.hpp"
+#include <atomic>
 
 namespace oz {
 
@@ -17,18 +18,116 @@ IRQHandler::~IRQHandler() {
 }
 
 bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
-    return rebind_cslot<SendNotificationData>(
-        irq_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask);
+    DetachedCapSlot old_slot{};
+    bool ok = true;
+    {
+        ScopedLockSet<ByteSpinlock, 1> g_src(
+            LockRank::Rank1_CapSlot, "irq_set_notif_slot", 0,
+            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        if (notif_slot && !notif_slot->is_null()) {
+            auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+            if (!src_ref || !(*src_ref)->notification) {
+                return false;
+            }
+            SpinlockGuard g(state_lock_);
+            if (!irq_notif_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(irq_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_notif_cdt");
+                irq_notif_cslot.detach_into(old_slot);
+            }
+            ByteSpinlockGuard g_cdt(
+                (*src_ref)->notification->cdt_lock(), LockRank::Rank6_Cdt, "irq_bind_notif_cdt");
+            irq_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
+            if (irq_notif_cslot.is_null()) {
+                ok = false;
+            }
+        } else {
+            SpinlockGuard g(state_lock_);
+            if (!irq_notif_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(irq_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_notif_cdt");
+                irq_notif_cslot.detach_into(old_slot);
+            }
+        }
+    }
+    old_slot.reset();
+    return ok;
 }
 
 bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
-    return rebind_cslot<SendNotificationData>(
-        virtual_sched.bound_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask);
+    DetachedCapSlot old_slot{};
+    bool ok = true;
+    {
+        ScopedLockSet<ByteSpinlock, 1> g_src(
+            LockRank::Rank1_CapSlot, "irq_set_bnotif_slot", 0,
+            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        if (notif_slot && !notif_slot->is_null()) {
+            auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+            if (!src_ref || !(*src_ref)->notification) {
+                return false;
+            }
+            SpinlockGuard g(state_lock_);
+            SpinlockGuard g_vs(virtual_sched.state_lock());
+            if (!virtual_sched.bound_notif_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(virtual_sched.bound_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_bnotif_cdt");
+                virtual_sched.bound_notif_cslot.detach_into(old_slot);
+            }
+            ByteSpinlockGuard g_cdt(
+                (*src_ref)->notification->cdt_lock(), LockRank::Rank6_Cdt, "irq_bind_bnotif_cdt");
+            virtual_sched.bound_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
+            if (virtual_sched.bound_notif_cslot.is_null()) {
+                ok = false;
+            }
+        } else {
+            SpinlockGuard g(state_lock_);
+            SpinlockGuard g_vs(virtual_sched.state_lock());
+            if (!virtual_sched.bound_notif_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(virtual_sched.bound_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_bnotif_cdt");
+                virtual_sched.bound_notif_cslot.detach_into(old_slot);
+            }
+        }
+    }
+    old_slot.reset();
+    return ok;
 }
 
 bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
-    return rebind_cslot<SchedNodeData>(
-        sched_cslot, sched_slot, &SchedNodeData::create_bound_irq_sched, this);
+    DetachedCapSlot old_slot{};
+    bool ok = true;
+    {
+        ScopedLockSet<ByteSpinlock, 1> g_src(
+            LockRank::Rank1_CapSlot, "irq_bind_sched_slot", 0,
+            sched_slot ? &sched_slot->slot_lock() : nullptr);
+        if (sched_slot && !sched_slot->is_null()) {
+            auto src_ref = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
+            if (!src_ref || !(*src_ref)->sched_node) {
+                return false;
+            }
+            SpinlockGuard g(state_lock_);
+            if (!sched_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(sched_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_sched_cdt");
+                sched_cslot.detach_into(old_slot);
+            }
+            ByteSpinlockGuard g_cdt(
+                (*src_ref)->sched_node->cdt_lock(), LockRank::Rank6_Cdt, "irq_bind_sched_cdt");
+            sched_cslot = SchedNodeData::create_bound_irq_sched(*src_ref, this);
+            if (sched_cslot.is_null()) {
+                ok = false;
+            }
+        } else {
+            SpinlockGuard g(state_lock_);
+            if (!sched_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(sched_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_sched_cdt");
+                sched_cslot.detach_into(old_slot);
+            }
+        }
+    }
+    old_slot.reset();
+    return ok;
 }
 
 SchedNode* IRQHandler::unlink_irq_callee() {
@@ -80,29 +179,28 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
 namespace irq {
 
 // SMP classification:
-// - dispatch_table: runtime-mutable (register/unregister synchronized via Rank 2 lock in Issue 0140).
+// - dispatch_table: atomic table (register/unregister synchronized via CAS + Rank 2 lock in Issue 0140).
 // - unblock_fn: post-boot read-only (set once during Kernel::initSyscallAndStubs()).
-static IRQHandler* dispatch_table[256] = {};
+static std::atomic<IRQHandler*> dispatch_table[256] = {};
 static void (*unblock_fn)(Thread*) = nullptr;
 
 bool registerHandler(std::uint8_t vector, IRQHandler* handler) {
-    if (!isValidUserVector(vector) || handler == nullptr || dispatch_table[vector] != nullptr) {
+    if (!isValidUserVector(vector) || handler == nullptr) {
         return false;
     }
-    dispatch_table[vector] = handler;
-    return true;
+    IRQHandler* expected = nullptr;
+    return dispatch_table[vector].compare_exchange_strong(
+        expected, handler, std::impl::memory_order::acq_rel, std::impl::memory_order::relaxed);
 }
 
 bool unregisterHandler(std::uint8_t vector, IRQHandler* handler) {
-    if (dispatch_table[vector] == handler) {
-        dispatch_table[vector] = nullptr;
-        return true;
-    }
-    return false;
+    IRQHandler* expected = handler;
+    return dispatch_table[vector].compare_exchange_strong(
+        expected, nullptr, std::impl::memory_order::acq_rel, std::impl::memory_order::relaxed);
 }
 
 IRQHandler* getHandler(std::uint8_t vector) {
-    return dispatch_table[vector];
+    return dispatch_table[vector].load(std::impl::memory_order::acquire);
 }
 
 void setUnblockFn(void (*fn)(Thread*)) {

@@ -1,6 +1,7 @@
 #include "core/sched/SchedNode.hpp"
 #include "core/sched/CpuLocal.hpp"
 #include "core/sched/Thread.hpp"
+#include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/sched/Scheduler.hpp"
@@ -46,16 +47,47 @@ SchedNode* find_frozen_root(SchedNode* node) {
 
 void SchedNode::detach_callee_link() {
     RefPtr<SchedNode> self_pin = ref_from_this(this);
-    SchedNode* old_callee = callee_sched ? callee_sched : get_bound_callee();
-    RefPtr<SchedNode> callee_pin = old_callee ? ref_from_this(old_callee) : RefPtr<SchedNode>{};
-    callee_sched = nullptr;
-    if (old_callee && old_callee->caller_sched == this) {
-        old_callee->caller_sched = nullptr;
+    RefPtr<SchedNode> callee_pin{};
+    {
+        SpinlockGuard g(state_lock_);
+        SchedNode* old_callee = callee_sched ? callee_sched : get_bound_callee();
+        if (old_callee && old_callee->get_ref_count() > 0) {
+            callee_pin = ref_from_this(old_callee);
+        }
     }
-    callee_cslot.reset();
-    if (old_callee && old_callee->get_bound_caller() == this) {
-        old_callee->caller_cslot.reset();
+
+    DetachedCapSlot old_callee_cslot{};
+    DetachedCapSlot old_caller_cslot{};
+    if (callee_pin) {
+        auto pair = lock_two_ordered(state_lock_, callee_pin->state_lock());
+        callee_sched = nullptr;
+        if (callee_pin->caller_sched == this) {
+            callee_pin->caller_sched = nullptr;
+        }
+        if (!callee_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(callee_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_detach_callee_cdt");
+            callee_cslot.detach_into(old_callee_cslot);
+        }
+        if (callee_pin->get_bound_caller() == this && !callee_pin->caller_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(callee_pin->caller_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_detach_caller_cdt");
+            callee_pin->caller_cslot.detach_into(old_caller_cslot);
+        }
+    } else {
+        SpinlockGuard g(state_lock_);
+        callee_sched = nullptr;
+        if (!callee_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(callee_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_detach_callee_cdt");
+            callee_cslot.detach_into(old_callee_cslot);
+        }
     }
+    old_callee_cslot.reset();
+    old_caller_cslot.reset();
 }
 
 void SchedNode::attach_prelinked_callee(SchedNode* child) {
@@ -196,12 +228,25 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
     RefPtr<SchedNode> callee_pin = ref_from_this(callee);
 
     auto reset_peer_cslots = [](SchedNode* c, SchedNode* e) {
-        if (c->get_bound_callee() == e) {
-            c->callee_cslot.reset();
+        DetachedCapSlot old_callee_cslot{};
+        DetachedCapSlot old_caller_cslot{};
+        {
+            auto pair = lock_two_ordered(c->state_lock_, e->state_lock_);
+            if (c->get_bound_callee() == e && !c->callee_cslot.is_null()) {
+                ByteSpinlockGuard g_cdt(
+                    cdt_lock_for_slot(c->callee_cslot.slot()),
+                    LockRank::Rank6_Cdt, "sched_unlink_callee_cdt");
+                c->callee_cslot.detach_into(old_callee_cslot);
+            }
+            if (e->get_bound_caller() == c && !e->caller_cslot.is_null()) {
+                ByteSpinlockGuard g_cdt(
+                    cdt_lock_for_slot(e->caller_cslot.slot()),
+                    LockRank::Rank6_Cdt, "sched_unlink_caller_cdt");
+                e->caller_cslot.detach_into(old_caller_cslot);
+            }
         }
-        if (e->get_bound_caller() == c) {
-            e->caller_cslot.reset();
-        }
+        old_callee_cslot.reset();
+        old_caller_cslot.reset();
     };
 
     SchedNodeChainLocation loc = locate_sched_node_chain(caller);
@@ -325,12 +370,24 @@ SchedNodeDispatchState SchedNode::dispatch_state() const {
     return SchedNodeDispatchState::Unready;
 }
 
-void SchedNode::signal_bound_notif() {
-    Notification* n = get_bound_notification();
-    NotifMask m = get_bound_mask();
-    if (n && m.non_zero()) {
-        n->signal(m.lo, m.hi);
+void SchedNode::collect_bound_notif_locked(DeferredSignalList& out) const {
+    const auto* cap = bound_notif_cslot.get();
+    if (!cap || !cap->notification) {
+        return;
     }
+    const NotifMask m{cap->mask[0], cap->mask[1]};
+    if (m.non_zero()) {
+        (void)out.push(cap->notification, m);
+    }
+}
+
+void SchedNode::signal_bound_notif() {
+    DeferredSignalList deferred{};
+    {
+        SpinlockGuard g(state_lock_);
+        collect_bound_notif_locked(deferred);
+    }
+    deferred.flush();
 }
 
 } // namespace oz

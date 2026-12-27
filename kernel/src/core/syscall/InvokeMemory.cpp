@@ -280,8 +280,11 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
             if (!ram_cap.has_right(ObjectRights::Ram::RESET)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
-            ram->reset();
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
+            RefPtr<RamObject> ram_pin = ram_cap->ram;
+            receiver.parent_cnode.reset();
+            receiver.source_slot = nullptr;
+            int err = ram_pin->reset();
+            return InvocationOutcome::payloadOnly(IpcPayload(err));
         }
 
         case RamOp::GetInfo: {

@@ -47,11 +47,19 @@ namespace oz {
     static_assert(sizeof(CdtNode) == 32 && __is_standard_layout(CdtNode));
     static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_layout(CapSlot));
     static_assert(sizeof(ObjectHeader) == 64, "ObjectHeader must be exactly 64 bytes");
-    static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes");
+#ifndef OZ_LOCKDEP
+    static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes without OZ_LOCKDEP");
     static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(PageTableObject::ShadowStorage),
-                  "PageTableObject size mismatch");
+                  "PageTableObject size mismatch without OZ_LOCKDEP");
     static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(IOPageTableObject::ShadowStorage),
-                  "IOPageTableObject size mismatch");
+                  "IOPageTableObject size mismatch without OZ_LOCKDEP");
+#else
+    static_assert(sizeof(RamObject) == 136, "RamObject must be exactly 136 bytes with OZ_LOCKDEP");
+    static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 32 + sizeof(PageTableObject::ShadowStorage),
+                  "PageTableObject size mismatch with OZ_LOCKDEP");
+    static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 32 + sizeof(IOPageTableObject::ShadowStorage),
+                  "IOPageTableObject size mismatch with OZ_LOCKDEP");
+#endif
     static_assert(sizeof(IOPageTableData) == 32, "IOPageTableData must be 32 bytes");
     static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
     static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");

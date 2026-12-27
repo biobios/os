@@ -6,6 +6,7 @@
 #include <cstdint>
 #include "hardware/IOMMU.hpp"
 #include "memory/Address.hpp"
+#include "utils/Spinlock.hpp"
 #include "utils/utils.hpp"
 
 namespace oz::iommu::detail {
@@ -201,17 +202,21 @@ extern bool          g_iommu_non_coherent;
 extern bool          g_iommu_has_rwbf;
 extern std::uint16_t g_max_domains;
 
+// Rank 7 hardware leaf lock protecting all mutable VT-d state (QI ring, DID/IRTE bitmaps, pending flags).
+// Never call dprint() (Rank 7 Serial) or g_fault_callback() (Rank 2 IommuGroup) while holding g_vtd_lock.
+extern Spinlock g_vtd_lock;
+
 // Shared state defined in VtdInvalidation.cpp
-// SMP classification: runtime-mutable (Rank 7 hardware leaf lock in Issue 0140+).
-extern bool g_context_cache_flush_pending;
-extern bool g_iotlb_flush_pending;
-extern bool g_iec_flush_pending;
-extern bool g_wbf_pending;
+// SMP classification: runtime-mutable (protected by Rank 7 g_vtd_lock).
+extern bool g_context_cache_flush_pending OZ_GUARDED_BY(g_vtd_lock);
+extern bool g_iotlb_flush_pending OZ_GUARDED_BY(g_vtd_lock);
+extern bool g_iec_flush_pending OZ_GUARDED_BY(g_vtd_lock);
+extern bool g_wbf_pending OZ_GUARDED_BY(g_vtd_lock);
 
 // Shared state defined in VtdDomain.cpp
-// SMP classification: runtime-mutable (Rank 7 hardware leaf lock in Issue 0140+).
-extern std::uint64_t g_did_bitmap[DID_BITMAP_WORDS];
-extern std::uint64_t g_pending_free_did_bitmap[DID_BITMAP_WORDS];
+// SMP classification: runtime-mutable (protected by Rank 7 g_vtd_lock).
+extern std::uint64_t g_did_bitmap[DID_BITMAP_WORDS] OZ_GUARDED_BY(g_vtd_lock);
+extern std::uint64_t g_pending_free_did_bitmap[DID_BITMAP_WORDS] OZ_GUARDED_BY(g_vtd_lock);
 
 // Internal helpers in VtdInit.cpp
 int find_drhd_index_in(const DrhdUnit* units, std::size_t count,
@@ -223,7 +228,7 @@ void flush_write_buffer(const DrhdUnit& u);
 void publish_vtd_entry(const DrhdUnit& u, VtdEntry128& entry, std::uint64_t lo, std::uint64_t hi);
 void clear_vtd_entry(const DrhdUnit& u, VtdEntry128& entry);
 void register_invalidate_context_and_iotlb(const DrhdUnit& u);
-bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec);
+bool qi_flush_sync(DrhdUnit& u, bool inv_ctx, bool inv_iotlb, bool inv_iec, std::uint32_t& out_err_fsts) OZ_REQUIRES(g_vtd_lock);
 
 // Internal helpers in VtdDomain.cpp
 void did_bitmap_mark_pending(std::uint64_t (&pending_bitmap)[DID_BITMAP_WORDS],

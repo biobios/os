@@ -87,9 +87,9 @@ void assert_no_locks_held() noexcept {
 #endif
 
 [[noreturn]] void kernel_panic(const char* msg) {
-    dprint("[KERNEL PANIC] ");
-    dprint(msg ? msg : "unknown error");
-    dprint("\n\r");
+    oz::hardware::Serial::writeStringUnlocked("[KERNEL PANIC] ");
+    oz::hardware::Serial::writeStringUnlocked(msg ? msg : "unknown error");
+    oz::hardware::Serial::writeStringUnlocked("\n\r");
     arch::halt_forever();
 }
 
@@ -122,6 +122,7 @@ void initCpuLocal() {
 #endif
 
     arch::init_cpu_local_msrs(&g_bsp_cpu_local);
+    oz::hardware::Serial::enableLocking();
 }
 
 [[noreturn]] void dispatch_to_user(Thread* next) {

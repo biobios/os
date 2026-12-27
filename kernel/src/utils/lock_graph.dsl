@@ -201,8 +201,25 @@ end
 tx IommuGroup_BindIOAS
   CapSlot
   IommuGroupEntry
-  call CdtSingle
+  IOPageTable
   Vtd
+  unlock Vtd
+  call CdtSingle
+end
+
+tx Device_SetBusMaster
+  IommuGroupEntry
+  PciDeviceEntry
+end
+
+tx Revoke_Tx2_IommuGroup
+  IommuGroupEntry
+  PciDeviceEntry
+  unlock PciDeviceEntry
+  IOPageTable
+  Vtd
+  unlock Vtd
+  call CdtSingle
 end
 
 # --- SchedNode Operations & Unwind 2-Phase Relock (0140 §2.2-2.3, 0145) ---

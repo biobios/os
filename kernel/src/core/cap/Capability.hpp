@@ -16,6 +16,8 @@
 
 namespace oz {
 
+class DetachedCapSlot;
+
 // 汎用 Capability スロット（64B, CdtNode コンポジション）
 class alignas(64) CapSlot {
 private:
@@ -141,6 +143,10 @@ public:
         }
     }
 
+    // Unlink under caller's Rank 6 cdt_lock and move raw 32B payload into `out`,
+    // leaving this slot clean-null so ~DataT() / ~RefPtr() runs AFTER all locks unlock.
+    void detach_into(DetachedCapSlot& out) noexcept;
+
     static constexpr bool verify_layout() {
         return __builtin_offsetof(CapSlot, cdt_) == 0 &&
                __builtin_offsetof(CapSlot, data_) == 32;
@@ -193,6 +199,7 @@ public:
     CapType type() const { return slot_.type(); }
     CapRights rights() const { return slot_.rights(); }
     void reset() { slot_.reset(); }
+    void detach_into(DetachedCapSlot& out) noexcept { slot_.detach_into(out); }
 
     DataType* get() { return slot_.as<DataType>(); }
     const DataType* get() const { return slot_.as<DataType>(); }
@@ -382,6 +389,32 @@ public:
         return pin_->is_valid() && pin_->rights().has_object(r);
     }
 };
+
+// Non-CDT stack holder for deferring CapSlot payload destruction (hooks, ~RefPtr,
+// destruction drain) until after all kernel locks are released.
+class alignas(8) DetachedCapSlot {
+private:
+    CapType              type_{CapType::Null};
+    alignas(8) std::byte data_[32]{};
+
+    friend class CapSlot;
+
+public:
+    DetachedCapSlot() noexcept = default;
+    DetachedCapSlot(const DetachedCapSlot&) = delete;
+    DetachedCapSlot& operator=(const DetachedCapSlot&) = delete;
+    DetachedCapSlot(DetachedCapSlot&& other) noexcept;
+    DetachedCapSlot& operator=(DetachedCapSlot&& other) noexcept;
+    ~DetachedCapSlot() { reset(); }
+
+    CapType type() const noexcept { return type_; }
+    bool is_null() const noexcept { return type_ == CapType::Null; }
+    bool is_valid() const noexcept { return type_ != CapType::Null; }
+
+    void reset() noexcept;
+};
+static_assert(sizeof(DetachedCapSlot) == 40 && alignof(DetachedCapSlot) == 8 && __is_standard_layout(DetachedCapSlot),
+              "DetachedCapSlot must be 40 bytes, 8B aligned, and standard-layout");
 
 CdtRoot* ioport_cdt_root_ptr() noexcept;
 CdtRoot* boot_frame_cdt_root_ptr() noexcept;

@@ -451,6 +451,51 @@ bool copy_pinned_data(CapType type, std::byte* dst, const CapSlot& src) noexcept
     return false;
 }
 
+void destroy_moved_slot_data(CapType type, std::byte* raw) noexcept {
+    switch (type) {
+        case CapType::Null:
+            return;
+        case CapType::Frame:               destroy_typed_pinned_data<FrameData>(raw); return;
+        case CapType::PageTable:
+        case CapType::VSpace:              destroy_typed_pinned_data<PageTableData>(raw); return;
+        case CapType::IOPageTable:         destroy_typed_pinned_data<IOPageTableData>(raw); return;
+        case CapType::Ram:                 destroy_typed_pinned_data<RamData>(raw); return;
+        case CapType::IOPort:              destroy_typed_pinned_data<IOPortData>(raw); return;
+        case CapType::IRQHandler:          destroy_typed_pinned_data<IRQHandlerData>(raw); return;
+        case CapType::CNode:               destroy_typed_pinned_data<CNodeData>(raw); return;
+        case CapType::TCB:                 destroy_typed_pinned_data<TcbData>(raw); return;
+        case CapType::RecvEndpoint:        destroy_typed_pinned_data<RecvEndpointData>(raw); return;
+        case CapType::SendEndpoint:        destroy_typed_pinned_data<SendEndpointData>(raw); return;
+        case CapType::RecvNotification:    destroy_typed_pinned_data<RecvNotificationData>(raw); return;
+        case CapType::SendNotification:    destroy_typed_pinned_data<SendNotificationData>(raw); return;
+        case CapType::SchedNode:           destroy_typed_pinned_data<SchedNodeData>(raw); return;
+        case CapType::DeviceControl:       destroy_typed_pinned_data<DeviceControlData>(raw); return;
+        case CapType::IommuGroup:          destroy_typed_pinned_data<IommuGroupData>(raw); return;
+        case CapType::Device:              destroy_typed_pinned_data<DeviceData>(raw); return;
+        case CapType::Placeholder:         destroy_typed_pinned_data<PlaceholderData>(raw); return;
+        case CapType::BoundThreadVSpace:   destroy_typed_pinned_data<BoundVSpaceData>(raw); return;
+        case CapType::BoundThreadFaultEp:  destroy_typed_pinned_data<BoundFaultEpData>(raw); return;
+        case CapType::BoundThreadOwnSched: destroy_typed_pinned_data<BoundOwnSchedData>(raw); return;
+        case CapType::BoundSchedCallee:    destroy_typed_pinned_data<BoundCalleeSchedData>(raw); return;
+        case CapType::BoundSchedCaller:    destroy_typed_pinned_data<BoundCallerSchedData>(raw); return;
+        case CapType::BoundSchedTcb:       destroy_typed_pinned_data<BoundSchedTcbData>(raw); return;
+        case CapType::BoundIommuGroupIoas: destroy_typed_pinned_data<BoundIoasData>(raw); return;
+        case CapType::BoundDeviceIrq:      destroy_typed_pinned_data<BoundDeviceIrqData>(raw); return;
+        case CapType::BoundIrqSched:       destroy_typed_pinned_data<BoundIrqSchedData>(raw); return;
+        case CapType::BoundSendWaiter:     destroy_typed_pinned_data<BoundSendWaiterData>(raw); return;
+        case CapType::BoundRecvWaiter:     destroy_typed_pinned_data<BoundRecvWaiterData>(raw); return;
+        case CapType::BoundNotifWaiter:    destroy_typed_pinned_data<BoundNotifWaiterData>(raw); return;
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+        case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
+            kernel_panic("destroy_moved_slot_data: internal CDT node in DetachedCapSlot");
+    }
+}
+
 void destroy_moved_pinned_data(CapType type, std::byte* raw) noexcept {
     switch (type) {
         case CapType::Frame:            destroy_typed_pinned_data<FrameData>(raw); return;
@@ -771,6 +816,55 @@ void PinnedCap::reset() noexcept {
     type_ = CapType::Null;
     rights_ = CapRights::NONE;
     destroy_moved_pinned_data(t, tmp);
+}
+
+void CapSlot::detach_into(DetachedCapSlot& out) noexcept {
+    if (!out.is_null()) {
+        kernel_panic("CapSlot::detach_into: destination DetachedCapSlot is not empty");
+    }
+    const CapType t = type();
+    if (t == CapType::Null) {
+        return;
+    }
+    detail::cdt_unlink_only(cdt_.cdt_link());
+    move_slot_data(t, out.data_, data_);
+    out.type_ = t;
+    detail::CdtAccess::clear_fields(const_cast<CdtNode*>(&cdt_));
+}
+
+DetachedCapSlot::DetachedCapSlot(DetachedCapSlot&& other) noexcept {
+    const CapType t = other.type_;
+    if (t != CapType::Null) {
+        move_slot_data(t, data_, other.data_);
+        type_ = t;
+        other.type_ = CapType::Null;
+    }
+}
+
+DetachedCapSlot& DetachedCapSlot::operator=(DetachedCapSlot&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    reset();
+    const CapType t = other.type_;
+    if (t != CapType::Null) {
+        move_slot_data(t, data_, other.data_);
+        type_ = t;
+        other.type_ = CapType::Null;
+    }
+    return *this;
+}
+
+void DetachedCapSlot::reset() noexcept {
+    const CapType t = type_;
+    if (t == CapType::Null) {
+        return;
+    }
+    ASSERT_NO_LOCKS_HELD();
+    alignas(8) std::byte tmp[32]{};
+    move_slot_data(t, tmp, data_);
+    type_ = CapType::Null;
+    destroy_moved_slot_data(t, tmp);
 }
 
 void release_cap_slot_node(CdtNode* node) {

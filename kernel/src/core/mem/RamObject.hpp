@@ -31,10 +31,12 @@ private:
     CdtRoot                    children_root_{};     // 16B: 配下 Frame / RamMember の CDT ルート
     PhysFrame                  phys_base_{};         //  8B: 4 KiB アライン済み開始物理ページフレーム
     std::size_t                total_bytes_{0};      //  8B: 総サイズ（4 KiB 倍数）
-    std::size_t                front_offset_{0};     //  8B: 先頭側使用済みバイト数
-    std::size_t                tail_offset_{0};      //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
     std::atomic<std::uint32_t> live_child_count_{0}; //  4B: 配下生存オブジェクト数（Reset 回収待機用）
-    [[maybe_unused]] std::uint8_t pad_[4]{0};        //  4B: 明示パディング
+    std::uint8_t               slice_depth_{0};      //  1B: Rank 2 sub_rank (親 -> 子)
+    bool                       resetting_ OZ_GUARDED_BY(state_lock_){false}; //  1B: reset() 実行中フラグ
+    mutable Spinlock           state_lock_{LockRank::Rank2_ObjectState, "ram_state", 0};
+    std::size_t                front_offset_ OZ_GUARDED_BY(state_lock_){0};  //  8B: 先頭側使用済みバイト数
+    std::size_t                tail_offset_  OZ_GUARDED_BY(state_lock_){0};  //  8B: 末尾側境界（初期値 = total_bytes_）
 
     template <typename U>
         requires std::is_base_of_v<ObjectHeader, U>
@@ -65,21 +67,28 @@ private:
     template <typename PtObj>
     RefPtr<PtObj> retype_pt_object(std::uint8_t level, std::uint8_t max_level) {
         if (level < 1 || level > max_level) return {};
-        std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(PtObj), hdr_off)) return {};
-        if (hdr_off > tail_offset_ || sizeof(PtObj) > tail_offset_ - hdr_off) return {};
-
-        std::size_t new_front = hdr_off + sizeof(PtObj);
-        std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
-        if (PtObj::HW_PAGES > max_pages) return {};
-
-        front_offset_ = new_front;
+        void* hdr_virt = nullptr;
+        void* body_virt = nullptr;
+        PhysFrame body_phys{};
         std::size_t body_bytes = PtObj::HW_PAGES * 4096ULL;
-        tail_offset_ -= body_bytes;
+        {
+            SpinlockGuard g(state_lock_);
+            if (resetting_) return {};
+            std::size_t hdr_off = 0;
+            if (!align_up_checked(front_offset_, alignof(PtObj), hdr_off)) return {};
+            if (hdr_off > tail_offset_ || sizeof(PtObj) > tail_offset_ - hdr_off) return {};
 
-        PhysFrame body_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
-        void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
-        void* body_virt = phys_to_virt(body_phys);
+            std::size_t new_front = hdr_off + sizeof(PtObj);
+            std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
+            if (PtObj::HW_PAGES > max_pages) return {};
+
+            front_offset_ = new_front;
+            tail_offset_ -= body_bytes;
+
+            body_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+            hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
+            body_virt = phys_to_virt(body_phys);
+        }
         __builtin_memset(hdr_virt, 0, sizeof(PtObj));
         __builtin_memset(body_virt, 0, body_bytes);
         return attach_child_object(make_ref_at<PtObj>(hdr_virt, body_phys, level));
@@ -88,10 +97,12 @@ private:
 public:
     RamObject()
         : ObjectHeader(KernelObjectKind::RamObject) {}
-    RamObject(PhysFrame phys_base, std::size_t page_count)
+    RamObject(PhysFrame phys_base, std::size_t page_count, std::uint8_t slice_depth = 0)
         : ObjectHeader(KernelObjectKind::RamObject),
           phys_base_(phys_base),
           total_bytes_((page_count <= SIZE_MAX / PAGE_SIZE) ? (page_count * PAGE_SIZE) : 0),
+          slice_depth_(slice_depth),
+          state_lock_(LockRank::Rank2_ObjectState, "ram_state", slice_depth),
           front_offset_(0),
           tail_offset_(total_bytes_) {
         if (page_count > SIZE_MAX / PAGE_SIZE) {
@@ -108,14 +119,27 @@ public:
     RamObject& operator=(RamObject&&) = delete;
     ~RamObject() = default;
 
+    Spinlock& state_lock() const noexcept { return state_lock_; }
+    std::uint8_t slice_depth() const noexcept { return slice_depth_; }
+    bool is_resetting() const noexcept {
+        SpinlockGuard g(state_lock_);
+        return resetting_;
+    }
+
     CdtRoot* children_root_ptr() { return &children_root_; }
     const CdtRoot* children_root_ptr() const { return &children_root_; }
     ByteSpinlock& children_cdt_lock() noexcept { return children_root_.cdt_lock(); }
     PhysFrame phys_base() const noexcept { return phys_base_; }
     std::size_t total_bytes() const { return total_bytes_; }
     std::size_t page_count() const { return total_bytes_ / 4096ULL; }
-    std::size_t front_offset() const { return front_offset_; }
-    std::size_t tail_offset() const { return tail_offset_; }
+    std::size_t front_offset() const {
+        SpinlockGuard g(state_lock_);
+        return front_offset_;
+    }
+    std::size_t tail_offset() const {
+        SpinlockGuard g(state_lock_);
+        return tail_offset_;
+    }
     std::uint32_t live_child_count() const noexcept {
         return live_child_count_.load(std::impl::memory_order::acquire);
     }
@@ -127,22 +151,29 @@ public:
     }
 
     std::size_t remaining_bytes() const {
+        SpinlockGuard g(state_lock_);
         return (tail_offset_ > front_offset_) ? (tail_offset_ - front_offset_) : 0;
     }
 
     std::size_t remaining_pages() const {
+        SpinlockGuard g(state_lock_);
         return (tail_offset_ > front_offset_) ? ((tail_offset_ - front_offset_) / 4096ULL) : 0;
     }
 
     [[nodiscard]] void* alloc_front(std::size_t bytes, std::size_t align, bool zero_mem = true) {
         if (bytes == 0 || align == 0 || (align & (align - 1)) != 0 || align > 4096) return nullptr;
-        std::size_t aligned = 0;
-        if (!align_up_checked(front_offset_, align, aligned)) return nullptr;
-        if (aligned < front_offset_ || aligned > tail_offset_ || bytes > tail_offset_ - aligned) {
-            return nullptr;
+        void* virt = nullptr;
+        {
+            SpinlockGuard g(state_lock_);
+            if (resetting_) return nullptr;
+            std::size_t aligned = 0;
+            if (!align_up_checked(front_offset_, align, aligned)) return nullptr;
+            if (aligned < front_offset_ || aligned > tail_offset_ || bytes > tail_offset_ - aligned) {
+                return nullptr;
+            }
+            front_offset_ = aligned + bytes;
+            virt = phys_to_virt(phys_base_.addr().add(aligned));
         }
-        front_offset_ = aligned + bytes;
-        void* virt = phys_to_virt(phys_base_.addr().add(aligned));
         if (zero_mem) {
             __builtin_memset(virt, 0, bytes);
         }
@@ -150,11 +181,19 @@ public:
     }
 
     [[nodiscard]] void* alloc_back_pages(std::size_t pages, PhysFrame& out_phys, bool zero_mem = true) {
-        if (pages == 0 || pages > remaining_pages()) return nullptr;
-        std::size_t req_bytes = pages * PAGE_SIZE;
-        tail_offset_ -= req_bytes;
-        out_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
-        void* virt = phys_to_virt(out_phys);
+        if (pages == 0) return nullptr;
+        void* virt = nullptr;
+        std::size_t req_bytes = 0;
+        {
+            SpinlockGuard g(state_lock_);
+            if (resetting_) return nullptr;
+            std::size_t rem_pages = (tail_offset_ > front_offset_) ? ((tail_offset_ - front_offset_) / 4096ULL) : 0;
+            if (pages > rem_pages) return nullptr;
+            req_bytes = pages * PAGE_SIZE;
+            tail_offset_ -= req_bytes;
+            out_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+            virt = phys_to_virt(out_phys);
+        }
         if (zero_mem) {
             __builtin_memset(virt, 0, req_bytes);
         }
@@ -174,19 +213,24 @@ public:
         std::size_t slot_count = 1ULL << size_bits;
         if (slot_count > (SIZE_MAX / sizeof(CapSlot))) return {};
         std::size_t slots_bytes = slot_count * sizeof(CapSlot);
+        void* hdr_virt = nullptr;
+        void* arr_virt = nullptr;
+        {
+            SpinlockGuard g(state_lock_);
+            if (resetting_) return {};
+            std::size_t hdr_off = 0;
+            if (!align_up_checked(front_offset_, alignof(CNode), hdr_off)) return {};
+            if (hdr_off > tail_offset_ || sizeof(CNode) > tail_offset_ - hdr_off) return {};
 
-        std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(CNode), hdr_off)) return {};
-        if (hdr_off > tail_offset_ || sizeof(CNode) > tail_offset_ - hdr_off) return {};
+            std::size_t arr_off = 0;
+            if (!align_up_checked(hdr_off + sizeof(CNode), alignof(CapSlot), arr_off)) return {};
+            if (arr_off > tail_offset_ || slots_bytes > tail_offset_ - arr_off) return {};
 
-        std::size_t arr_off = 0;
-        if (!align_up_checked(hdr_off + sizeof(CNode), alignof(CapSlot), arr_off)) return {};
-        if (arr_off > tail_offset_ || slots_bytes > tail_offset_ - arr_off) return {};
+            front_offset_ = arr_off + slots_bytes;
 
-        front_offset_ = arr_off + slots_bytes;
-
-        void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
-        void* arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
+            hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
+            arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
+        }
         __builtin_memset(hdr_virt, 0, sizeof(CNode));
         __builtin_memset(arr_virt, 0, slots_bytes);
         return attach_child_object(make_ref_at<CNode>(hdr_virt, size_bits, reinterpret_cast<CapSlot*>(arr_virt)));
@@ -217,36 +261,71 @@ public:
     }
 
     [[nodiscard]] RefPtr<RamObject> slice(std::size_t req_pages) {
-        std::size_t hdr_off = 0;
-        if (!align_up_checked(front_offset_, alignof(RamObject), hdr_off)) return {};
-        if (hdr_off > tail_offset_ || sizeof(RamObject) > tail_offset_ - hdr_off) return {};
+        if (slice_depth_ == 0xFF) return {};
+        void* hdr_virt = nullptr;
+        PhysFrame child_phys{};
+        std::size_t actual_pages = 0;
+        {
+            SpinlockGuard g(state_lock_);
+            if (resetting_) return {};
+            std::size_t hdr_off = 0;
+            if (!align_up_checked(front_offset_, alignof(RamObject), hdr_off)) return {};
+            if (hdr_off > tail_offset_ || sizeof(RamObject) > tail_offset_ - hdr_off) return {};
 
-        std::size_t new_front = hdr_off + sizeof(RamObject);
-        std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
-        std::size_t actual_pages = (req_pages == 0) ? max_pages : req_pages;
-        if (actual_pages == 0 || actual_pages > max_pages) return {};
+            std::size_t new_front = hdr_off + sizeof(RamObject);
+            std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
+            actual_pages = (req_pages == 0) ? max_pages : req_pages;
+            if (actual_pages == 0 || actual_pages > max_pages) return {};
 
-        front_offset_ = new_front;
-        tail_offset_ -= actual_pages * 4096ULL;
+            front_offset_ = new_front;
+            tail_offset_ -= actual_pages * 4096ULL;
 
-        PhysFrame child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
-        void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
+            child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+            hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
+        }
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
-        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages);
+        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages, static_cast<std::uint8_t>(slice_depth_ + 1));
         return attach_child_object(std::move(child));
     }
 
-    void reset() {
+    [[nodiscard]] bool try_begin_reset() noexcept {
+        SpinlockGuard g(state_lock_);
+        if (resetting_) return false;
+        resetting_ = true;
+        return true;
+    }
+
+    int reset() {
         if (is_in_destruction_drain()) {
             kernel_panic("RamObject::reset called during drain");
         }
+        ASSERT_NO_LOCKS_HELD();
         auto self_pin = ref_from_this(this);
+        if (!try_begin_reset()) {
+            return SYS_ERR_BUSY;
+        }
         children_root_.revoke_children();
-        front_offset_ = 0;
-        tail_offset_  = total_bytes_;
+        ASSERT_NO_LOCKS_HELD();
+        while (live_child_count_.load(std::impl::memory_order::acquire) != 0 ||
+               inflight_frame_shootdown_count() != 0) {
+            poll_remote_ipis();
+            __asm__ volatile("pause");
+        }
+        {
+            SpinlockGuard g(state_lock_);
+            front_offset_ = 0;
+            tail_offset_  = total_bytes_;
+            resetting_    = false;
+        }
+        ASSERT_NO_LOCKS_HELD();
+        return 0;
     }
 };
-static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes");
+#ifndef OZ_LOCKDEP
+static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes without OZ_LOCKDEP");
+#else
+static_assert(sizeof(RamObject) == 136, "RamObject must be exactly 136 bytes with OZ_LOCKDEP");
+#endif
 static_assert(alignof(RamObject) >= 8, "RamObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(RamObject), "RamObject must be non-polymorphic");
 
