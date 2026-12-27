@@ -36,7 +36,8 @@ namespace oz {
     // -------------------------------------------------------------------------
     // Test 1: CdtHeader / CdtRoot / CdtLink / CdtLeaf / CdtNode / CapSlot / ObjectHeader invariants
     // -------------------------------------------------------------------------
-    static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
+    static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 &&
+                  __is_standard_layout(CdtHeader) && __is_trivially_destructible(CdtHeader));
     static_assert(sizeof(CdtRoot) == 16 && alignof(CdtRoot) == 8 && __is_standard_layout(CdtRoot));
     static_assert(sizeof(CdtLink) == 24 && alignof(CdtLink) == 8 && __is_standard_layout(CdtLink));
     static_assert(sizeof(PageTableObject::TableShadow) == 32 && __is_standard_layout(PageTableObject::TableShadow));
@@ -44,10 +45,10 @@ namespace oz {
     static_assert(sizeof(IOPageTableObject::IoShadow) == 32 && __is_standard_layout(IOPageTableObject::IoShadow));
     static_assert(sizeof(CdtNode) == 32 && __is_standard_layout(CdtNode));
     static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_layout(CapSlot));
-    static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be exactly 16 bytes");
-    static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
-    static_assert(sizeof(PageTableObject) == 32, "PageTableObject must be exactly 32 bytes");
-    static_assert(sizeof(IOPageTableObject) == 32, "IOPageTableObject must be exactly 32 bytes");
+    static_assert(sizeof(ObjectHeader) == 24, "ObjectHeader must be exactly 24 bytes");
+    static_assert(sizeof(RamObject) == 96, "RamObject must be exactly 96 bytes");
+    static_assert(sizeof(PageTableObject) == 40, "PageTableObject must be exactly 40 bytes");
+    static_assert(sizeof(IOPageTableObject) == 40, "IOPageTableObject must be exactly 40 bytes");
     static_assert(sizeof(IOPageTableData) == 32, "IOPageTableData must be 32 bytes");
     static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
     static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
@@ -168,6 +169,52 @@ namespace oz {
         static_assert(can_revoke_children(static_cast<CdtNode*>(nullptr)));
         static_assert(!can_revoke_children(static_cast<CdtLink*>(nullptr)));
         static_assert(!can_revoke_children(static_cast<PageTableObject::FrameShadow*>(nullptr)));
+
+        // Compile-time CDT header lock encapsulation & no raw flags overwrite
+        auto has_flags_api = []<typename T>(T*) consteval -> bool {
+            return requires(const T& t) { t.flags(); } || requires(T& t) { t.set_flags(0); };
+        };
+        auto has_slot_lock = []<typename T>(T*) consteval -> bool {
+            return requires(T& t) { t.slot_lock(); };
+        };
+        auto has_cdt_lock = []<typename T>(T*) consteval -> bool {
+            return requires(T& t) { t.cdt_lock(); };
+        };
+        static_assert(!has_flags_api(static_cast<CdtHeader*>(nullptr)));
+        static_assert(!has_flags_api(static_cast<CdtLink*>(nullptr)));
+        static_assert(!has_flags_api(static_cast<CdtNode*>(nullptr)));
+        static_assert(has_slot_lock(static_cast<CapSlot*>(nullptr)));
+        static_assert(!has_slot_lock(static_cast<CdtRoot*>(nullptr)));
+        static_assert(!has_slot_lock(static_cast<CdtLink*>(nullptr)));
+        static_assert(!has_slot_lock(static_cast<CdtNode*>(nullptr)));
+        static_assert(!has_slot_lock(static_cast<PageTableObject::TableShadow*>(nullptr)));
+        static_assert(!has_slot_lock(static_cast<BoundVSpaceSlot*>(nullptr)));
+        static_assert(has_cdt_lock(static_cast<CdtRoot*>(nullptr)));
+        static_assert(!has_cdt_lock(static_cast<CapSlot*>(nullptr)));
+        static_assert(!has_cdt_lock(static_cast<CdtLink*>(nullptr)));
+        static_assert(!has_cdt_lock(static_cast<CdtNode*>(nullptr)));
+
+        // Runtime CapSlot::slot_lock() (Rank 1) + CdtRoot::cdt_lock() (Rank 6) and move metadata preservation
+        {
+            CdtRoot lock_root{};
+            CapSlot s1 = CapSlot::create<FrameData>(&lock_root, CapRights::ALL, 0x9000u, 1u);
+            CapSlot s2 = CapSlot::create<FrameData>(&lock_root, CapRights::for_frame(SlotRights::DUPLICATE, CommRights::NONE, ObjectRights::Memory::READ), 0xA000u, 1u);
+            {
+                ByteSpinlockGuard g_slot(s1.slot_lock(), LockRank::Rank1_CapSlot, "test_slot");
+                ByteSpinlockGuard g_cdt(lock_root.cdt_lock(), LockRank::Rank6_Cdt, "test_cdt");
+                LC_CHECK_FALSE(!s1.slot_lock().is_locked_debug() || !lock_root.cdt_lock().is_locked_debug());
+            }
+            {
+                auto pair = lock_two_ordered(s2.slot_lock(), s1.slot_lock(), LockRank::Rank1_CapSlot, "two_slots");
+                LC_CHECK_FALSE(!s1.slot_lock().is_locked_debug() || !s2.slot_lock().is_locked_debug());
+            }
+            CapSlot moved_s2 = std::move(s2);
+            LC_CHECK_FALSE(!s2.is_clean_null());
+            LC_CHECK_FALSE(moved_s2.type() != CapType::Frame || moved_s2.rights() != CapRights::for_frame(SlotRights::DUPLICATE, CommRights::NONE, ObjectRights::Memory::READ));
+            LC_CHECK_FALSE(moved_s2.slot_lock().is_locked_debug() || s2.slot_lock().is_locked_debug());
+            moved_s2.reset();
+            s1.reset();
+        }
 
         // CdtRoot insert, is_descendant_of, and revoke_children runtime check
         {
@@ -617,8 +664,74 @@ namespace oz {
         sub_ram->reset();
         LC_CHECK_FALSE(!sub_head_slot.is_null() || sentinel_ep2.get_ref_count() != 1);
         LC_CHECK_FALSE(sub_ram->front_offset() != 0 || sub_ram->remaining_pages() != 16);
+        LC_CHECK_FALSE(sub_ram->live_child_count() != 0);
 
         sub_cap.reset();
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 8b: RamObject::live_child_count_ / ObjectHeader::owner_ram_ / per-CPU drain balance
+    // -------------------------------------------------------------------------
+    {
+        test_ram->reset();
+        ASSERT_NO_LOCKS_HELD();
+        const std::uint32_t base_live = test_ram->live_child_count();
+
+        RefPtr<RamObject> sub_ref = test_ram->slice(24);
+        LC_CHECK_FALSE(!sub_ref);
+        RamObject* sub = sub_ref.get();
+        LC_CHECK_FALSE(sub->owner_ram() != test_ram);
+        LC_CHECK_FALSE(test_ram->live_child_count() != base_live + 1);
+        LC_CHECK_FALSE(sub->live_child_count() != 0);
+
+        {
+            RefPtr<CNode> cn = sub->retype_cnode(1);
+            RefPtr<Endpoint> ep = sub->retype_endpoint();
+            RefPtr<Notification> nf = sub->retype_notification();
+            RefPtr<SchedNode> sn = sub->retype_sched_node();
+            RefPtr<Thread> tcb = sub->retype_tcb();
+            RefPtr<PageTableObject> pt = sub->retype_pagetable(1);
+            RefPtr<IOPageTableObject> iopt = sub->retype_io_pagetable(1);
+            RefPtr<RamObject> nested = sub->slice(4);
+            LC_CHECK_FALSE(!cn || !ep || !nf || !sn || !tcb || !pt || !iopt || !nested);
+            LC_CHECK_FALSE(cn->owner_ram() != sub || ep->owner_ram() != sub || nf->owner_ram() != sub ||
+                           sn->owner_ram() != sub || tcb->owner_ram() != sub || pt->owner_ram() != sub ||
+                           iopt->owner_ram() != sub || nested->owner_ram() != sub);
+            LC_CHECK_FALSE(sub->live_child_count() != 8);
+
+            nested.reset();
+            LC_CHECK_FALSE(sub->live_child_count() != 7);
+            iopt.reset();
+            pt.reset();
+            tcb.reset();
+            sn.reset();
+            nf.reset();
+            ep.reset();
+            cn.reset();
+        }
+        LC_CHECK_FALSE(sub->live_child_count() != 0);
+
+        // Per-CPU drain queue must be completely empty and idle after synchronous drain
+        {
+            const PerCpuDrainState& drain = get_cpu_local().drain;
+            LC_CHECK_FALSE(drain.in_drain || drain.dead_head != nullptr || drain.dead_tail != nullptr);
+        }
+
+        // Release via CapSlot / reset path as well
+        CapSlot sub_slot = CapSlot::create<RamData>(
+            test_ram->children_root_ptr(),
+            CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+            std::move(sub_ref));
+        {
+            RefPtr<Endpoint> ep2 = sub->retype_endpoint();
+            LC_CHECK_FALSE(!ep2 || sub->live_child_count() != 1);
+            CapSlot ep2_slot = CapSlot::create<RecvEndpointData>(sub->children_root_ptr(), CapRights::ALL, std::move(ep2));
+            sub->reset();
+            LC_CHECK_FALSE(!ep2_slot.is_null() || sub->live_child_count() != 0);
+        }
+        sub_slot.reset();
+        LC_CHECK_FALSE(test_ram->live_child_count() != base_live);
+        ASSERT_NO_LOCKS_HELD();
     }
 
 
