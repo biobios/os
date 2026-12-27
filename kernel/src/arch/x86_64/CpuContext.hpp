@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "hardware/x86_64.hpp"
 
 namespace oz {
 
@@ -19,6 +20,10 @@ std::uint64_t get_bsp_kernel_stack_top();
 std::uint64_t get_bsp_df_ist_stack_top();
 std::uint64_t get_bsp_nmi_ist_stack_top();
 std::uint64_t get_bsp_mc_ist_stack_top();
+
+void register_ap_stacks(std::uint32_t cpu_id, std::uint64_t kernel_stack_top, const oz::x86_64::IstStacks& ist);
+std::uint64_t get_cpu_kernel_stack_top(std::uint32_t cpu_id);
+oz::x86_64::IstStacks get_cpu_ist_stacks(std::uint32_t cpu_id);
 
 void init_cpu_local_msrs(CpuLocal* cpu);
 void save_user_context(Thread* prev);

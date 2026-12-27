@@ -19,8 +19,54 @@ namespace oz {
 
 namespace {
 
+alignas(64) CpuLocal       g_cpu_local_storage[oz::x86_64::MAX_CPUS]{};
 CpuLocal*                  g_cpu_locals[oz::x86_64::MAX_CPUS]{};
 std::atomic<std::uint64_t> g_online_cpu_mask{0};
+std::uint32_t              g_detected_cpu_count{1};
+std::atomic<bool>          g_kernel_panicking{false};
+
+#ifdef OZ_DEBUG
+struct SmpTestDispatch {
+    std::atomic<std::uint64_t>  generation{0};
+    std::atomic<std::uint64_t>  pending_mask{0};
+    std::atomic<std::uint64_t>  done_mask{0};
+    std::atomic<SmpTestWorkerFn> fn{nullptr};
+    std::atomic<void*>          ctx{nullptr};
+};
+
+SmpTestDispatch g_smp_test_dispatch{};
+
+bool has_pending_smp_test_worker(const CpuLocal& cpu) noexcept {
+    if (cpu.cpu_id >= oz::x86_64::MAX_CPUS) {
+        return false;
+    }
+    const std::uint64_t self_bit = 1ULL << cpu.cpu_id;
+    return (g_smp_test_dispatch.pending_mask.load(std::impl::memory_order::seq_cst) & self_bit) != 0;
+}
+
+void maybe_run_smp_test_worker(CpuLocal& cpu) noexcept {
+    if (cpu.cpu_id >= oz::x86_64::MAX_CPUS) {
+        return;
+    }
+    const std::uint64_t self_bit = 1ULL << cpu.cpu_id;
+    const std::uint64_t pending = g_smp_test_dispatch.pending_mask.load(std::impl::memory_order::acquire);
+    if ((pending & self_bit) == 0) {
+        return;
+    }
+    const std::uint64_t gen = g_smp_test_dispatch.generation.load(std::impl::memory_order::acquire);
+    if (gen == cpu.smp_test_last_gen) {
+        return;
+    }
+    cpu.smp_test_last_gen = gen;
+    SmpTestWorkerFn fn = g_smp_test_dispatch.fn.load(std::impl::memory_order::acquire);
+    void* ctx = g_smp_test_dispatch.ctx.load(std::impl::memory_order::acquire);
+    g_smp_test_dispatch.pending_mask.fetch_and(~self_bit, std::impl::memory_order::acq_rel);
+    if (fn != nullptr) {
+        fn(cpu.cpu_id, ctx);
+    }
+    g_smp_test_dispatch.done_mask.fetch_or(self_bit, std::impl::memory_order::release);
+}
+#endif
 
 void charge_prev_thread(Thread* prev, std::uint64_t& now, bool update_scheduler_domain) {
     if (!prev || prev->last_switched_in == 0) {
@@ -153,7 +199,14 @@ void release_exec_lock_for_cpu(CpuLocal& target, bool is_remote) noexcept
 
 } // namespace
 
-CpuLocal g_bsp_cpu_local{};
+CpuLocal& g_bsp_cpu_local = g_cpu_local_storage[0];
+
+CpuLocal& get_cpu_local_storage(std::uint32_t cpu_id) {
+    if (cpu_id >= oz::x86_64::MAX_CPUS) {
+        kernel_panic("get_cpu_local_storage: cpu_id out of range");
+    }
+    return g_cpu_local_storage[cpu_id];
+}
 
 CpuLocal* get_cpu_local_by_id(std::uint32_t cpu_id) noexcept {
     if (cpu_id >= oz::x86_64::MAX_CPUS) {
@@ -164,6 +217,32 @@ CpuLocal* get_cpu_local_by_id(std::uint32_t cpu_id) noexcept {
 
 std::uint64_t online_cpu_mask() noexcept {
     return g_online_cpu_mask.load(std::impl::memory_order::acquire);
+}
+
+std::uint32_t detected_cpu_count() noexcept {
+    return g_detected_cpu_count;
+}
+
+void set_detected_cpu_count(std::uint32_t count) noexcept {
+    if (count == 0) {
+        g_detected_cpu_count = 1;
+    } else if (count > oz::x86_64::MAX_CPUS) {
+        g_detected_cpu_count = static_cast<std::uint32_t>(oz::x86_64::MAX_CPUS);
+    } else {
+        g_detected_cpu_count = count;
+    }
+}
+
+bool is_kernel_panicking() noexcept {
+    return g_kernel_panicking.load(std::impl::memory_order::acquire);
+}
+
+bool try_claim_kernel_panic() noexcept {
+    bool expected = false;
+    return g_kernel_panicking.compare_exchange_strong(
+        expected, true,
+        std::impl::memory_order::seq_cst,
+        std::impl::memory_order::relaxed);
 }
 
 void register_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept {
@@ -247,6 +326,62 @@ void send_resched_ipi(std::uint32_t target_cpu_id) noexcept {
     }
     oz::x86_64::sendLAPICIPIToTarget(target->lapic_id, oz::x86_64::VEC_IPI_RESCHED);
 }
+
+void wake_idle_cpu_for_root_sched(const SchedNode* node) noexcept {
+    if (!node) {
+        return;
+    }
+    const std::uint64_t online = g_online_cpu_mask.load(std::impl::memory_order::acquire);
+    const std::uint32_t self_id = get_cpu_local().cpu_id;
+    std::uint64_t pending = (self_id < oz::x86_64::MAX_CPUS) ? (online & ~(1ULL << self_id)) : online;
+    while (pending != 0) {
+        const std::uint32_t cid = static_cast<std::uint32_t>(std::countr_zero(pending));
+        pending &= ~(1ULL << cid);
+        CpuLocal* target = g_cpu_locals[cid];
+        if (target != nullptr && target->sched.base_domain.root_sched == node) {
+            send_resched_ipi(cid);
+        }
+    }
+}
+
+#ifdef OZ_DEBUG
+void run_on_all_online_cpus(SmpTestWorkerFn fn, void* ctx) noexcept {
+    ASSERT_NO_LOCKS_HELD();
+    if (!fn) {
+        return;
+    }
+    CpuLocal& self = get_cpu_local();
+    const std::uint64_t online = g_online_cpu_mask.load(std::impl::memory_order::acquire);
+    const std::uint64_t self_bit = (self.cpu_id < oz::x86_64::MAX_CPUS) ? (1ULL << self.cpu_id) : 0ULL;
+    const std::uint64_t remote_mask = online & ~self_bit;
+
+    if (remote_mask != 0) {
+        g_smp_test_dispatch.fn.store(fn, std::impl::memory_order::release);
+        g_smp_test_dispatch.ctx.store(ctx, std::impl::memory_order::release);
+        g_smp_test_dispatch.done_mask.store(0, std::impl::memory_order::release);
+        g_smp_test_dispatch.generation.fetch_add(1, std::impl::memory_order::acq_rel);
+        g_smp_test_dispatch.pending_mask.store(remote_mask, std::impl::memory_order::seq_cst);
+
+        std::uint64_t to_wake = remote_mask;
+        while (to_wake != 0) {
+            const std::uint32_t cid = static_cast<std::uint32_t>(std::countr_zero(to_wake));
+            to_wake &= ~(1ULL << cid);
+            send_resched_ipi(cid);
+        }
+    }
+
+    fn(self.cpu_id, ctx);
+
+    if (remote_mask != 0) {
+        while ((g_smp_test_dispatch.done_mask.load(std::impl::memory_order::acquire) & remote_mask) != remote_mask) {
+            poll_remote_ipis();
+            __asm__ volatile("pause");
+        }
+        g_smp_test_dispatch.fn.store(nullptr, std::impl::memory_order::release);
+        g_smp_test_dispatch.ctx.store(nullptr, std::impl::memory_order::release);
+    }
+}
+#endif
 
 void switch_active_vspace(CpuLocal& cpu, PageTableObject* next_vspace) noexcept {
     PageTableObject* prev_vspace = cpu.active_vspace;
@@ -473,53 +608,82 @@ void assert_only_exec_lock_held(std::uintptr_t exec_lock_addr) noexcept {
 #endif
 
 [[noreturn]] void kernel_panic(const char* msg) {
+    arch::disable_interrupts();
+    if (!try_claim_kernel_panic()) {
+        arch::halt_forever();
+    }
+    oz::x86_64::sendLAPICNmiAllExcludingSelf();
+    for (std::uint32_t i = 0; i < 10000U; ++i) {
+        __asm__ volatile("pause");
+    }
     oz::hardware::Serial::writeStringUnlocked("[KERNEL PANIC] ");
     oz::hardware::Serial::writeStringUnlocked(msg ? msg : "unknown error");
     oz::hardware::Serial::writeStringUnlocked("\n\r");
     arch::halt_forever();
 }
 
-std::uint64_t getDfIstStackTop() {
-    return arch::get_bsp_df_ist_stack_top();
+std::uint64_t getKernelStackTop(std::uint32_t cpu_id) {
+    return arch::get_cpu_kernel_stack_top(cpu_id);
 }
 
-std::uint64_t getNmiIstStackTop() {
-    return arch::get_bsp_nmi_ist_stack_top();
+std::uint64_t getDfIstStackTop(std::uint32_t cpu_id) {
+    return arch::get_cpu_ist_stacks(cpu_id).df_stack_top;
 }
 
-std::uint64_t getMcIstStackTop() {
-    return arch::get_bsp_mc_ist_stack_top();
+std::uint64_t getNmiIstStackTop(std::uint32_t cpu_id) {
+    return arch::get_cpu_ist_stacks(cpu_id).nmi_stack_top;
 }
+
+std::uint64_t getMcIstStackTop(std::uint32_t cpu_id) {
+    return arch::get_cpu_ist_stacks(cpu_id).mc_stack_top;
+}
+
+namespace {
+void init_cpu_local_struct(CpuLocal& cpu, std::uint32_t cpu_id) {
+    cpu.scratch_user_rsp = 0;
+    cpu.kernel_stack_top = arch::get_cpu_kernel_stack_top(cpu_id);
+    cpu.current_trap_frame_end = 0;
+    cpu.current_thread = nullptr;
+    cpu.self = &cpu;
+    cpu.kernel_cr3 = kernel_virt_to_phys(getMasterPML4()).raw();
+    cpu.active_vspace = nullptr;
+    cpu.pending_ipi_senders.store(0, std::impl::memory_order::relaxed);
+    cpu.cpu_id = cpu_id;
+    cpu.stop_requested.store(0, std::impl::memory_order::relaxed);
+    cpu.lapic_id = oz::x86_64::getLocalAPICID();
+    cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+    cpu.in_idle = false;
+    cpu.tlb_flush_pending = false;
+    new (&cpu.exec_lock) Spinlock<LockClass::ExecLock>("cpu_exec_lock");
+    cpu.sched.reset(cpu_id);
+    cpu.drain.reset();
+    cpu.tx_ipi_req.kind = IpiKind::None;
+    cpu.tx_ipi_req.va_count = 0;
+    cpu.tx_ipi_req.target_pml4 = PhysFrame::null();
+    cpu.tx_ipi_req.ack_mask.store(0, std::impl::memory_order::relaxed);
+#ifdef OZ_LOCKDEP
+    cpu.lockdep.reset();
+#endif
+#ifdef OZ_DEBUG
+    cpu.test_pf_resume_rip = 0;
+    cpu.smp_test_last_gen = 0;
+    cpu.test_pf_occurred = false;
+#endif
+    arch::init_cpu_local_msrs(&cpu);
+}
+} // namespace
 
 void initCpuLocal() {
-    g_bsp_cpu_local.scratch_user_rsp = 0;
-    g_bsp_cpu_local.kernel_stack_top = arch::get_bsp_kernel_stack_top();
-    g_bsp_cpu_local.current_trap_frame_end = 0;
-    g_bsp_cpu_local.current_thread = nullptr;
-    g_bsp_cpu_local.self = &g_bsp_cpu_local;
-    g_bsp_cpu_local.kernel_cr3 = kernel_virt_to_phys(getMasterPML4()).raw();
-    g_bsp_cpu_local.active_vspace = nullptr;
-    g_bsp_cpu_local.pending_ipi_senders.store(0, std::impl::memory_order::relaxed);
-    g_bsp_cpu_local.cpu_id = 0;
-    g_bsp_cpu_local.stop_requested.store(0, std::impl::memory_order::relaxed);
-    g_bsp_cpu_local.lapic_id = oz::x86_64::getLocalAPICID();
-    g_bsp_cpu_local.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
-    g_bsp_cpu_local.in_idle = false;
-    g_bsp_cpu_local.tlb_flush_pending = false;
-    new (&g_bsp_cpu_local.exec_lock) Spinlock<LockClass::ExecLock>("cpu_exec_lock");
-    g_bsp_cpu_local.sched.reset(0);
-    g_bsp_cpu_local.drain.reset();
-    g_bsp_cpu_local.tx_ipi_req.kind = IpiKind::None;
-    g_bsp_cpu_local.tx_ipi_req.va_count = 0;
-    g_bsp_cpu_local.tx_ipi_req.target_pml4 = PhysFrame::null();
-    g_bsp_cpu_local.tx_ipi_req.ack_mask.store(0, std::impl::memory_order::relaxed);
-#ifdef OZ_LOCKDEP
-    g_bsp_cpu_local.lockdep.reset();
-#endif
-
+    init_cpu_local_struct(g_bsp_cpu_local, 0);
     register_cpu_local(0, &g_bsp_cpu_local);
-    arch::init_cpu_local_msrs(&g_bsp_cpu_local);
     oz::hardware::Serial::enableLocking();
+}
+
+void initApCpuLocal(std::uint32_t cpu_id) {
+    if (cpu_id == 0 || cpu_id >= oz::x86_64::MAX_CPUS) {
+        kernel_panic("initApCpuLocal: invalid cpu_id");
+    }
+    init_cpu_local_struct(g_cpu_local_storage[cpu_id], cpu_id);
 }
 
 [[noreturn]] void dispatch_to_user(Thread* next) OZ_NO_THREAD_SAFETY_ANALYSIS {
@@ -694,6 +858,9 @@ void initCpuLocal() {
         arch::disable_interrupts();
         cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
         poll_remote_ipis();
+#ifdef OZ_DEBUG
+        maybe_run_smp_test_worker(cpu);
+#endif
         while (cpu.stop_requested.load(std::impl::memory_order::acquire) != 0) {
             poll_remote_ipis();
             __asm__ volatile("pause");
@@ -707,7 +874,11 @@ void initCpuLocal() {
         }
         cpu.in_user_or_idle.store(1, std::impl::memory_order::seq_cst);
         if (cpu.pending_ipi_senders.load(std::impl::memory_order::seq_cst) != 0 ||
-            cpu.stop_requested.load(std::impl::memory_order::seq_cst) != 0) {
+            cpu.stop_requested.load(std::impl::memory_order::seq_cst) != 0
+#ifdef OZ_DEBUG
+            || has_pending_smp_test_worker(cpu)
+#endif
+        ) {
             cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
             continue;
         }

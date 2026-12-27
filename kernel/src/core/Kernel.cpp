@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "arch/x86_64/SmpBootstrap.hpp"
 #include "boot/KernelWXRemap.hpp"
 #include "boot/RootServerLoader.hpp"
 #include "core/device/DeviceManager.hpp"
@@ -66,8 +67,11 @@ void Kernel::initSyscallAndStubs() {
 
 void Kernel::run() {
     initSyscallAndStubs();
+    PhysFrame ap_trampoline_phys = fm.allocateLowPageBelow1MiB();
     remap_kernel_wx(fm);
     oz::x86_64::enableCpuProtections();
+    oz::x86_64::initAPICTimer();
+    boot_application_processors(platform_info_->RSDP, fm, ap_trampoline_phys);
 
     // Probe PCI topology (ACS enable, ATS disable, BAR/MSI-X cache, BME=0) before enabling IOMMU
     DeviceManager::instance().init(platform_info_->RSDP);
@@ -94,9 +98,6 @@ void Kernel::run() {
     } else {
         kernel_panic("Failed to load init process");
     }
-
-    // Start APIC Timer for preemption
-    oz::x86_64::initAPICTimer();
 
     // Initial dispatch to Root Scheduler (Init) via single-exit iretq path
     dispatch_to_user(init_thread);

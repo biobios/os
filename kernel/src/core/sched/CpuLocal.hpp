@@ -60,15 +60,25 @@ struct PerCpuSchedState {
 };
 
 struct PerCpuDrainState {
+    static constexpr std::size_t PENDING_REVOKE_OBJ_CAP = 64;
+
     CdtRoot       revoke_root{};
     ObjectHeader* dead_head{nullptr};
     ObjectHeader* dead_tail{nullptr};
+    ObjectHeader* pending_revoke_objs[PENDING_REVOKE_OBJ_CAP]{};
+    std::size_t   pending_revoke_head{0};
+    std::size_t   pending_revoke_count{0};
     bool          in_drain{false};
 
     void reset() {
         revoke_root.set_first_child(nullptr);
         dead_head = nullptr;
         dead_tail = nullptr;
+        for (std::size_t i = 0; i < PENDING_REVOKE_OBJ_CAP; ++i) {
+            pending_revoke_objs[i] = nullptr;
+        }
+        pending_revoke_head = 0;
+        pending_revoke_count = 0;
         in_drain  = false;
     }
 };
@@ -95,12 +105,19 @@ struct alignas(64) CpuLocal {
 #ifdef OZ_LOCKDEP
     LockdepState                   lockdep{};                 // per-CPU lock-order verification stack
 #endif
+#ifdef OZ_DEBUG
+    std::uintptr_t                 test_pf_resume_rip{0};     // kernel #PF probe recovery target (0 = disabled)
+    std::uint64_t                  smp_test_last_gen{0};      // last executed SMP test worker generation
+#endif
     std::uint32_t                  cpu_id{0};                 // logical CPU index (0..MAX_CPUS-1)
     std::atomic<std::uint32_t>     stop_requested{0};         // remote exec_lock stop request counter
     std::uint8_t                   lapic_id{0};               // hardware LAPIC ID
     std::atomic<std::uint8_t>      in_user_or_idle{0};        // 1 while running CPL=3 or entering/in hlt
     bool                           in_idle{false};
     bool                           tlb_flush_pending{false};
+#ifdef OZ_DEBUG
+    bool                           test_pf_occurred{false};
+#endif
 };
 
 static_assert(__builtin_offsetof(CpuLocal, scratch_user_rsp) == 0);
@@ -114,17 +131,25 @@ inline CpuLocal& get_cpu_local() {
     return *oz::arch::read_cpu_local_ptr();
 }
 
-extern CpuLocal g_bsp_cpu_local;
+extern CpuLocal& g_bsp_cpu_local;
 
 void initCpuLocal();
+void initApCpuLocal(std::uint32_t cpu_id);
+CpuLocal& get_cpu_local_storage(std::uint32_t cpu_id);
 CpuLocal* get_cpu_local_by_id(std::uint32_t cpu_id) noexcept;
 std::uint64_t online_cpu_mask() noexcept;
+std::uint32_t detected_cpu_count() noexcept;
+void set_detected_cpu_count(std::uint32_t count) noexcept;
 void register_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept;
 void unregister_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept;
 
-std::uint64_t getDfIstStackTop();
-std::uint64_t getNmiIstStackTop();
-std::uint64_t getMcIstStackTop();
+bool is_kernel_panicking() noexcept;
+bool try_claim_kernel_panic() noexcept;
+
+std::uint64_t getKernelStackTop(std::uint32_t cpu_id = 0);
+std::uint64_t getDfIstStackTop(std::uint32_t cpu_id = 0);
+std::uint64_t getNmiIstStackTop(std::uint32_t cpu_id = 0);
+std::uint64_t getMcIstStackTop(std::uint32_t cpu_id = 0);
 
 // Rank 0 exec_lock kernel entry hook (saves user context & unlocks exec_lock lock-free).
 void on_kernel_entry_from_user() noexcept;
@@ -141,6 +166,12 @@ void send_tlb_flush_context(std::uint64_t target_cpus, PhysFrame pml4) noexcept;
 void send_tlb_flush_all(std::uint64_t target_cpus) noexcept;
 void send_tlb_evict_context(std::uint64_t target_cpus, PhysFrame pml4) noexcept;
 void send_resched_ipi(std::uint32_t target_cpu_id) noexcept;
+void wake_idle_cpu_for_root_sched(const SchedNode* node) noexcept;
+
+#ifdef OZ_DEBUG
+using SmpTestWorkerFn = void (*)(std::uint32_t cpu_id, void* ctx);
+void run_on_all_online_cpus(SmpTestWorkerFn fn, void* ctx) noexcept;
+#endif
 
 // Hybrid active-CPU discovery (hop-by-hop RefPtr pinning; safe with 0 locks or Rank 0 held).
 std::uint32_t find_active_cpu_for_sched(SchedNode* node) noexcept;

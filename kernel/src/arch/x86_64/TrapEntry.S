@@ -146,6 +146,28 @@ restore_trap_frame_and_iretq:
     addq $16, %rsp                          // skip trap_num (120) & error_code (128) -> rip (136)
     iretq
 
+.global restore_kernel_trap_frame_and_iretq
+// rdi = TrapFrame* tf (Ring 0 return; does NOT swapgs)
+restore_kernel_trap_frame_and_iretq:
+    movq %rdi, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    addq $16, %rsp
+    iretq
+
 .global reset_kernel_stack_and_jump
 // rdi = kernel_stack_top (16-byte aligned), rsi = void (*fn)()
 reset_kernel_stack_and_jump:

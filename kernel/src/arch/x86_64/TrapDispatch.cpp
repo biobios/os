@@ -2,6 +2,7 @@
 
 #include <oz/SyscallNumbers.hpp>
 
+#include "arch/x86_64/CpuContext.hpp"
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/sched/CpuLocal.hpp"
 #include "core/ipc/DeferredSignalList.hpp"
@@ -21,6 +22,14 @@
 namespace {
 
 [[noreturn]] void dumpTrapAndHalt(const char* name, const oz::TrapFrame* tf) {
+    oz::arch::disable_interrupts();
+    if (!oz::try_claim_kernel_panic()) {
+        oz::arch::halt_forever();
+    }
+    oz::x86_64::sendLAPICNmiAllExcludingSelf();
+    for (std::uint32_t i = 0; i < 10000U; ++i) {
+        __asm__ volatile("pause");
+    }
     char hexStr[17];
     oz::hardware::Serial::writeStringUnlocked("\n\nEXCEPTION: ");
     oz::hardware::Serial::writeStringUnlocked(name ? name : "Unknown");
@@ -86,6 +95,15 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
 
     if ((tf->cs & 3) == 0) {
         if (vec == 14) {
+#ifdef OZ_DEBUG
+            CpuLocal& cpu = get_cpu_local();
+            if (cpu.test_pf_resume_rip != 0) {
+                cpu.test_pf_occurred = true;
+                tf->rip = cpu.test_pf_resume_rip;
+                cpu.test_pf_resume_rip = 0;
+                restore_kernel_trap_frame_and_iretq(tf);
+            }
+#endif
             std::uint64_t cr2;
             __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
             char hexStr[17];
@@ -238,6 +256,9 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
     std::uint64_t vec = tf->trap_num;
 
     // Fatal IST exceptions (#DF, NMI, #MC) halt immediately without touching exec_lock
+    if (vec == 2 && oz::is_kernel_panicking()) {
+        oz::arch::halt_forever();
+    }
     if (vec == 2 || vec == 8 || vec == 18) {
         dumpTrapAndHalt(exceptionName(vec), tf);
     }

@@ -62,6 +62,7 @@ static_assert(USER_DS_SELECTOR == 0x23);
 extern "C" void* const trap_stub_table[256];
 extern "C" void syscall_entry();
 extern "C" [[noreturn]] void restore_trap_frame_and_iretq(TrapFrame* tf);
+extern "C" [[noreturn]] void restore_kernel_trap_frame_and_iretq(TrapFrame* tf);
 extern "C" [[noreturn]] void reset_kernel_stack_and_jump(std::uint64_t kernel_stack_top, void (*fn)());
 
 extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf);

@@ -16,6 +16,13 @@ alignas(16) std::uint8_t s_bsp_df_ist_stack[DF_IST_STACK_SIZE];
 alignas(16) std::uint8_t s_bsp_nmi_ist_stack[NMI_IST_STACK_SIZE];
 alignas(16) std::uint8_t s_bsp_mc_ist_stack[MC_IST_STACK_SIZE];
 
+struct PerCpuStacks {
+    std::uint64_t         kernel_stack_top{0};
+    oz::x86_64::IstStacks ist{};
+};
+
+PerCpuStacks s_per_cpu_stacks[oz::x86_64::MAX_CPUS]{};
+
 } // namespace
 
 std::uint64_t get_bsp_kernel_stack_top() {
@@ -32,6 +39,38 @@ std::uint64_t get_bsp_nmi_ist_stack_top() {
 
 std::uint64_t get_bsp_mc_ist_stack_top() {
     return reinterpret_cast<std::uintptr_t>(s_bsp_mc_ist_stack + MC_IST_STACK_SIZE) & ~15ULL;
+}
+
+void register_ap_stacks(std::uint32_t cpu_id, std::uint64_t kernel_stack_top, const oz::x86_64::IstStacks& ist) {
+    if (cpu_id == 0 || cpu_id >= oz::x86_64::MAX_CPUS) {
+        oz::kernel_panic("register_ap_stacks: invalid cpu_id");
+    }
+    s_per_cpu_stacks[cpu_id].kernel_stack_top = kernel_stack_top & ~15ULL;
+    s_per_cpu_stacks[cpu_id].ist = ist;
+}
+
+std::uint64_t get_cpu_kernel_stack_top(std::uint32_t cpu_id) {
+    if (cpu_id == 0) {
+        return get_bsp_kernel_stack_top();
+    }
+    if (cpu_id >= oz::x86_64::MAX_CPUS) {
+        return 0;
+    }
+    return s_per_cpu_stacks[cpu_id].kernel_stack_top;
+}
+
+oz::x86_64::IstStacks get_cpu_ist_stacks(std::uint32_t cpu_id) {
+    if (cpu_id == 0) {
+        return {
+            .df_stack_top = get_bsp_df_ist_stack_top(),
+            .nmi_stack_top = get_bsp_nmi_ist_stack_top(),
+            .mc_stack_top = get_bsp_mc_ist_stack_top(),
+        };
+    }
+    if (cpu_id >= oz::x86_64::MAX_CPUS) {
+        return {};
+    }
+    return s_per_cpu_stacks[cpu_id].ist;
 }
 
 void init_cpu_local_msrs(CpuLocal* cpu) {
