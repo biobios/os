@@ -6,27 +6,28 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_cnode_invocation(Thread* ctx, CapSlot& receiver_slot, const ResolvedSlot& resolved, const InvocationArgs& args) {
-    if (receiver_slot.type() != CapType::CNode) {
+InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
+    if (receiver.type() != CapType::CNode) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
     if (args.op == GENERIC_OP_DERIVE) {
-        return handle_object_derive(ctx, receiver_slot, args);
+        return handle_object_derive(ctx, receiver, args);
     }
     if (auto err = require_no_input_cap(args); err != 0) {
         return InvocationOutcome::tier1Error(err);
     }
-    auto cnode_opt = CapSlotRefOf<CNodeData>::try_from(receiver_slot);
+    auto cnode_opt = PinnedCapRefOf<CNodeData>::try_from(receiver.pin);
     if (!cnode_opt || !(*cnode_opt)->cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     auto cnode_cap = *cnode_opt;
     auto* cnode = cnode_cap->cnode.get();
+    CapSlot* receiver_slot = receiver.cdt_parent_slot();
 
     auto resolve_dest = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights);
+        return resolve_cslot(receiver_slot, cptr, receiver.parent_rights);
     };
 
     auto resolve_src = [&](std::uint64_t cptr) -> ResolvedSlot {
-        return resolve_cslot(resolved.slot, cptr, resolved.parent_rights);
+        return resolve_cslot(receiver_slot, cptr, receiver.parent_rights);
     };
 
     auto op = static_cast<CNodeOp>(args.op);
@@ -50,7 +51,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, CapSlot& receiver_slot,
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
-            auto derived = res_src.slot->derive_via(receiver_slot, requested_rights, 0);
+            auto derived = res_src.slot->derive_via(*receiver_slot, requested_rights, 0);
             if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }

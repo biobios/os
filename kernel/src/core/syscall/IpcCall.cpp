@@ -196,13 +196,19 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     // Kernel Object Invocation
     InvocationOutcome outcome{};
     {
-        auto receiver_pin = resolved.slot->derive_unchecked();
-        if (!receiver_pin) {
+        auto pin_opt = PinnedCap::try_from(*resolved.slot);
+        if (!pin_opt) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
             return {cur};
         }
+        PinnedReceiver receiver{
+            std::move(*pin_opt),
+            resolved.parent_cnode ? ref_from_this(resolved.parent_cnode) : RefPtr<CNode>{},
+            resolved.slot,
+            resolved.parent_rights,
+        };
         InvocationArgs args = make_invocation_args(rdi, rsi, rdx, r10, r8, r9, r12, recv_cptr, raw_rax);
-        outcome = dispatch_kernel_invocation(cur, *receiver_pin, resolved, args);
+        outcome = dispatch_kernel_invocation(cur, receiver, args);
     }
     return finalize_kernel_invocation(cur, cur_sched, outcome, cap_mode);
 }

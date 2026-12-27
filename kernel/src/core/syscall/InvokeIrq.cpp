@@ -5,16 +5,16 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+InvocationOutcome dispatch_irq_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
     return dispatch_typed_invocation<IRQHandlerData, IRQOp>(
-        ctx, receiver_slot, args,
-        [&](CapSlotRefOf<IRQHandlerData>& irq_cap, IRQOp op) -> InvocationOutcome {
+        ctx, receiver, args,
+        [&](PinnedCapRefOf<IRQHandlerData>& irq_cap, IRQOp op) -> InvocationOutcome {
             std::uint8_t vector = static_cast<std::uint8_t>(irq_cap->vector);
             IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vector];
 
             switch (op) {
                 case IRQOp::SetNotification: {
-                    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
                     if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
                     if (!irq_cap.has_right(ObjectRights::IRQHandler::SET_NOTIFICATION)) {
@@ -82,7 +82,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, c
                 }
 
                 case IRQOp::SetBudgetNotif: {
-                    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
                     if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
                     if (!irq_cap.has_right(ObjectRights::IRQHandler::CONFIGURE_BUDGET)) {
@@ -99,7 +99,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, c
                 }
 
                 case IRQOp::BindSchedNode: {
-                    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
                     if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
                     if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_SCHED_NODE)) {
@@ -112,7 +112,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, c
                         handler.sched_cslot.reset();
                         return InvocationOutcome::payloadOnly(IpcPayload(0));
                     }
-                    auto sched_opt = CapSlotRefOf<SchedNodeData>::try_from(in.slot);
+                    auto sched_opt = PinnedCapRefOf<SchedNodeData>::try_from(in.pin);
                     if (!sched_opt) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
                     }
@@ -156,10 +156,10 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, CapSlot& receiver_slot, c
         });
 }
 
-InvocationOutcome dispatch_ioport_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+InvocationOutcome dispatch_ioport_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
     return dispatch_typed_invocation<IOPortData, IOPortOp>(
-        ctx, receiver_slot, args,
-        [&](CapSlotRefOf<IOPortData>& io_cap, IOPortOp op) -> InvocationOutcome {
+        ctx, receiver, args,
+        [&](PinnedCapRefOf<IOPortData>& io_cap, IOPortOp op) -> InvocationOutcome {
             std::uint16_t base_port = io_cap->base_port;
             std::uint32_t port_count = io_cap->port_count;
 
@@ -187,8 +187,8 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, CapSlot& receiver_slot
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
 
-                    *out.slot = receiver_slot.create_child<IOPortData>(
-                        receiver_slot.rights(), new_base_port, new_port_count);
+                    *out.slot = receiver.cdt_parent_slot()->create_child<IOPortData>(
+                        io_cap.rights(), new_base_port, new_port_count);
                     return InvocationOutcome::capAttached();
                 }
 

@@ -15,15 +15,18 @@
 namespace oz {
 
 struct InputCapResult {
-    CapSlot slot{};   // 派生コピー済みのスタック CapSlot（未指定時は Null）
-    int     tier1_err{0};
+    PinnedCap     pin{};             // 非 CDT ピン留め（RefPtr・権限・メタデータ値コピー）
+    RefPtr<CNode> parent_cnode{};    // source_slot を保持する親 CNode の生存保証
+    CapSlot*      source_slot{nullptr}; // CDT 子作成操作用の元 CNode スロット
+    int           tier1_err{0};
 
-    [[nodiscard]] bool has_slot() const { return !slot.is_null(); }
-    [[nodiscard]] CapSlot* slot_ptr() { return slot.is_null() ? nullptr : &slot; }
-    [[nodiscard]] const CapSlot* slot_ptr() const { return slot.is_null() ? nullptr : &slot; }
+    [[nodiscard]] bool has_slot() const noexcept { return pin.is_valid() && source_slot != nullptr; }
+    [[nodiscard]] CapSlot* slot_ptr() noexcept { return has_slot() ? source_slot : nullptr; }
+    [[nodiscard]] const CapSlot* slot_ptr() const noexcept { return has_slot() ? source_slot : nullptr; }
 };
 
 struct ValidatedSendCap {
+    CNode*   parent_cnode{nullptr};
     CapSlot* slot{nullptr};
     int      tier1_err{0};
 };
@@ -34,68 +37,79 @@ struct SendCapValidationOptions {
     bool require_receiver_grant{true}; // IpcCall / Invocation は true
 };
 
-[[nodiscard]] inline ValidatedSendCap validate_ipc_send_cap(
+[[nodiscard]] inline ValidatedSendCap validate_ipc_send_cap_impl(
     Thread* ctx,
     std::uint64_t send_cptr,
-    const CapSlot* receiver_slot,
+    bool receiver_grant_ok,
     const SendCapValidationOptions& opts) {
-    if (opts.require_receiver_grant &&
-        (!receiver_slot || receiver_slot->is_null() || !receiver_slot->rights().has(CommRights::GRANT))) {
-        return {nullptr, SYS_ERR_PERM};
+    if (opts.require_receiver_grant && !receiver_grant_ok) {
+        return {nullptr, nullptr, SYS_ERR_PERM};
     }
     if (send_cptr == CPTR_NULL) {
-        return {nullptr, SYS_ERR_INVALID_CPTR};
+        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
     }
     ResolvedSlot res = resolve_cslot(ctx, send_cptr);
     if (res.error != 0) {
-        return {nullptr, res.error};
+        return {nullptr, nullptr, res.error};
     }
     if (!res.slot || res.slot->is_null()) {
-        return {nullptr, SYS_ERR_INVALID};
+        return {nullptr, nullptr, SYS_ERR_INVALID};
     }
     if (res.slot->type() == CapType::Placeholder) {
-        return {nullptr, SYS_ERR_INVALID_TYPE};
+        return {nullptr, nullptr, SYS_ERR_INVALID_TYPE};
     }
     if (opts.require_cnode_remove &&
         !res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) {
-        return {nullptr, SYS_ERR_PERM};
+        return {nullptr, nullptr, SYS_ERR_PERM};
     }
     const bool has_grant =
         res.slot->rights().has(CommRights::GRANT) ||
         (opts.allow_grant_reply && res.slot->rights().has(CommRights::GRANT_REPLY));
     if (!res.slot->has_slot_right(SlotRights::DUPLICATE) || !has_grant) {
-        return {nullptr, SYS_ERR_PERM};
+        return {nullptr, nullptr, SYS_ERR_PERM};
     }
-    return {res.slot, 0};
+    return {res.parent_cnode, res.slot, 0};
+}
+
+[[nodiscard]] inline ValidatedSendCap validate_ipc_send_cap(
+    Thread* ctx,
+    std::uint64_t send_cptr,
+    const CapSlot* receiver_slot,
+    const SendCapValidationOptions& opts) {
+    const bool grant_ok = receiver_slot && !receiver_slot->is_null() &&
+                          receiver_slot->rights().has(CommRights::GRANT);
+    return validate_ipc_send_cap_impl(ctx, send_cptr, grant_ok, opts);
 }
 
 // Validates r12 input Cap according to rax[5:4] (IpcSendCapMode),
 // enforcing the same CommRights::GRANT and SlotRights::DUPLICATE rules as SendEndpoint IPC.
 inline InputCapResult resolve_invocation_input_cap(
-    Thread* ctx, const CapSlot& receiver_slot, const InvocationArgs& args, bool required) {
+    Thread* ctx, const PinnedReceiver& receiver, const InvocationArgs& args, bool required) {
     if (args.send_cap_mode == IpcSendCapMode::NONE) {
         if (required) {
-            return {CapSlot{}, SYS_ERR_INVALID};
+            return {PinnedCap{}, {}, nullptr, SYS_ERR_INVALID};
         }
-        return {CapSlot{}, 0};
+        return {PinnedCap{}, {}, nullptr, 0};
     }
     if (args.send_cap_mode != IpcSendCapMode::COPY &&
         args.send_cap_mode != IpcSendCapMode::COPY_EXT) {
-        return {CapSlot{}, SYS_ERR_INVALID};
+        return {PinnedCap{}, {}, nullptr, SYS_ERR_INVALID};
     }
-    ValidatedSendCap val = validate_ipc_send_cap(ctx, args.send_cptr, &receiver_slot, {
+    const bool grant_ok = receiver.is_valid() && receiver.rights().has(CommRights::GRANT);
+    ValidatedSendCap val = validate_ipc_send_cap_impl(ctx, args.send_cptr, grant_ok, {
         .allow_grant_reply = false,
         .require_cnode_remove = false,
         .require_receiver_grant = true,
     });
     if (val.tier1_err != 0) {
-        return {CapSlot{}, val.tier1_err};
+        return {PinnedCap{}, {}, nullptr, val.tier1_err};
     }
-    auto derived = val.slot->derive_unchecked();
-    if (!derived) {
-        return {CapSlot{}, SYS_ERR_INVALID_TYPE};
+    auto pinned = PinnedCap::try_from(*val.slot);
+    if (!pinned) {
+        return {PinnedCap{}, {}, nullptr, SYS_ERR_INVALID_TYPE};
     }
-    return {std::move(*derived), 0};
+    RefPtr<CNode> parent_ref = val.parent_cnode ? ref_from_this(val.parent_cnode) : RefPtr<CNode>{};
+    return {std::move(*pinned), std::move(parent_ref), val.slot, 0};
 }
 
 struct OutputSlotResult {
@@ -227,14 +241,14 @@ inline bool parse_cap_rights_arg(std::uint64_t raw, CapRights& out) {
     return true;
 }
 
-inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
-    // CapMode=00: self-derive from receiver_slot; CapMode=10/01: explicit parent in r12
+inline InvocationOutcome handle_object_derive(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
+    // CapMode=00: self-derive from receiver; CapMode=10/01: explicit parent in r12
     // payload[0] = requested_rights, payload[1] = badge/mask_lo, payload[2] = mask_hi, recv_cptr (r13) = dest_cptr
-    if (receiver_slot.is_null()) {
+    if (!receiver.is_valid()) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
 
-    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
+    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
     if (in.tier1_err != 0) {
         return InvocationOutcome::tier1Error(in.tier1_err);
     }
@@ -243,7 +257,8 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot& receiver_slo
         return InvocationOutcome::tier1Error(out.tier1_err);
     }
 
-    CapSlot& parent_slot = in.has_slot() ? in.slot : receiver_slot;
+    CapSlot* receiver_slot = receiver.cdt_parent_slot();
+    CapSlot& parent_slot = in.has_slot() ? *in.slot_ptr() : *receiver_slot;
     CapRights requested_rights{};
     if (!parse_cap_rights_arg(args.payload[0], requested_rights)) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -251,7 +266,7 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot& receiver_slo
     std::uint64_t badge = args.payload[1];
     std::uint64_t badge_hi = args.payload[2];
 
-    auto derived = parent_slot.derive_via(receiver_slot, requested_rights, badge, badge_hi);
+    auto derived = parent_slot.derive_via(*receiver_slot, requested_rights, badge, badge_hi);
     if (!derived) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
@@ -262,20 +277,20 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, CapSlot& receiver_slo
 template <typename CapDataT, typename OpEnum, typename HandlerFn>
 inline InvocationOutcome dispatch_typed_invocation(
     Thread* ctx,
-    CapSlot& receiver_slot,
+    PinnedReceiver& receiver,
     const InvocationArgs& args,
     HandlerFn&& handler) {
-    if (!CapTraits<CapDataT>::matches(receiver_slot.type())) {
+    if (!CapTraits<CapDataT>::matches(receiver.type())) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
-    auto cap_opt = CapSlotRefOf<CapDataT>::try_from(receiver_slot);
+    auto cap_opt = PinnedCapRefOf<CapDataT>::try_from(receiver.pin);
     if (!cap_opt) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
     }
     auto cap = *cap_opt;
     const auto op = static_cast<OpEnum>(args.op);
     if (is_derive_op(args.op, op)) {
-        return handle_object_derive(ctx, receiver_slot, args);
+        return handle_object_derive(ctx, receiver, args);
     }
     if (auto err = require_no_input_cap_unless_accepted(op, args); err != 0) {
         return InvocationOutcome::tier1Error(err);

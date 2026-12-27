@@ -105,7 +105,7 @@ public:
         std::uint64_t badge = 0,
         std::uint64_t badge_hi = 0);
 
-    // 3. 権限チェックなし内部派生（IPC 転送およびスタック一時ピン留め用）
+    // 3. 権限チェックなし内部派生（IPC 転送用）
     [[nodiscard]] std::optional<CapSlot> derive_unchecked();
 
     CapType type() const { return cdt_.type(); }
@@ -288,6 +288,98 @@ public:
         requires (!std::is_void_v<R> && std::is_same_v<R, ObjectRight>)
     bool has_right(R r) const {
         return slot_->is_valid() && slot_->rights().has_object(r);
+    }
+};
+
+// 非 CDT ピン留めハンドル（Tx 0 の RefPtr・権限・メタデータ値コピー、40B）
+class alignas(8) PinnedCap {
+private:
+    CapType                type_{CapType::Null};      // offset 0 (1B)
+    CapRights              rights_{CapRights::NONE};  // offset 4 (4B)
+    alignas(8) std::byte   data_[32]{};               // offset 8 (32B)
+
+public:
+    PinnedCap() = default;
+    PinnedCap(const PinnedCap&) = delete;
+    PinnedCap& operator=(const PinnedCap&) = delete;
+    PinnedCap(PinnedCap&& other) noexcept;
+    PinnedCap& operator=(PinnedCap&& other) noexcept;
+    ~PinnedCap() { reset(); }
+
+    [[nodiscard]] static std::optional<PinnedCap> try_from(const CapSlot& slot) noexcept;
+    [[nodiscard]] static std::optional<PinnedCap> try_from(const CapSlot* slot) noexcept {
+        return slot ? try_from(*slot) : std::nullopt;
+    }
+
+    CapType type() const noexcept { return type_; }
+    CapRights rights() const noexcept { return rights_; }
+    bool is_null() const noexcept { return type_ == CapType::Null; }
+    bool is_valid() const noexcept { return !is_null(); }
+
+    bool has_rights(CapRights r) const noexcept { return r.is_subset_of(rights_); }
+    bool has_slot_right(SlotRights r) const noexcept { return is_valid() && rights_.has(r); }
+    bool has_comm_right(CommRights r) const noexcept { return is_valid() && rights_.has(r); }
+
+    template <ValidCapData DataType>
+    DataType* as() noexcept {
+        using RawDataType = std::remove_const_t<DataType>;
+        if (is_null() || !CapTraits<RawDataType>::matches(type_)) return nullptr;
+        return std::launder(reinterpret_cast<DataType*>(data_));
+    }
+
+    template <ValidCapData DataType>
+    const DataType* as() const noexcept {
+        using RawDataType = std::remove_const_t<DataType>;
+        if (is_null() || !CapTraits<RawDataType>::matches(type_)) return nullptr;
+        return std::launder(reinterpret_cast<const DataType*>(data_));
+    }
+
+    void reset() noexcept;
+};
+static_assert(sizeof(PinnedCap) == 40 && alignof(PinnedCap) == 8 && __is_standard_layout(PinnedCap),
+              "PinnedCap must be 40 bytes, 8B aligned, and standard-layout");
+
+// 型一致検証済みの非 CDT ピン留め参照
+template <typename DataType>
+class PinnedCapRefOf {
+    static_assert(ValidCapData<DataType>, "PinnedCapRefOf<DataType> requires ValidCapData");
+
+private:
+    using RawDataType = std::remove_const_t<DataType>;
+
+    const PinnedCap*    pin_;  // 非 null 不変条件
+    const RawDataType*  data_; // 非 null 不変条件
+
+    PinnedCapRefOf(const PinnedCap* pin, const RawDataType* data) noexcept
+        : pin_(pin), data_(data) {}
+
+public:
+    using ObjectRight = typename CapTraits<RawDataType>::ObjectRight;
+
+    static std::optional<PinnedCapRefOf> try_from(const PinnedCap& pin) noexcept {
+        const RawDataType* d = pin.template as<RawDataType>();
+        if (!d) return std::nullopt;
+        return PinnedCapRefOf(&pin, d);
+    }
+
+    static std::optional<PinnedCapRefOf> try_from(const PinnedCap* pin) noexcept {
+        return pin ? try_from(*pin) : std::nullopt;
+    }
+
+    const PinnedCap& pinned() const noexcept { return *pin_; }
+    const RawDataType& data() const noexcept { return *data_; }
+    const RawDataType* operator->() const noexcept { return data_; }
+    const RawDataType& operator*() const noexcept { return *data_; }
+
+    CapRights rights() const noexcept { return pin_->rights(); }
+    bool has_rights(CapRights r) const noexcept { return pin_->has_rights(r); }
+    bool has_slot_right(SlotRights r) const noexcept { return pin_->has_slot_right(r); }
+    bool has_comm_right(CommRights r) const noexcept { return pin_->has_comm_right(r); }
+
+    template <typename R = ObjectRight>
+        requires (!std::is_void_v<R> && std::is_same_v<R, ObjectRight>)
+    bool has_right(R r) const noexcept {
+        return pin_->is_valid() && pin_->rights().has_object(r);
     }
 };
 

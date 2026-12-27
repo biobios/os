@@ -4,10 +4,10 @@
 
 namespace oz {
 
-InvocationOutcome dispatch_device_control_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
     return dispatch_typed_invocation<DeviceControlData, DeviceControlOp>(
-        ctx, receiver_slot, args,
-        [&](CapSlotRefOf<DeviceControlData>&, DeviceControlOp op) -> InvocationOutcome {
+        ctx, receiver, args,
+        [&](PinnedCapRefOf<DeviceControlData>& dc_cap, DeviceControlOp op) -> InvocationOutcome {
             DeviceManager& dm = DeviceManager::instance();
             switch (op) {
                 case DeviceControlOp::GetGroupCount: {
@@ -46,7 +46,7 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, CapSlot& recei
                     auto out = resolve_invocation_output_slot(ctx, args, true);
                     if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-                    if (!receiver_slot.rights().has(SlotRights::DUPLICATE)) {
+                    if (!dc_cap.has_slot_right(SlotRights::DUPLICATE)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                     }
                     if (args.payload[0] > 0xFFFFFFFFULL) {
@@ -56,10 +56,10 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, CapSlot& recei
                     if (!grp) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
-                    CapRights parent_r = receiver_slot.rights();
+                    CapRights parent_r = dc_cap.rights();
                     CapRights child_rights = CapRights::for_iommu_group(
                         parent_r.slot, parent_r.comm, ObjectRights::IommuGroup::ALL);
-                    *out.slot = receiver_slot.create_child<IommuGroupData>(
+                    *out.slot = receiver.cdt_parent_slot()->create_child<IommuGroupData>(
                         child_rights, retain_embedded(grp), grp->group_id);
                     return InvocationOutcome::capAttached();
                 }
@@ -70,10 +70,10 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, CapSlot& recei
         });
 }
 
-InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
     return dispatch_typed_invocation<IommuGroupData, IommuGroupOp>(
-        ctx, receiver_slot, args,
-        [&](CapSlotRefOf<IommuGroupData>& grp_cap, IommuGroupOp op) -> InvocationOutcome {
+        ctx, receiver, args,
+        [&](PinnedCapRefOf<IommuGroupData>& grp_cap, IommuGroupOp op) -> InvocationOutcome {
             if (!grp_cap->group) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
@@ -81,7 +81,7 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, CapSlot& receiver
 
             switch (op) {
                 case IommuGroupOp::BindIOAS: {
-                    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, true);
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, true);
                     if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
 
                     if (!grp_cap.has_right(ObjectRights::IommuGroup::BIND_IOAS)) {
@@ -119,16 +119,16 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, CapSlot& receiver
                     if (!target_dev) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
-                    CapRights parent_r = receiver_slot.rights();
+                    CapRights parent_r = grp_cap.rights();
                     CapRights child_rights = CapRights::for_device(
                         parent_r.slot, parent_r.comm, ObjectRights::Device::ALL);
-                    *out.slot = receiver_slot.create_child<DeviceData>(
+                    *out.slot = receiver.cdt_parent_slot()->create_child<DeviceData>(
                         child_rights, retain_embedded(target_dev), target_dev->segment_bdf());
                     return InvocationOutcome::capAttached();
                 }
 
                 case IommuGroupOp::SetFaultNotification: {
-                    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
                     if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
                     if (!grp_cap.has_right(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
@@ -153,10 +153,10 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, CapSlot& receiver
         });
 }
 
-InvocationOutcome dispatch_device_invocation(Thread* ctx, CapSlot& receiver_slot, const InvocationArgs& args) {
+InvocationOutcome dispatch_device_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
     return dispatch_typed_invocation<DeviceData, DeviceOp>(
-        ctx, receiver_slot, args,
-        [&](CapSlotRefOf<DeviceData>& dev_cap, DeviceOp op) -> InvocationOutcome {
+        ctx, receiver, args,
+        [&](PinnedCapRefOf<DeviceData>& dev_cap, DeviceOp op) -> InvocationOutcome {
             if (!dev_cap->device) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
@@ -191,7 +191,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, CapSlot& receiver_slot
                     }
                     std::uint64_t bar_idx = args.payload[0];
                     if (bar_idx >= 6) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), &receiver_slot, out.slot);
+                    int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), receiver.cdt_parent_slot(), out.slot);
                     return (res == 0) ? InvocationOutcome::capAttached() : InvocationOutcome::payloadOnly(IpcPayload(res));
                 }
 
@@ -230,7 +230,7 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, CapSlot& receiver_slot
                 }
 
                 case DeviceOp::ConfigureMsi: {
-                    auto in = resolve_invocation_input_cap(ctx, receiver_slot, args, false);
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
                     if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
                     if (!dev_cap.has_right(ObjectRights::Device::CONFIGURE_IRQ)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
