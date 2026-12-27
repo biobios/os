@@ -1,6 +1,7 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/device/IRQDispatch.hpp"
 #include "core/device/IRQHandler.hpp"
+#include "core/sched/CpuLocal.hpp"
 #include "hardware/x86_64.hpp"
 
 namespace oz {
@@ -9,8 +10,10 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, PinnedReceiver& receiver,
     return dispatch_typed_invocation<IRQHandlerData, IRQOp>(
         ctx, receiver, args,
         [&](PinnedCapRefOf<IRQHandlerData>& irq_cap, IRQOp op) -> InvocationOutcome {
-            std::uint8_t vector = static_cast<std::uint8_t>(irq_cap->vector);
-            IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vector];
+            if (!irq_cap->handler) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
+            IRQHandler& handler = *irq_cap->handler;
 
             switch (op) {
                 case IRQOp::SetNotification: {
@@ -85,7 +88,15 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, PinnedReceiver& receiver,
                     if (!oz::irq::isValidUserVector(handler.vector)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
-                    oz::x86_64::sendLAPICIPI(handler.vector);
+                    CpuLocal* target_cpu = get_cpu_local_by_id(handler.owner_cpu_id);
+                    if (!target_cpu) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    }
+                    if (handler.owner_cpu_id == get_cpu_local().cpu_id) {
+                        oz::x86_64::sendLAPICIPI(handler.vector);
+                    } else {
+                        oz::x86_64::sendLAPICIPIToTarget(target_cpu->lapic_id, handler.vector);
+                    }
                     return InvocationOutcome::payloadOnly(IpcPayload(0));
                 }
 

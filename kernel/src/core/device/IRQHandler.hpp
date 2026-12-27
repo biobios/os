@@ -24,18 +24,13 @@ private:
     HwMaskFn         hw_mask_fn_{nullptr};
     void*            hw_owner_ctx_{nullptr};
     std::size_t      hw_owner_idx_{0};
-
-public:
-    CdtRoot          cdt_root_{};                   // Rank 6 CDT root for this IRQHandler
-
-private:
     mutable Spinlock<LockClass::IRQHandler> state_lock_{"irq_handler_state"};
 
 public:
     SchedDomain      domain{};                      // Embedded execution domain for this IRQ
+    std::uint32_t    owner_cpu_id{0};               // Logical CPU owning this per-CPU IRQHandler
 
 private:
-    bool             initialized_{false};
     bool             is_registered_{false};
 
 public:
@@ -43,7 +38,15 @@ public:
     bool         is_masked{true};                   // Hardware line mask state
 
     IRQHandler() {
-        initialized_ = true;
+        virtual_sched.is_virtual_root = true;
+        domain = SchedDomain{};
+        domain.root_sched = &virtual_sched;
+        domain.owner_irq = this;
+    }
+
+    IRQHandler(std::uint32_t cpu_id, std::uint8_t vec)
+        : owner_cpu_id(cpu_id), vector(vec) {
+        virtual_sched.is_virtual_root = true;
         domain = SchedDomain{};
         domain.root_sched = &virtual_sched;
         domain.owner_irq = this;
@@ -51,35 +54,28 @@ public:
 
     ~IRQHandler();
 
-    void init(std::uint8_t vec) {
-        if (!initialized_) {
-            new (&cdt_root_) CdtRoot{};
-            new (&state_lock_) Spinlock<LockClass::IRQHandler>("irq_handler_state");
-            new (&virtual_sched) SchedNode();
-            new (&irq_notif_cslot) SendNotifSlot{};
-            new (&sched_cslot) BoundIrqSchedSlot{};
-            initialized_ = true;
-        } else {
-            if (is_registered_) {
-                kernel_panic("IRQHandler::init: re-init on active handler");
-            }
-            if (!irq_notif_cslot.is_clean_null()) {
-                kernel_panic("IRQHandler::init: re-init with active irq_notif_cslot");
-            }
-            if (!sched_cslot.is_clean_null()) {
-                kernel_panic("IRQHandler::init: re-init with active sched_cslot");
-            }
-            if (!virtual_sched.bound_notif_cslot.is_clean_null()) {
-                kernel_panic("IRQHandler::init: re-init with active virtual_sched.bound_notif_cslot");
-            }
-            if (!virtual_sched.callee_cslot.is_clean_null()) {
-                kernel_panic("IRQHandler::init: re-init with active virtual_sched.callee_cslot");
-            }
-            if (!virtual_sched.caller_cslot.is_clean_null()) {
-                kernel_panic("IRQHandler::init: re-init with active virtual_sched.caller_cslot");
-            }
-            virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
+    void init(std::uint8_t vec, std::uint32_t cpu_id = 0) {
+        if (is_registered_) {
+            kernel_panic("IRQHandler::init: re-init on active handler");
         }
+        if (!irq_notif_cslot.is_clean_null()) {
+            kernel_panic("IRQHandler::init: re-init with active irq_notif_cslot");
+        }
+        if (!sched_cslot.is_clean_null()) {
+            kernel_panic("IRQHandler::init: re-init with active sched_cslot");
+        }
+        if (!virtual_sched.bound_notif_cslot.is_clean_null()) {
+            kernel_panic("IRQHandler::init: re-init with active virtual_sched.bound_notif_cslot");
+        }
+        if (!virtual_sched.callee_cslot.is_clean_null()) {
+            kernel_panic("IRQHandler::init: re-init with active virtual_sched.callee_cslot");
+        }
+        if (!virtual_sched.caller_cslot.is_clean_null()) {
+            kernel_panic("IRQHandler::init: re-init with active virtual_sched.caller_cslot");
+        }
+        virtual_sched.reset_to_wait_start(/*clear_remaining=*/true);
+        virtual_sched.is_virtual_root = true;
+        owner_cpu_id = cpu_id;
         vector = vec;
         per_irq_limit_us = 0;
         is_masked = true;
@@ -97,10 +93,6 @@ public:
     }
 
     Spinlock<LockClass::IRQHandler>& state_lock() const noexcept { return state_lock_; }
-    CdtRoot* cdt_root_ptr() noexcept { return &cdt_root_; }
-    ByteSpinlockRef<LockClass::CdtRoot> cdt_lock() noexcept {
-        return cdt_root_.cdt_lock();
-    }
 
     std::uint8_t get_vector() const { return vector; }
     bool isRegistered_locked() const { return is_registered_; }
@@ -212,7 +204,7 @@ public:
     // Register / unregister this handler with the kernel interrupt system
     [[nodiscard]] bool registerHandler_locked() {
         if (is_registered_) return true;
-        if (oz::irq::registerHandler(vector, this)) {
+        if (oz::irq::registerHandler(owner_cpu_id, vector, this)) {
             is_registered_ = true;
             return true;
         }
@@ -225,7 +217,7 @@ public:
 
     bool unregisterHandler_locked() {
         if (!is_registered_) return false;
-        oz::irq::unregisterHandler(vector, this);
+        oz::irq::unregisterHandler(owner_cpu_id, vector, this);
         is_registered_ = false;
         return true;
     }
@@ -234,7 +226,5 @@ public:
         return unregisterHandler_locked();
     }
 };
-
-extern IRQHandler g_irq_handlers[256];
 
 } // namespace oz

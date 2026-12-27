@@ -1,14 +1,15 @@
 #include "core/device/IRQDispatch.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/cap/CapOperations.hpp"
+#include "core/sched/CpuLocal.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/KernelUtils.hpp"
+#include "memory/Address.hpp"
+#include "memory/FrameManager.hpp"
 #include <atomic>
+#include <memory>
 
 namespace oz {
-
-// SMP classification: static backing array; per-IRQHandler mutable state is protected by Rank 2 object lock (Issue 0140).
-IRQHandler g_irq_handlers[256];
 
 IRQHandler::~IRQHandler() {
     unregisterHandler();
@@ -173,28 +174,121 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
 namespace irq {
 
 // SMP classification:
-// - dispatch_table: atomic table (register/unregister synchronized via CAS + Rank 2 lock in Issue 0140).
+// - g_percpu_handlers / g_dispatch_tables / g_percpu_cpu_count: allocated once at boot, post-boot read-only.
+// - Per-entry pointers inside g_dispatch_tables[cpu][vec]: atomic CAS synchronized.
 // - unblock_fn: post-boot read-only (set once during Kernel::initSyscallAndStubs()).
-static std::atomic<IRQHandler*> dispatch_table[256] = {};
+static IRQHandler* g_percpu_handlers = nullptr;
+static std::atomic<IRQHandler*>* g_dispatch_tables = nullptr;
+static std::uint32_t g_percpu_cpu_count = 0;
 static void (*unblock_fn)(Thread*) = nullptr;
 
-bool registerHandler(std::uint8_t vector, IRQHandler* handler) {
+void initPerCpuHandlers(std::uint32_t cpu_count, oz::x86_64::FrameManager& fm) {
+    if (g_percpu_handlers != nullptr) {
+        kernel_panic("irq::initPerCpuHandlers: already initialized");
+    }
+    if (cpu_count == 0 || cpu_count > oz::x86_64::MAX_CPUS) {
+        kernel_panic("irq::initPerCpuHandlers: invalid cpu_count");
+    }
+
+    const std::size_t total_entries =
+        static_cast<std::size_t>(cpu_count) * USER_IRQ_VECTOR_COUNT;
+    const std::size_t handlers_bytes = total_entries * sizeof(IRQHandler);
+    const std::size_t handlers_pages = (handlers_bytes + 4095ULL) / 4096ULL;
+    const std::size_t table_bytes = total_entries * sizeof(std::atomic<IRQHandler*>);
+    const std::size_t table_pages = (table_bytes + 4095ULL) / 4096ULL;
+
+    PageFrameDescriptor* h_pfd = fm.allocatePages(handlers_pages);
+    PageFrameDescriptor* t_pfd = fm.allocatePages(table_pages);
+    if (!h_pfd || !t_pfd) {
+        kernel_panic("irq::initPerCpuHandlers: out of memory");
+    }
+
+    const PhysFrame h_phys = fm.getPhysicalAddress(h_pfd);
+    const PhysFrame t_phys = fm.getPhysicalAddress(t_pfd);
+    auto* handlers = phys_to_virt<IRQHandler>(h_phys);
+    auto* tables = phys_to_virt<std::atomic<IRQHandler*>>(t_phys);
+    __builtin_memset(handlers, 0, handlers_pages * 4096ULL);
+    __builtin_memset(tables, 0, table_pages * 4096ULL);
+
+    for (std::uint32_t c = 0; c < cpu_count; ++c) {
+        for (std::size_t i = 0; i < USER_IRQ_VECTOR_COUNT; ++i) {
+            const std::size_t idx = static_cast<std::size_t>(c) * USER_IRQ_VECTOR_COUNT + i;
+            const auto vec = static_cast<std::uint8_t>(USER_IRQ_VECTOR_MIN + i);
+            std::construct_at(&handlers[idx], c, vec);
+            std::construct_at(&tables[idx], nullptr);
+        }
+    }
+
+    g_percpu_handlers = handlers;
+    g_dispatch_tables = tables;
+    g_percpu_cpu_count = cpu_count;
+}
+
+std::uint32_t perCpuHandlerCount() noexcept {
+    return g_percpu_cpu_count;
+}
+
+IRQHandler* getPerCpuHandler(std::uint32_t cpu_id, std::uint8_t vector) noexcept {
+    if (!g_percpu_handlers || cpu_id >= g_percpu_cpu_count || !isValidUserVector(vector)) {
+        return nullptr;
+    }
+    const std::size_t idx =
+        static_cast<std::size_t>(cpu_id) * USER_IRQ_VECTOR_COUNT +
+        static_cast<std::size_t>(vector - USER_IRQ_VECTOR_MIN);
+    return &g_percpu_handlers[idx];
+}
+
+static std::atomic<IRQHandler*>* dispatchSlot(std::uint32_t cpu_id, std::uint8_t vector) noexcept {
+    if (!g_dispatch_tables || cpu_id >= g_percpu_cpu_count || !isValidUserVector(vector)) {
+        return nullptr;
+    }
+    const std::size_t idx =
+        static_cast<std::size_t>(cpu_id) * USER_IRQ_VECTOR_COUNT +
+        static_cast<std::size_t>(vector - USER_IRQ_VECTOR_MIN);
+    return &g_dispatch_tables[idx];
+}
+
+bool registerHandler(std::uint32_t cpu_id, std::uint8_t vector, IRQHandler* handler) {
     if (!isValidUserVector(vector) || handler == nullptr) {
         return false;
     }
+    auto* slot = dispatchSlot(cpu_id, vector);
+    if (!slot) {
+        return false;
+    }
     IRQHandler* expected = nullptr;
-    return dispatch_table[vector].compare_exchange_strong(
+    return slot->compare_exchange_strong(
         expected, handler, std::impl::memory_order::acq_rel, std::impl::memory_order::relaxed);
 }
 
-bool unregisterHandler(std::uint8_t vector, IRQHandler* handler) {
+bool unregisterHandler(std::uint32_t cpu_id, std::uint8_t vector, IRQHandler* handler) {
+    auto* slot = dispatchSlot(cpu_id, vector);
+    if (!slot) {
+        return false;
+    }
     IRQHandler* expected = handler;
-    return dispatch_table[vector].compare_exchange_strong(
+    return slot->compare_exchange_strong(
         expected, nullptr, std::impl::memory_order::acq_rel, std::impl::memory_order::relaxed);
 }
 
+IRQHandler* getHandler(std::uint32_t cpu_id, std::uint8_t vector) {
+    auto* slot = dispatchSlot(cpu_id, vector);
+    if (!slot) {
+        return nullptr;
+    }
+    return slot->load(std::impl::memory_order::acquire);
+}
+
+bool registerHandler(std::uint8_t vector, IRQHandler* handler) {
+    return registerHandler(get_cpu_local().cpu_id, vector, handler);
+}
+
+bool unregisterHandler(std::uint8_t vector, IRQHandler* handler) {
+    return unregisterHandler(get_cpu_local().cpu_id, vector, handler);
+}
+
 IRQHandler* getHandler(std::uint8_t vector) {
-    return dispatch_table[vector].load(std::impl::memory_order::acquire);
+    return getHandler(get_cpu_local().cpu_id, vector);
 }
 
 void setUnblockFn(void (*fn)(Thread*)) {

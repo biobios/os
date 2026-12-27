@@ -2,6 +2,7 @@
 #include "core/device/IommuGroup.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/cap/CapOperations.hpp"
+#include "core/sched/CpuLocal.hpp"
 #include "drivers/pci/PCI.hpp"
 #include "drivers/pci/PciEcamView.hpp"
 #include "hardware/x86_64.hpp"
@@ -394,12 +395,12 @@ struct MsiMessage {
     std::uint32_t     data{0};
 };
 
-int allocate_msi_message(const PciDeviceEntry& dev, std::uint8_t vec, MsiMessage& out) {
+int allocate_msi_message(const PciDeviceEntry& dev, std::uint8_t vec,
+                         std::uint8_t dest_apic_id, MsiMessage& out) {
     out = MsiMessage{};
-    std::uint8_t apic_id = oz::x86_64::getLocalAPICID();
     if (iommu::is_enabled()) {
         std::uint16_t sid = dev.effective_source_id();
-        out.irte = iommu::UniqueIrte::allocate(dev.segment, sid, vec, apic_id, false);
+        out.irte = iommu::UniqueIrte::allocate(dev.segment, sid, vec, dest_apic_id, false);
         if (!out.irte) {
             return SYS_ERR_NO_SLOTS;
         }
@@ -415,7 +416,7 @@ int allocate_msi_message(const PciDeviceEntry& dev, std::uint8_t vec, MsiMessage
                  | (static_cast<std::uint64_t>((handle >> 15) & 0x1U) << 2);
         out.data = 0;
     } else {
-        out.addr = PCI::x86_64::makeMSIMessageAddress(apic_id);
+        out.addr = PCI::x86_64::makeMSIMessageAddress(dest_apic_id);
         out.data = PCI::x86_64::makeMSIMessageData(vec);
     }
     return 0;
@@ -555,15 +556,22 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
                 return SYS_ERR_INVALID_TYPE;
             }
             auto irq_cap = *irq_opt;
-            if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_MSI)) {
+            if (!irq_cap.has_right(ObjectRights::IRQHandler::BIND_HW_IRQ)) {
                 return SYS_ERR_PERM;
+            }
+            if (!irq_cap->handler) {
+                return SYS_ERR_INVALID;
             }
             std::uint8_t vec = static_cast<std::uint8_t>(irq_cap->vector);
             if (!oz::irq::isValidUserVector(vec)) {
                 return SYS_ERR_INVALID;
             }
-            IRQHandler& handler = irq_cap->handler ? *irq_cap->handler : oz::g_irq_handlers[vec];
+            IRQHandler& handler = *irq_cap->handler;
             new_handler = &handler;
+            CpuLocal* target_cpu = get_cpu_local_by_id(handler.owner_cpu_id);
+            if (!target_cpu) {
+                return SYS_ERR_INVALID;
+            }
 
             bool use_msix = is_msix_table_valid() && (msi_idx < msix.num_vectors);
             bool use_msi = !use_msix && msi.present && (msi_idx == 0);
@@ -583,7 +591,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
 
             // Allocate new IRTE BEFORE releasing old irq_cslot so allocation failure preserves prior binding.
             MsiMessage msg{};
-            if (int alloc_err = allocate_msi_message(*this, vec, msg); alloc_err != 0) {
+            if (int alloc_err = allocate_msi_message(*this, vec, target_cpu->lapic_id, msg); alloc_err != 0) {
                 return alloc_err;
             }
 
@@ -598,7 +606,7 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
                 irq_cslots[msi_idx].detach_into(old_irq);
             }
             {
-                SpinlockGuard g_new(handler.cdt_lock(), "pci_bind_irq_cdt");
+                SpinlockGuard g_new(cpu_irq_cdt_root_ptr()->cdt_lock(), "pci_bind_irq_cdt");
                 irq_cslots[msi_idx] = IRQHandlerData::create_bound_device_irq(irq_cap, this);
                 if (irq_cslots[msi_idx].is_null()) {
                     err = SYS_ERR_INVALID;

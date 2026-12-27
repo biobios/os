@@ -278,7 +278,7 @@ std::uint32_t transfer_remaining_ram_caps(CNode* init_root_cnode,
     std::uint32_t ram_count = 0;
     auto add_ram_region = [&](std::uintptr_t rbase, std::size_t rsize) {
         if (rsize < 64uz * 1024) return;
-        if (ram_start_slot + ram_count >= CAP_EXIT_NOTIF) return;
+        if (ram_start_slot + ram_count >= CAP_CPU_CONTROL) return;
         std::uintptr_t aligned_base = (rbase + 4095) & ~0xFFFULL;
         std::uintptr_t aligned_end  = (rbase + rsize) & ~0xFFFULL;
         if (aligned_end <= aligned_base) return;
@@ -424,20 +424,23 @@ void setup_hardware_device_caps(CNode* init_root_cnode, RamObject& boot_ram) {
     *init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH) = CapSlot::create<IOPortData>(ioport_cdt_root_ptr(), ioport_rights, 0x0D00u, 0xF300u);
     dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
 
-    // Root IRQ sub-CNode capability (Slot 249)
+    // Root IRQ sub-CNode capability (Slot 249: temporary compatibility alias for CPU 0 IRQs)
     RefPtr<CNode> irq_cnode = boot_ram.retype_cnode(8);
     if (!irq_cnode) {
         kernel_panic("Kernel: failed to allocate root IRQ CNode");
     }
     CNode* irq_cnode_ptr = irq_cnode.get();
-    for (std::size_t v = 33; v < oz::x86_64::VEC_IPI_SYNC; ++v) {
-        g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
+    for (std::size_t v = oz::irq::USER_IRQ_VECTOR_MIN; v <= oz::irq::USER_IRQ_VECTOR_MAX; ++v) {
+        IRQHandler* h = oz::irq::getPerCpuHandler(0, static_cast<std::uint8_t>(v));
+        if (!h) {
+            kernel_panic("Kernel: missing per-CPU IRQHandler for BSP");
+        }
         *irq_cnode_ptr->getSlot(v) = CapSlot::create<IRQHandlerData>(
-            g_irq_handlers[v].cdt_root_ptr(), CapRights::ALL, static_cast<std::uint64_t>(v), &g_irq_handlers[v]);
+            cpu_irq_cdt_root_ptr(), CapRights::ALL, static_cast<std::uint64_t>(v), h);
     }
     CdtRoot* irq_cn_root = irq_cnode->cdt_root_ptr();
     *init_root_cnode->getSlot(CAP_IRQ_CNODE) = CapSlot::create<CNodeData>(irq_cn_root, CapRights::ALL, std::move(irq_cnode));
-    dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249).\n\r");
+    dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249, CPU 0 alias).\n\r");
 }
 
 void setup_execution_control_caps(Thread* init_thread,
@@ -452,7 +455,13 @@ void setup_execution_control_caps(Thread* init_thread,
     *init_root_cnode->getSlot(CAP_SELF_CNODE) = std::move(*self_cnode_cap);
     dprint("[Kernel] Self CNode capability created (Slot 245).\n\r");
 
-    // Root SchedNode capability (Slot 248)
+    // CpuControl root capability (Slot 237)
+    *init_root_cnode->getSlot(CAP_CPU_CONTROL) = CapSlot::create<CpuControlData>(
+        cpu_irq_cdt_root_ptr(),
+        CapRights::for_cpu_control(SlotRights::ALL, CommRights::ALL, ObjectRights::CpuControl::ALL));
+    dprint("[Kernel] CpuControl root capability created (Slot 237).\n\r");
+
+    // Root SchedNode capability (Slot 248) bound to BSP CPU 0 via unified BaseDomain model
     RefPtr<SchedNode> root_sched = boot_ram.retype_sched_node();
     if (!root_sched) {
         kernel_panic("Kernel: failed to allocate root sched_node");
@@ -460,18 +469,25 @@ void setup_execution_control_caps(Thread* init_thread,
     SchedNode* root_sched_ptr = root_sched.get();
     root_sched_ptr->is_infinite = true;
     root_sched_ptr->set_remaining_time(~0ULL);
+    root_sched_ptr->set_bound_base_cpu(0);
     init_thread->own_sched = root_sched_ptr;
+
+    CpuLocal& bsp = get_cpu_local();
     scheduler.baseDomain() = SchedDomain{};
-    scheduler.baseDomain().root_sched = root_sched_ptr;
-    scheduler.baseDomain().owner_cpu_id = get_cpu_local().cpu_id;
+    scheduler.baseDomain().root_sched = bsp.virtual_base_sched;
+    scheduler.baseDomain().owner_cpu_id = bsp.cpu_id;
     scheduler.currentDomain() = &scheduler.baseDomain();
-    scheduler.baseDomain().push_leaf(nullptr, root_sched_ptr);
+    scheduler.baseDomain().push_leaf(nullptr, bsp.virtual_base_sched);
+    scheduler.baseDomain().push_leaf(bsp.virtual_base_sched, root_sched_ptr);
+
     *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(
         root_sched_ptr->cdt_root_ptr(), CapRights::ALL, std::move(root_sched));
     auto root_sched_ref = CapSlotRefOf<SchedNodeData>::try_from(init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE));
     if (!root_sched_ref) {
         kernel_panic("Kernel: failed to bind root sched_node");
     }
+    bsp.base_sched_cslot = SchedNodeData::create_bound_cpu_base_sched(*root_sched_ref, 0, &bsp);
+    bsp.bound_base_sched = root_sched_ptr;
     init_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*root_sched_ref, init_thread);
     auto self_tcb_ref = CapSlotRefOf<TcbData>::try_from(init_root_cnode->getSlot(CAP_SELF_TCB));
     if (!self_tcb_ref) {
