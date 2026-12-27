@@ -18,6 +18,7 @@ struct CdtHeader;
 struct CdtRoot;
 struct CdtLink;
 struct CdtNode;
+struct RevokeBatch;
 template <typename T>
     requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
 struct CdtLeaf;
@@ -41,6 +42,7 @@ void pt_frame_shadow_release(CdtLink* link);
 void io_pt_shadow_release(CdtLink* link);
 void io_pt_frame_shadow_release(CdtLink* link);
 void ram_member_link_release(CdtLink* link);
+void revoke_ram_object_children_locked(ObjectHeader* ram_obj);
 void release_cap_slot_node(CdtNode* node);
 void release_dead_object(ObjectHeader* obj);
 void destroy_dead_object(ObjectHeader* obj);
@@ -638,7 +640,10 @@ inline void CdtAccess::clear_fields(CdtLeaf<T>* leaf) noexcept {
 void cdt_clear_link_fields(CdtLink* link) noexcept;
 void cdt_unlink_only(CdtLink* target) noexcept;
 void cdt_splice_children_to_revoke_root(CdtHeader* root) noexcept;
+std::size_t cdt_collect_preorder_revoke_batch_locked(CdtHeader* parent, RevokeBatch& batch) noexcept;
+void cdt_release_revoke_batch_and_drain(RevokeBatch& batch);
 void cdt_drain_if_not_in_drain();
+void cdt_enqueue_pending_revoke_object(ObjectHeader* obj);
 
 } // namespace detail
 

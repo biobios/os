@@ -56,6 +56,9 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             }
 
             SpinlockGuard g_cdt(cdt_lock_for_slot(*res_src.slot), "cnode_derive_cdt");
+            if (!res_src.slot->cdt().is_linked()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             auto derived = res_src.slot->derive_via(*receiver_slot, requested_rights, 0);
             if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -88,6 +91,9 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             SpinlockGuard g_cdt(cdt_lock_for_slot(*res_src.slot), "cnode_copy_cdt");
+            if (!res_src.slot->cdt().is_linked()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             auto derived = res_src.slot->derive(new_rights, 0, 0);
             if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -139,6 +145,9 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             }
 
             SpinlockGuard g_cdt(cdt_lock_for_slot(*res_src.slot), "cnode_mint_cdt");
+            if (!res_src.slot->cdt().is_linked()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            }
             auto derived = res_src.slot->derive(
                 new_rights, has_badge ? badge : 0, has_badge ? badge_hi : 0);
             if (!derived) {
@@ -171,16 +180,32 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
             if (!res.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            {
-                SpinlockGuard g_slot(res.slot->slot_lock(), "cnode_revoke_slot");
-                if (res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                if (res.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-                if (!res.slot->rights().has(SlotRights::REVOKE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            RevokeBatch batch{};
+            bool first_iter = true;
+            while (true) {
+                {
+                    SpinlockGuard g_slot(res.slot->slot_lock(), "cnode_revoke_slot");
+                    if (res.slot->is_null()) {
+                        if (first_iter) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                        break;
+                    }
+                    if (res.slot->type() == CapType::Placeholder) {
+                        if (first_iter) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+                        break;
+                    }
+                    if (first_iter && !res.slot->rights().has(SlotRights::REVOKE)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
+                    first_iter = false;
 
-                SpinlockGuard g_cdt(cdt_lock_for_slot(*res.slot), "cnode_revoke_cdt");
-                res.slot->splice_children_for_revoke_locked();
+                    SpinlockGuard g_cdt(cdt_lock_for_slot(*res.slot), "cnode_revoke_cdt");
+                    if (detail::cdt_collect_preorder_revoke_batch_locked(
+                            const_cast<CdtHeader*>(res.slot->cdt().cdt_header()), batch) == 0) {
+                        break;
+                    }
+                }
+                detail::cdt_release_revoke_batch_and_drain(batch);
             }
-            detail::cdt_drain_if_not_in_drain();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 

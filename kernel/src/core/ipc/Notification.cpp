@@ -158,9 +158,16 @@ void Notification::signal(std::uint64_t lo, std::uint64_t hi,
                             ? ref_from_this(notify_target)
                             : RefPtr<SchedNode>{};
                         if (target_pin) {
-                            SpinlockGuard g_s(target_pin->state_lock());
-                            if (target_pin->dispatch_state() == SchedNodeDispatchState::Ready) {
-                                target_pin->collect_bound_notif_locked(*out_deferred);
+                            bool notify_ready = false;
+                            {
+                                SpinlockGuard g_s(target_pin->state_lock());
+                                if (target_pin->dispatch_state() == SchedNodeDispatchState::Ready) {
+                                    target_pin->collect_bound_notif_locked(*out_deferred);
+                                    notify_ready = true;
+                                }
+                            }
+                            if (notify_ready) {
+                                wake_idle_cpu_for_root_sched(target_pin.get());
                             }
                         }
                     }

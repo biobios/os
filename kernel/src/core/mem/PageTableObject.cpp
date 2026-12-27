@@ -15,8 +15,22 @@ namespace oz {
 
 namespace {
 
+struct AtomicTlbShootdownStats {
+    std::atomic<std::uint8_t>  last_kind{static_cast<std::uint8_t>(IpiKind::None)};
+    std::atomic<std::uint8_t>  last_l4_count{0};
+    std::atomic<std::uintptr_t> last_pml4{0};
+    std::atomic<std::uintptr_t> last_va{0};
+    std::atomic<std::uint64_t> last_target_cpus{0};
+    std::atomic<std::uint64_t> fast_path_count{0};
+    std::atomic<std::uint64_t> shared_fallback_count{0};
+    std::atomic<std::uint64_t> skipped_inactive_count{0};
+    std::atomic<std::uint64_t> inv_page_count{0};
+    std::atomic<std::uint64_t> flush_context_count{0};
+    std::atomic<std::uint64_t> flush_all_count{0};
+};
+
 std::atomic<std::uint32_t> g_inflight_frame_shootdowns{0};
-TlbShootdownStats          g_tlb_stats{};
+AtomicTlbShootdownStats    g_tlb_stats{};
 
 ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_frame_owner(const FrameOwnerRef& owner) noexcept {
     if (owner.is_ram()) {
@@ -30,25 +44,25 @@ ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_frame_owner(const FrameOwnerRef
 
 void record_shootdown_stat(IpiKind kind, PhysFrame pml4, std::uintptr_t va,
                            std::uint64_t cpus, std::uint8_t l4_count, bool shared) noexcept {
-    g_tlb_stats.last_kind = kind;
-    g_tlb_stats.last_l4_count = l4_count;
-    g_tlb_stats.last_pml4 = pml4;
-    g_tlb_stats.last_va = va;
-    g_tlb_stats.last_target_cpus = cpus;
+    g_tlb_stats.last_kind.store(static_cast<std::uint8_t>(kind), std::impl::memory_order::relaxed);
+    g_tlb_stats.last_l4_count.store(l4_count, std::impl::memory_order::relaxed);
+    g_tlb_stats.last_pml4.store(pml4.raw(), std::impl::memory_order::relaxed);
+    g_tlb_stats.last_va.store(va, std::impl::memory_order::relaxed);
+    g_tlb_stats.last_target_cpus.store(cpus, std::impl::memory_order::relaxed);
     if (shared) {
-        ++g_tlb_stats.shared_fallback_count;
+        g_tlb_stats.shared_fallback_count.fetch_add(1, std::impl::memory_order::relaxed);
     } else {
-        ++g_tlb_stats.fast_path_count;
+        g_tlb_stats.fast_path_count.fetch_add(1, std::impl::memory_order::relaxed);
     }
     switch (kind) {
         case IpiKind::TlbInvPage:
-            ++g_tlb_stats.inv_page_count;
+            g_tlb_stats.inv_page_count.fetch_add(1, std::impl::memory_order::relaxed);
             break;
         case IpiKind::TlbFlushContext:
-            ++g_tlb_stats.flush_context_count;
+            g_tlb_stats.flush_context_count.fetch_add(1, std::impl::memory_order::relaxed);
             break;
         case IpiKind::TlbFlushAll:
-            ++g_tlb_stats.flush_all_count;
+            g_tlb_stats.flush_all_count.fetch_add(1, std::impl::memory_order::relaxed);
             break;
         case IpiKind::None:
         case IpiKind::TlbEvictContext:
@@ -170,7 +184,7 @@ void perform_shared_dag_shootdown(const RefPtr<PageTableObject>& start_pt) noexc
     for (std::size_t i = 0; i < l4_count; ++i) {
         const std::uint64_t cpus = l4_list[i]->active_cpus();
         if (cpus == 0) {
-            ++g_tlb_stats.skipped_inactive_count;
+            g_tlb_stats.skipped_inactive_count.fetch_add(1, std::impl::memory_order::relaxed);
             continue;
         }
         union_cpus |= cpus;
@@ -202,7 +216,7 @@ void perform_tlb_shootdown(TlbShootdownHint& hint) noexcept {
         hint.parent_pt.reset();
         hint.owner_pt.reset();
         if (cpus == 0) {
-            ++g_tlb_stats.skipped_inactive_count;
+            g_tlb_stats.skipped_inactive_count.fetch_add(1, std::impl::memory_order::relaxed);
             return;
         }
         record_shootdown_stat(IpiKind::TlbFlushContext, pml4, 0, cpus, 1, /*shared=*/false);
@@ -233,7 +247,7 @@ void perform_tlb_shootdown(TlbShootdownHint& hint) noexcept {
             const std::uint64_t cpus = cur->active_cpus();
             cur.reset();
             if (cpus == 0) {
-                ++g_tlb_stats.skipped_inactive_count;
+                g_tlb_stats.skipped_inactive_count.fetch_add(1, std::impl::memory_order::relaxed);
                 return;
             }
             if (owner_level == 1) {
@@ -353,11 +367,34 @@ struct CpuFrameShadowTraits {
 } // namespace
 
 TlbShootdownStats get_tlb_shootdown_stats() noexcept {
-    return g_tlb_stats;
+    TlbShootdownStats out{};
+    out.last_kind = static_cast<IpiKind>(g_tlb_stats.last_kind.load(std::impl::memory_order::relaxed));
+    out.last_l4_count = g_tlb_stats.last_l4_count.load(std::impl::memory_order::relaxed);
+    const std::uintptr_t raw_pml4 = g_tlb_stats.last_pml4.load(std::impl::memory_order::relaxed);
+    out.last_pml4 = (raw_pml4 != 0) ? PhysFrame::from_raw_checked(raw_pml4) : PhysFrame::null();
+    out.last_va = g_tlb_stats.last_va.load(std::impl::memory_order::relaxed);
+    out.last_target_cpus = g_tlb_stats.last_target_cpus.load(std::impl::memory_order::relaxed);
+    out.fast_path_count = g_tlb_stats.fast_path_count.load(std::impl::memory_order::relaxed);
+    out.shared_fallback_count = g_tlb_stats.shared_fallback_count.load(std::impl::memory_order::relaxed);
+    out.skipped_inactive_count = g_tlb_stats.skipped_inactive_count.load(std::impl::memory_order::relaxed);
+    out.inv_page_count = g_tlb_stats.inv_page_count.load(std::impl::memory_order::relaxed);
+    out.flush_context_count = g_tlb_stats.flush_context_count.load(std::impl::memory_order::relaxed);
+    out.flush_all_count = g_tlb_stats.flush_all_count.load(std::impl::memory_order::relaxed);
+    return out;
 }
 
 void reset_tlb_shootdown_stats() noexcept {
-    g_tlb_stats = TlbShootdownStats{};
+    g_tlb_stats.last_kind.store(static_cast<std::uint8_t>(IpiKind::None), std::impl::memory_order::relaxed);
+    g_tlb_stats.last_l4_count.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.last_pml4.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.last_va.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.last_target_cpus.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.fast_path_count.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.shared_fallback_count.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.skipped_inactive_count.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.inv_page_count.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.flush_context_count.store(0, std::impl::memory_order::relaxed);
+    g_tlb_stats.flush_all_count.store(0, std::impl::memory_order::relaxed);
 }
 
 void begin_inflight_frame_shootdown() noexcept {

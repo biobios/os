@@ -31,9 +31,12 @@ private:
     CdtRoot                    children_root_{};     // 16B: 配下 Frame / RamMember の CDT ルート
     PhysFrame                  phys_base_{};         //  8B: 4 KiB アライン済み開始物理ページフレーム
     std::size_t                total_bytes_{0};      //  8B: 総サイズ（4 KiB 倍数）
+    static constexpr std::uint8_t kResetFlagActive        = 1u << 0;
+    static constexpr std::uint8_t kResetFlagParentRevoked = 1u << 1;
+
     std::atomic<std::uint32_t> live_child_count_{0}; //  4B: 配下生存オブジェクト数（Reset 回収待機用）
     std::uint8_t               slice_depth_{0};      //  1B: Rank 2 sub_rank (親 -> 子)
-    bool                       resetting_ OZ_GUARDED_BY(state_lock_){false}; //  1B: reset() 実行中フラグ
+    std::uint8_t               reset_flags_ OZ_GUARDED_BY(state_lock_){0}; //  1B: reset() 実行中/親revoke済みフラグ
     mutable Spinlock<LockClass::Ram> state_lock_{"ram_state", 0};
     std::size_t                front_offset_ OZ_GUARDED_BY(state_lock_){0};  //  8B: 先頭側使用済みバイト数
     std::size_t                tail_offset_  OZ_GUARDED_BY(state_lock_){0};  //  8B: 末尾側境界（初期値 = total_bytes_）
@@ -73,7 +76,7 @@ private:
         std::size_t body_bytes = PtObj::HW_PAGES * 4096ULL;
         {
             SpinlockGuard g(state_lock_);
-            if (resetting_) return {};
+            if (reset_flags_ != 0) return {};
             std::size_t hdr_off = 0;
             if (!align_up_checked(front_offset_, alignof(PtObj), hdr_off)) return {};
             if (hdr_off > tail_offset_ || sizeof(PtObj) > tail_offset_ - hdr_off) return {};
@@ -123,7 +126,7 @@ public:
     std::uint8_t slice_depth() const noexcept { return slice_depth_; }
     bool is_resetting() const noexcept {
         SpinlockGuard g(state_lock_);
-        return resetting_;
+        return reset_flags_ != 0;
     }
 
     CdtRoot* children_root_ptr() { return &children_root_; }
@@ -165,7 +168,7 @@ public:
         void* virt = nullptr;
         {
             SpinlockGuard g(state_lock_);
-            if (resetting_) return nullptr;
+            if (reset_flags_ != 0) return nullptr;
             std::size_t aligned = 0;
             if (!align_up_checked(front_offset_, align, aligned)) return nullptr;
             if (aligned < front_offset_ || aligned > tail_offset_ || bytes > tail_offset_ - aligned) {
@@ -186,7 +189,7 @@ public:
         std::size_t req_bytes = 0;
         {
             SpinlockGuard g(state_lock_);
-            if (resetting_) return nullptr;
+            if (reset_flags_ != 0) return nullptr;
             std::size_t rem_pages = (tail_offset_ > front_offset_) ? ((tail_offset_ - front_offset_) / 4096ULL) : 0;
             if (pages > rem_pages) return nullptr;
             req_bytes = pages * PAGE_SIZE;
@@ -217,7 +220,7 @@ public:
         void* arr_virt = nullptr;
         {
             SpinlockGuard g(state_lock_);
-            if (resetting_) return {};
+            if (reset_flags_ != 0) return {};
             std::size_t hdr_off = 0;
             if (!align_up_checked(front_offset_, alignof(CNode), hdr_off)) return {};
             if (hdr_off > tail_offset_ || sizeof(CNode) > tail_offset_ - hdr_off) return {};
@@ -267,7 +270,7 @@ public:
         std::size_t actual_pages = 0;
         {
             SpinlockGuard g(state_lock_);
-            if (resetting_) return {};
+            if (reset_flags_ != 0) return {};
             std::size_t hdr_off = 0;
             if (!align_up_checked(front_offset_, alignof(RamObject), hdr_off)) return {};
             if (hdr_off > tail_offset_ || sizeof(RamObject) > tail_offset_ - hdr_off) return {};
@@ -288,10 +291,14 @@ public:
         return attach_child_object(std::move(child));
     }
 
+    void mark_resetting_on_parent_revoke() noexcept {
+        SpinlockGuard g(state_lock_);
+        reset_flags_ |= kResetFlagParentRevoked;
+    }
     [[nodiscard]] bool try_begin_reset() noexcept {
         SpinlockGuard g(state_lock_);
-        if (resetting_) return false;
-        resetting_ = true;
+        if (reset_flags_ != 0) return false;
+        reset_flags_ |= kResetFlagActive;
         return true;
     }
 
@@ -315,7 +322,7 @@ public:
             SpinlockGuard g(state_lock_);
             front_offset_ = 0;
             tail_offset_  = total_bytes_;
-            resetting_    = false;
+            reset_flags_ &= static_cast<std::uint8_t>(~kResetFlagActive);
         }
         ASSERT_NO_LOCKS_HELD();
         return 0;

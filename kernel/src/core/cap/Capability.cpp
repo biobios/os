@@ -190,6 +190,14 @@ ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_slot(const CapSlot& slot) noexc
     return root->cdt_lock();
 }
 
+void revoke_ram_object_children_locked(ObjectHeader* ram_obj) {
+    if (!ram_obj || ram_obj->kind() != KernelObjectKind::RamObject) {
+        return;
+    }
+    auto* child_ram = static_cast<RamObject*>(ram_obj);
+    child_ram->children_root_ptr()->revoke_children();
+}
+
 void ram_member_link_release(CdtLink* link) {
     if (!link || !link->is_ram_member()) return;
     ObjectHeader* obj = ObjectHeader::from_ram_member_link(link);
@@ -197,16 +205,12 @@ void ram_member_link_release(CdtLink* link) {
     if (!obj || !obj->try_add_ref()) {
         return;
     }
-    {
-        SpinlockGuard g_cdt(obj->cdt_lock(), "obj_cdt");
-        detail::cdt_splice_children_to_revoke_root(obj->cdt_root_ptr()->cdt_header());
-    }
     if (obj->kind() == KernelObjectKind::RamObject) {
-        auto* child_ram = static_cast<RamObject*>(obj);
-        SpinlockGuard g_children(child_ram->children_root_ptr()->cdt_lock(), "ram_children_cdt");
-        detail::cdt_splice_children_to_revoke_root(child_ram->children_root_ptr()->cdt_header());
+        static_cast<RamObject*>(obj)->mark_resetting_on_parent_revoke();
     }
-    obj->release();
+    // Enqueue onto per-CPU drain queue so child CDT revocation executes under obj->cdt_lock()
+    // in bounded batches without recursing or exposing live nodes in an unlocked revoke_root.
+    detail::cdt_enqueue_pending_revoke_object(obj);
 }
 
 void destroy_dead_object(ObjectHeader* obj) {
@@ -815,11 +819,17 @@ void CapSlot::revoke_children() {
         return;
     }
     if (CdtRoot* root = cdt_root_for_slot(*this)) {
-        {
-            SpinlockGuard g_cdt(root->cdt_lock(), "cap_slot_revoke_cdt");
-            splice_children_for_revoke_locked();
+        RevokeBatch batch{};
+        while (true) {
+            {
+                SpinlockGuard g_cdt(root->cdt_lock(), "cap_slot_revoke_cdt");
+                if (is_null() ||
+                    detail::cdt_collect_preorder_revoke_batch_locked(cdt_.cdt_header(), batch) == 0) {
+                    break;
+                }
+            }
+            detail::cdt_release_revoke_batch_and_drain(batch);
         }
-        detail::cdt_drain_if_not_in_drain();
         return;
     }
     cdt_.revoke_children();

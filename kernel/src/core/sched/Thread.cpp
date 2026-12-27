@@ -633,9 +633,16 @@ bool cancel_ipc_two_phase(Thread* self, bool raw, bool allow_auto_revoke) {
                 SchedNode* notify_target = resolve_notify_sched_node(active_pin.get());
                 if (notify_target && notify_target->get_ref_count() > 0) {
                     RefPtr<SchedNode> target_pin = ref_from_this(notify_target);
-                    SpinlockGuard g_s(target_pin->state_lock());
-                    if (target_pin->dispatch_state() == SchedNodeDispatchState::Ready) {
-                        target_pin->collect_bound_notif_locked(deferred);
+                    bool notify_ready = false;
+                    {
+                        SpinlockGuard g_s(target_pin->state_lock());
+                        if (target_pin->dispatch_state() == SchedNodeDispatchState::Ready) {
+                            target_pin->collect_bound_notif_locked(deferred);
+                            notify_ready = true;
+                        }
+                    }
+                    if (notify_ready) {
+                        wake_idle_cpu_for_root_sched(target_pin.get());
                     }
                 }
             }

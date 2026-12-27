@@ -405,6 +405,7 @@ void SchedNode::signal_bound_notif() {
         collect_bound_notif_locked(deferred);
     }
     deferred.flush();
+    wake_idle_cpu_for_root_sched(this);
 }
 
 } // namespace oz
