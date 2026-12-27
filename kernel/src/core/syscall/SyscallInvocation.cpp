@@ -40,6 +40,10 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, PinnedReceiver& receiv
             return dispatch_frame_invocation(cur, receiver, args);
         case CapType::DeviceControl:
             return dispatch_device_control_invocation(cur, receiver, args);
+        case CapType::CpuControl:
+            return dispatch_cpu_control_invocation(cur, receiver, args);
+        case CapType::CpuCore:
+            return dispatch_cpu_core_invocation(cur, receiver, args);
         case CapType::IommuGroup:
             return dispatch_iommu_group_invocation(cur, receiver, args);
         case CapType::Device:
@@ -57,6 +61,8 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, PinnedReceiver& receiv
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:

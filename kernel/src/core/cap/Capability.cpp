@@ -22,6 +22,7 @@ namespace {
 
 CdtRoot g_ioport_cdt_root{};
 CdtRoot g_boot_frame_cdt_root{};
+CdtRoot g_cpu_irq_cdt_root{};
 
 } // namespace
 
@@ -31,6 +32,10 @@ CdtRoot* ioport_cdt_root_ptr() noexcept {
 
 CdtRoot* boot_frame_cdt_root_ptr() noexcept {
     return &g_boot_frame_cdt_root;
+}
+
+CdtRoot* cpu_irq_cdt_root_ptr() noexcept {
+    return &g_cpu_irq_cdt_root;
 }
 
 CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept {
@@ -95,10 +100,9 @@ CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept {
             }
             return nullptr;
         case CapType::IRQHandler:
-            if (const auto* ih = slot.as<IRQHandlerData>(); ih && ih->handler) {
-                return ih->handler->cdt_root_ptr();
-            }
-            return nullptr;
+        case CapType::CpuControl:
+        case CapType::CpuCore:
+            return &g_cpu_irq_cdt_root;
         case CapType::IOPort:
             return &g_ioport_cdt_root;
         case CapType::DeviceControl:
@@ -151,8 +155,11 @@ CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept {
             }
             return nullptr;
         case CapType::BoundDeviceIrq:
-            if (const auto* b = slot.as<BoundDeviceIrqData>(); b && b->handler) {
-                return b->handler->cdt_root_ptr();
+        case CapType::BoundLegacyIrq:
+            return &g_cpu_irq_cdt_root;
+        case CapType::BoundCpuBaseSched:
+            if (const auto* b = slot.as<BoundCpuBaseSchedData>(); b && b->sched_node) {
+                return b->sched_node->cdt_root_ptr();
             }
             return nullptr;
         case CapType::BoundSendWaiter:
@@ -279,6 +286,12 @@ void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
         case CapType::DeviceControl:
             move_typed_slot_data<DeviceControlData>(dst, src);
             return;
+        case CapType::CpuControl:
+            move_typed_slot_data<CpuControlData>(dst, src);
+            return;
+        case CapType::CpuCore:
+            move_typed_slot_data<CpuCoreData>(dst, src);
+            return;
         case CapType::IommuGroup:
             move_typed_slot_data<IommuGroupData>(dst, src);
             return;
@@ -346,6 +359,12 @@ void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
         case CapType::BoundDeviceIrq:
             move_typed_slot_data<BoundDeviceIrqData>(dst, src);
             return;
+        case CapType::BoundCpuBaseSched:
+            move_typed_slot_data<BoundCpuBaseSchedData>(dst, src);
+            return;
+        case CapType::BoundLegacyIrq:
+            move_typed_slot_data<BoundLegacyIrqData>(dst, src);
+            return;
         case CapType::BoundIrqSched:
             move_typed_slot_data<BoundIrqSchedData>(dst, src);
             return;
@@ -401,6 +420,8 @@ bool copy_pinned_data(CapType type, std::byte* dst, const CapSlot& src) noexcept
         case CapType::SendNotification: return copy_typed_pinned_data<SendNotificationData>(dst, src);
         case CapType::SchedNode:        return copy_typed_pinned_data<SchedNodeData>(dst, src);
         case CapType::DeviceControl:    return copy_typed_pinned_data<DeviceControlData>(dst, src);
+        case CapType::CpuControl:       return copy_typed_pinned_data<CpuControlData>(dst, src);
+        case CapType::CpuCore:          return copy_typed_pinned_data<CpuCoreData>(dst, src);
         case CapType::IommuGroup:       return copy_typed_pinned_data<IommuGroupData>(dst, src);
         case CapType::Device:           return copy_typed_pinned_data<DeviceData>(dst, src);
         case CapType::Null:
@@ -414,6 +435,8 @@ bool copy_pinned_data(CapType type, std::byte* dst, const CapSlot& src) noexcept
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:
@@ -448,6 +471,8 @@ void destroy_moved_slot_data(CapType type, std::byte* raw) noexcept {
         case CapType::SendNotification:    destroy_typed_pinned_data<SendNotificationData>(raw); return;
         case CapType::SchedNode:           destroy_typed_pinned_data<SchedNodeData>(raw); return;
         case CapType::DeviceControl:       destroy_typed_pinned_data<DeviceControlData>(raw); return;
+        case CapType::CpuControl:          destroy_typed_pinned_data<CpuControlData>(raw); return;
+        case CapType::CpuCore:             destroy_typed_pinned_data<CpuCoreData>(raw); return;
         case CapType::IommuGroup:          destroy_typed_pinned_data<IommuGroupData>(raw); return;
         case CapType::Device:              destroy_typed_pinned_data<DeviceData>(raw); return;
         case CapType::Placeholder:         destroy_typed_pinned_data<PlaceholderData>(raw); return;
@@ -460,6 +485,8 @@ void destroy_moved_slot_data(CapType type, std::byte* raw) noexcept {
         case CapType::BoundIommuGroupIoas: destroy_typed_pinned_data<BoundIoasData>(raw); return;
         case CapType::BoundDeviceIrq:      destroy_typed_pinned_data<BoundDeviceIrqData>(raw); return;
         case CapType::BoundIrqSched:       destroy_typed_pinned_data<BoundIrqSchedData>(raw); return;
+        case CapType::BoundCpuBaseSched:   destroy_typed_pinned_data<BoundCpuBaseSchedData>(raw); return;
+        case CapType::BoundLegacyIrq:      destroy_typed_pinned_data<BoundLegacyIrqData>(raw); return;
         case CapType::BoundSendWaiter:     destroy_typed_pinned_data<BoundSendWaiterData>(raw); return;
         case CapType::BoundRecvWaiter:     destroy_typed_pinned_data<BoundRecvWaiterData>(raw); return;
         case CapType::BoundNotifWaiter:    destroy_typed_pinned_data<BoundNotifWaiterData>(raw); return;
@@ -491,6 +518,8 @@ void destroy_moved_pinned_data(CapType type, std::byte* raw) noexcept {
         case CapType::SendNotification: destroy_typed_pinned_data<SendNotificationData>(raw); return;
         case CapType::SchedNode:        destroy_typed_pinned_data<SchedNodeData>(raw); return;
         case CapType::DeviceControl:    destroy_typed_pinned_data<DeviceControlData>(raw); return;
+        case CapType::CpuControl:       destroy_typed_pinned_data<CpuControlData>(raw); return;
+        case CapType::CpuCore:          destroy_typed_pinned_data<CpuCoreData>(raw); return;
         case CapType::IommuGroup:       destroy_typed_pinned_data<IommuGroupData>(raw); return;
         case CapType::Device:           destroy_typed_pinned_data<DeviceData>(raw); return;
         case CapType::Null:
@@ -505,6 +534,8 @@ void destroy_moved_pinned_data(CapType type, std::byte* raw) noexcept {
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:
@@ -604,6 +635,16 @@ std::optional<CapSlot> clone_slot_as_child(
                 return make_optional_slot(src_slot.create_child<DeviceControlData>(rights, *s));
             }
             return std::nullopt;
+        case CapType::CpuControl:
+            if (const auto* s = src_slot.as<CpuControlData>()) {
+                return make_optional_slot(src_slot.create_child<CpuControlData>(rights, *s));
+            }
+            return std::nullopt;
+        case CapType::CpuCore:
+            if (const auto* s = src_slot.as<CpuCoreData>()) {
+                return make_optional_slot(src_slot.create_child<CpuCoreData>(rights, *s));
+            }
+            return std::nullopt;
         case CapType::IommuGroup:
             if (const auto* s = src_slot.as<IommuGroupData>()) {
                 return make_optional_slot(src_slot.create_child<IommuGroupData>(rights, *s));
@@ -627,6 +668,8 @@ std::optional<CapSlot> clone_slot_as_child(
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:

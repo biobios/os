@@ -274,6 +274,10 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
                 if (const auto* d = res.slot->as<DeviceData>()) {
                     size = d->segment_bdf;
                 }
+            } else if (res.slot->type() == CapType::CpuCore) {
+                if (const auto* c = res.slot->as<CpuCoreData>()) {
+                    size = c->cpu_id;
+                }
             }
 
             std::uint64_t packed_meta =

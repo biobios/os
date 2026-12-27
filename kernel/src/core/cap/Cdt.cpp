@@ -114,6 +114,10 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:
+        case CapType::CpuControl:
+        case CapType::CpuCore:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
             release_cap_slot_node(reinterpret_cast<CdtNode*>(node));
             return;
     }

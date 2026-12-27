@@ -283,7 +283,45 @@ enum class DeviceControlOp : std::uint32_t {
     CreateGroup         = 4,
     // Derive:              CapMode=NONE/COPY/COPY_EXT, rdx=requested_rights, r10=badge, r12=parent(任意), r13=dest_cptr
     Derive              = 5,
+    // GetLegacyIrqInfo:    CapMode=NONE -> out: (rsi=0, rdx=ioapic_count, r10=max_gsi_exclusive) | req: ENUMERATE
+    GetLegacyIrqInfo    = 6,
+    // ConfigureLegacyIrq:  CapMode=COPY/COPY_EXT(任意: NONEで解除), rdx=gsi, r10=flags, r12=irq_handler_cptr
+    //                      -> out: (rsi=0) | req: CONFIGURE_LEGACY_IRQ, in: IRQHandler::BIND_HW_IRQ & DUPLICATE
+    ConfigureLegacyIrq  = 7,
 };
+
+namespace LegacyIrqFlags {
+inline constexpr std::uint64_t LEVEL            = 1ULL << 0; // 1=Level, 0=Edge
+inline constexpr std::uint64_t ACTIVE_LOW       = 1ULL << 1; // 1=Active-Low, 0=Active-High
+inline constexpr std::uint64_t USE_MADT_DEFAULT = 1ULL << 2; // 1=apply MADT ISO or ACPI default
+} // namespace LegacyIrqFlags
+
+enum class CpuControlOp : std::uint32_t {
+    // GetCpuCount: CapMode=NONE -> out: (rsi=0, rdx=online_cpu_count, r10=bsp_cpu_id) | req: READ_INFO
+    GetCpuCount = 1,
+    // CreateCore:  CapMode=NONE, rdx=cpu_id, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0)
+    //              | req: CREATE_CORE, DUPLICATE, out親 INSERT
+    CreateCore  = 2,
+    // Derive:      標準 Derive
+    Derive      = 3,
+};
+
+enum class CpuCoreOp : std::uint32_t {
+    // GetInfo:          CapMode=NONE -> out: (rsi=0, rdx=cpu_id, r10=apic_id, r8=flags) | req: READ_INFO
+    GetInfo          = 1,
+    // BindBaseSched:    CapMode=COPY/COPY_EXT(任意: NONEで解除), r12=sched_node_cptr -> out: (rsi=0)
+    //                   | req: BIND_BASE_SCHED, in: SchedNode::USE & DUPLICATE
+    BindBaseSched    = 2,
+    // CreateIrqHandler: CapMode=NONE, rdx=vector, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0)
+    //                   | req: CREATE_IRQ, DUPLICATE, out親 INSERT
+    CreateIrqHandler = 3,
+    // Derive:           標準 Derive
+    Derive           = 4,
+};
+
+namespace CpuCoreFlags {
+inline constexpr std::uint64_t BSP = 1ULL << 0;
+} // namespace CpuCoreFlags
 
 enum class IommuGroupOp : std::uint32_t {
     // BindIOAS:             CapMode=COPY/COPY_EXT(必須), r12=root_iopt_cptr -> out: (rsi=0) | req: BIND_IOAS, iopt BIND_GROUP

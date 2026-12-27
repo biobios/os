@@ -2,6 +2,7 @@
 #include "core/cap/Capability.hpp"
 #include "core/cap/CNode.hpp"
 #include "core/device/IRQHandler.hpp"
+#include "core/device/IoApic.hpp"
 #include "core/device/IommuGroup.hpp"
 #include "core/device/PciDevice.hpp"
 #include "core/ipc/Endpoint.hpp"
@@ -9,6 +10,7 @@
 #include "core/mem/IOPageTableObject.hpp"
 #include "core/mem/PageTableObject.hpp"
 #include "core/mem/RamObject.hpp"
+#include "core/sched/CpuLocal.hpp"
 #include "core/sched/SchedNode.hpp"
 #include "core/sched/Thread.hpp"
 
@@ -50,7 +52,7 @@ void RefTraits<PciDeviceEntry>::release(PciDeviceEntry* ptr)       { ptr->releas
 
 IRQHandlerData::IRQHandlerData(std::uint64_t vec, IRQHandler* h) noexcept
     : vector(vec),
-      handler(h ? h : (vec < 256 ? &g_irq_handlers[vec] : nullptr)) {}
+      handler(h ? h : oz::irq::getPerCpuHandler(0, static_cast<std::uint8_t>(vec))) {}
 
 PlaceholderData::~PlaceholderData() {
     if (owner_thread && owner_thread->state == ThreadState::BlockedOnRecv) {
@@ -135,6 +137,15 @@ CapSlotOf<BoundIrqSchedData> SchedNodeData::create_bound_irq_sched(
         CapRights::NONE, self->sched_node, self->badge, owner);
 }
 
+CapSlotOf<BoundCpuBaseSchedData> SchedNodeData::create_bound_cpu_base_sched(
+    CapSlotRefOf<SchedNodeData>& self, std::uint32_t cpu_id, CpuLocal* owner) {
+    if (!owner) {
+        kernel_panic("SchedNodeData::create_bound_cpu_base_sched: null owner");
+    }
+    return self.slot().create_child_of<BoundCpuBaseSchedData>(
+        CapRights::NONE, self->sched_node, cpu_id, owner);
+}
+
 CapSlotOf<BoundFaultEpData> SendEndpointData::create_bound_fault_ep(
     CapSlotRefOf<SendEndpointData>& self, Thread* owner) {
     if (!owner) {
@@ -178,6 +189,15 @@ CapSlotOf<BoundDeviceIrqData> IRQHandlerData::create_bound_device_irq(
     }
     return self.slot().create_child_of<BoundDeviceIrqData>(
         CapRights::NONE, self->vector, self->handler, owner);
+}
+
+CapSlotOf<BoundLegacyIrqData> IRQHandlerData::create_bound_legacy_irq(
+    CapSlotRefOf<IRQHandlerData>& self, std::uint32_t gsi, IoApicGsiEntry* owner) {
+    if (!owner) {
+        kernel_panic("IRQHandlerData::create_bound_legacy_irq: null owner");
+    }
+    return self.slot().create_child_of<BoundLegacyIrqData>(
+        CapRights::NONE, self->vector, self->handler, gsi, owner);
 }
 
 // --- フック付きバインディング専用 Bound*Data ---
@@ -233,12 +253,30 @@ BoundIoasData::~BoundIoasData() {
 
 BoundDeviceIrqData::BoundDeviceIrqData(std::uint64_t vec, IRQHandler* h, PciDeviceEntry* own) noexcept
     : vector(vec),
-      handler(h ? h : (vec < 256 ? &g_irq_handlers[vec] : nullptr)),
+      handler(h ? h : oz::irq::getPerCpuHandler(0, static_cast<std::uint8_t>(vec))),
       owner(own) {}
 
 BoundDeviceIrqData::~BoundDeviceIrqData() {
     if (owner) {
         PciDeviceEntry::on_irq_cslot_released(owner, handler);
+    }
+}
+
+BoundCpuBaseSchedData::~BoundCpuBaseSchedData() {
+    if (owner && sched_node) {
+        CpuLocal::on_base_sched_cslot_released(owner, sched_node.get());
+    }
+}
+
+BoundLegacyIrqData::BoundLegacyIrqData(std::uint64_t vec, IRQHandler* h, std::uint32_t g, IoApicGsiEntry* own) noexcept
+    : vector(vec),
+      handler(h),
+      gsi(g),
+      owner(own) {}
+
+BoundLegacyIrqData::~BoundLegacyIrqData() {
+    if (owner) {
+        IoApicGsiEntry::on_irq_cslot_released(owner, handler);
     }
 }
 

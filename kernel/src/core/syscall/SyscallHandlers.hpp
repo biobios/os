@@ -98,6 +98,8 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, PinnedReceiver& receiv
 InvocationOutcome dispatch_frame_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
 InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
 InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
+InvocationOutcome dispatch_cpu_control_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
+InvocationOutcome dispatch_cpu_core_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
 InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
 InvocationOutcome dispatch_device_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args);
 

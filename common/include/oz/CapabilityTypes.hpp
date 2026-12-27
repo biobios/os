@@ -141,10 +141,11 @@ namespace ObjectRights {
         CONFIGURE_BUDGET = 1 << 0, // IRQOp::ConfigureBudget, IRQOp::SetBudgetNotif
         TRIGGER          = 1 << 1, // IRQOp::Trigger
         SET_NOTIFICATION = 1 << 2, // IRQOp::SetNotification
-        BIND_MSI         = 1 << 3, // DeviceOp::ConfigureMsi
+        BIND_HW_IRQ      = 1 << 3, // DeviceOp::ConfigureMsi, DeviceControlOp::ConfigureLegacyIrq
+        BIND_MSI         = BIND_HW_IRQ, // 互換エイリアス
         BIND_SCHED_NODE  = 1 << 4, // IRQOp::BindSchedNode
         ACK              = 1 << 5, // IRQOp::Ack
-        ALL              = CONFIGURE_BUDGET | TRIGGER | SET_NOTIFICATION | BIND_MSI | BIND_SCHED_NODE | ACK,
+        ALL              = CONFIGURE_BUDGET | TRIGGER | SET_NOTIFICATION | BIND_HW_IRQ | BIND_SCHED_NODE | ACK,
     };
     // RecvEndpoint
     enum class RecvEndpoint : std::uint16_t {
@@ -173,6 +174,29 @@ namespace ObjectRights {
         CONFIGURE_IRQ = 1 << 5, // ConfigureMsi
         ALL           = CONFIG_READ | CONFIG_WRITE | MAP_BAR | BUS_MASTER | RESET | CONFIGURE_IRQ,
     };
+    // DeviceControl
+    enum class DeviceControl : std::uint16_t {
+        NONE                 = 0,
+        ENUMERATE            = 1 << 0, // GetGroupCount, GetGroupDeviceCount, GetGroupDeviceInfo, GetLegacyIrqInfo
+        CREATE_GROUP         = 1 << 1, // CreateGroup
+        CONFIGURE_LEGACY_IRQ = 1 << 2, // ConfigureLegacyIrq
+        ALL                  = ENUMERATE | CREATE_GROUP | CONFIGURE_LEGACY_IRQ,
+    };
+    // CpuControl
+    enum class CpuControl : std::uint16_t {
+        NONE        = 0,
+        READ_INFO   = 1 << 0, // GetCpuCount
+        CREATE_CORE = 1 << 1, // CreateCore
+        ALL         = READ_INFO | CREATE_CORE,
+    };
+    // CpuCore
+    enum class CpuCore : std::uint16_t {
+        NONE            = 0,
+        READ_INFO       = 1 << 0, // GetInfo
+        BIND_BASE_SCHED = 1 << 1, // BindBaseSched
+        CREATE_IRQ      = 1 << 2, // CreateIrqHandler
+        ALL             = READ_INFO | BIND_BASE_SCHED | CREATE_IRQ,
+    };
 } // namespace ObjectRights
 
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Memory>       = true;
@@ -188,6 +212,9 @@ template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IRQHandle
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::RecvEndpoint> = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::IommuGroup>   = true;
 template <> inline constexpr bool is_object_right_enum_v<ObjectRights::Device>       = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::DeviceControl> = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::CpuControl>   = true;
+template <> inline constexpr bool is_object_right_enum_v<ObjectRights::CpuCore>      = true;
 
 namespace ObjectRights {
 
@@ -287,8 +314,16 @@ struct CapRights {
     static constexpr CapRights for_endpoint(SlotRights s, CommRights c) {
         return CapRights(s, c, 0);
     }
-    static constexpr CapRights for_device_control(SlotRights s, CommRights c) {
-        return CapRights(s, c, 0);
+    static constexpr CapRights for_device_control(
+        SlotRights s, CommRights c,
+        ObjectRights::DeviceControl dc = ObjectRights::DeviceControl::ALL) {
+        return make(s, c, dc);
+    }
+    static constexpr CapRights for_cpu_control(SlotRights s, CommRights c, ObjectRights::CpuControl cc) {
+        return make(s, c, cc);
+    }
+    static constexpr CapRights for_cpu_core(SlotRights s, CommRights c, ObjectRights::CpuCore core) {
+        return make(s, c, core);
     }
     static constexpr CapRights for_recv_endpoint(SlotRights s, CommRights c, ObjectRights::RecvEndpoint r) {
         return make(s, c, r);
@@ -417,6 +452,10 @@ enum class CapType : std::uint8_t {
     BoundNotifWaiter    = 29, // カーネル内部専用: Thread::ipc_wait_cslot (BlockedOnNotif)
     BoundSchedCaller    = 30, // カーネル内部専用: SchedNode::caller_cslot
     BoundSchedTcb       = 31, // カーネル内部専用: SchedNode::tcb_cslot
+    CpuControl          = 32,
+    CpuCore             = 33,
+    BoundCpuBaseSched   = 34, // カーネル内部専用: CpuLocal::base_sched_cslot
+    BoundLegacyIrq      = 35, // カーネル内部専用: IoApicGsiEntry::irq_cslot
     PtTableShadow       = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
     IoPtShadow      = 0xF2, // カーネル内部専用: L2〜L4 IOPageTableObject::table_shadow_slots()
@@ -448,6 +487,8 @@ inline constexpr bool is_internal_cap_type(CapType t) {
         case CapType::BoundNotifWaiter:
         case CapType::BoundSchedCaller:
         case CapType::BoundSchedTcb:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::PtTableShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
@@ -474,6 +515,8 @@ inline constexpr bool is_internal_cap_type(CapType t) {
         case CapType::IommuGroup:
         case CapType::Device:
         case CapType::SendNotification:
+        case CapType::CpuControl:
+        case CapType::CpuCore:
             return false;
     }
     return false;
@@ -512,6 +555,7 @@ inline bool is_reserved_system_slot(CapID slot) {
 
 enum class WellKnownSlot : CapID {
     SelfVSpace     = 0,
+    CpuControl     = 237, // CPU コア制御ルート Capability
     ExitNotif      = 238, // プロセス終了通知用 SendNotification
     SelfTCB        = 239,
     Ram            = 240,
@@ -524,10 +568,11 @@ enum class WellKnownSlot : CapID {
     FrameBuffer    = 246,
     RootIOPort     = 247, // I/O ポート [0x0000..0x0CF7] (0x0CF8..0x0CFF を除外)
     RootSchedNode  = 248,
-    IrqCNode       = 249,
+    IrqCNode       = 249, // 一時互換エイリアス (CPU 0 の IRQ 群; Issue 0144 で削除予定)
 };
 
 inline constexpr CapID CAP_SELF_VSPACE      = static_cast<CapID>(WellKnownSlot::SelfVSpace);
+inline constexpr CapID CAP_CPU_CONTROL      = static_cast<CapID>(WellKnownSlot::CpuControl);
 inline constexpr CapID CAP_EXIT_NOTIF       = static_cast<CapID>(WellKnownSlot::ExitNotif);
 inline constexpr CapID CAP_SELF_TCB         = static_cast<CapID>(WellKnownSlot::SelfTCB);
 inline constexpr CapID CAP_RAM              = static_cast<CapID>(WellKnownSlot::Ram);

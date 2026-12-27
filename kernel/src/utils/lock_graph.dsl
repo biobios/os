@@ -37,6 +37,7 @@ class CdtRoot [order: total, proof: "Multiple CDT roots ordered by address ascen
 
 # Rank 7: Leaf hardware locks (must not acquire any other lock while held)
 class Vtd [leaf]
+class IoApicMmio [leaf]
 class Serial [leaf, any_parent]
 
 # =============================================================================
@@ -208,7 +209,14 @@ tx DeviceControl_ConfigureLegacyIrq
   IRQHandler
   Vtd
   unlock Vtd
+  IoApicMmio
+  unlock IoApicMmio
   call CdtSingle
+end
+
+tx IRQHandler_MaskUnmask
+  IRQHandler
+  IoApicMmio
 end
 
 tx IommuGroup_BindIOAS
@@ -335,6 +343,8 @@ end
 tx Revoke_Tx2_IoApicGsi
   IoApicGsiEntry
   IRQHandler
+  IoApicMmio
+  unlock IoApicMmio
   Vtd
   unlock Vtd
   call CdtSingle

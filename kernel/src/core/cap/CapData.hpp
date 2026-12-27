@@ -9,6 +9,8 @@
 namespace oz {
 
 class IRQHandler;
+struct CpuLocal;
+struct IoApicGsiEntry;
 using TCB = Thread;
 
 template <typename DataType>
@@ -25,6 +27,8 @@ struct BoundSchedTcbData;
 struct BoundIrqSchedData;
 struct BoundIoasData;
 struct BoundDeviceIrqData;
+struct BoundCpuBaseSchedData;
+struct BoundLegacyIrqData;
 struct BoundSendWaiterData;
 struct BoundRecvWaiterData;
 struct BoundNotifWaiterData;
@@ -184,6 +188,8 @@ struct SchedNodeData {
         CapSlotRefOf<SchedNodeData>& self, SchedNode* owner);
     [[nodiscard]] static CapSlotOf<BoundIrqSchedData> create_bound_irq_sched(
         CapSlotRefOf<SchedNodeData>& self, IRQHandler* owner);
+    [[nodiscard]] static CapSlotOf<BoundCpuBaseSchedData> create_bound_cpu_base_sched(
+        CapSlotRefOf<SchedNodeData>& self, std::uint32_t cpu_id, CpuLocal* owner);
 };
 
 struct IommuGroupData {
@@ -243,6 +249,32 @@ struct DeviceControlData {
     DeviceControlData& operator=(const DeviceControlData&) = delete;
     DeviceControlData& operator=(DeviceControlData&&)    = delete;
     ~DeviceControlData()                                 = default;
+};
+
+struct CpuControlData {
+    std::uint8_t reserved[32]{};
+
+    CpuControlData()                               = default;
+    CpuControlData(const CpuControlData&)          = default;
+    CpuControlData(CpuControlData&&) noexcept      = default;
+    CpuControlData& operator=(const CpuControlData&) = delete;
+    CpuControlData& operator=(CpuControlData&&)    = delete;
+    ~CpuControlData()                              = default;
+};
+
+struct CpuCoreData {
+    std::uint32_t cpu_id{0};
+    std::uint32_t reserved32{0};
+    std::uint64_t reserved64[3]{};
+
+    explicit CpuCoreData(std::uint32_t id) noexcept
+        : cpu_id(id) {}
+
+    CpuCoreData(const CpuCoreData&)            = default;
+    CpuCoreData(CpuCoreData&&) noexcept        = default;
+    CpuCoreData& operator=(const CpuCoreData&) = delete;
+    CpuCoreData& operator=(CpuCoreData&&)      = delete;
+    ~CpuCoreData()                             = default;
 };
 
 // --- 固有ライフサイクルフックなしの通常型 (5 種: Rule of Zero) ---
@@ -319,6 +351,8 @@ struct IRQHandlerData {
 
     [[nodiscard]] static CapSlotOf<BoundDeviceIrqData> create_bound_device_irq(
         CapSlotRefOf<IRQHandlerData>& self, PciDeviceEntry* owner);
+    [[nodiscard]] static CapSlotOf<BoundLegacyIrqData> create_bound_legacy_irq(
+        CapSlotRefOf<IRQHandlerData>& self, std::uint32_t gsi, IoApicGsiEntry* owner);
 };
 
 // --- 固有ライフサイクルフックを持つ通常型 (1 種: move-only, 定義は CapData.cpp) ---
@@ -513,6 +547,49 @@ struct BoundDeviceIrqData {
     ~BoundDeviceIrqData();
 };
 
+struct BoundCpuBaseSchedData {
+    RefPtr<SchedNode> sched_node{};
+    std::uint32_t     cpu_id{0};
+    std::uint32_t     reserved32{0};
+    std::uint64_t     reserved64{0};
+    CpuLocal*         owner{nullptr};
+
+    BoundCpuBaseSchedData(RefPtr<SchedNode> s, std::uint32_t cid, CpuLocal* own) noexcept
+        : sched_node(std::move(s)), cpu_id(cid), owner(own) {}
+    BoundCpuBaseSchedData(const BoundCpuBaseSchedData&) = delete;
+    BoundCpuBaseSchedData(BoundCpuBaseSchedData&& other) noexcept
+        : sched_node(std::move(other.sched_node)),
+          cpu_id(other.cpu_id),
+          owner(other.owner) {
+        other.owner = nullptr;
+    }
+    BoundCpuBaseSchedData& operator=(const BoundCpuBaseSchedData&) = delete;
+    BoundCpuBaseSchedData& operator=(BoundCpuBaseSchedData&&)      = delete;
+    ~BoundCpuBaseSchedData();
+};
+
+struct BoundLegacyIrqData {
+    std::uint64_t   vector{0};
+    IRQHandler*     handler{nullptr};
+    std::uint32_t   gsi{0};
+    std::uint32_t   reserved32{0};
+    IoApicGsiEntry* owner{nullptr};
+
+    BoundLegacyIrqData(std::uint64_t vec, IRQHandler* h, std::uint32_t g, IoApicGsiEntry* own) noexcept;
+    BoundLegacyIrqData(const BoundLegacyIrqData&) = delete;
+    BoundLegacyIrqData(BoundLegacyIrqData&& other) noexcept
+        : vector(other.vector),
+          handler(other.handler),
+          gsi(other.gsi),
+          owner(other.owner) {
+        other.handler = nullptr;
+        other.owner = nullptr;
+    }
+    BoundLegacyIrqData& operator=(const BoundLegacyIrqData&) = delete;
+    BoundLegacyIrqData& operator=(BoundLegacyIrqData&&)      = delete;
+    ~BoundLegacyIrqData();
+};
+
 struct BoundSendWaiterData {
     RefPtr<Endpoint> endpoint{};
     Thread*          owner{nullptr};
@@ -580,12 +657,16 @@ static_assert(sizeof(RecvNotificationData) == 32 && alignof(RecvNotificationData
 static_assert(sizeof(SendNotificationData) == 32 && alignof(SendNotificationData) <= 8 && __is_standard_layout(SendNotificationData));
 static_assert(sizeof(PlaceholderData) == 32 && alignof(PlaceholderData) <= 8 && __is_standard_layout(PlaceholderData));
 static_assert(sizeof(DeviceControlData) == 32 && alignof(DeviceControlData) <= 8 && __is_standard_layout(DeviceControlData));
+static_assert(sizeof(CpuControlData) == 32 && alignof(CpuControlData) <= 8 && __is_standard_layout(CpuControlData));
+static_assert(sizeof(CpuCoreData) == 32 && alignof(CpuCoreData) <= 8 && __is_standard_layout(CpuCoreData));
 static_assert(sizeof(IommuGroupData) == 32 && alignof(IommuGroupData) <= 8 && __is_standard_layout(IommuGroupData));
 static_assert(sizeof(DeviceData) == 32 && alignof(DeviceData) <= 8 && __is_standard_layout(DeviceData));
 static_assert(sizeof(BoundVSpaceData) == 32 && alignof(BoundVSpaceData) <= 8 && __is_standard_layout(BoundVSpaceData));
 static_assert(sizeof(BoundFaultEpData) == 32 && alignof(BoundFaultEpData) <= 8 && __is_standard_layout(BoundFaultEpData));
 static_assert(sizeof(BoundIoasData) == 32 && alignof(BoundIoasData) <= 8 && __is_standard_layout(BoundIoasData));
 static_assert(sizeof(BoundDeviceIrqData) == 32 && alignof(BoundDeviceIrqData) <= 8 && __is_standard_layout(BoundDeviceIrqData));
+static_assert(sizeof(BoundCpuBaseSchedData) == 32 && alignof(BoundCpuBaseSchedData) <= 8 && __is_standard_layout(BoundCpuBaseSchedData));
+static_assert(sizeof(BoundLegacyIrqData) == 32 && alignof(BoundLegacyIrqData) <= 8 && __is_standard_layout(BoundLegacyIrqData));
 static_assert(sizeof(SchedNodeData) == 32 && alignof(SchedNodeData) <= 8 && __is_standard_layout(SchedNodeData));
 static_assert(sizeof(BoundOwnSchedData) == 32 && alignof(BoundOwnSchedData) <= 8 && __is_standard_layout(BoundOwnSchedData));
 static_assert(sizeof(BoundCalleeSchedData) == 32 && alignof(BoundCalleeSchedData) <= 8 && __is_standard_layout(BoundCalleeSchedData));
@@ -625,13 +706,17 @@ template <> struct CapTraits<RecvNotificationData> : CapTraitsBase<CapType::Recv
 template <> struct CapTraits<SendNotificationData> : CapTraitsBase<CapType::SendNotification, void> {};
 template <> struct CapTraits<PlaceholderData>      : CapTraitsBase<CapType::Placeholder, void> {};
 template <> struct CapTraits<IOPageTableData>      : CapTraitsBase<CapType::IOPageTable, ObjectRights::IOPageTable> {};
-template <> struct CapTraits<DeviceControlData>    : CapTraitsBase<CapType::DeviceControl, void> {};
+template <> struct CapTraits<DeviceControlData>    : CapTraitsBase<CapType::DeviceControl, ObjectRights::DeviceControl> {};
+template <> struct CapTraits<CpuControlData>       : CapTraitsBase<CapType::CpuControl, ObjectRights::CpuControl> {};
+template <> struct CapTraits<CpuCoreData>          : CapTraitsBase<CapType::CpuCore, ObjectRights::CpuCore> {};
 template <> struct CapTraits<IommuGroupData>       : CapTraitsBase<CapType::IommuGroup, ObjectRights::IommuGroup> {};
 template <> struct CapTraits<DeviceData>           : CapTraitsBase<CapType::Device, ObjectRights::Device> {};
 template <> struct CapTraits<BoundVSpaceData>      : CapTraitsBase<CapType::BoundThreadVSpace, void> {};
 template <> struct CapTraits<BoundFaultEpData>     : CapTraitsBase<CapType::BoundThreadFaultEp, void> {};
 template <> struct CapTraits<BoundIoasData>        : CapTraitsBase<CapType::BoundIommuGroupIoas, void> {};
 template <> struct CapTraits<BoundDeviceIrqData>   : CapTraitsBase<CapType::BoundDeviceIrq, void> {};
+template <> struct CapTraits<BoundCpuBaseSchedData> : CapTraitsBase<CapType::BoundCpuBaseSched, void> {};
+template <> struct CapTraits<BoundLegacyIrqData>   : CapTraitsBase<CapType::BoundLegacyIrq, void> {};
 template <> struct CapTraits<SchedNodeData>        : CapTraitsBase<CapType::SchedNode, ObjectRights::SchedNode> {};
 template <> struct CapTraits<BoundOwnSchedData>    : CapTraitsBase<CapType::BoundThreadOwnSched, void> {};
 template <> struct CapTraits<BoundCalleeSchedData> : CapTraitsBase<CapType::BoundSchedCallee, void> {};

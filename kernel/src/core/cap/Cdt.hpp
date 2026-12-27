@@ -70,6 +70,8 @@ constexpr bool is_bound_cap_type(CapType t) noexcept {
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:
@@ -93,6 +95,8 @@ constexpr bool is_bound_cap_type(CapType t) noexcept {
         case CapType::IommuGroup:
         case CapType::Device:
         case CapType::SendNotification:
+        case CapType::CpuControl:
+        case CapType::CpuCore:
         case CapType::PtTableShadow:
         case CapType::RamRoot:
         case CapType::IoPtShadow:
@@ -231,6 +235,10 @@ public:
             case CapType::BoundSendWaiter:
             case CapType::BoundRecvWaiter:
             case CapType::BoundNotifWaiter:
+            case CapType::CpuControl:
+            case CapType::CpuCore:
+            case CapType::BoundCpuBaseSched:
+            case CapType::BoundLegacyIrq:
                 return false;
         }
         return false;

@@ -257,6 +257,8 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::SendEndpoint:
                 case CapType::Placeholder:
                 case CapType::DeviceControl:
+                case CapType::CpuControl:
+                case CapType::CpuCore:
                 case CapType::IommuGroup:
                 case CapType::Device:
                 case CapType::SendNotification:
@@ -269,6 +271,8 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::BoundIommuGroupIoas:
                 case CapType::BoundDeviceIrq:
                 case CapType::BoundIrqSched:
+                case CapType::BoundCpuBaseSched:
+                case CapType::BoundLegacyIrq:
                 case CapType::BoundSendWaiter:
                 case CapType::BoundRecvWaiter:
                 case CapType::BoundNotifWaiter:

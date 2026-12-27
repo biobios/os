@@ -79,7 +79,13 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
             return ca && cb && ca->cnode != nullptr && ca->cnode == cb->cnode;
         }
         case CapType::DeviceControl:
+        case CapType::CpuControl:
             return true;
+        case CapType::CpuCore: {
+            const auto* ca = a->as<CpuCoreData>();
+            const auto* cb = b->as<CpuCoreData>();
+            return ca && cb && (ca->cpu_id == cb->cpu_id);
+        }
         case CapType::IommuGroup: {
             const auto* ga = a->as<IommuGroupData>();
             const auto* gb = b->as<IommuGroupData>();
@@ -101,6 +107,8 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
         case CapType::BoundIommuGroupIoas:
         case CapType::BoundDeviceIrq:
         case CapType::BoundIrqSched:
+        case CapType::BoundCpuBaseSched:
+        case CapType::BoundLegacyIrq:
         case CapType::BoundSendWaiter:
         case CapType::BoundRecvWaiter:
         case CapType::BoundNotifWaiter:

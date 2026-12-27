@@ -184,8 +184,16 @@ constexpr bool op_accepts_input_cap(IOPortOp) {
     return false;
 }
 
-constexpr bool op_accepts_input_cap(DeviceControlOp) {
+constexpr bool op_accepts_input_cap(DeviceControlOp op) {
+    return op == DeviceControlOp::ConfigureLegacyIrq;
+}
+
+constexpr bool op_accepts_input_cap(CpuControlOp) {
     return false;
+}
+
+constexpr bool op_accepts_input_cap(CpuCoreOp op) {
+    return op == CpuCoreOp::BindBaseSched;
 }
 
 constexpr bool op_accepts_input_cap(RamOp) {

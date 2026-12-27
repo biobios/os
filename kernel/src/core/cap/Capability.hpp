@@ -221,7 +221,9 @@ using SendNotifSlot      = CapSlotOf<SendNotificationData>;
 using BoundVSpaceSlot    = CapSlotOf<BoundVSpaceData>;
 using BoundFaultEpSlot   = CapSlotOf<BoundFaultEpData>;
 using BoundIoasSlot      = CapSlotOf<BoundIoasData>;
-using BoundDeviceIrqSlot = CapSlotOf<BoundDeviceIrqData>;
+using BoundDeviceIrqSlot    = CapSlotOf<BoundDeviceIrqData>;
+using BoundCpuBaseSchedSlot = CapSlotOf<BoundCpuBaseSchedData>;
+using BoundLegacyIrqSlot    = CapSlotOf<BoundLegacyIrqData>;
 
 static_assert(sizeof(CNodeSlot) == 64 && alignof(CNodeSlot) == 64 && __is_standard_layout(CNodeSlot) && CNodeSlot::verify_layout());
 static_assert(sizeof(SendNotifSlot) == 64 && alignof(SendNotifSlot) == 64 && __is_standard_layout(SendNotifSlot) && SendNotifSlot::verify_layout());
@@ -229,6 +231,8 @@ static_assert(sizeof(BoundVSpaceSlot) == 64 && alignof(BoundVSpaceSlot) == 64 &&
 static_assert(sizeof(BoundFaultEpSlot) == 64 && alignof(BoundFaultEpSlot) == 64 && __is_standard_layout(BoundFaultEpSlot) && BoundFaultEpSlot::verify_layout());
 static_assert(sizeof(BoundIoasSlot) == 64 && alignof(BoundIoasSlot) == 64 && __is_standard_layout(BoundIoasSlot) && BoundIoasSlot::verify_layout());
 static_assert(sizeof(BoundDeviceIrqSlot) == 64 && alignof(BoundDeviceIrqSlot) == 64 && __is_standard_layout(BoundDeviceIrqSlot) && BoundDeviceIrqSlot::verify_layout());
+static_assert(sizeof(BoundCpuBaseSchedSlot) == 64 && alignof(BoundCpuBaseSchedSlot) == 64 && __is_standard_layout(BoundCpuBaseSchedSlot) && BoundCpuBaseSchedSlot::verify_layout());
+static_assert(sizeof(BoundLegacyIrqSlot) == 64 && alignof(BoundLegacyIrqSlot) == 64 && __is_standard_layout(BoundLegacyIrqSlot) && BoundLegacyIrqSlot::verify_layout());
 
 using BoundOwnSchedSlot    = CapSlotOf<BoundOwnSchedData>;
 using BoundCalleeSchedSlot = CapSlotOf<BoundCalleeSchedData>;
@@ -423,6 +427,7 @@ inline ByteSpinlockRef<LockClass::CapSlot> maybe_slot_lock(CapSlot* slot) noexce
 
 CdtRoot* ioport_cdt_root_ptr() noexcept;
 CdtRoot* boot_frame_cdt_root_ptr() noexcept;
+CdtRoot* cpu_irq_cdt_root_ptr() noexcept;
 CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept;
 ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_slot(const CapSlot& slot) noexcept;
 
