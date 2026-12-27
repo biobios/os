@@ -44,7 +44,6 @@ ReplyPhaseResult handle_normal_reply_phase(
     Thread* cur,
     CallNode* prev_node,
     Thread* client,
-    SchedNode* b_sched,
     IpcSendCapMode cap_mode,
     std::uint64_t send_cptr,
     const IpcPayload& in_payload)
@@ -94,16 +93,18 @@ ReplyPhaseResult handle_normal_reply_phase(
         }
         set_ipc_message_result(client, 0, 0, out_payload);
 
+        CallNode* root = cur->call_root;
         prev_node->call_next = nullptr;
         if (prev_node->call_prev == nullptr) {
             prev_node->call_root = nullptr;
+            prev_node->call_leaf = nullptr;
+        } else if (root) {
+            root->call_leaf = prev_node;
         }
         cur->call_prev = nullptr;
         cur->call_root = nullptr;
+        cur->call_leaf = nullptr;
 
-        if (b_sched) {
-            b_sched->thread = client;
-        }
         unblock_thread_raw(client);
         res.relinquished = true;
         res.next_dec = {client};
@@ -194,9 +195,8 @@ bool try_rendezvous_send_waiter(
         cur->call_prev = sender;
         cur->call_next = nullptr;
         cur->call_root = root;
-        if (sender_sched) {
-            sender_sched->thread = cur;
-        }
+        cur->call_leaf = nullptr;
+        root->call_leaf = cur;
         sender->state = ThreadState::BlockedOnCall;
         cur->state = ThreadState::Runnable;
         sender_tx.commit();
@@ -331,7 +331,6 @@ DispatchDecision handle_reply_recv_internal(
     if (sys_type == Syscall::ReplyRecv || sys_type == Syscall::Reply) {
         CallNode* prev_node = cur->call_prev;
         Thread* client = as_thread(prev_node);
-        SchedNode* b_sched = (prev_node != nullptr) ? get_call_chain_sched(cur) : nullptr;
 
         if (prev_node == nullptr) {
             if (sys_type == Syscall::Reply || cap_mode != IpcSendCapMode::NONE) {
@@ -342,7 +341,7 @@ DispatchDecision handle_reply_recv_internal(
 
         if (prev_node != nullptr && client != nullptr) {
             p1 = handle_normal_reply_phase(
-                cur, prev_node, client, b_sched, cap_mode, send_cptr, in_payload);
+                cur, prev_node, client, cap_mode, send_cptr, in_payload);
             if (p1.early_return) {
                 return p1.decision;
             }

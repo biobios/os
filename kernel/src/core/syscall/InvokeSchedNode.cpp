@@ -93,7 +93,7 @@ InvocationOutcome sys_sched_node_switch_handler(
         SchedNode* true_target = callee_node->is_frozen_root()
                                      ? (callee_node->get_tail() ? callee_node->get_tail() : callee_node)
                                      : callee_node;
-        if (true_target->thread == cur) {
+        if (true_target->get_effective_thread() == cur) {
             return fail(SYS_ERR_DEADLK);
         }
     }
@@ -217,7 +217,7 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, CapSlot& receiver_
                 node->dispatch_state(),
                 node->is_infinite,
                 node->get_callee() != nullptr,
-                node->thread != nullptr);
+                node->get_bound_tcb() != nullptr);
             return InvocationOutcome::payloadOnly(IpcPayload(0, meta, remaining_us));
         }
 

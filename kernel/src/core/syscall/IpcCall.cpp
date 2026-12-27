@@ -107,9 +107,8 @@ DispatchDecision handle_send_endpoint_call(
         receiver->call_prev = cur;
         receiver->call_next = nullptr;
         receiver->call_root = root;
-        if (sched_to_lend) {
-            sched_to_lend->thread = receiver;
-        }
+        receiver->call_leaf = nullptr;
+        root->call_leaf = receiver;
 
         cur->state = ThreadState::BlockedOnCall;
         cur->blocking_ep = nullptr;

@@ -90,15 +90,16 @@ void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev) {
     RefPtr<SchedNode> cur_prev = prev ? ref_from_this(prev) : RefPtr<SchedNode>{};
 
     auto is_valid_parent_thread = [](const SchedNode* p) -> bool {
-        if (!p || !p->thread) return false;
-        return p->thread->is_dispatchable() && p->thread->get_active_sched() == p;
+        Thread* pt = p ? p->get_effective_thread() : nullptr;
+        if (!pt) return false;
+        return pt->is_dispatchable() && pt->get_active_sched() == p;
     };
 
     while (cur_prev != nullptr && cur_prev.get() != root) {
         if (is_valid_parent_thread(cur_prev.get())) {
             break;
         }
-        Thread* pt = cur_prev->thread;
+        Thread* pt = cur_prev->get_effective_thread();
         if (pt && !pt->is_blocked() && pt->get_active_sched() == cur_prev.get()) {
             kernel_panic("SchedNode: non-dispatchable thread is not blocked");
         }
@@ -129,7 +130,7 @@ void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev) {
     }
 }
 
-void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail) {
+void unwind_frozen_tail(SchedNode* root, SchedNode* tail) {
     if (!root || !tail) return;
     RefPtr<SchedNode> root_pin = ref_from_this(root);
     RefPtr<SchedNode> tail_pin = ref_from_this(tail);
@@ -144,9 +145,6 @@ void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail) {
         prev->detach_callee_link();
     }
     tail->detach_chain_links_to_wait_start();
-    if (orphan_tail) {
-        tail->thread = nullptr;
-    }
 
     unwind_frozen_from_caller(root, prev_pin.get());
 }
@@ -217,7 +215,7 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
             CpuLocal& cpu = get_cpu_local();
             Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                    ? cpu.current_thread
-                                   : (old_tail ? old_tail->thread : nullptr);
+                                   : (old_tail ? old_tail->get_effective_thread() : nullptr);
             (void)sched.chargeAndPause(charge_t, oz::x86_64::rdtsc());
         }
 
@@ -276,9 +274,6 @@ SchedNode::~SchedNode() {
         kernel_panic("SchedNode::~SchedNode: destroyed while callee_cslot still bound");
     }
 
-    if (thread != nullptr) {
-        kernel_panic("SchedNode::~SchedNode: destroyed while thread != nullptr");
-    }
     if (!tcb_cslot.is_null()) {
         kernel_panic("SchedNode::~SchedNode: destroyed while tcb_cslot still bound");
     }
@@ -287,7 +282,7 @@ SchedNode::~SchedNode() {
     if (is_in_chain()) {
         sched.detachAndUnwindLeafSchedNode(
             this, nullptr, UnwindReason::Orphaned, oz::x86_64::rdtsc(),
-            /*orphan_thread=*/true, /*set_pending_decision=*/true);
+            /*set_pending_decision=*/true);
     }
 
     bound_notif_cslot.reset();
@@ -299,17 +294,23 @@ SchedNode::~SchedNode() {
     }
 }
 
+Thread* SchedNode::get_effective_thread() const {
+    Thread* root = get_bound_tcb();
+    return root ? root->get_call_leaf() : nullptr;
+}
+
 bool SchedNode::is_dispatch_ready() const {
     if (state == SchedNodeState::WAIT_START) {
         if (is_frozen_root()) {
-            return tail_sched != nullptr &&
-                   tail_sched->thread != nullptr &&
-                   tail_sched->thread->get_active_sched() == tail_sched &&
-                   tail_sched->thread->state == ThreadState::Runnable;
+            Thread* tail_t = tail_sched ? tail_sched->get_effective_thread() : nullptr;
+            return tail_t != nullptr &&
+                   tail_t->get_active_sched() == tail_sched &&
+                   tail_t->state == ThreadState::Runnable;
         }
-        return thread != nullptr &&
-               thread->get_active_sched() == this &&
-               thread->state == ThreadState::Runnable;
+        Thread* eff = get_effective_thread();
+        return eff != nullptr &&
+               eff->get_active_sched() == this &&
+               eff->state == ThreadState::Runnable;
     }
     return false;
 }

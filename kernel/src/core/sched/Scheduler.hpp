@@ -89,14 +89,12 @@ public:
         Thread* fallback_charge_thread,
         UnwindReason reason,
         std::uint64_t now,
-        bool orphan_thread,
         bool set_pending_decision);
     Thread* popSchedNodeAndReturnToCaller(
         Thread* current,
         SchedNode* node,
         UnwindReason reason,
-        std::uint64_t now,
-        bool orphan_node = false);
+        std::uint64_t now);
 
     DispatchDecision pushIrqDomain(IRQHandler* irq, Thread* current, SchedNode* target_sched, std::uint64_t now);
     Thread* finishAndPopIrqDomain(SchedDomain* dom, SchedNode* notify_s = nullptr);

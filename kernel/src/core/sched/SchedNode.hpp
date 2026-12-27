@@ -33,15 +33,12 @@ class SchedNode : public ObjectHeader {
     friend SchedNodeChainLocation locate_sched_node_chain(SchedNode* node);
     friend SchedNode* find_frozen_root(SchedNode* node);
     friend void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev);
-    friend void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail);
+    friend void unwind_frozen_tail(SchedNode* root, SchedNode* tail);
     friend int test_cartesian_tree_algorithms();
 
 public:
     // --- タイムスライス・仮想時間 ---
     std::uint64_t remaining_us{0};               // メモリ上の記録残り時間 (us: RemainingTime)
-
-    // --- バインド情報 ---
-    Thread* thread{nullptr};                     // 紐づくスレッド
 
     bool is_infinite{false};                     // ルート SchedNode 専用: 無限仮想時間フラグ
 
@@ -122,7 +119,6 @@ public:
 
     inline void reset_to_wait_start(bool clear_remaining = false) {
         detach_chain_links_to_wait_start();
-        thread = nullptr;
         if (clear_remaining) {
             remaining_us = 0;
         }
@@ -160,6 +156,8 @@ public:
         const auto* cap = tcb_cslot.get();
         return cap ? cap->thread.get() : nullptr;
     }
+
+    Thread* get_effective_thread() const;
 
     bool is_dispatch_ready() const;
 
@@ -242,7 +240,7 @@ inline SchedNode* resolve_notify_sched_node(SchedNode* active_node) {
     return active_node;
 }
 void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev);
-void unwind_frozen_tail(SchedNode* root, SchedNode* tail, bool orphan_tail = false);
+void unwind_frozen_tail(SchedNode* root, SchedNode* tail);
 
 static_assert(alignof(SchedNode) >= 8, "SchedNode must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(SchedNode), "SchedNode must be non-polymorphic");

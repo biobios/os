@@ -125,15 +125,13 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
             CallNode* root = (current->call_root != nullptr)
                                  ? current->call_root
                                  : static_cast<CallNode*>(current);
-            SchedNode* b = current->get_active_sched();
             current->call_root = root;
             current->call_next = pager;
             pager->call_prev = current;
             pager->call_next = nullptr;
             pager->call_root = root;
-            if (b) {
-                b->thread = pager;
-            }
+            pager->call_leaf = nullptr;
+            root->call_leaf = pager;
 
             current->state = ThreadState::BlockedOnCall;
             current->blocking_ep = nullptr;

@@ -68,7 +68,7 @@ void IRQHandler::on_sched_cslot_released(IRQHandler* owner, SchedNode* target) {
         CpuLocal& cpu = get_cpu_local();
         Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
                                ? cpu.current_thread
-                               : (owner->domain.running_sched ? owner->domain.running_sched->thread : nullptr);
+                               : (owner->domain.running_sched ? owner->domain.running_sched->get_effective_thread() : nullptr);
         (void)sched->chargeAndPause(charge_t, now);
         Thread* next = sched->finishAndPopIrqDomain(&owner->domain, target);
         sched->setPendingDestructionDecision({next});

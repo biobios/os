@@ -50,9 +50,6 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
     // Binding own_sched on a call-chain callee (call_prev != nullptr) is permitted;
     // its get_active_sched() remains call_root->own_sched until Reply/CancelIPC, so
     // dispatch/unwind paths treat new_sched as non-dispatchable (BLOCKED) until then.
-    Thread* attach_target = target_thread->is_call_root()
-                                ? as_thread(find_call_leaf(target_thread))
-                                : target_thread;
 
     // Capture notify root/state without holding a live SchedNodeNotifyTx across detach,
     // since detaching target_thread->own_sched may destroy a frozen-root ancestor.
@@ -62,17 +59,6 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
                            : SchedNodeDispatchState::Unready;
 
     Thread* prev_owner = new_sched->get_bound_tcb();
-    if (!prev_owner && new_sched->thread) {
-        Thread* holder = new_sched->thread;
-        if (holder->own_sched == new_sched) {
-            prev_owner = holder;
-        } else if (holder->call_root != nullptr) {
-            Thread* root_t = as_thread(holder->call_root);
-            if (root_t && root_t->own_sched == new_sched) {
-                prev_owner = root_t;
-            }
-        }
-    }
     if (prev_owner && prev_owner != target_thread) {
         prev_owner->detach_own_sched_binding();
     }
@@ -99,7 +85,6 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
     target_thread->own_sched = new_sched;
-    new_sched->thread = attach_target;
     if (notify_node &&
         notify_before == SchedNodeDispatchState::Unready &&
         notify_node->dispatch_state() == SchedNodeDispatchState::Ready) {

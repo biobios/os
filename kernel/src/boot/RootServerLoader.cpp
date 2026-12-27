@@ -452,7 +452,6 @@ void setup_execution_control_caps(Thread* init_thread,
     SchedNode* root_sched_ptr = root_sched.get();
     root_sched_ptr->is_infinite = true;
     root_sched_ptr->set_remaining_time(~0ULL);
-    root_sched_ptr->thread = init_thread;
     init_thread->own_sched = root_sched_ptr;
     scheduler.baseDomain() = SchedDomain{};
     scheduler.baseDomain().root_sched = root_sched_ptr;

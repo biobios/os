@@ -52,8 +52,9 @@ struct CallNode {
     CallNode*  call_root{nullptr}; // Call chain root (nullptr when not in chain)
     CallNode*  call_prev{nullptr}; // Upstream caller node (replaces reply_target)
     CallNode*  call_next{nullptr}; // Downstream callee node (replaces pending_server)
+    CallNode*  call_leaf{nullptr}; // Current leaf callee (maintained on call_root; nullptr when not in chain)
 };
-static_assert(sizeof(CallNode) == 32, "CallNode size must remain 32 bytes");
+static_assert(sizeof(CallNode) == 40, "CallNode size must remain 40 bytes");
 
 class alignas(64) Thread : public ObjectHeader, public CallNode {
 public:
@@ -160,6 +161,14 @@ public:
 
     inline bool is_call_leaf() const {
         return call_prev != nullptr && call_next == nullptr;
+    }
+
+    inline Thread* get_call_leaf() {
+        return call_leaf != nullptr ? static_cast<Thread*>(call_leaf) : this;
+    }
+
+    inline const Thread* get_call_leaf() const {
+        return call_leaf != nullptr ? static_cast<const Thread*>(call_leaf) : this;
     }
 
     inline bool is_dispatchable() const {

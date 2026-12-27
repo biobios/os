@@ -23,7 +23,7 @@ struct SchedDomain {
     }
 
     void push_leaf(SchedNode* caller_s, SchedNode* child);
-    RefPtr<SchedNode> pop_leaf(SchedNode* leaf, bool orphan_thread = false);
+    RefPtr<SchedNode> pop_leaf(SchedNode* leaf);
 };
 
 } // namespace oz
