@@ -21,6 +21,7 @@ class LockClassSpec:
     name: str
     order: str | None  # None | "partial" | "total"
     is_leaf: bool
+    is_universal_leaf: bool
     proof: str | None
     line_no: int
 
@@ -84,9 +85,10 @@ def strip_comment(line: str) -> str:
     return line
 
 
-def parse_class_attrs(raw: str, line_no: int, errors: list[str]) -> tuple[str | None, bool, str | None]:
+def parse_class_attrs(raw: str, line_no: int, errors: list[str]) -> tuple[str | None, bool, bool, str | None]:
     order: str | None = None
     is_leaf = False
+    is_universal_leaf = False
     proof: str | None = None
 
     # Split top-level commas outside quotes
@@ -118,6 +120,10 @@ def parse_class_attrs(raw: str, line_no: int, errors: list[str]) -> tuple[str | 
             if val is not None:
                 errors.append(f"line {line_no}: 'leaf' takes no value")
             is_leaf = True
+        elif key == "any_parent":
+            if val is not None:
+                errors.append(f"line {line_no}: 'any_parent' takes no value")
+            is_universal_leaf = True
         elif key == "order":
             if val not in ("partial", "total"):
                 errors.append(f"line {line_no}: 'order' must be 'partial' or 'total', got '{val}'")
@@ -131,12 +137,14 @@ def parse_class_attrs(raw: str, line_no: int, errors: list[str]) -> tuple[str | 
         else:
             errors.append(f"line {line_no}: unknown class attribute '{key}'")
 
+    if is_universal_leaf and not is_leaf:
+        errors.append(f"line {line_no}: 'any_parent' requires 'leaf'")
     if is_leaf and order is not None:
         errors.append(f"line {line_no}: leaf lock class cannot also declare 'order'")
     if order is not None and not proof:
         errors.append(f"line {line_no}: class with 'order: {order}' must include 'proof: \"...\"'")
 
-    return order, is_leaf, proof
+    return order, is_leaf, is_universal_leaf, proof
 
 
 def parse_dsl(text: str) -> tuple[dict[str, LockClassSpec], dict[str, Block], list[Block], list[str]]:
@@ -159,11 +167,16 @@ def parse_dsl(text: str) -> tuple[dict[str, LockClassSpec], dict[str, Block], li
                 if name in classes:
                     errors.append(f"line {line_no}: duplicate class '{name}'")
                     continue
-                order, is_leaf, proof = (None, False, None)
+                order, is_leaf, is_universal_leaf, proof = (None, False, False, None)
                 if raw_attrs is not None:
-                    order, is_leaf, proof = parse_class_attrs(raw_attrs, line_no, errors)
+                    order, is_leaf, is_universal_leaf, proof = parse_class_attrs(raw_attrs, line_no, errors)
                 classes[name] = LockClassSpec(
-                    name=name, order=order, is_leaf=is_leaf, proof=proof, line_no=line_no
+                    name=name,
+                    order=order,
+                    is_leaf=is_leaf,
+                    is_universal_leaf=is_universal_leaf,
+                    proof=proof,
+                    line_no=line_no,
                 )
                 continue
 
@@ -443,6 +456,20 @@ def emit_cpp_header(res: VerificationResult, dsl_path: str) -> str:
     lines.append("};")
     lines.append("")
 
+    lines.append("inline constexpr bool kIsUniversalLeaf[] = {")
+    for name in ordered_names:
+        val = "true" if res.classes[name].is_universal_leaf else "false"
+        lines.append(f"    {val}, // {name}")
+    lines.append("};")
+    lines.append("")
+
+    lines.append("inline constexpr bool kAllowsSameClassNesting[] = {")
+    for name in ordered_names:
+        val = "true" if res.classes[name].order is not None else "false"
+        lines.append(f"    {val}, // {name}")
+    lines.append("};")
+    lines.append("")
+
     lines.append("// Bit j in kAllowedClassEdges[i] is 1 iff LockClass(i) -> LockClass(j) is verified in DSL.")
     lines.append("inline constexpr std::uint64_t kAllowedClassEdges[] = {")
     for name in ordered_names:
@@ -611,7 +638,50 @@ def run_self_test() -> int:
     r = verify_dsl(rec_dsl)
     assert any("recursive helper" in e for e in r.errors), f"expected recursion error, got {r.errors}"
 
-    print("check_lock_graph.py self-test: PASS (7/7)")
+    # 8. [leaf, any_parent] parsing & emitted C++ header tables
+    univ_dsl = """
+    class A [order: total, proof: "addr"]
+    class B
+    class S [leaf, any_parent]
+    tx T1
+      A(first)
+      A(second)
+      B
+    end
+    tx T2
+      S
+    end
+    """
+    r = verify_dsl(univ_dsl)
+    assert not r.errors, f"expected valid universal leaf DSL, got {r.errors}"
+    assert r.classes["S"].is_leaf and r.classes["S"].is_universal_leaf
+    hdr = emit_cpp_header(r, "test.dsl")
+    assert "kIsUniversalLeaf[]" in hdr and "kAllowsSameClassNesting[]" in hdr
+    assert "true, // S" in hdr
+    assert "true, // A" in hdr
+    assert "false, // B" in hdr
+
+    # 9. Non-leaf with [any_parent] must fail
+    bad_any_parent_dsl = """
+    class A [any_parent]
+    tx T1
+      A
+    end
+    """
+    r = verify_dsl(bad_any_parent_dsl)
+    assert any("requires 'leaf'" in e for e in r.errors), f"expected any_parent requires leaf error, got {r.errors}"
+
+    # 10. Value-bearing [leaf, any_parent: foo] must fail
+    bad_any_val_dsl = """
+    class A [leaf, any_parent: foo]
+    tx T1
+      A
+    end
+    """
+    r = verify_dsl(bad_any_val_dsl)
+    assert any("'any_parent' takes no value" in e for e in r.errors), f"expected any_parent takes no value error, got {r.errors}"
+
+    print("check_lock_graph.py self-test: PASS (10/10)")
     return 0
 
 
@@ -667,11 +737,13 @@ def main() -> int:
 
     if args.emit_header:
         out_path = Path(args.emit_header)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(emit_cpp_header(res, dsl_path.as_posix()), encoding="utf-8")
         print(f"\nGenerated C++ header: {out_path}")
 
     if args.emit_dot:
         dot_path = Path(args.emit_dot)
+        dot_path.parent.mkdir(parents=True, exist_ok=True)
         dot_path.write_text(emit_dot(res), encoding="utf-8")
         print(f"Generated DOT graph: {dot_path}")
 

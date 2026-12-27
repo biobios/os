@@ -37,7 +37,7 @@ class CdtRoot [order: total, proof: "Multiple CDT roots ordered by address ascen
 
 # Rank 7: Leaf hardware locks (must not acquire any other lock while held)
 class Vtd [leaf]
-class Serial [leaf]
+class Serial [leaf, any_parent]
 
 # =============================================================================
 # 2. Reusable Helpers
@@ -136,6 +136,12 @@ tx Endpoint_Call_Send_Recv_ReplyRecv
   call CdtSingle
 end
 
+tx Endpoint_BindNotification
+  CapSlot
+  Endpoint
+  call CdtSingle
+end
+
 tx Endpoint_Recv_NotifySenderSched
   SchedNode(chain_first)
   TCB(chain_first)
@@ -145,6 +151,13 @@ end
 tx Notification_Wait_Signal_BindParent
   Notification(child)
   Notification(parent)
+  TCB(chain_first)
+  call CdtSingle
+end
+
+tx Notification_BindParent_Wait
+  CapSlot
+  Notification
   TCB(chain_first)
   call CdtSingle
 end

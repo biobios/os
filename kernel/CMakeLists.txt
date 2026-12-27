@@ -17,6 +17,18 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(ozlib)
 
+set(LOCK_GRAPH_DSL "${CMAKE_CURRENT_SOURCE_DIR}/src/utils/lock_graph.dsl")
+set(LOCK_GRAPH_SCRIPT "${CMAKE_SOURCE_DIR}/tools/check_lock_graph.py")
+set(LOCK_GRAPH_GEN_HDR "${CMAKE_CURRENT_BINARY_DIR}/generated/utils/LockGraphGenerated.hpp")
+
+add_custom_command(
+    OUTPUT "${LOCK_GRAPH_GEN_HDR}"
+    COMMAND ${Python3_EXECUTABLE} "${LOCK_GRAPH_SCRIPT}" "${LOCK_GRAPH_DSL}" --emit-header "${LOCK_GRAPH_GEN_HDR}"
+    DEPENDS "${LOCK_GRAPH_DSL}" "${LOCK_GRAPH_SCRIPT}"
+    COMMENT "Verifying lock_graph.dsl and generating LockGraphGenerated.hpp"
+    VERBATIM
+)
+
 file(GLOB_RECURSE KERNEL_SOURCES CONFIGURE_DEPENDS
     "src/*.cpp"
     "src/*.hpp"
@@ -26,6 +38,7 @@ file(GLOB_RECURSE KERNEL_SOURCES CONFIGURE_DEPENDS
 
 add_executable(kernel
     ${KERNEL_SOURCES}
+    ${LOCK_GRAPH_GEN_HDR}
     ${CMAKE_SOURCE_DIR}/common/src/Font.cpp
 )
 
@@ -36,6 +49,7 @@ set_target_properties(kernel PROPERTIES
 
 target_include_directories(kernel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 
 target_compile_options(kernel PRIVATE
