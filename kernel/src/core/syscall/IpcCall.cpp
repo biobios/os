@@ -86,7 +86,7 @@ DispatchDecision handle_send_endpoint_call(
         if (receiver) {
             SpinlockGuard g_r(receiver->state_lock());
             if (!receiver->ipc_wait_cslot.is_null()) {
-                ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_call_pop_recv_cdt");
+                SpinlockGuard g_cdt(ep->cdt_lock(), "ipc_call_pop_recv_cdt");
                 receiver->ipc_wait_cslot.detach_into(old_recv_wait);
             }
         }
@@ -99,8 +99,8 @@ DispatchDecision handle_send_endpoint_call(
     cur->ipc_badge = sender_badge;
 
     if (recv_val.slot) {
-        ByteSpinlockGuard g_slot(recv_val.slot->slot_lock(), LockRank::Rank1_CapSlot, "ipc_call_ph_slot");
-        ByteSpinlockGuard g_ph(cur->recv_placeholder_root.cdt_lock(), LockRank::Rank6_Cdt, "ipc_call_ph_cdt");
+        SpinlockGuard g_slot(recv_val.slot->slot_lock(), "ipc_call_ph_slot");
+        SpinlockGuard g_ph(cur->recv_placeholder_root.cdt_lock(), "ipc_call_ph_cdt");
         place_recv_placeholder(cur, recv_val.slot);
     }
 
@@ -140,7 +140,7 @@ DispatchDecision handle_send_endpoint_call(
         cur->state = ThreadState::BlockedOnCall;
         cur->blocking_ep = ep;
         {
-            ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_call_waiter_cdt");
+            SpinlockGuard g_cdt(ep->cdt_lock(), "ipc_call_waiter_cdt");
             cur->ipc_wait_cslot = SendEndpointData::create_bound_send_waiter(ep_cap, cur);
         }
         ep->add_send_waiter_locked(cur);
@@ -221,7 +221,7 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     {
         std::optional<PinnedCap> pin_opt{};
         {
-            ByteSpinlockGuard g_slot(resolved.slot->slot_lock(), LockRank::Rank1_CapSlot, "pin_receiver");
+            SpinlockGuard g_slot(resolved.slot->slot_lock(), "pin_receiver");
             pin_opt = PinnedCap::try_from(*resolved.slot);
         }
         if (!pin_opt) {

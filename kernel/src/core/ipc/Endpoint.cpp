@@ -33,9 +33,7 @@ bool Endpoint::bind_notification(CapSlot* notif_slot, NotifMask mask) {
     DeferredSignalList deferred{};
     bool ok = true;
     {
-        ScopedLockSet<ByteSpinlock, 1> g_src(
-            LockRank::Rank1_CapSlot, "ep_bind_notif_slot", 0,
-            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        SpinlockGuard g_src(maybe_slot_lock(notif_slot), "ep_bind_notif_slot");
         SpinlockGuard g(state_lock_);
         if (notif_slot && !notif_slot->is_null()) {
             auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
@@ -43,15 +41,13 @@ bool Endpoint::bind_notification(CapSlot* notif_slot, NotifMask mask) {
                 return false;
             }
             if (!bound_notif_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(bound_notif_cslot.slot()),
-                    LockRank::Rank6_Cdt, "ep_unbind_notif_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(bound_notif_cslot.slot()), "ep_unbind_notif_cdt");
                 bound_notif_cslot.detach_into(old_notif);
             }
             {
-                ByteSpinlockGuard g_cdt(
-                    (*src_ref)->notification->cdt_lock(),
-                    LockRank::Rank6_Cdt, "ep_bind_notif_cdt");
+                SpinlockGuard g_cdt(
+                    (*src_ref)->notification->cdt_lock(), "ep_bind_notif_cdt");
                 bound_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
                 if (bound_notif_cslot.is_null()) {
                     ok = false;
@@ -61,9 +57,8 @@ bool Endpoint::bind_notification(CapSlot* notif_slot, NotifMask mask) {
                 collect_bound_notif_locked(deferred);
             }
         } else if (!bound_notif_cslot.is_null()) {
-            ByteSpinlockGuard g_old(
-                cdt_lock_for_slot(bound_notif_cslot.slot()),
-                LockRank::Rank6_Cdt, "ep_unbind_notif_cdt");
+            SpinlockGuard g_old(
+                cdt_lock_for_slot(bound_notif_cslot.slot()), "ep_unbind_notif_cdt");
             bound_notif_cslot.detach_into(old_notif);
         }
     }
@@ -77,7 +72,7 @@ void Endpoint::unbind_notification() {
     {
         SpinlockGuard g(state_lock_);
         if (!bound_notif_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(cdt_lock_for_slot(bound_notif_cslot.slot()), LockRank::Rank6_Cdt, "ep_unbind_notif_cdt");
+            SpinlockGuard g_cdt(cdt_lock_for_slot(bound_notif_cslot.slot()), "ep_unbind_notif_cdt");
             bound_notif_cslot.detach_into(old_notif);
         }
     }

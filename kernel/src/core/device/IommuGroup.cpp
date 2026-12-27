@@ -53,7 +53,7 @@ int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
     if (!iopt_slot) {
         return SYS_ERR_INVALID_TYPE;
     }
-    ByteSpinlockGuard g_src(iopt_slot->slot_lock(), LockRank::Rank1_CapSlot, "iommu_bind_ioas_slot");
+    SpinlockGuard g_src(iopt_slot->slot_lock(), "iommu_bind_ioas_slot");
     SpinlockGuard g(state_lock_);
 
     auto iopt_opt = CapSlotRefOf<IOPageTableData>::try_from(iopt_slot);
@@ -116,7 +116,7 @@ int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {
     }
 
     {
-        ByteSpinlockGuard g_cdt(iopt->cdt_lock(), LockRank::Rank6_Cdt, "iommu_bind_ioas_cdt");
+        SpinlockGuard g_cdt(iopt->cdt_lock(), "iommu_bind_ioas_cdt");
         ioas_cslot = IOPageTableData::create_bound_ioas(iopt_cap, this);
     }
     ctx_rollback.dismiss();
@@ -131,8 +131,8 @@ int IommuGroupEntry::unbind_ioas() {
         if (ioas_cslot.is_null()) {
             return SYS_ERR_INVALID_STATE;
         }
-        ByteSpinlockGuard g_cdt(
-            cdt_lock_for_slot(ioas_cslot.slot()), LockRank::Rank6_Cdt, "iommu_unbind_ioas_cdt");
+        SpinlockGuard g_cdt(
+            cdt_lock_for_slot(ioas_cslot.slot()), "iommu_unbind_ioas_cdt");
         ioas_cslot.detach_into(old_ioas);
     }
     old_ioas.reset();
@@ -143,9 +143,7 @@ int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask)
     DetachedCapSlot old_notif{};
     int err = 0;
     {
-        ScopedLockSet<ByteSpinlock, 1> g_src(
-            LockRank::Rank1_CapSlot, "iommu_fault_notif_slot", 0,
-            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        SpinlockGuard g_src(maybe_slot_lock(notif_slot), "iommu_fault_notif_slot");
         auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
         if (notif_val.error != 0) {
             return notif_val.error;
@@ -154,8 +152,8 @@ int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask)
 
         SpinlockGuard g(state_lock_);
         if (!fault_notif_cslot.is_null()) {
-            ByteSpinlockGuard g_old(
-                cdt_lock_for_slot(fault_notif_cslot.slot()), LockRank::Rank6_Cdt, "iommu_unbind_fnotif_cdt");
+            SpinlockGuard g_old(
+                cdt_lock_for_slot(fault_notif_cslot.slot()), "iommu_unbind_fnotif_cdt");
             fault_notif_cslot.detach_into(old_notif);
         }
         if (notif_slot && !notif_slot->is_null()) {
@@ -163,8 +161,8 @@ int IommuGroupEntry::set_fault_notification(CapSlot* notif_slot, NotifMask mask)
             if (!src_ref || !(*src_ref)->notification) {
                 err = SYS_ERR_INVALID;
             } else {
-                ByteSpinlockGuard g_cdt(
-                    (*src_ref)->notification->cdt_lock(), LockRank::Rank6_Cdt, "iommu_bind_fnotif_cdt");
+                SpinlockGuard g_cdt(
+                    (*src_ref)->notification->cdt_lock(), "iommu_bind_fnotif_cdt");
                 fault_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
                 if (fault_notif_cslot.is_null()) {
                     err = SYS_ERR_INVALID;

@@ -167,7 +167,7 @@ bool try_rendezvous_send_waiter(
             }
             SpinlockGuard g_s(sender->state_lock());
             if (!sender->ipc_wait_cslot.is_null()) {
-                ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_recv_pop_sender_cdt");
+                SpinlockGuard g_cdt(ep->cdt_lock(), "ipc_recv_pop_sender_cdt");
                 sender->ipc_wait_cslot.detach_into(old_wait);
             }
         }
@@ -297,8 +297,8 @@ DispatchDecision handle_recv_phase(
     }
 
     if (recv_val.slot) {
-        ByteSpinlockGuard g_slot(recv_val.slot->slot_lock(), LockRank::Rank1_CapSlot, "ipc_recv_ph_slot");
-        ByteSpinlockGuard g_ph(cur->recv_placeholder_root.cdt_lock(), LockRank::Rank6_Cdt, "ipc_recv_ph_cdt");
+        SpinlockGuard g_slot(recv_val.slot->slot_lock(), "ipc_recv_ph_slot");
+        SpinlockGuard g_ph(cur->recv_placeholder_root.cdt_lock(), "ipc_recv_ph_cdt");
         place_recv_placeholder(cur, recv_val.slot);
     }
 
@@ -309,7 +309,7 @@ DispatchDecision handle_recv_phase(
         cur->state = ThreadState::BlockedOnRecv;
         cur->blocking_ep = ep;
         {
-            ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_recv_waiter_cdt");
+            SpinlockGuard g_cdt(ep->cdt_lock(), "ipc_recv_waiter_cdt");
             cur->ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(ep_cap, cur);
         }
         ep->add_recv_waiter_locked(cur);

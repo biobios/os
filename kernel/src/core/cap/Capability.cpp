@@ -182,7 +182,7 @@ CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept {
     return nullptr;
 }
 
-ByteSpinlock& cdt_lock_for_slot(const CapSlot& slot) noexcept {
+ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_slot(const CapSlot& slot) noexcept {
     CdtRoot* root = cdt_root_for_slot(slot);
     if (!root) {
         kernel_panic("cdt_lock_for_slot: null CdtRoot");
@@ -198,12 +198,12 @@ void ram_member_link_release(CdtLink* link) {
         return;
     }
     {
-        ByteSpinlockGuard g_cdt(obj->cdt_lock(), LockRank::Rank6_Cdt, "obj_cdt");
+        SpinlockGuard g_cdt(obj->cdt_lock(), "obj_cdt");
         detail::cdt_splice_children_to_revoke_root(obj->cdt_root_ptr()->cdt_header());
     }
     if (obj->kind() == KernelObjectKind::RamObject) {
         auto* child_ram = static_cast<RamObject*>(obj);
-        ByteSpinlockGuard g_children(child_ram->children_root_ptr()->cdt_lock(), LockRank::Rank6_Cdt, "ram_children_cdt");
+        SpinlockGuard g_children(child_ram->children_root_ptr()->cdt_lock(), "ram_children_cdt");
         detail::cdt_splice_children_to_revoke_root(child_ram->children_root_ptr()->cdt_header());
     }
     obj->release();
@@ -215,7 +215,7 @@ void destroy_dead_object(ObjectHeader* obj) {
     if (owner_ram) {
         CdtLink* mlink = obj->ram_member_link();
         if (mlink->is_linked() || !mlink->is_null_node()) {
-            ByteSpinlockGuard g_children(owner_ram->children_root_ptr()->cdt_lock(), LockRank::Rank6_Cdt, "ram_children_cdt");
+            SpinlockGuard g_children(owner_ram->children_root_ptr()->cdt_lock(), "ram_children_cdt");
             detail::cdt_unlink_only(mlink);
             detail::cdt_clear_link_fields(mlink);
         }
@@ -799,7 +799,7 @@ void CapSlot::reset() {
     if (CdtRoot* root = cdt_root_for_slot(*this)) {
         DetachedCapSlot detached{};
         {
-            ByteSpinlockGuard g_cdt(root->cdt_lock(), LockRank::Rank6_Cdt, "cap_slot_reset_cdt");
+            SpinlockGuard g_cdt(root->cdt_lock(), "cap_slot_reset_cdt");
             if (!is_null()) {
                 detach_into(detached);
             }
@@ -816,7 +816,7 @@ void CapSlot::revoke_children() {
     }
     if (CdtRoot* root = cdt_root_for_slot(*this)) {
         {
-            ByteSpinlockGuard g_cdt(root->cdt_lock(), LockRank::Rank6_Cdt, "cap_slot_revoke_cdt");
+            SpinlockGuard g_cdt(root->cdt_lock(), "cap_slot_revoke_cdt");
             splice_children_for_revoke_locked();
         }
         detail::cdt_drain_if_not_in_drain();
@@ -888,7 +888,7 @@ void release_cap_slot_node(CdtNode* node) {
     DetachedCapSlot detached{};
     if (!is_bound_cap_type(t)) {
         auto* slot = reinterpret_cast<CapSlot*>(node);
-        ByteSpinlockGuard g_slot(slot->slot_lock(), LockRank::Rank1_CapSlot, "release_cap_slot");
+        SpinlockGuard g_slot(slot->slot_lock(), "release_cap_slot");
         t = slot->type();
         if (t != CapType::Null) {
             slot->detach_into(detached);

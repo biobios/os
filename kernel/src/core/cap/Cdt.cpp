@@ -467,7 +467,7 @@ CdtNode CdtRoot::create_child_node(CapType node_type, CapRights rights, std::uin
 
 void CdtRoot::revoke_children() {
     {
-        ByteSpinlockGuard g(cdt_lock(), LockRank::Rank6_Cdt, "cdt_root_revoke");
+        SpinlockGuard g(cdt_lock(), "cdt_root_revoke");
         detail::cdt_splice_children_to_revoke_root(cdt_header());
     }
     detail::cdt_drain_if_not_in_drain();

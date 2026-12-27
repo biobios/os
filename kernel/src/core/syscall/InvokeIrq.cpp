@@ -196,12 +196,12 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, PinnedReceiver& receiv
                     }
 
                     CapSlot* parent_slot = receiver.cdt_parent_slot();
-                    ScopedLockSet<ByteSpinlock, 2> g_slots(
-                        LockRank::Rank1_CapSlot, "ioport_create_slots", 0,
-                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    auto g_slots = lock_set_ordered(
+                        "ioport_create_slots",
+                        parent_slot->slot_lock(), out.slot->slot_lock());
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
                     if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    ByteSpinlockGuard g_cdt(ioport_cdt_root_ptr()->cdt_lock(), LockRank::Rank6_Cdt, "ioport_create_cdt");
+                    SpinlockGuard g_cdt(ioport_cdt_root_ptr()->cdt_lock(), "ioport_create_cdt");
                     *out.slot = parent_slot->create_child<IOPortData>(
                         io_cap.rights(), new_base_port, new_port_count);
                     return InvocationOutcome::capAttached();

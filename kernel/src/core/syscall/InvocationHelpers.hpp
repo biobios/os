@@ -55,7 +55,7 @@ struct SendCapValidationOptions {
     if (!res.slot) {
         return {{}, nullptr, SYS_ERR_INVALID};
     }
-    ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "validate_send_cap");
+    SpinlockGuard g_slot(res.slot->slot_lock(), "validate_send_cap");
     if (res.slot->is_null()) {
         return {{}, nullptr, SYS_ERR_INVALID};
     }
@@ -110,7 +110,7 @@ inline InputCapResult resolve_invocation_input_cap(
     }
     std::optional<PinnedCap> pinned{};
     {
-        ByteSpinlockGuard g_slot(val.slot->slot_lock(), LockRank::Rank1_CapSlot, "pin_input_cap");
+        SpinlockGuard g_slot(val.slot->slot_lock(), "pin_input_cap");
         pinned = PinnedCap::try_from(*val.slot);
     }
     if (!pinned) {
@@ -233,7 +233,7 @@ constexpr bool is_derive_op(std::uint64_t raw_op, OpEnum op) {
         return {{}, nullptr, SYS_ERR_INVALID_CPTR};
     }
     {
-        ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "validate_recv_slot");
+        SpinlockGuard g_slot(res.slot->slot_lock(), "validate_recv_slot");
         if (!res.slot->is_null()) {
             return {{}, nullptr, SYS_ERR_SLOT_OCCUPIED};
         }
@@ -277,17 +277,16 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, PinnedReceiver& recei
     std::uint64_t badge = args.payload[1];
     std::uint64_t badge_hi = args.payload[2];
 
-    ScopedLockSet<ByteSpinlock, 4> g_slots(
-        LockRank::Rank1_CapSlot, "obj_derive_slots", 0,
-        &receiver_slot->slot_lock(), &parent_slot.slot_lock(), &out.slot->slot_lock());
+    auto g_slots = lock_set_ordered(
+        "obj_derive_slots",
+        receiver_slot->slot_lock(), parent_slot.slot_lock(), out.slot->slot_lock());
     if (!out.slot->is_null()) {
         return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
     }
     if (parent_slot.is_null() || receiver_slot->is_null()) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
     }
-    ByteSpinlockGuard g_cdt(
-        cdt_lock_for_slot(parent_slot), LockRank::Rank6_Cdt, "obj_derive_cdt");
+    SpinlockGuard g_cdt(cdt_lock_for_slot(parent_slot), "obj_derive_cdt");
     auto derived = parent_slot.derive_via(*receiver_slot, requested_rights, badge, badge_hi);
     if (!derived) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));

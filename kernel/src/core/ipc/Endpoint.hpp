@@ -14,7 +14,7 @@ class Notification;
 
 class Endpoint : public ObjectHeader {
 private:
-    mutable Spinlock state_lock_{LockRank::Rank2_ObjectState, "endpoint_state", LockSubRank::Endpoint};
+    mutable Spinlock<LockClass::Endpoint> state_lock_{"endpoint_state"};
 
     // 受信待機スレッド (通常は単一のサーバだが、複数ワーカーのキューイングも可)
     IntrusiveWaiterQueue recv_waiters_{};
@@ -29,7 +29,7 @@ public:
     Endpoint();
     ~Endpoint();
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::Endpoint>& state_lock() const noexcept { return state_lock_; }
 
     // Recv Waiter 管理 (locked variants assume caller holds state_lock_)
     void add_recv_waiter_locked(Thread* thread);

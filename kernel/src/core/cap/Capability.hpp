@@ -34,12 +34,12 @@ public:
 
     const CdtNode& cdt() const { return cdt_; }
 
-    // Rank 1 スロット単位ロック（内部バインド CSlot・内部 CDT ノードでは使用禁止）
-    ByteSpinlock& slot_lock() noexcept OZ_RETURN_CAPABILITY(cdt_.link_.header_.lock_) {
+    // CapSlot-class lock (forbidden on internal bound CSlots and internal CDT nodes)
+    ByteSpinlockRef<LockClass::CapSlot> slot_lock() noexcept {
         if (cdt_.is_internal_cdt_node() || is_bound_cap_type(type())) {
             kernel_panic("CapSlot::slot_lock: forbidden on internal or bound slot");
         }
-        return cdt_.link_.header_.raw_lock();
+        return ByteSpinlockRef<LockClass::CapSlot>(cdt_.link_.header_.raw_lock());
     }
 
     // CDT 変更操作の安全なラッパー（非 const CdtNode& は外部非公開）
@@ -417,9 +417,13 @@ public:
 static_assert(sizeof(DetachedCapSlot) == 40 && alignof(DetachedCapSlot) == 8 && __is_standard_layout(DetachedCapSlot),
               "DetachedCapSlot must be 40 bytes, 8B aligned, and standard-layout");
 
+inline ByteSpinlockRef<LockClass::CapSlot> maybe_slot_lock(CapSlot* slot) noexcept {
+    return slot ? slot->slot_lock() : ByteSpinlockRef<LockClass::CapSlot>{};
+}
+
 CdtRoot* ioport_cdt_root_ptr() noexcept;
 CdtRoot* boot_frame_cdt_root_ptr() noexcept;
 CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept;
-ByteSpinlock& cdt_lock_for_slot(const CapSlot& slot) noexcept;
+ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_slot(const CapSlot& slot) noexcept;
 
 } // namespace oz

@@ -83,27 +83,27 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
     const std::uint32_t target_cpu = find_active_cpu_for_sched(new_sched);
     {
         RemoteCpuStopGuard g_exec(target_cpu);
-        ScopedLockSet<ByteSpinlock, 2> g_slots(
-            LockRank::Rank1_CapSlot, "tcb_bind_sched_slots", 0,
-            &tcb_cap.slot().slot_lock(), &sched_slot.slot_lock());
+        auto g_slots = lock_set_ordered(
+            "tcb_bind_sched_slots",
+            tcb_cap.slot().slot_lock(), sched_slot.slot_lock());
         SpinlockGuard g_s(new_sched->state_lock());
         SpinlockGuard g_t(target_thread->state_lock());
         if (!target_thread->own_sched_cslot.is_null() || !new_sched->tcb_cslot.is_null()) {
             err = SYS_ERR_INVALID;
         } else {
             {
-                ByteSpinlockGuard g_cdt(new_sched->cdt_lock(), LockRank::Rank6_Cdt, "tcb_bind_own_sched_cdt");
+                SpinlockGuard g_cdt(new_sched->cdt_lock(), "tcb_bind_own_sched_cdt");
                 target_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(sched_cap, target_thread);
             }
             if (target_thread->own_sched_cslot.is_null()) {
                 err = SYS_ERR_INVALID;
             } else {
                 {
-                    ByteSpinlockGuard g_cdt(target_thread->cdt_lock(), LockRank::Rank6_Cdt, "sched_bind_tcb_cdt");
+                    SpinlockGuard g_cdt(target_thread->cdt_lock(), "sched_bind_tcb_cdt");
                     new_sched->tcb_cslot = TcbData::create_bound_sched_tcb(tcb_cap, new_sched);
                 }
                 if (new_sched->tcb_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(new_sched->cdt_lock(), LockRank::Rank6_Cdt, "tcb_rollback_own_sched_cdt");
+                    SpinlockGuard g_cdt(new_sched->cdt_lock(), "tcb_rollback_own_sched_cdt");
                     target_thread->own_sched_cslot.detach_into(rollback_own);
                     err = SYS_ERR_INVALID;
                 } else {
@@ -162,9 +162,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
             const std::uint32_t target_cpu = find_active_cpu_for_tcb(target_thread);
             {
                 RemoteCpuStopGuard g_exec(target_cpu);
-                ScopedLockSet<ByteSpinlock, 2> g_slots(
-                    LockRank::Rank1_CapSlot, "tcb_set_cspace_slots", 0,
-                    &in.slot_ptr()->slot_lock(), &target_thread->root_cslot.slot().slot_lock());
+                auto g_slots = lock_set_ordered(
+                    "tcb_set_cspace_slots",
+                    in.slot_ptr()->slot_lock(), target_thread->root_cslot.slot().slot_lock());
                 SpinlockGuard g_t(target_thread->state_lock());
                 std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
                 if (guard_err != 0) {
@@ -174,17 +174,16 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                 } else {
                     std::optional<CapSlot> derived{};
                     {
-                        ByteSpinlockGuard g_cdt(
-                            cdt_lock_for_slot(*in.slot_ptr()), LockRank::Rank6_Cdt, "tcb_set_cspace_cdt");
+                        SpinlockGuard g_cdt(cdt_lock_for_slot(*in.slot_ptr()), "tcb_set_cspace_cdt");
                         derived = in.slot_ptr()->derive(req_rights);
                     }
                     if (!derived) {
                         out_err = SYS_ERR_INVALID;
                     } else {
                         if (!target_thread->root_cslot.is_null()) {
-                            ByteSpinlockGuard g_old(
+                            SpinlockGuard g_old(
                                 cdt_lock_for_slot(target_thread->root_cslot.slot()),
-                                LockRank::Rank6_Cdt, "tcb_old_cspace_cdt");
+                                "tcb_old_cspace_cdt");
                             target_thread->root_cslot.detach_into(old_root);
                         }
                         target_thread->root_cslot = CNodeSlot(std::move(*derived));
@@ -216,7 +215,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
             const std::uint32_t target_cpu = find_active_cpu_for_tcb(target_thread);
             {
                 RemoteCpuStopGuard g_exec(target_cpu);
-                ByteSpinlockGuard g_src(in.slot_ptr()->slot_lock(), LockRank::Rank1_CapSlot, "tcb_set_vspace_slot");
+                SpinlockGuard g_src(in.slot_ptr()->slot_lock(), "tcb_set_vspace_slot");
                 SpinlockGuard g_t(target_thread->state_lock());
                 std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
                 if (guard_err != 0) {
@@ -227,14 +226,14 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                         err = SYS_ERR_INVALID;
                     } else {
                         if (!target_thread->vspace_cslot.is_null()) {
-                            ByteSpinlockGuard g_old(
+                            SpinlockGuard g_old(
                                 cdt_lock_for_slot(target_thread->vspace_cslot.slot()),
-                                LockRank::Rank6_Cdt, "tcb_unbind_vspace_cdt");
+                                "tcb_unbind_vspace_cdt");
                             target_thread->vspace_cslot.detach_into(old_vspace);
                         }
                         {
-                            ByteSpinlockGuard g_cdt(
-                                (*src_ref)->self_pt->cdt_lock(), LockRank::Rank6_Cdt, "tcb_bind_vspace_cdt");
+                            SpinlockGuard g_cdt(
+                                (*src_ref)->self_pt->cdt_lock(), "tcb_bind_vspace_cdt");
                             target_thread->vspace_cslot = PageTableData::create_bound_vspace(*src_ref, target_thread);
                         }
                         if (target_thread->vspace_cslot.is_null()) {
@@ -294,9 +293,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
             DetachedCapSlot old_ep{};
             int err = 0;
             {
-                ScopedLockSet<ByteSpinlock, 1> g_src(
-                    LockRank::Rank1_CapSlot, "tcb_set_fep_slot", 0,
-                    in.has_slot() ? &in.slot_ptr()->slot_lock() : nullptr);
+                SpinlockGuard g_src(maybe_slot_lock(in.slot_ptr()), "tcb_set_fep_slot");
                 SpinlockGuard g_t(target_thread->state_lock());
                 target_thread->fault_ep_mask = 0;
                 if (in.has_slot()) {
@@ -305,15 +302,15 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                         err = SYS_ERR_INVALID;
                     } else {
                         if (!target_thread->fault_ep_cslot.is_null()) {
-                            ByteSpinlockGuard g_old(
+                            SpinlockGuard g_old(
                                 cdt_lock_for_slot(target_thread->fault_ep_cslot.slot()),
-                                LockRank::Rank6_Cdt, "tcb_unbind_fep_cdt");
+                                "tcb_unbind_fep_cdt");
                             target_thread->fault_ep_cslot.detach_into(old_ep);
                         }
                         {
-                            ByteSpinlockGuard g_cdt(
+                            SpinlockGuard g_cdt(
                                 (*src_ref)->endpoint->cdt_lock(),
-                                LockRank::Rank6_Cdt, "tcb_bind_fep_cdt");
+                                "tcb_bind_fep_cdt");
                             target_thread->fault_ep_cslot = SendEndpointData::create_bound_fault_ep(*src_ref, target_thread);
                         }
                         if (target_thread->fault_ep_cslot.is_null()) {
@@ -323,9 +320,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                         }
                     }
                 } else if (!target_thread->fault_ep_cslot.is_null()) {
-                    ByteSpinlockGuard g_old(
+                    SpinlockGuard g_old(
                         cdt_lock_for_slot(target_thread->fault_ep_cslot.slot()),
-                        LockRank::Rank6_Cdt, "tcb_unbind_fep_cdt");
+                        "tcb_unbind_fep_cdt");
                     target_thread->fault_ep_cslot.detach_into(old_ep);
                 }
             }
@@ -348,9 +345,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
             DeferredSignalList deferred{};
             int err = 0;
             {
-                ScopedLockSet<ByteSpinlock, 1> g_src(
-                    LockRank::Rank1_CapSlot, "tcb_set_fnotif_slot", 0,
-                    in.has_slot() ? &in.slot_ptr()->slot_lock() : nullptr);
+                SpinlockGuard g_src(maybe_slot_lock(in.slot_ptr()), "tcb_set_fnotif_slot");
                 SpinlockGuard g_t(target_thread->state_lock());
                 if (in.has_slot()) {
                     auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(in.slot_ptr());
@@ -358,15 +353,15 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                         err = SYS_ERR_INVALID;
                     } else {
                         if (!target_thread->fault_notif_cslot.is_null()) {
-                            ByteSpinlockGuard g_old(
+                            SpinlockGuard g_old(
                                 cdt_lock_for_slot(target_thread->fault_notif_cslot.slot()),
-                                LockRank::Rank6_Cdt, "tcb_unbind_fnotif_cdt");
+                                "tcb_unbind_fnotif_cdt");
                             target_thread->fault_notif_cslot.detach_into(old_notif);
                         }
                         {
-                            ByteSpinlockGuard g_cdt(
+                            SpinlockGuard g_cdt(
                                 (*src_ref)->notification->cdt_lock(),
-                                LockRank::Rank6_Cdt, "tcb_bind_fnotif_cdt");
+                                "tcb_bind_fnotif_cdt");
                             target_thread->fault_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, effective_mask);
                         }
                         if (target_thread->fault_notif_cslot.is_null()) {
@@ -376,9 +371,9 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                         }
                     }
                 } else if (!target_thread->fault_notif_cslot.is_null()) {
-                    ByteSpinlockGuard g_old(
+                    SpinlockGuard g_old(
                         cdt_lock_for_slot(target_thread->fault_notif_cslot.slot()),
-                        LockRank::Rank6_Cdt, "tcb_unbind_fnotif_cdt");
+                        "tcb_unbind_fnotif_cdt");
                     target_thread->fault_notif_cslot.detach_into(old_notif);
                 }
             }

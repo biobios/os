@@ -108,9 +108,9 @@ InvocationOutcome sys_sched_node_switch_handler(
     {
         RemoteCpuStopPair g_exec(cpu_a, cpu_b);
         {
-            ScopedLockSet<ByteSpinlock, 2> g_slots(
-                LockRank::Rank1_CapSlot, "sched_switch_slots", 0,
-                &caller_slot.slot_lock(), &callee_slot.slot_lock());
+            auto g_slots = lock_set_ordered(
+                "sched_switch_slots",
+                caller_slot.slot_lock(), callee_slot.slot_lock());
             auto g_nodes = lock_two_ordered(caller_node->state_lock(), callee_node->state_lock());
             if (caller_node->get_callee() != nullptr || !caller_node->callee_cslot.is_null()) {
                 bind_err = SYS_ERR_BUSY;
@@ -118,18 +118,18 @@ InvocationOutcome sys_sched_node_switch_handler(
                 bind_err = SYS_ERR_DEADLK;
             } else {
                 {
-                    ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_callee_cdt");
+                    SpinlockGuard g_cdt(callee_node->cdt_lock(), "sched_switch_callee_cdt");
                     caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
                 }
                 if (caller_node->callee_cslot.is_null()) {
                     bind_err = SYS_ERR_NO_MEMORY;
                 } else {
                     {
-                        ByteSpinlockGuard g_cdt(caller_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_caller_cdt");
+                        SpinlockGuard g_cdt(caller_node->cdt_lock(), "sched_switch_caller_cdt");
                         callee_node->caller_cslot = SchedNodeData::create_bound_caller_sched(caller_cap, callee_node);
                     }
                     if (callee_node->caller_cslot.is_null()) {
-                        ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_rollback_cdt");
+                        SpinlockGuard g_cdt(callee_node->cdt_lock(), "sched_switch_rollback_cdt");
                         caller_node->callee_cslot.detach_into(rollback_callee_cslot);
                         bind_err = SYS_ERR_NO_MEMORY;
                     } else {
@@ -181,9 +181,7 @@ IpcPayload sys_sched_node_bind_notification_handler(
     DeferredSignalList deferred{};
     int err = 0;
     {
-        ScopedLockSet<ByteSpinlock, 1> g_src(
-            LockRank::Rank1_CapSlot, "sched_bind_notif_slot", 0,
-            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        SpinlockGuard g_src(maybe_slot_lock(notif_slot), "sched_bind_notif_slot");
         auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
         if (notif_val.error != 0) {
             return IpcPayload(notif_val.error);
@@ -197,15 +195,15 @@ IpcPayload sys_sched_node_bind_notification_handler(
                 return IpcPayload(SYS_ERR_INVALID);
             }
             if (!node->bound_notif_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
+                SpinlockGuard g_old(
                     cdt_lock_for_slot(node->bound_notif_cslot.slot()),
-                    LockRank::Rank6_Cdt, "sched_unbind_notif_cdt");
+                    "sched_unbind_notif_cdt");
                 node->bound_notif_cslot.detach_into(old_notif);
             }
             {
-                ByteSpinlockGuard g_cdt(
+                SpinlockGuard g_cdt(
                     (*src_ref)->notification->cdt_lock(),
-                    LockRank::Rank6_Cdt, "sched_bind_notif_cdt");
+                    "sched_bind_notif_cdt");
                 node->bound_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
                 if (node->bound_notif_cslot.is_null()) {
                     err = SYS_ERR_INVALID;
@@ -216,9 +214,9 @@ IpcPayload sys_sched_node_bind_notification_handler(
                 node->collect_bound_notif_locked(deferred);
             }
         } else if (!node->bound_notif_cslot.is_null()) {
-            ByteSpinlockGuard g_old(
+            SpinlockGuard g_old(
                 cdt_lock_for_slot(node->bound_notif_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_unbind_notif_cdt");
+                "sched_unbind_notif_cdt");
             node->bound_notif_cslot.detach_into(old_notif);
         }
     }

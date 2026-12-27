@@ -13,7 +13,7 @@ namespace oz {
 
 namespace {
 
-ByteSpinlock& cdt_lock_for_io_frame_owner(const FrameOwnerRef& owner) noexcept {
+ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_io_frame_owner(const FrameOwnerRef& owner) noexcept {
     if (owner.is_ram()) {
         return owner.ram()->children_root_ptr()->cdt_lock();
     }
@@ -39,7 +39,7 @@ struct IoPtShadowTraits {
         return IOPageTableObject::from_table_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
-    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+    static ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
         return data->cdt_lock();
     }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
@@ -73,7 +73,7 @@ struct IoPtFrameShadowTraits {
         return IOPageTableObject::from_frame_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
-    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+    static ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
         return cdt_lock_for_io_frame_owner(data);
     }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
@@ -145,9 +145,8 @@ IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
       bound_group_count_(0),
       domain_id_{},
       level_(level),
-      state_lock_(LockRank::Rank2_ObjectState, "iopt_state",
-                  static_cast<std::uint8_t>(LockSubRank::IOPtBase +
-                      (level <= iommu::pt_levels() ? (iommu::pt_levels() - level) : 0))) {
+      state_lock_("iopt_state",
+                  static_cast<std::uint8_t>(level <= iommu::pt_levels() ? (iommu::pt_levels() - level) : 0)) {
     IoPageTable* hw = std::construct_at(phys_to_virt<IoPageTable>(hw_phys_));
     hw->clear_all();
     if (level_ == 1) {

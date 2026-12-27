@@ -13,7 +13,7 @@ inline constexpr std::size_t MAX_NOTIF_PROPAGATION_HOPS = 16;
 
 class Notification : public ObjectHeader {
 private:
-    mutable Spinlock     state_lock_{LockRank::Rank3_Notification, "notif_state"};
+    mutable Spinlock<LockClass::Notification> state_lock_{"notif_state"};
     std::uint64_t        value_[2]{0, 0};
     IntrusiveWaiterQueue waiters_{};
 
@@ -24,7 +24,7 @@ public:
     Notification();
     ~Notification();
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::Notification>& state_lock() const noexcept { return state_lock_; }
 
     void signal(std::uint64_t lo, std::uint64_t hi = 0,
                 DeferredSchedNotify* deferred_notify = nullptr,

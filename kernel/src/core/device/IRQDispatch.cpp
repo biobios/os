@@ -21,9 +21,7 @@ bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
     DetachedCapSlot old_slot{};
     bool ok = true;
     {
-        ScopedLockSet<ByteSpinlock, 1> g_src(
-            LockRank::Rank1_CapSlot, "irq_set_notif_slot", 0,
-            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        SpinlockGuard g_src(maybe_slot_lock(notif_slot), "irq_set_notif_slot");
         if (notif_slot && !notif_slot->is_null()) {
             auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
             if (!src_ref || !(*src_ref)->notification) {
@@ -31,12 +29,12 @@ bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
             }
             SpinlockGuard g(state_lock_);
             if (!irq_notif_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(irq_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_notif_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(irq_notif_cslot.slot()), "irq_unbind_notif_cdt");
                 irq_notif_cslot.detach_into(old_slot);
             }
-            ByteSpinlockGuard g_cdt(
-                (*src_ref)->notification->cdt_lock(), LockRank::Rank6_Cdt, "irq_bind_notif_cdt");
+            SpinlockGuard g_cdt(
+                (*src_ref)->notification->cdt_lock(), "irq_bind_notif_cdt");
             irq_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
             if (irq_notif_cslot.is_null()) {
                 ok = false;
@@ -44,8 +42,8 @@ bool IRQHandler::setNotification(CapSlot* notif_slot, NotifMask mask) {
         } else {
             SpinlockGuard g(state_lock_);
             if (!irq_notif_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(irq_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_notif_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(irq_notif_cslot.slot()), "irq_unbind_notif_cdt");
                 irq_notif_cslot.detach_into(old_slot);
             }
         }
@@ -58,9 +56,7 @@ bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
     DetachedCapSlot old_slot{};
     bool ok = true;
     {
-        ScopedLockSet<ByteSpinlock, 1> g_src(
-            LockRank::Rank1_CapSlot, "irq_set_bnotif_slot", 0,
-            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        SpinlockGuard g_src(maybe_slot_lock(notif_slot), "irq_set_bnotif_slot");
         if (notif_slot && !notif_slot->is_null()) {
             auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
             if (!src_ref || !(*src_ref)->notification) {
@@ -69,12 +65,12 @@ bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
             SpinlockGuard g(state_lock_);
             SpinlockGuard g_vs(virtual_sched.state_lock());
             if (!virtual_sched.bound_notif_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(virtual_sched.bound_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_bnotif_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(virtual_sched.bound_notif_cslot.slot()), "irq_unbind_bnotif_cdt");
                 virtual_sched.bound_notif_cslot.detach_into(old_slot);
             }
-            ByteSpinlockGuard g_cdt(
-                (*src_ref)->notification->cdt_lock(), LockRank::Rank6_Cdt, "irq_bind_bnotif_cdt");
+            SpinlockGuard g_cdt(
+                (*src_ref)->notification->cdt_lock(), "irq_bind_bnotif_cdt");
             virtual_sched.bound_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
             if (virtual_sched.bound_notif_cslot.is_null()) {
                 ok = false;
@@ -83,8 +79,8 @@ bool IRQHandler::setBudgetNotif(CapSlot* notif_slot, NotifMask mask) {
             SpinlockGuard g(state_lock_);
             SpinlockGuard g_vs(virtual_sched.state_lock());
             if (!virtual_sched.bound_notif_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(virtual_sched.bound_notif_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_bnotif_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(virtual_sched.bound_notif_cslot.slot()), "irq_unbind_bnotif_cdt");
                 virtual_sched.bound_notif_cslot.detach_into(old_slot);
             }
         }
@@ -97,9 +93,7 @@ bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
     DetachedCapSlot old_slot{};
     bool ok = true;
     {
-        ScopedLockSet<ByteSpinlock, 1> g_src(
-            LockRank::Rank1_CapSlot, "irq_bind_sched_slot", 0,
-            sched_slot ? &sched_slot->slot_lock() : nullptr);
+        SpinlockGuard g_src(maybe_slot_lock(sched_slot), "irq_bind_sched_slot");
         if (sched_slot && !sched_slot->is_null()) {
             auto src_ref = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
             if (!src_ref || !(*src_ref)->sched_node) {
@@ -107,12 +101,12 @@ bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
             }
             SpinlockGuard g(state_lock_);
             if (!sched_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(sched_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_sched_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(sched_cslot.slot()), "irq_unbind_sched_cdt");
                 sched_cslot.detach_into(old_slot);
             }
-            ByteSpinlockGuard g_cdt(
-                (*src_ref)->sched_node->cdt_lock(), LockRank::Rank6_Cdt, "irq_bind_sched_cdt");
+            SpinlockGuard g_cdt(
+                (*src_ref)->sched_node->cdt_lock(), "irq_bind_sched_cdt");
             sched_cslot = SchedNodeData::create_bound_irq_sched(*src_ref, this);
             if (sched_cslot.is_null()) {
                 ok = false;
@@ -120,8 +114,8 @@ bool IRQHandler::bindSchedNode(CapSlot* sched_slot) {
         } else {
             SpinlockGuard g(state_lock_);
             if (!sched_cslot.is_null()) {
-                ByteSpinlockGuard g_old(
-                    cdt_lock_for_slot(sched_cslot.slot()), LockRank::Rank6_Cdt, "irq_unbind_sched_cdt");
+                SpinlockGuard g_old(
+                    cdt_lock_for_slot(sched_cslot.slot()), "irq_unbind_sched_cdt");
                 sched_cslot.detach_into(old_slot);
             }
         }

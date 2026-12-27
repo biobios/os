@@ -204,7 +204,7 @@ extern std::uint16_t g_max_domains;
 
 // Rank 7 hardware leaf lock protecting all mutable VT-d state (QI ring, DID/IRTE bitmaps, pending flags).
 // Never call dprint() (Rank 7 Serial) or g_fault_callback() (Rank 2 IommuGroup) while holding g_vtd_lock.
-extern Spinlock g_vtd_lock;
+extern Spinlock<LockClass::Vtd> g_vtd_lock;
 
 // Shared state defined in VtdInvalidation.cpp
 // SMP classification: runtime-mutable (protected by Rank 7 g_vtd_lock).

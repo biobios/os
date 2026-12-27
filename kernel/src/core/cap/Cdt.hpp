@@ -106,7 +106,7 @@ constexpr bool is_bound_cap_type(CapType t) noexcept {
 struct alignas(8) CdtHeader {
 private:
     CapType       type_{CapType::Null}; // offset 0 (1B)
-    ByteSpinlock  lock_{};              // offset 1 (1B): R1 CapSlot lock / R6 CdtRoot lock
+    RawByteSpinlock lock_{};            // offset 1 (1B): CapSlot lock / CdtRoot lock
     std::uint16_t aux_{0};              // offset 2 (2B): shadow pt_entry_index 等
     std::uint32_t rights_{0};           // offset 4 (4B): CapRights raw value
 
@@ -115,8 +115,8 @@ private:
     friend struct ObjectHeader;
     friend class CapSlot;
 
-    ByteSpinlock& raw_lock() noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
-    const ByteSpinlock& raw_lock() const noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
+    RawByteSpinlock& raw_lock() noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
+    const RawByteSpinlock& raw_lock() const noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
 
     void copy_metadata_from(const CdtHeader& other) noexcept {
         type_   = other.type_;
@@ -251,11 +251,11 @@ struct alignas(8) CdtRoot {
     CdtHeader* cdt_header() { return &header_; }
     const CdtHeader* cdt_header() const { return &header_; }
 
-    ByteSpinlock& cdt_lock() noexcept OZ_RETURN_CAPABILITY(header_.lock_) {
+    ByteSpinlockRef<LockClass::CdtRoot> cdt_lock() noexcept {
         if (!header_.is_cdt_root()) {
             kernel_panic("CdtRoot::cdt_lock: header is not CdtRoot");
         }
-        return header_.raw_lock();
+        return ByteSpinlockRef<LockClass::CdtRoot>(header_.raw_lock());
     }
 
     CdtLink* first_child() const { return child_; }
@@ -421,7 +421,7 @@ struct ObjectHeader {
 
     CdtRoot* cdt_root_ptr() noexcept { return &cap_cdt_root_; }
     const CdtRoot* cdt_root_ptr() const noexcept { return &cap_cdt_root_; }
-    ByteSpinlock& cdt_lock() noexcept OZ_RETURN_CAPABILITY(cap_cdt_root_.header_.lock_) {
+    ByteSpinlockRef<LockClass::CdtRoot> cdt_lock() noexcept {
         return cap_cdt_root_.cdt_lock();
     }
 

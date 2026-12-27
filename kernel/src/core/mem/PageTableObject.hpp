@@ -63,7 +63,7 @@ private:
     std::uint32_t              map_count_{0};          // 4B: L1..L3 parent mapping count (guarded by state_lock_)
     std::uint16_t              parent_idx_{0};         // 2B: L1..L3 index in parent_pt_ (guarded by state_lock_)
     std::uint8_t               level_{1};              // 1B
-    mutable Spinlock           state_lock_{LockRank::Rank2_ObjectState, "pt_state", LockSubRank::PageTableL4};
+    mutable Spinlock<LockClass::PageTable> state_lock_{"pt_state", 0};
     ShadowStorage              shadow_{};
 
 public:
@@ -71,7 +71,7 @@ public:
     ~PageTableObject();
 
     std::uint8_t level() const { return level_; }
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::PageTable>& state_lock() const noexcept { return state_lock_; }
 
     // L4 VSpace active CPU tracking
     std::uint64_t active_cpus() const noexcept {

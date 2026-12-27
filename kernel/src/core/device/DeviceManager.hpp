@@ -22,7 +22,7 @@ public:
     PciDeviceEntry*  find_device_by_segment_bdf(std::uint32_t segment_bdf);
 
     CdtRoot* device_cdt_root_ptr() noexcept { return &device_cdt_root_; }
-    ByteSpinlock& device_cdt_lock() noexcept {
+    ByteSpinlockRef<LockClass::CdtRoot> device_cdt_lock() noexcept {
         return device_cdt_root_.cdt_lock();
     }
 

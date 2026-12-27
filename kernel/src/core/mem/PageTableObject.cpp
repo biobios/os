@@ -18,7 +18,7 @@ namespace {
 std::atomic<std::uint32_t> g_inflight_frame_shootdowns{0};
 TlbShootdownStats          g_tlb_stats{};
 
-ByteSpinlock& cdt_lock_for_frame_owner(const FrameOwnerRef& owner) noexcept {
+ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_frame_owner(const FrameOwnerRef& owner) noexcept {
     if (owner.is_ram()) {
         return owner.ram()->children_root_ptr()->cdt_lock();
     }
@@ -96,7 +96,7 @@ void perform_shared_dag_shootdown(const RefPtr<PageTableObject>& start_pt) noexc
         std::size_t found_parents = 0;
         const std::uint32_t expected_maps = cur->map_count_debug();
         {
-            ByteSpinlockGuard g_cdt(cur->cdt_lock(), LockRank::Rank6_Cdt, "pt_dag_walk_cdt");
+            SpinlockGuard g_cdt(cur->cdt_lock(), "pt_dag_walk_cdt");
             CdtHeader* root_hdr = cur->cdt_root_ptr()->cdt_header();
             CdtLink* link = cur->cdt_root_ptr()->first_child();
             while (link != nullptr) {
@@ -281,7 +281,7 @@ struct CpuTableShadowTraits {
         return PageTableObject::from_table_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
-    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+    static ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
         return data->cdt_lock();
     }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
@@ -325,7 +325,7 @@ struct CpuFrameShadowTraits {
         return PageTableObject::from_frame_shadow(node, idx);
     }
     static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
-    static ByteSpinlock& cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
+    static ByteSpinlockRef<LockClass::CdtRoot> cdt_lock_for_shadow_data(const ShadowData& data) noexcept {
         return cdt_lock_for_frame_owner(data);
     }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
@@ -469,8 +469,7 @@ PageTableObject::PageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys),
       level_(level),
-      state_lock_(LockRank::Rank2_ObjectState, "pt_state",
-                  static_cast<std::uint8_t>(LockSubRank::PageTableL4 + (level <= 4 ? (4 - level) : 0))) {
+      state_lock_("pt_state", static_cast<std::uint8_t>(level <= 4 ? (4 - level) : 0)) {
     PageTable* hw = std::construct_at(phys_to_virt<PageTable>(hw_phys_));
     hw->clear();
     if (level_ == 1) {

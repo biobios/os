@@ -420,24 +420,24 @@ void Thread::detach_own_sched_binding() {
         SpinlockGuard g_t(state_lock_);
         own_sched = nullptr;
         if (!own_sched_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(own_sched_cslot.slot()),
-                LockRank::Rank6_Cdt, "tcb_detach_own_sched_cdt");
+                "tcb_detach_own_sched_cdt");
             own_sched_cslot.detach_into(old_own_cslot);
         }
         if (sched_pin->get_bound_tcb() == this && !sched_pin->tcb_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(sched_pin->tcb_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_detach_tcb_cdt");
+                "sched_detach_tcb_cdt");
             sched_pin->tcb_cslot.detach_into(old_tcb_cslot);
         }
     } else {
         SpinlockGuard g_t(state_lock_);
         own_sched = nullptr;
         if (!own_sched_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(own_sched_cslot.slot()),
-                LockRank::Rank6_Cdt, "tcb_detach_own_sched_cdt");
+                "tcb_detach_own_sched_cdt");
             own_sched_cslot.detach_into(old_own_cslot);
         }
     }
@@ -470,15 +470,15 @@ void Thread::on_own_sched_binding_released(Thread* t, SchedNode* old_sched) {
         effective_t = t->get_call_leaf();
         t->own_sched = nullptr;
         if (t->get_bound_own_sched() == old_sched && !t->own_sched_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(t->own_sched_cslot.slot()),
-                LockRank::Rank6_Cdt, "tcb_rel_own_sched_cdt");
+                "tcb_rel_own_sched_cdt");
             t->own_sched_cslot.detach_into(old_own_cslot);
         }
         if (old_sched->get_bound_tcb() == t && !old_sched->tcb_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(old_sched->tcb_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_rel_tcb_cdt");
+                "sched_rel_tcb_cdt");
             old_sched->tcb_cslot.detach_into(old_tcb_cslot);
         }
         was_running = (old_sched->get_state() == SchedNodeState::RUNNING);
@@ -544,8 +544,8 @@ bool cancel_ipc_two_phase(Thread* self, bool raw, bool allow_auto_revoke) {
                 }
                 self->blocking_ep = nullptr;
                 if (!self->ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(
-                        ep_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_cancel_ep_wait_cdt");
+                    SpinlockGuard g_cdt(
+                        ep_pin->cdt_lock(), "tcb_cancel_ep_wait_cdt");
                     self->ipc_wait_cslot.detach_into(old_wait_cslot);
                 }
                 (void)consume_or_release_recv_placeholder_locked_tcb(self, old_ph);
@@ -570,8 +570,8 @@ bool cancel_ipc_two_phase(Thread* self, bool raw, bool allow_auto_revoke) {
                 notif_pin->remove_waiter_locked(self);
                 self->blocking_notif = nullptr;
                 if (!self->ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(
-                        notif_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_cancel_notif_wait_cdt");
+                    SpinlockGuard g_cdt(
+                        notif_pin->cdt_lock(), "tcb_cancel_notif_wait_cdt");
                     self->ipc_wait_cslot.detach_into(old_wait_cslot);
                 }
                 (void)consume_or_release_recv_placeholder_locked_tcb(self, old_ph);
@@ -593,9 +593,9 @@ bool cancel_ipc_two_phase(Thread* self, bool raw, bool allow_auto_revoke) {
             } else {
                 was_notif = (self->state == ThreadState::BlockedOnNotif);
                 if (!self->ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(
+                    SpinlockGuard g_cdt(
                         cdt_lock_for_slot(self->ipc_wait_cslot),
-                        LockRank::Rank6_Cdt, "tcb_cancel_wait_cdt");
+                        "tcb_cancel_wait_cdt");
                     self->ipc_wait_cslot.detach_into(old_wait_cslot);
                 }
                 (void)consume_or_release_recv_placeholder_locked_tcb(self, old_ph);
@@ -688,8 +688,8 @@ bool Thread::detach_ipc_wait_state() {
                 }
                 blocking_ep = nullptr;
                 if (!ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(
-                        ep_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_detach_ep_wait_cdt");
+                    SpinlockGuard g_cdt(
+                        ep_pin->cdt_lock(), "tcb_detach_ep_wait_cdt");
                     ipc_wait_cslot.detach_into(old_wait_cslot);
                 }
                 (void)consume_or_release_recv_placeholder_locked_tcb(this, old_ph);
@@ -704,8 +704,8 @@ bool Thread::detach_ipc_wait_state() {
                 notif_pin->remove_waiter_locked(this);
                 blocking_notif = nullptr;
                 if (!ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(
-                        notif_pin->cdt_lock(), LockRank::Rank6_Cdt, "tcb_detach_notif_wait_cdt");
+                    SpinlockGuard g_cdt(
+                        notif_pin->cdt_lock(), "tcb_detach_notif_wait_cdt");
                     ipc_wait_cslot.detach_into(old_wait_cslot);
                 }
                 (void)consume_or_release_recv_placeholder_locked_tcb(this, old_ph);
@@ -717,9 +717,9 @@ bool Thread::detach_ipc_wait_state() {
                 retry = true;
             } else {
                 if (!ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(
+                    SpinlockGuard g_cdt(
                         cdt_lock_for_slot(ipc_wait_cslot),
-                        LockRank::Rank6_Cdt, "tcb_detach_wait_cdt");
+                        "tcb_detach_wait_cdt");
                     ipc_wait_cslot.detach_into(old_wait_cslot);
                 }
                 (void)consume_or_release_recv_placeholder_locked_tcb(this, old_ph);

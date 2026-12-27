@@ -89,7 +89,7 @@ inline ResolvedSlot resolve_cslot(CapSlot* root_slot, std::uint64_t packed_cptr,
     std::uint64_t guard_val  = 0;
     std::uint8_t  guard_size = 0;
     {
-        ByteSpinlockGuard g(root_slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_lookup_root");
+        SpinlockGuard g(root_slot->slot_lock(), "cnode_lookup_root");
         if (root_slot->type() != CapType::CNode) {
             return {{}, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
         }
@@ -148,7 +148,7 @@ inline ResolvedSlot resolve_cslot(CapSlot* root_slot, std::uint64_t packed_cptr,
         std::uint64_t next_guard_val = 0;
         std::uint8_t next_guard_size = 0;
         {
-            ByteSpinlockGuard g(slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_lookup_hop");
+            SpinlockGuard g(slot->slot_lock(), "cnode_lookup_hop");
             if (slot->type() != CapType::CNode) {
                 return {{}, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
             }

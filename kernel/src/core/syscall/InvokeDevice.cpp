@@ -60,12 +60,12 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                     CapRights child_rights = CapRights::for_iommu_group(
                         parent_r.slot, parent_r.comm, ObjectRights::IommuGroup::ALL);
                     CapSlot* parent_slot = receiver.cdt_parent_slot();
-                    ScopedLockSet<ByteSpinlock, 2> g_slots(
-                        LockRank::Rank1_CapSlot, "dc_create_grp_slots", 0,
-                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    auto g_slots = lock_set_ordered(
+                        "dc_create_grp_slots",
+                        parent_slot->slot_lock(), out.slot->slot_lock());
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
                     if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    ByteSpinlockGuard g_cdt(dm.device_cdt_lock(), LockRank::Rank6_Cdt, "dc_create_grp_cdt");
+                    SpinlockGuard g_cdt(dm.device_cdt_lock(), "dc_create_grp_cdt");
                     *out.slot = parent_slot->create_child<IommuGroupData>(
                         child_rights, retain_embedded(grp), grp->group_id);
                     return InvocationOutcome::capAttached();
@@ -130,12 +130,12 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, PinnedReceiver& r
                     CapRights child_rights = CapRights::for_device(
                         parent_r.slot, parent_r.comm, ObjectRights::Device::ALL);
                     CapSlot* parent_slot = receiver.cdt_parent_slot();
-                    ScopedLockSet<ByteSpinlock, 2> g_slots(
-                        LockRank::Rank1_CapSlot, "grp_create_dev_slots", 0,
-                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    auto g_slots = lock_set_ordered(
+                        "grp_create_dev_slots",
+                        parent_slot->slot_lock(), out.slot->slot_lock());
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
                     if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    ByteSpinlockGuard g_cdt(DeviceManager::instance().device_cdt_lock(), LockRank::Rank6_Cdt, "grp_create_dev_cdt");
+                    SpinlockGuard g_cdt(DeviceManager::instance().device_cdt_lock(), "grp_create_dev_cdt");
                     *out.slot = parent_slot->create_child<DeviceData>(
                         child_rights, retain_embedded(target_dev), target_dev->segment_bdf());
                     return InvocationOutcome::capAttached();
@@ -218,12 +218,12 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, PinnedReceiver& receiv
                     std::uint64_t bar_idx = args.payload[0];
                     if (bar_idx >= 6) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     CapSlot* parent_slot = receiver.cdt_parent_slot();
-                    ScopedLockSet<ByteSpinlock, 2> g_slots(
-                        LockRank::Rank1_CapSlot, "dev_bar_slots", 0,
-                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    auto g_slots = lock_set_ordered(
+                        "dev_bar_slots",
+                        parent_slot->slot_lock(), out.slot->slot_lock());
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
                     if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    ByteSpinlockGuard g_cdt(DeviceManager::instance().device_cdt_lock(), LockRank::Rank6_Cdt, "dev_bar_cdt");
+                    SpinlockGuard g_cdt(DeviceManager::instance().device_cdt_lock(), "dev_bar_cdt");
                     int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), parent_slot, out.slot);
                     return (res == 0) ? InvocationOutcome::capAttached() : InvocationOutcome::payloadOnly(IpcPayload(res));
                 }

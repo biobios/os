@@ -2,7 +2,7 @@
 
 namespace oz::iommu::detail {
 
-Spinlock g_vtd_lock{LockRank::Rank7_HwLeaf, "vtd_hw"};
+Spinlock<LockClass::Vtd> g_vtd_lock{"vtd_hw"};
 
 bool g_context_cache_flush_pending = false;
 bool g_iotlb_flush_pending         = false;

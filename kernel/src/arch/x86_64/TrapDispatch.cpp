@@ -124,7 +124,7 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
             if (pager) {
                 SpinlockGuard g_p(pager->state_lock());
                 if (!pager->ipc_wait_cslot.is_null()) {
-                    ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "trap_pop_pager_cdt");
+                    SpinlockGuard g_cdt(ep->cdt_lock(), "trap_pop_pager_cdt");
                     pager->ipc_wait_cslot.detach_into(old_pager_wait);
                 }
             }

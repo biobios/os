@@ -214,9 +214,9 @@ int PciDeviceEntry::reset_flr(std::uint64_t phase) {
             set_bus_master_locked(false);
             for (std::size_t i = 0; i < MAX_DEVICE_IRQS; ++i) {
                 if (!irq_cslots[i].is_null()) {
-                    ByteSpinlockGuard g_cdt(
+                    SpinlockGuard g_cdt(
                         cdt_lock_for_slot(irq_cslots[i].slot()),
-                        LockRank::Rank6_Cdt, "pci_flr_detach_irq_cdt");
+                        "pci_flr_detach_irq_cdt");
                     irq_cslots[i].detach_into(detached_irqs[i]);
                 }
             }
@@ -520,9 +520,9 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
             SpinlockGuard g(state_lock_);
             if (flr_in_progress) return SYS_ERR_BUSY;
             if (!irq_cslots[msi_idx].is_null()) {
-                ByteSpinlockGuard g_cdt(
+                SpinlockGuard g_cdt(
                     cdt_lock_for_slot(irq_cslots[msi_idx].slot()),
-                    LockRank::Rank6_Cdt, "pci_unbind_irq_cdt");
+                    "pci_unbind_irq_cdt");
                 irq_cslots[msi_idx].detach_into(old_irq);
             }
         }
@@ -536,14 +536,14 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
     IRQHandler* new_handler = nullptr;
     int err = 0;
     {
-        ByteSpinlockGuard g_src(irq_slot->slot_lock(), LockRank::Rank1_CapSlot, "pci_cfg_msi_slot");
+        SpinlockGuard g_src(irq_slot->slot_lock(), "pci_cfg_msi_slot");
         if (irq_slot->is_null()) {
             SpinlockGuard g(state_lock_);
             if (flr_in_progress) return SYS_ERR_BUSY;
             if (!irq_cslots[msi_idx].is_null()) {
-                ByteSpinlockGuard g_cdt(
+                SpinlockGuard g_cdt(
                     cdt_lock_for_slot(irq_cslots[msi_idx].slot()),
-                    LockRank::Rank6_Cdt, "pci_unbind_irq_cdt");
+                    "pci_unbind_irq_cdt");
                 irq_cslots[msi_idx].detach_into(old_irq);
             }
         } else {
@@ -592,13 +592,13 @@ int PciDeviceEntry::configure_msi(std::size_t msi_idx, CapSlot* irq_slot) {
                     prev_handler = old_cap->handler;
                 }
                 old_irte = std::move(irte_handles[msi_idx]);
-                ByteSpinlockGuard g_old(
+                SpinlockGuard g_old(
                     cdt_lock_for_slot(irq_cslots[msi_idx].slot()),
-                    LockRank::Rank6_Cdt, "pci_unbind_old_irq_cdt");
+                    "pci_unbind_old_irq_cdt");
                 irq_cslots[msi_idx].detach_into(old_irq);
             }
             {
-                ByteSpinlockGuard g_new(handler.cdt_lock(), LockRank::Rank6_Cdt, "pci_bind_irq_cdt");
+                SpinlockGuard g_new(handler.cdt_lock(), "pci_bind_irq_cdt");
                 irq_cslots[msi_idx] = IRQHandlerData::create_bound_device_irq(irq_cap, this);
                 if (irq_cslots[msi_idx].is_null()) {
                     err = SYS_ERR_INVALID;

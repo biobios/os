@@ -7,7 +7,7 @@ namespace oz::hardware {
 namespace {
 
 constexpr std::uint16_t COM1_PORT = 0x3f8;
-Spinlock g_serial_lock{LockRank::Rank7_HwLeaf, "serial_hw"};
+Spinlock<LockClass::Serial> g_serial_lock{"serial_hw"};
 bool     g_serial_lock_enabled{false};
 
 void write_char_unlocked(char c) noexcept {

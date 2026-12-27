@@ -23,7 +23,7 @@ struct BdfKey {
 };
 
 struct IommuGroupEntry {
-    mutable Spinlock state_lock_{LockRank::Rank2_ObjectState, "iommu_group_state", LockSubRank::IommuGroup};
+    mutable Spinlock<LockClass::IommuGroupEntry> state_lock_{"iommu_group_state"};
 
     BoundIoasSlot   ioas_cslot{};                   // CapType::BoundIommuGroupIoas
     SendNotifSlot   fault_notif_cslot{};            // CapType::SendNotification (CapRights::NONE)
@@ -43,7 +43,7 @@ struct IommuGroupEntry {
     std::uint16_t   segment{0};
     BdfKey          alias_bdfs[MAX_GROUP_BDFS]{};   // PCIe-to-PCI bridge alias BDFs (seg, sec_bus, 0, 0)
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::IommuGroupEntry>& state_lock() const noexcept { return state_lock_; }
 
     void add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
 

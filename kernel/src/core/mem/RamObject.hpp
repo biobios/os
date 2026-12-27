@@ -34,7 +34,7 @@ private:
     std::atomic<std::uint32_t> live_child_count_{0}; //  4B: 配下生存オブジェクト数（Reset 回収待機用）
     std::uint8_t               slice_depth_{0};      //  1B: Rank 2 sub_rank (親 -> 子)
     bool                       resetting_ OZ_GUARDED_BY(state_lock_){false}; //  1B: reset() 実行中フラグ
-    mutable Spinlock           state_lock_{LockRank::Rank2_ObjectState, "ram_state", 0};
+    mutable Spinlock<LockClass::Ram> state_lock_{"ram_state", 0};
     std::size_t                front_offset_ OZ_GUARDED_BY(state_lock_){0};  //  8B: 先頭側使用済みバイト数
     std::size_t                tail_offset_  OZ_GUARDED_BY(state_lock_){0};  //  8B: 末尾側境界（初期値 = total_bytes_）
 
@@ -50,7 +50,7 @@ private:
         obj->set_owner_ram(this);
         obj->init_ram_member_link();
         {
-            ByteSpinlockGuard g_cdt(children_root_.cdt_lock(), LockRank::Rank6_Cdt, "ram_children_cdt");
+            SpinlockGuard g_cdt(children_root_.cdt_lock(), "ram_children_cdt");
             detail::cdt_insert_child(children_root_.cdt_header(), obj->ram_member_link());
         }
         return obj;
@@ -102,7 +102,7 @@ public:
           phys_base_(phys_base),
           total_bytes_((page_count <= SIZE_MAX / PAGE_SIZE) ? (page_count * PAGE_SIZE) : 0),
           slice_depth_(slice_depth),
-          state_lock_(LockRank::Rank2_ObjectState, "ram_state", slice_depth),
+          state_lock_("ram_state", slice_depth),
           front_offset_(0),
           tail_offset_(total_bytes_) {
         if (page_count > SIZE_MAX / PAGE_SIZE) {
@@ -119,7 +119,7 @@ public:
     RamObject& operator=(RamObject&&) = delete;
     ~RamObject() = default;
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::Ram>& state_lock() const noexcept { return state_lock_; }
     std::uint8_t slice_depth() const noexcept { return slice_depth_; }
     bool is_resetting() const noexcept {
         SpinlockGuard g(state_lock_);
@@ -128,7 +128,7 @@ public:
 
     CdtRoot* children_root_ptr() { return &children_root_; }
     const CdtRoot* children_root_ptr() const { return &children_root_; }
-    ByteSpinlock& children_cdt_lock() noexcept { return children_root_.cdt_lock(); }
+    ByteSpinlockRef<LockClass::CdtRoot> children_cdt_lock() noexcept { return children_root_.cdt_lock(); }
     PhysFrame phys_base() const noexcept { return phys_base_; }
     std::size_t total_bytes() const { return total_bytes_; }
     std::size_t page_count() const { return total_bytes_ / 4096ULL; }

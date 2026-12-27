@@ -53,7 +53,7 @@ struct ShadowedPagingOps {
         }
         Traits::hw_map_entry(hw, idx, target_phys, hw_flags);
         {
-            ByteSpinlockGuard g_cdt(cdt_lock_for_slot(*parent_slot), LockRank::Rank6_Cdt, "shadow_map_cdt");
+            SpinlockGuard g_cdt(cdt_lock_for_slot(*parent_slot), "shadow_map_cdt");
             slots[idx] = parent_slot->create_child_leaf<ShadowData>(
                 Traits::SHADOW_CAP_TYPE, static_cast<std::uint16_t>(idx), std::move(shadow_data));
         }
@@ -70,9 +70,9 @@ struct ShadowedPagingOps {
             if (!Traits::is_shadow_present(*shadow)) {
                 return SYS_ERR_INVALID;
             }
-            ByteSpinlock& cdt_lk = Traits::cdt_lock_for_shadow_data(shadow->data());
+            ByteSpinlockRef<LockClass::CdtRoot> cdt_lk = Traits::cdt_lock_for_shadow_data(shadow->data());
             {
-                ByteSpinlockGuard g_cdt(cdt_lk, LockRank::Rank6_Cdt, "shadow_unmap_cdt");
+                SpinlockGuard g_cdt(cdt_lk, "shadow_unmap_cdt");
                 detail::cdt_unlink_only(shadow->cdt_link());
                 held_ref = shadow->take_data();
                 detail::CdtAccess::clear_fields(shadow);

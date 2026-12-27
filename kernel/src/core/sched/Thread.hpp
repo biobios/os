@@ -60,7 +60,7 @@ static_assert(sizeof(CallNode) == 40, "CallNode size must remain 40 bytes");
 
 class alignas(64) Thread : public ObjectHeader, public CallNode {
 public:
-    mutable Spinlock state_lock_{LockRank::Rank5_Tcb, "tcb_state", 0};
+    mutable Spinlock<LockClass::TCB> state_lock_{"tcb_state"};
 
     std::uint64_t id{0};
     ThreadState state{ThreadState::Runnable};
@@ -142,7 +142,7 @@ public:
     void signal_fault_notif();
     void notify_or_log_fault();
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::TCB>& state_lock() const noexcept { return state_lock_; }
 
     static void on_vspace_cslot_released(Thread* t, PageTableObject* old_pt);
     static void on_fault_ep_cslot_released(Thread* t, Endpoint* old_ep);
@@ -262,8 +262,8 @@ static_assert((__builtin_offsetof(Thread, fpu_state) % 16) == 0,
 inline CapSlot* consume_or_release_recv_placeholder_locked_tcb(
     Thread* tcb, DetachedCapSlot& out_detached) {
     if (!tcb) return nullptr;
-    ByteSpinlockGuard g_ph(
-        tcb->recv_placeholder_root.cdt_lock(), LockRank::Rank6_Cdt, "tcb_placeholder_cdt");
+    SpinlockGuard g_ph(
+        tcb->recv_placeholder_root.cdt_lock(), "tcb_placeholder_cdt");
     CdtLink* node = tcb->recv_placeholder_root.first_child();
     if (!node) return nullptr;
     auto* ph = reinterpret_cast<CapSlot*>(node);

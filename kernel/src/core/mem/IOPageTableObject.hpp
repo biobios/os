@@ -82,7 +82,7 @@ private:
     std::uint32_t         bound_group_count_{0};
     iommu::UniqueDomainId domain_id_{};
     std::uint8_t          level_{1};
-    mutable Spinlock      state_lock_{LockRank::Rank2_ObjectState, "iopt_state", LockSubRank::IOPtBase};
+    mutable Spinlock<LockClass::IOPageTable> state_lock_{"iopt_state", 0};
     ShadowStorage         shadow_{};
 
 public:
@@ -90,7 +90,7 @@ public:
     ~IOPageTableObject();
 
     std::uint8_t level() const { return level_; }
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::IOPageTable>& state_lock() const noexcept { return state_lock_; }
     std::uint16_t domain_id() const { return domain_id_.get(); }
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 

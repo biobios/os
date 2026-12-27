@@ -65,24 +65,24 @@ void SchedNode::detach_callee_link() {
             callee_pin->caller_sched = nullptr;
         }
         if (!callee_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(callee_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_detach_callee_cdt");
+                "sched_detach_callee_cdt");
             callee_cslot.detach_into(old_callee_cslot);
         }
         if (callee_pin->get_bound_caller() == this && !callee_pin->caller_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(callee_pin->caller_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_detach_caller_cdt");
+                "sched_detach_caller_cdt");
             callee_pin->caller_cslot.detach_into(old_caller_cslot);
         }
     } else {
         SpinlockGuard g(state_lock_);
         callee_sched = nullptr;
         if (!callee_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(callee_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_detach_callee_cdt");
+                "sched_detach_callee_cdt");
             callee_cslot.detach_into(old_callee_cslot);
         }
     }
@@ -242,15 +242,15 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
                                  DetachedCapSlot& out_caller) {
         auto pair = lock_two_ordered(c->state_lock_, e->state_lock_);
         if (c->get_bound_callee() == e && !c->callee_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(c->callee_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_unlink_callee_cdt");
+                "sched_unlink_callee_cdt");
             c->callee_cslot.detach_into(out_callee);
         }
         if (e->get_bound_caller() == c && !e->caller_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(
+            SpinlockGuard g_cdt(
                 cdt_lock_for_slot(e->caller_cslot.slot()),
-                LockRank::Rank6_Cdt, "sched_unlink_caller_cdt");
+                "sched_unlink_caller_cdt");
             e->caller_cslot.detach_into(out_caller);
         }
     };

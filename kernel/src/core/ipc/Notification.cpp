@@ -37,7 +37,7 @@ int Notification::bind_parent(CapSlot* parent_slot, NotifMask mask) {
     DeferredSignalList deferred{};
     int err = 0;
     {
-        ByteSpinlockGuard g_src(parent_slot->slot_lock(), LockRank::Rank1_CapSlot, "notif_bind_parent_slot");
+        SpinlockGuard g_src(parent_slot->slot_lock(), "notif_bind_parent_slot");
         if (parent_slot->is_null()) {
             return static_cast<int>(SYS_ERR_INVALID);
         }
@@ -52,11 +52,11 @@ int Notification::bind_parent(CapSlot* parent_slot, NotifMask mask) {
 
         SpinlockGuard g(state_lock_);
         if (!parent_cslot.is_null()) {
-            ByteSpinlockGuard g_old(cdt_lock_for_slot(parent_cslot.slot()), LockRank::Rank6_Cdt, "notif_unbind_parent_cdt");
+            SpinlockGuard g_old(cdt_lock_for_slot(parent_cslot.slot()), "notif_unbind_parent_cdt");
             parent_cslot.detach_into(old_parent);
         }
         {
-            ByteSpinlockGuard g_cdt(parent->cdt_lock(), LockRank::Rank6_Cdt, "notif_bind_parent_cdt");
+            SpinlockGuard g_cdt(parent->cdt_lock(), "notif_bind_parent_cdt");
             parent_cslot = SendNotificationData::create_bound_notif(*parent_ref, mask);
             if (parent_cslot.is_null()) {
                 err = static_cast<int>(SYS_ERR_INVALID);
@@ -76,7 +76,7 @@ int Notification::unbind_parent() {
     {
         SpinlockGuard g(state_lock_);
         if (!parent_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(cdt_lock_for_slot(parent_cslot.slot()), LockRank::Rank6_Cdt, "notif_unbind_parent_cdt");
+            SpinlockGuard g_cdt(cdt_lock_for_slot(parent_cslot.slot()), "notif_unbind_parent_cdt");
             parent_cslot.detach_into(old_parent);
         }
     }
@@ -118,7 +118,7 @@ void Notification::signal(std::uint64_t lo, std::uint64_t hi,
                 {
                     SpinlockGuard g_t(waiter->state_lock());
                     if (!waiter->ipc_wait_cslot.is_null()) {
-                        ByteSpinlockGuard g_cdt(cur_ref->cdt_lock(), LockRank::Rank6_Cdt, "notif_wake_waiter_cdt");
+                        SpinlockGuard g_cdt(cur_ref->cdt_lock(), "notif_wake_waiter_cdt");
                         waiter->ipc_wait_cslot.detach_into(old_wait_cslot);
                     }
                     set_invocation_result_words(waiter, 0, d_lo, d_hi);

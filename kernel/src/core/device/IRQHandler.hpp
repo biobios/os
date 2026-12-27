@@ -29,7 +29,7 @@ public:
     CdtRoot          cdt_root_{};                   // Rank 6 CDT root for this IRQHandler
 
 private:
-    mutable Spinlock state_lock_{LockRank::Rank2_ObjectState, "irq_handler_state", LockSubRank::IRQHandler};
+    mutable Spinlock<LockClass::IRQHandler> state_lock_{"irq_handler_state"};
 
 public:
     SchedDomain      domain{};                      // Embedded execution domain for this IRQ
@@ -54,7 +54,7 @@ public:
     void init(std::uint8_t vec) {
         if (!initialized_) {
             new (&cdt_root_) CdtRoot{};
-            new (&state_lock_) Spinlock(LockRank::Rank2_ObjectState, "irq_handler_state", LockSubRank::IRQHandler);
+            new (&state_lock_) Spinlock<LockClass::IRQHandler>("irq_handler_state");
             new (&virtual_sched) SchedNode();
             new (&irq_notif_cslot) SendNotifSlot{};
             new (&sched_cslot) BoundIrqSchedSlot{};
@@ -96,9 +96,9 @@ public:
         return domain.prev_domain != nullptr || virtual_sched.is_in_chain();
     }
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::IRQHandler>& state_lock() const noexcept { return state_lock_; }
     CdtRoot* cdt_root_ptr() noexcept { return &cdt_root_; }
-    ByteSpinlock& cdt_lock() noexcept {
+    ByteSpinlockRef<LockClass::CdtRoot> cdt_lock() noexcept {
         return cdt_root_.cdt_lock();
     }
 

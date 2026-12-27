@@ -18,7 +18,7 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, PinnedRecei
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             }
             CapSlot* recv_slot = receiver.cdt_parent_slot();
-            ByteSpinlockGuard g_slot(recv_slot->slot_lock(), LockRank::Rank1_CapSlot, "notif_wait_slot");
+            SpinlockGuard g_slot(recv_slot->slot_lock(), "notif_wait_slot");
             SpinlockGuard g_n(notif->state_lock());
             if (notif->has_signals_locked()) {
                 NotifMask m = notif->get_and_clear_value_locked();
@@ -32,7 +32,7 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, PinnedRecei
             ctx->state = ThreadState::BlockedOnNotif;
             ctx->blocking_notif = notif;
             {
-                ByteSpinlockGuard g_cdt(notif->cdt_lock(), LockRank::Rank6_Cdt, "notif_wait_cdt");
+                SpinlockGuard g_cdt(notif->cdt_lock(), "notif_wait_cdt");
                 ctx->ipc_wait_cslot = RecvNotificationData::create_bound_notif_waiter(*slot_ref, ctx);
             }
             notif->add_waiter_locked(ctx);
@@ -70,12 +70,12 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, PinnedRecei
             std::uint64_t mask_lo = args.payload[1];
             std::uint64_t mask_hi = args.payload[2];
             CapSlot* parent_slot = receiver.cdt_parent_slot();
-            ScopedLockSet<ByteSpinlock, 2> g_slots(
-                LockRank::Rank1_CapSlot, "notif_create_send_slots", 0,
-                &parent_slot->slot_lock(), &out.slot->slot_lock());
+            auto g_slots = lock_set_ordered(
+                "notif_create_send_slots",
+                parent_slot->slot_lock(), out.slot->slot_lock());
             if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
             if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            ByteSpinlockGuard g_cdt(notif->cdt_lock(), LockRank::Rank6_Cdt, "notif_create_send_cdt");
+            SpinlockGuard g_cdt(notif->cdt_lock(), "notif_create_send_cdt");
             *out.slot = parent_slot->create_child<SendNotificationData>(
                 req_rights, notif_cap->notification, mask_lo, mask_hi);
             return InvocationOutcome::capAttached();
@@ -114,12 +114,12 @@ InvocationOutcome dispatch_recv_notification_invocation(Thread* ctx, PinnedRecei
 
             const std::uint64_t mask_lo = args.payload[1];
             const std::uint64_t mask_hi = args.payload[2];
-            ScopedLockSet<ByteSpinlock, 2> g_slots(
-                LockRank::Rank1_CapSlot, "notif_derive_send_slots", 0,
-                &in.slot_ptr()->slot_lock(), &out.slot->slot_lock());
+            auto g_slots = lock_set_ordered(
+                "notif_derive_send_slots",
+                in.slot_ptr()->slot_lock(), out.slot->slot_lock());
             if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
             if (in.slot_ptr()->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            ByteSpinlockGuard g_cdt(notif->cdt_lock(), LockRank::Rank6_Cdt, "notif_derive_send_cdt");
+            SpinlockGuard g_cdt(notif->cdt_lock(), "notif_derive_send_cdt");
             *out.slot = in.slot_ptr()->create_child<SendNotificationData>(
                 req_rights, notif_cap->notification, mask_lo, mask_hi);
             return InvocationOutcome::capAttached();
@@ -214,12 +214,12 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, PinnedReceiver&
             }
 
             CapSlot* parent_slot = receiver.cdt_parent_slot();
-            ScopedLockSet<ByteSpinlock, 2> g_slots(
-                LockRank::Rank1_CapSlot, "ep_create_send_slots", 0,
-                &parent_slot->slot_lock(), &out.slot->slot_lock());
+            auto g_slots = lock_set_ordered(
+                "ep_create_send_slots",
+                parent_slot->slot_lock(), out.slot->slot_lock());
             if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
             if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ep_create_send_cdt");
+            SpinlockGuard g_cdt(ep->cdt_lock(), "ep_create_send_cdt");
             *out.slot = parent_slot->create_child<SendEndpointData>(
                 req_rights, recv_cap->endpoint, badge, mode);
             return InvocationOutcome::capAttached();
@@ -256,12 +256,12 @@ InvocationOutcome dispatch_recv_endpoint_invocation(Thread* ctx, PinnedReceiver&
 
             std::uint64_t badge = args.payload[1];
             std::uint64_t mode = parent_send->mode;
-            ScopedLockSet<ByteSpinlock, 2> g_slots(
-                LockRank::Rank1_CapSlot, "ep_derive_send_slots", 0,
-                &in.slot_ptr()->slot_lock(), &out.slot->slot_lock());
+            auto g_slots = lock_set_ordered(
+                "ep_derive_send_slots",
+                in.slot_ptr()->slot_lock(), out.slot->slot_lock());
             if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
             if (in.slot_ptr()->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ep_derive_send_cdt");
+            SpinlockGuard g_cdt(ep->cdt_lock(), "ep_derive_send_cdt");
             *out.slot = in.slot_ptr()->create_child<SendEndpointData>(
                 req_rights, recv_cap->endpoint, badge, mode);
             return InvocationOutcome::capAttached();

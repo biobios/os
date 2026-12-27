@@ -44,7 +44,7 @@ struct PciDeviceEntry {
     std::uintptr_t    config_virt{0};
     IommuGroupEntry*  group{nullptr};
     std::uint64_t     flr_start_tsc{0};
-    mutable Spinlock  state_lock_{LockRank::Rank2_ObjectState, "pci_device_state", LockSubRank::PciDevice};
+    mutable Spinlock<LockClass::PciDeviceEntry> state_lock_{"pci_device_state"};
     PciBarInfo        bars[6]{};
 
     std::atomic<std::uint32_t> ref_count{0};
@@ -95,7 +95,7 @@ struct PciDeviceEntry {
 
     bool is_msix_table_valid() const;
 
-    Spinlock& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::PciDeviceEntry>& state_lock() const noexcept { return state_lock_; }
 
     void add_ref();
     void release();
