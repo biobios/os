@@ -13,7 +13,7 @@ namespace oz {
 namespace {
 
 struct CpuTableShadowTraits {
-    using Body       = PageTableObject::TableBody;
+    using Owner      = PageTableObject;
     using HwTable    = PageTable;
     using HwFlags    = PageFlags;
     using Shadow     = PageTableObject::TableShadow;
@@ -24,6 +24,10 @@ struct CpuTableShadowTraits {
 
     static bool is_shadow_present(const Shadow& s) { return s.is_pt_table_shadow(); }
     static bool is_shadow_link(const CdtLink* link) { return link->is_pt_table_shadow(); }
+    static Owner* owner_from_shadow_node(Shadow* node, std::size_t idx) {
+        return PageTableObject::from_table_shadow(node, idx);
+    }
+    static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         (*hw)[idx].set(target_phys, flags);
     }
@@ -36,17 +40,21 @@ struct CpuTableShadowTraits {
 };
 
 struct CpuFrameShadowTraits {
-    using Body       = PageTableObject::FrameBody;
+    using Owner      = PageTableObject;
     using HwTable    = PageTable;
     using HwFlags    = PageFlags;
     using Shadow     = PageTableObject::FrameShadow;
-    using ShadowData = RefPtr<PciDeviceEntry>;
+    using ShadowData = FrameOwnerRef;
 
     static constexpr CapType     SHADOW_CAP_TYPE = CapType::PtFrameShadow;
     static constexpr std::size_t ENTRY_COUNT     = PageTable::ENTRY_COUNT;
 
     static bool is_shadow_present(const Shadow& s) { return s.is_pt_frame_shadow(); }
     static bool is_shadow_link(const CdtLink* link) { return link->is_pt_frame_shadow(); }
+    static Owner* owner_from_shadow_node(Shadow* node, std::size_t idx) {
+        return PageTableObject::from_frame_shadow(node, idx);
+    }
+    static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         (*hw)[idx].set(target_phys, flags);
     }
@@ -59,6 +67,26 @@ struct CpuFrameShadowTraits {
 };
 
 } // namespace
+
+PageTableObject* PageTableObject::from_table_shadow(TableShadow* node, std::size_t idx) noexcept {
+    TableShadow* base = node - idx;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+    constexpr std::size_t off = __builtin_offsetof(PageTableObject, shadow_);
+#pragma GCC diagnostic pop
+    return std::launder(reinterpret_cast<PageTableObject*>(
+        reinterpret_cast<std::uintptr_t>(base) - off));
+}
+
+PageTableObject* PageTableObject::from_frame_shadow(FrameShadow* node, std::size_t idx) noexcept {
+    FrameShadow* base = node - idx;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+    constexpr std::size_t off = __builtin_offsetof(PageTableObject, shadow_);
+#pragma GCC diagnostic pop
+    return std::launder(reinterpret_cast<PageTableObject*>(
+        reinterpret_cast<std::uintptr_t>(base) - off));
+}
 
 void mark_tlb_flush_pending() {
     get_cpu_local().tlb_flush_pending = true;
@@ -76,17 +104,17 @@ PageTableObject::PageTableObject(PhysFrame hw_phys, std::uint8_t level)
     : ObjectHeader(KernelObjectKind::PageTableObject),
       hw_phys_(hw_phys),
       level_(level) {
+    PageTable* hw = std::construct_at(phys_to_virt<PageTable>(hw_phys_));
+    hw->clear();
     if (level_ == 1) {
-        auto* b = std::construct_at(phys_to_virt<FrameBody>(hw_phys_));
-        b->hw.clear();
+        std::construct_at(&shadow_.frame_slots);
     } else {
-        auto* b = std::construct_at(phys_to_virt<TableBody>(hw_phys_));
-        b->hw.clear();
+        std::construct_at(&shadow_.table_slots);
         if (level_ == 4) {
             PageTable* master = getMasterPML4();
             if (master) {
                 for (std::size_t i = 256; i < 512; ++i) {
-                    b->hw[i] = (*master)[i];
+                    (*hw)[i] = (*master)[i];
                 }
             }
         }
@@ -96,16 +124,17 @@ PageTableObject::PageTableObject(PhysFrame hw_phys, std::uint8_t level)
 PageTableObject::~PageTableObject() {
     if (level_ == 4) {
         evict_pml4_from_cr3();
-        PageTable& hw = table_body()->hw;
+        PageTable* hw = hw_table();
         for (std::size_t i = 256; i < 512; ++i) {
-            hw[i].clear();
+            (*hw)[i].clear();
         }
     }
     if (level_ == 1) {
-        std::destroy_at(frame_body());
+        std::destroy_at(&shadow_.frame_slots);
     } else {
-        std::destroy_at(table_body());
+        std::destroy_at(&shadow_.table_slots);
     }
+    std::destroy_at(hw_table());
 }
 
 void PageTableObject::evict_pml4_from_cr3() {
@@ -130,7 +159,7 @@ int PageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
     PageFlags pflags = PageFlags::Present | PageFlags::User | PageFlags::Writable;
 
     return ShadowedPagingOps<CpuTableShadowTraits>::map_shadow_entry(
-        &table_body()->hw, table_shadow_slots(), valid_idx,
+        hw_table(), table_shadow_slots(), valid_idx,
         child_pt->phys_addr(), pflags, child_slot, child->self_pt);
 }
 
@@ -148,7 +177,7 @@ int PageTableObject::map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uin
     }
     if (page_offset >= frame->page_count) return SYS_ERR_INVALID;
 
-    PageTable* hw = &frame_body()->hw;
+    PageTable* hw = hw_table();
     FrameShadow* slots = frame_shadow_slots();
     if (ShadowedPagingOps<CpuFrameShadowTraits>::is_occupied(hw, slots, valid_idx)) {
         return SYS_ERR_BUSY;
@@ -184,8 +213,12 @@ int PageTableObject::map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uin
         return SYS_ERR_INVALID;
     }
 
+    FrameOwnerRef owner_ref = frame->owner_device
+        ? FrameOwnerRef(frame->owner_device)
+        : (frame->owner_ram ? FrameOwnerRef(frame->owner_ram) : FrameOwnerRef{});
+
     return ShadowedPagingOps<CpuFrameShadowTraits>::map_shadow_entry(
-        hw, slots, valid_idx, target_phys, pflags, frame_slot, frame->owner_device);
+        hw, slots, valid_idx, target_phys, pflags, frame_slot, std::move(owner_ref));
 }
 
 int PageTableObject::unmap_entry(std::size_t idx) {

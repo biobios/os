@@ -141,18 +141,18 @@ namespace oz {
             LC_CHECK_FALSE(root.first_child() != nullptr || !surviving_child.is_null_node());
         }
 
-        // 12f. CdtLeaf<RefPtr<PciDeviceEntry>> move, siblings, move-assign, self-move & RAII
+        // 12f. CdtLeaf<FrameOwnerRef> move, siblings, move-assign, self-move & RAII
         {
             PciDeviceEntry dev_a{}, dev_b{};
             dev_a.add_ref(); // ref_count = 1
             dev_b.add_ref(); // ref_count = 1
             {
                 CdtRoot root{};
-                // aux >= 512 keeps shadow release from touching hw_from_shadow_node outside ShadowedTableBody
-                auto leaf1 = root.create_child_leaf<RefPtr<PciDeviceEntry>>(
-                    CapType::PtFrameShadow, 512, retain_embedded(&dev_a));
-                auto leaf2 = root.create_child_leaf<RefPtr<PciDeviceEntry>>(
-                    CapType::PtFrameShadow, 513, retain_embedded(&dev_b));
+                // aux >= 512 keeps shadow release from touching from_frame_shadow outside PageTableObject
+                auto leaf1 = root.create_child_leaf<FrameOwnerRef>(
+                    CapType::PtFrameShadow, 512, FrameOwnerRef(retain_embedded(&dev_a)));
+                auto leaf2 = root.create_child_leaf<FrameOwnerRef>(
+                    CapType::PtFrameShadow, 513, FrameOwnerRef(retain_embedded(&dev_b)));
                 LC_CHECK_FALSE(dev_a.ref_count != 2 || dev_b.ref_count != 2);
                 LC_CHECK_FALSE(root.first_child() != leaf2.cdt_link() || leaf2.next_sibling() != leaf1.cdt_link());
 
@@ -162,19 +162,19 @@ namespace oz {
                 LC_CHECK_FALSE(root.first_child() != leaf2_m.cdt_link() || leaf2_m.next_sibling() != leaf1.cdt_link());
                 LC_CHECK_FALSE(!leaf2_m.prev_is_parent() || leaf2_m.prev_as_parent() != root.cdt_header());
                 LC_CHECK_FALSE(!leaf1.prev_is_sibling() || leaf1.prev_as_sibling() != leaf2_m.cdt_link());
-                LC_CHECK_FALSE(leaf2_m.data() != &dev_b || dev_b.ref_count != 2);
+                LC_CHECK_FALSE(leaf2_m.data().device() != &dev_b || dev_b.ref_count != 2);
 
                 // Self move-assignment
                 auto& self_leaf = leaf2_m;
                 leaf2_m = static_cast<PageTableObject::FrameShadow&&>(self_leaf);
-                LC_CHECK_FALSE(!leaf2_m.is_pt_frame_shadow() || leaf2_m.data() != &dev_b || dev_b.ref_count != 2);
+                LC_CHECK_FALSE(!leaf2_m.is_pt_frame_shadow() || leaf2_m.data().device() != &dev_b || dev_b.ref_count != 2);
 
                 // Move-assign leaf1 (dev_a) onto leaf2_m (dev_b): releases dev_b, keeps dev_a
                 leaf2_m = std::move(leaf1);
                 LC_CHECK_FALSE(dev_b.ref_count != 1 || dev_a.ref_count != 2);
                 LC_CHECK_FALSE(!leaf1.is_null_node() || leaf1.data() != nullptr);
                 LC_CHECK_FALSE(root.first_child() != leaf2_m.cdt_link() || leaf2_m.next_sibling() != nullptr);
-                LC_CHECK_FALSE(leaf2_m.data() != &dev_a || leaf2_m.pt_shadow_index() != 512);
+                LC_CHECK_FALSE(leaf2_m.data().device() != &dev_a || leaf2_m.pt_shadow_index() != 512);
             }
             LC_CHECK_FALSE(dev_a.ref_count != 1 || dev_b.ref_count != 1);
         }
@@ -209,7 +209,7 @@ namespace oz {
 
             CdtParentPtr p_node(&child);
             auto grandchild = p_node.create_child_node(CapType::RamRoot);
-            auto leaf = p_node.create_child_leaf<RefPtr<PciDeviceEntry>>(CapType::PtFrameShadow, 515, {});
+            auto leaf = p_node.create_child_leaf<FrameOwnerRef>(CapType::PtFrameShadow, 515, {});
             LC_CHECK_FALSE(grandchild.resolve_parent() != child.cdt_header() || leaf.resolve_parent() != child.cdt_header());
             LC_CHECK_FALSE(child.first_child() != leaf.cdt_link() || leaf.next_sibling() != grandchild.cdt_link());
             LC_CHECK_FALSE(leaf.pt_shadow_index() != 515);

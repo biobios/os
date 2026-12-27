@@ -1,6 +1,7 @@
 #include "core/cap/Capability.hpp"
 #include "core/cap/CapOperations.hpp"
 #include "core/cap/CNode.hpp"
+#include "core/device/DeviceManager.hpp"
 #include "core/device/IRQHandler.hpp"
 #include "core/device/IommuGroup.hpp"
 #include "core/device/PciDevice.hpp"
@@ -9,6 +10,7 @@
 #include "core/mem/IOPageTableObject.hpp"
 #include "core/mem/PageTableObject.hpp"
 #include "core/mem/RamObject.hpp"
+#include "core/sched/CpuLocal.hpp"
 #include "core/sched/SchedNode.hpp"
 #include "core/sched/Thread.hpp"
 #include <memory>
@@ -16,9 +18,208 @@
 
 namespace oz {
 
+namespace {
+
+CdtRoot g_ioport_cdt_root{};
+CdtRoot g_boot_frame_cdt_root{};
+
+} // namespace
+
+CdtRoot* ioport_cdt_root_ptr() noexcept {
+    return &g_ioport_cdt_root;
+}
+
+CdtRoot* boot_frame_cdt_root_ptr() noexcept {
+    return &g_boot_frame_cdt_root;
+}
+
+CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept {
+    switch (slot.type()) {
+        case CapType::Null:
+            return nullptr;
+        case CapType::Frame:
+            if (const auto* f = slot.as<FrameData>()) {
+                if (f->owner_ram) return f->owner_ram->children_root_ptr();
+                if (f->owner_device) return DeviceManager::instance().device_cdt_root_ptr();
+            }
+            return &g_boot_frame_cdt_root;
+        case CapType::PageTable:
+        case CapType::VSpace:
+            if (const auto* pt = slot.as<PageTableData>(); pt && pt->self_pt) {
+                return pt->self_pt->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::IOPageTable:
+            if (const auto* iopt = slot.as<IOPageTableData>(); iopt && iopt->table) {
+                return iopt->table->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::Ram:
+            if (const auto* r = slot.as<RamData>(); r && r->ram) {
+                return r->ram->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::CNode:
+            if (const auto* cn = slot.as<CNodeData>(); cn && cn->cnode) {
+                return cn->cnode->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::TCB:
+            if (const auto* t = slot.as<TcbData>(); t && t->tcb) {
+                return t->tcb->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::RecvEndpoint:
+            if (const auto* ep = slot.as<RecvEndpointData>(); ep && ep->endpoint) {
+                return ep->endpoint->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::SendEndpoint:
+            if (const auto* ep = slot.as<SendEndpointData>(); ep && ep->endpoint) {
+                return ep->endpoint->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::RecvNotification:
+            if (const auto* n = slot.as<RecvNotificationData>(); n && n->notification) {
+                return n->notification->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::SendNotification:
+            if (const auto* n = slot.as<SendNotificationData>(); n && n->notification) {
+                return n->notification->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::SchedNode:
+            if (const auto* s = slot.as<SchedNodeData>(); s && s->sched_node) {
+                return s->sched_node->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::IRQHandler:
+            if (const auto* ih = slot.as<IRQHandlerData>(); ih && ih->handler) {
+                return ih->handler->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::IOPort:
+            return &g_ioport_cdt_root;
+        case CapType::DeviceControl:
+        case CapType::IommuGroup:
+        case CapType::Device:
+            return DeviceManager::instance().device_cdt_root_ptr();
+        case CapType::Placeholder:
+            if (const auto* ph = slot.as<PlaceholderData>(); ph && ph->owner_thread) {
+                return &ph->owner_thread->recv_placeholder_root;
+            }
+            return nullptr;
+        case CapType::BoundThreadVSpace:
+            if (const auto* b = slot.as<BoundVSpaceData>(); b && b->self_pt) {
+                return b->self_pt->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundThreadFaultEp:
+            if (const auto* b = slot.as<BoundFaultEpData>(); b && b->endpoint) {
+                return b->endpoint->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundThreadOwnSched:
+            if (const auto* b = slot.as<BoundOwnSchedData>(); b && b->sched_node) {
+                return b->sched_node->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundSchedCallee:
+            if (const auto* b = slot.as<BoundCalleeSchedData>(); b && b->sched_node) {
+                return b->sched_node->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundSchedCaller:
+            if (const auto* b = slot.as<BoundCallerSchedData>(); b && b->sched_node) {
+                return b->sched_node->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundSchedTcb:
+            if (const auto* b = slot.as<BoundSchedTcbData>(); b && b->thread) {
+                return b->thread->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundIrqSched:
+            if (const auto* b = slot.as<BoundIrqSchedData>(); b && b->sched_node) {
+                return b->sched_node->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundIommuGroupIoas:
+            if (const auto* b = slot.as<BoundIoasData>(); b && b->table) {
+                return b->table->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundDeviceIrq:
+            if (const auto* b = slot.as<BoundDeviceIrqData>(); b && b->handler) {
+                return b->handler->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundSendWaiter:
+            if (const auto* b = slot.as<BoundSendWaiterData>(); b && b->endpoint) {
+                return b->endpoint->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundRecvWaiter:
+            if (const auto* b = slot.as<BoundRecvWaiterData>(); b && b->endpoint) {
+                return b->endpoint->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::BoundNotifWaiter:
+            if (const auto* b = slot.as<BoundNotifWaiterData>(); b && b->notification) {
+                return b->notification->cdt_root_ptr();
+            }
+            return nullptr;
+        case CapType::PtTableShadow:
+        case CapType::PtFrameShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+        case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
+            kernel_panic("cdt_root_for_slot: internal CDT node reached CapSlot lookup");
+    }
+    return nullptr;
+}
+
+ByteSpinlock& cdt_lock_for_slot(const CapSlot& slot) noexcept {
+    CdtRoot* root = cdt_root_for_slot(slot);
+    if (!root) {
+        kernel_panic("cdt_lock_for_slot: null CdtRoot");
+    }
+    return root->cdt_lock();
+}
+
+void ram_member_link_release(CdtLink* link) {
+    if (!link || !link->is_ram_member()) return;
+    ObjectHeader* obj = ObjectHeader::from_ram_member_link(link);
+    detail::cdt_clear_link_fields(link);
+    if (!obj || !obj->try_add_ref()) {
+        return;
+    }
+    {
+        ByteSpinlockGuard g_cdt(obj->cdt_lock(), LockRank::Rank6_Cdt, "obj_cdt");
+        detail::cdt_splice_children_to_revoke_root(obj->cdt_root_ptr()->cdt_header());
+    }
+    if (obj->kind() == KernelObjectKind::RamObject) {
+        auto* child_ram = static_cast<RamObject*>(obj);
+        ByteSpinlockGuard g_children(child_ram->children_root_ptr()->cdt_lock(), LockRank::Rank6_Cdt, "ram_children_cdt");
+        detail::cdt_splice_children_to_revoke_root(child_ram->children_root_ptr()->cdt_header());
+    }
+    obj->release();
+}
+
 void destroy_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     RamObject* owner_ram = obj->owner_ram();
+    if (owner_ram) {
+        CdtLink* mlink = obj->ram_member_link();
+        if (mlink->is_linked() || !mlink->is_null_node()) {
+            ByteSpinlockGuard g_children(owner_ram->children_root_ptr()->cdt_lock(), LockRank::Rank6_Cdt, "ram_children_cdt");
+            detail::cdt_unlink_only(mlink);
+            detail::cdt_clear_link_fields(mlink);
+        }
+    }
     switch (obj->kind()) {
         case KernelObjectKind::RamObject:
             std::destroy_at(static_cast<RamObject*>(obj));
@@ -47,6 +248,7 @@ void destroy_dead_object(ObjectHeader* obj) {
     }
     if (owner_ram) {
         owner_ram->on_child_destroyed();
+        owner_ram->release();
     }
 }
 
@@ -183,6 +385,8 @@ void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             kernel_panic("move_slot_data: internal CDT node reached CapSlot move");
     }
 }
@@ -240,6 +444,8 @@ bool copy_pinned_data(CapType type, std::byte* dst, const CapSlot& src) noexcept
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             return false;
     }
     return false;
@@ -284,6 +490,8 @@ void destroy_moved_pinned_data(CapType type, std::byte* raw) noexcept {
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             kernel_panic("destroy_moved_pinned_data: non-user CapType in PinnedCap");
     }
 }
@@ -405,6 +613,8 @@ std::optional<CapSlot> clone_slot_as_child(
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             kernel_panic("clone_slot_as_child: internal CDT node reached CapSlot copy");
     }
     return std::nullopt;
@@ -667,6 +877,8 @@ void release_cap_slot_node(CdtNode* node) {
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             kernel_panic("release_cap_slot_node: internal CDT node reached CapSlot path");
     }
 }

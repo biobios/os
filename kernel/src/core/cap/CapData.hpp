@@ -42,14 +42,15 @@ struct FrameData {
     std::uint32_t          page_count{0};    // 4 bytes: contiguous 4KB page count
     std::uint32_t          frame_flags{0};   // 4 bytes: bit0 = FRAME_FLAG_IS_DEVICE
     RefPtr<PciDeviceEntry> owner_device{};   // 8 bytes: BAR Frame owner device (nullptr for RAM/FB)
-    std::uint64_t          reserved{0};      // 8 bytes
+    RefPtr<RamObject>      owner_ram{};      // 8 bytes: parent RamObject (nullptr for BAR/boot frames)
 
     FrameData(std::uintptr_t phys, std::uint32_t pages, std::uint32_t flags = 0,
-              RefPtr<PciDeviceEntry> owner = {}) noexcept
+              RefPtr<PciDeviceEntry> owner = {}, RefPtr<RamObject> ram = {}) noexcept
         : phys_base(phys),
           page_count(pages),
           frame_flags(flags),
-          owner_device(std::move(owner)) {}
+          owner_device(std::move(owner)),
+          owner_ram(std::move(ram)) {}
 
     FrameData(const FrameData&)            = default;
     FrameData(FrameData&&) noexcept        = default;

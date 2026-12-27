@@ -51,20 +51,23 @@ namespace oz {
 
         PhysFrame fphys{};
         LC_CHECK_FALSE(!sub_ram->alloc_back_pages(1, fphys));
-        CapSlot frame_in_sub = CapSlot::create<FrameData>(sub_ram->children_root_ptr(), CapRights::ALL, fphys.raw(), 1u);
+        CapSlot frame_in_sub = CapSlot::create<FrameData>(
+            sub_ram->children_root_ptr(), CapRights::ALL, fphys.raw(), 1u, 0u,
+            RefPtr<PciDeviceEntry>{}, ref_from_this(sub_ram));
 
         // Delete original sub_cap1: sub_ram stays alive via sub_cap2
         sub_cap1.reset();
         LC_CHECK_FALSE(!sub_cap1.is_null() || sub_cap2.is_null());
-        LC_CHECK_FALSE(sub_ram->get_ref_count() != 1);
+        // sub_ram ref_count: test_ram RamMember (+0, owned via live_child_count), sub_cap2 (+1), frame_in_sub.owner_ram (+1)
+        LC_CHECK_FALSE(sub_ram->get_ref_count() != 2);
 
-        // Delete last sub_cap2: sub_ram's surviving children reparent to test_ram
+        // Delete last sub_cap2: sub_ram stays alive while frame_in_sub holds owner_ram
         sub_cap2.reset();
         LC_CHECK_FALSE(!sub_cap2.is_null());
         LC_CHECK_FALSE(frame_in_sub.is_null());
-        LC_CHECK_FALSE(frame_in_sub.cdt().resolve_parent() != test_ram->children_root_ptr()->cdt_header());
+        LC_CHECK_FALSE(sub_ram->get_ref_count() != 1);
 
-        // test_ram->reset() collects frame_in_sub cleanly
+        // test_ram->reset() cascades through sub_ram's RamMember -> children_root_ -> frame_in_sub
         test_ram->reset();
         LC_CHECK_FALSE(!frame_in_sub.is_null());
         LC_CHECK_FALSE(test_ram->front_offset() != 0 || test_ram->remaining_pages() != 32);
@@ -143,7 +146,8 @@ namespace oz {
         LC_CHECK_FALSE(pt->get_ref_count() != 1);
         LC_CHECK_FALSE(pd->table_shadow_slots()[10].is_pt_table_shadow());
 
-        // Destroy pd, pt, f_copy via test_ram->reset()
+        // Destroy pd, pt, f_copy via test_ram->reset() (release stack pml4_ref first!)
+        pml4_ref.reset();
         CapSlot pd_cap = CapSlot::create<PageTableData>(test_ram->children_root_ptr(), CapType::PageTable, CapRights::ALL, std::move(pd_ref));
         test_ram->reset();
         LC_CHECK_FALSE(!pd_cap.is_null() || !pt_cap_copy.is_null() || !f_copy.is_null());

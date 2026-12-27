@@ -419,9 +419,11 @@ enum class CapType : std::uint8_t {
     BoundSchedTcb       = 31, // カーネル内部専用: SchedNode::tcb_cslot
     PtTableShadow       = 0xF0, // カーネル内部専用: L2〜L4 PageTableObject::table_shadow_slots()
     RamRoot         = 0xF1, // カーネル内部専用: RamObject::children_root_
-    IoPtShadow      = 0xF2, // カーネル内部専用: IOPageTableObject::shadow_slots()
+    IoPtShadow      = 0xF2, // カーネル内部専用: L2〜L4 IOPageTableObject::table_shadow_slots()
     PtFrameShadow   = 0xF3, // カーネル内部専用: L1 PageTableObject::frame_shadow_slots()
     CdtRoot         = 0xF4, // カーネル内部専用: 親・兄弟を持たない純粋ルートアンカー
+    RamMember       = 0xF5, // カーネル内部専用: ObjectHeader::ram_member_link_
+    IoPtFrameShadow = 0xF6, // カーネル内部専用: L1 IOPageTableObject::frame_shadow_slots()
 };
 
 inline constexpr std::uint8_t CAP_TYPE_INTERNAL_BASE = 0xF0;
@@ -451,6 +453,8 @@ inline constexpr bool is_internal_cap_type(CapType t) {
         case CapType::IoPtShadow:
         case CapType::PtFrameShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             return true;
         case CapType::Null:
         case CapType::Ram:

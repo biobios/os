@@ -162,4 +162,131 @@ static_assert(sizeof(RefPtr<RamObject>) == 8 &&
               __is_standard_layout(RefPtr<RamObject>),
               "RefPtr<T> must be 8 bytes, 8B aligned, and standard-layout");
 
+// Tagged 8-byte RAII owner handle for L1 PageTableObject / IOPageTableObject FrameShadow.
+//   tagged_ == 0               -> ownerless (boot/firmware frame)
+//   (tagged_ & 1) == 0 && != 0 -> RefPtr<RamObject>
+//   (tagged_ & 1) == 1         -> RefPtr<PciDeviceEntry>
+class alignas(8) FrameOwnerRef {
+private:
+    static constexpr std::uintptr_t TAG_DEVICE = 1u;
+    static constexpr std::uintptr_t PTR_MASK   = ~std::uintptr_t{1u};
+
+    std::uintptr_t tagged_{0};
+
+    void add_ref_current() noexcept {
+        if (tagged_ == 0) return;
+        if ((tagged_ & TAG_DEVICE) != 0) {
+            RefTraits<PciDeviceEntry>::add_ref(reinterpret_cast<PciDeviceEntry*>(tagged_ & PTR_MASK));
+        } else {
+            RefTraits<RamObject>::add_ref(reinterpret_cast<RamObject*>(tagged_));
+        }
+    }
+
+    static void release_raw(std::uintptr_t raw) noexcept {
+        if (raw == 0) return;
+        if ((raw & TAG_DEVICE) != 0) {
+            RefTraits<PciDeviceEntry>::release(reinterpret_cast<PciDeviceEntry*>(raw & PTR_MASK));
+        } else {
+            RefTraits<RamObject>::release(reinterpret_cast<RamObject*>(raw));
+        }
+    }
+
+public:
+    constexpr FrameOwnerRef() noexcept = default;
+    constexpr FrameOwnerRef(std::nullptr_t) noexcept : tagged_(0) {}
+
+    explicit FrameOwnerRef(RefPtr<RamObject> ram) noexcept {
+        if (ram) {
+            RamObject* p = ram.get();
+            RefTraits<RamObject>::add_ref(p);
+            const auto addr = reinterpret_cast<std::uintptr_t>(p);
+            if ((addr & TAG_DEVICE) != 0) {
+                kernel_panic("FrameOwnerRef: unaligned RamObject pointer");
+            }
+            tagged_ = addr;
+        }
+    }
+
+    explicit FrameOwnerRef(RefPtr<PciDeviceEntry> dev) noexcept {
+        if (dev) {
+            PciDeviceEntry* p = dev.get();
+            RefTraits<PciDeviceEntry>::add_ref(p);
+            const auto addr = reinterpret_cast<std::uintptr_t>(p);
+            if ((addr & TAG_DEVICE) != 0) {
+                kernel_panic("FrameOwnerRef: unaligned PciDeviceEntry pointer");
+            }
+            tagged_ = addr | TAG_DEVICE;
+        }
+    }
+
+    FrameOwnerRef(const FrameOwnerRef& other) noexcept : tagged_(other.tagged_) {
+        add_ref_current();
+    }
+
+    FrameOwnerRef(FrameOwnerRef&& other) noexcept : tagged_(other.tagged_) {
+        other.tagged_ = 0;
+    }
+
+    FrameOwnerRef& operator=(const FrameOwnerRef& other) noexcept {
+        if (this != &other) {
+            const std::uintptr_t old = tagged_;
+            tagged_ = other.tagged_;
+            add_ref_current();
+            release_raw(old);
+        }
+        return *this;
+    }
+
+    FrameOwnerRef& operator=(FrameOwnerRef&& other) noexcept {
+        if (this != &other) {
+            const std::uintptr_t old = tagged_;
+            tagged_ = other.tagged_;
+            other.tagged_ = 0;
+            release_raw(old);
+        }
+        return *this;
+    }
+
+    FrameOwnerRef& operator=(std::nullptr_t) noexcept {
+        reset();
+        return *this;
+    }
+
+    ~FrameOwnerRef() {
+        reset();
+    }
+
+    void reset() noexcept {
+        if (tagged_ != 0) {
+            const std::uintptr_t old = tagged_;
+            tagged_ = 0;
+            release_raw(old);
+        }
+    }
+
+    bool is_null() const noexcept { return tagged_ == 0; }
+    bool is_ram() const noexcept { return tagged_ != 0 && (tagged_ & TAG_DEVICE) == 0; }
+    bool is_device() const noexcept { return (tagged_ & TAG_DEVICE) != 0; }
+    explicit constexpr operator bool() const noexcept { return tagged_ != 0; }
+
+    RamObject* ram() const noexcept {
+        return is_ram() ? reinterpret_cast<RamObject*>(tagged_) : nullptr;
+    }
+
+    PciDeviceEntry* device() const noexcept {
+        return is_device() ? reinterpret_cast<PciDeviceEntry*>(tagged_ & PTR_MASK) : nullptr;
+    }
+
+    friend constexpr bool operator==(const FrameOwnerRef& a, const FrameOwnerRef& b) noexcept {
+        return a.tagged_ == b.tagged_;
+    }
+    friend constexpr bool operator==(const FrameOwnerRef& a, std::nullptr_t) noexcept {
+        return a.tagged_ == 0;
+    }
+};
+static_assert(sizeof(FrameOwnerRef) == 8 &&
+              alignof(FrameOwnerRef) == 8 &&
+              __is_standard_layout(FrameOwnerRef),
+              "FrameOwnerRef must be 8 bytes, 8B aligned, and standard-layout");
+
 } // namespace oz

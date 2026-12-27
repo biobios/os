@@ -11,7 +11,7 @@ namespace oz {
 
 template <typename Traits>
 struct ShadowedPagingOps {
-    using Body       = typename Traits::Body;
+    using Owner      = typename Traits::Owner;
     using HwTable    = typename Traits::HwTable;
     using HwFlags    = typename Traits::HwFlags;
     using Shadow     = typename Traits::Shadow;
@@ -56,7 +56,8 @@ struct ShadowedPagingOps {
         [[maybe_unused]] ShadowData held_ref = node->take_data();
 
         if (idx < Traits::ENTRY_COUNT) {
-            HwTable* hw = Body::hw_from_shadow_node(node, idx);
+            Owner* owner = Traits::owner_from_shadow_node(node, idx);
+            HwTable* hw = Traits::hw_from_owner(owner);
             Traits::hw_unmap_entry(hw, idx);
         }
 

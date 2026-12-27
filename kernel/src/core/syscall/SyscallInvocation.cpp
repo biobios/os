@@ -66,6 +66,8 @@ InvocationOutcome dispatch_kernel_invocation(Thread* cur, PinnedReceiver& receiv
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             kernel_panic("dispatch_kernel_invocation: internal CDT node reached invocation");
     }
     return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));

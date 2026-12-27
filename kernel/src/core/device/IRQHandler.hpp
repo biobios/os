@@ -14,6 +14,7 @@ namespace oz {
 // temporarily from virtual_sched (V_IRQ) to a bound user SchedNode (S).
 class IRQHandler {
 public:
+    CdtRoot           cdt_root_{};                  // Rank 6 CDT root for this IRQHandler
     SchedNode         virtual_sched{};              // Embedded virtual IRQ SchedNode (cumulative budget & exhaustion notif)
     SchedDomain       domain{};                     // Embedded execution domain for this IRQ
     SendNotifSlot     irq_notif_cslot{};            // CDT-participating event Notification binding
@@ -44,6 +45,7 @@ public:
 
     void init(std::uint8_t vec) {
         if (!initialized_) {
+            new (&cdt_root_) CdtRoot{};
             new (&virtual_sched) SchedNode();
             new (&irq_notif_cslot) SendNotifSlot{};
             new (&sched_cslot) BoundIrqSchedSlot{};
@@ -83,6 +85,11 @@ public:
 
     bool is_domain_active() const {
         return domain.prev_domain != nullptr || virtual_sched.is_in_chain();
+    }
+
+    CdtRoot* cdt_root_ptr() noexcept { return &cdt_root_; }
+    ByteSpinlock& cdt_lock() noexcept {
+        return cdt_root_.cdt_lock();
     }
 
     std::uint8_t get_vector() const { return vector; }

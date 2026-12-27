@@ -21,6 +21,11 @@ public:
     IommuGroupEntry* find_group_by_bdf(std::uint16_t segment, std::uint16_t source_id);
     PciDeviceEntry*  find_device_by_segment_bdf(std::uint32_t segment_bdf);
 
+    CdtRoot* device_cdt_root_ptr() noexcept { return &device_cdt_root_; }
+    ByteSpinlock& device_cdt_lock() noexcept {
+        return device_cdt_root_.cdt_lock();
+    }
+
 private:
     DeviceManager() = default;
 
@@ -28,6 +33,7 @@ private:
     // - Post-boot read-only: array topology (groups_/devices_ slots, device_count_, group_count_, initialized_).
     // - Runtime-mutable: per-entry mutable state inside IommuGroupEntry/PciDeviceEntry
     //   (protected by Rank 2 object locks in Issue 0140).
+    CdtRoot         device_cdt_root_{};
     IommuGroupEntry groups_[MAX_IOMMU_GROUPS]{};
     PciDeviceEntry  devices_[MAX_PCI_DEVICES]{};
     std::size_t     device_count_{0};

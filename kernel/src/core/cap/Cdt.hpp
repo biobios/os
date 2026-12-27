@@ -39,6 +39,8 @@ struct CdtAccess {
 void pt_table_shadow_release(CdtLink* link);
 void pt_frame_shadow_release(CdtLink* link);
 void io_pt_shadow_release(CdtLink* link);
+void io_pt_frame_shadow_release(CdtLink* link);
+void ram_member_link_release(CdtLink* link);
 void release_cap_slot_node(CdtNode* node);
 void release_dead_object(ObjectHeader* obj);
 void destroy_dead_object(ObjectHeader* obj);
@@ -94,47 +96,12 @@ constexpr bool is_bound_cap_type(CapType t) noexcept {
         case CapType::IoPtShadow:
         case CapType::PtFrameShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             return false;
     }
     return false;
 }
-
-struct ObjectHeader {
-    ObjectHeader*                 next_dead_{nullptr}; // 8B: 破棄キュー次ノード（タグなし純粋ポインタ）
-    RamObject*                    owner_ram_{nullptr}; // 8B: 親 RamObject（Reset 回収待機用）
-    std::atomic<std::uint32_t>    ref_count_{1};       // 4B: アトミック参照カウント
-    KernelObjectKind              kind_{};             // 1B: 生存中・破棄中とも有効なオブジェクト種別
-    [[maybe_unused]] std::uint8_t pad_[3]{0};          // 3B: 明示パディング
-
-    explicit ObjectHeader(KernelObjectKind k) : kind_(k) {}
-
-    KernelObjectKind kind() const { return kind_; }
-    RamObject* owner_ram() const noexcept { return owner_ram_; }
-    void set_owner_ram(RamObject* owner) noexcept { owner_ram_ = owner; }
-
-    void add_ref() {
-        std::uint32_t prev = ref_count_.fetch_add(1, std::impl::memory_order::relaxed);
-        if (prev == 0 || prev == 0xFFFFFFFFu) {
-            kernel_panic("ObjectHeader: ref_count invalid in add_ref");
-        }
-    }
-    bool release_ref() {
-        std::uint32_t prev = ref_count_.fetch_sub(1, std::impl::memory_order::acq_rel);
-        if (prev == 0) {
-            kernel_panic("ObjectHeader: ref_count underflow");
-        }
-        return prev == 1;
-    }
-    void release() {
-        if (release_ref()) {
-            release_dead_object(this);
-        }
-    }
-    std::uint32_t get_ref_count() const {
-        return ref_count_.load(std::impl::memory_order::relaxed);
-    }
-};
-static_assert(sizeof(ObjectHeader) == 24, "ObjectHeader must be 24 bytes");
 
 struct alignas(8) CdtHeader {
 private:
@@ -145,6 +112,7 @@ private:
 
     friend struct CdtRoot;
     friend struct CdtLink;
+    friend struct ObjectHeader;
     friend class CapSlot;
 
     ByteSpinlock& raw_lock() noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
@@ -203,11 +171,17 @@ public:
     bool is_null_node() const { return type() == CapType::Null; }
     bool is_cdt_root() const { return type() == CapType::CdtRoot; }
     bool is_ram_root() const { return type() == CapType::RamRoot; }
+    bool is_ram_member() const { return type() == CapType::RamMember; }
     bool is_pt_table_shadow() const { return type() == CapType::PtTableShadow; }
     bool is_pt_frame_shadow() const { return type() == CapType::PtFrameShadow; }
     bool is_io_pt_shadow() const { return type() == CapType::IoPtShadow; }
+    bool is_io_pt_frame_shadow() const { return type() == CapType::IoPtFrameShadow; }
     bool is_shadow_node() const {
-        return is_pt_table_shadow() || is_pt_frame_shadow() || is_io_pt_shadow();
+        return is_pt_table_shadow() || is_pt_frame_shadow() ||
+               is_io_pt_shadow() || is_io_pt_frame_shadow();
+    }
+    bool is_leaf_cdt_link() const {
+        return is_shadow_node() || is_ram_member();
     }
     // 64B の CapSlot レイアウトを持たない CDT 専用ノードかを判定する
     // （Bound* 12 種は CapSlotOf<Bound*Data> 上に配置され release_cap_slot_node() で解放されるため対象外:
@@ -221,6 +195,8 @@ public:
             case CapType::IoPtShadow:
             case CapType::PtFrameShadow:
             case CapType::CdtRoot:
+            case CapType::RamMember:
+            case CapType::IoPtFrameShadow:
                 return true;
             case CapType::Null:
             case CapType::Ram:
@@ -385,15 +361,19 @@ struct alignas(8) CdtLink {
     bool is_null_node() const { return header_.is_null_node(); }
     bool is_cdt_root() const { return header_.is_cdt_root(); }
     bool is_ram_root() const { return header_.is_ram_root(); }
+    bool is_ram_member() const { return header_.is_ram_member(); }
     bool is_pt_table_shadow() const { return header_.is_pt_table_shadow(); }
     bool is_pt_frame_shadow() const { return header_.is_pt_frame_shadow(); }
     bool is_io_pt_shadow() const { return header_.is_io_pt_shadow(); }
+    bool is_io_pt_frame_shadow() const { return header_.is_io_pt_frame_shadow(); }
     bool is_shadow_node() const { return header_.is_shadow_node(); }
+    bool is_leaf_cdt_link() const { return header_.is_leaf_cdt_link(); }
     bool is_internal_cdt_node() const { return header_.is_internal_cdt_node(); }
 
 private:
     friend struct CdtRoot;
     friend struct CdtNode;
+    friend struct ObjectHeader;
     friend class CapSlot;
     template <typename T>
         requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
@@ -423,6 +403,76 @@ static_assert(__builtin_offsetof(CdtLink, header_) == 0 &&
               __builtin_offsetof(CdtLink, prev_tagged_) == 8 &&
               __builtin_offsetof(CdtLink, next_sibling_) == 16);
 static_assert(alignof(CdtHeader) >= 8 && alignof(CdtLink) >= 8);
+
+struct ObjectHeader {
+    ObjectHeader*                 next_dead_{nullptr};  // 8B: 破棄キュー次ノード（タグなし純粋ポインタ）
+    RamObject*                    owner_ram_{nullptr};  // 8B: 親 RamObject（Reset 回収待機用）
+    std::atomic<std::uint32_t>    ref_count_{1};        // 4B: アトミック参照カウント
+    KernelObjectKind              kind_{};              // 1B: 生存中・破棄中とも有効なオブジェクト種別
+    [[maybe_unused]] std::uint8_t pad_[3]{0};           // 3B: 明示パディング
+    CdtRoot                       cap_cdt_root_{};      // 16B: オブジェクト固有の Rank 6 CDT ルート
+    CdtLink                       ram_member_link_{};   // 24B: owner_ram_->children_root_ 内リーフリンク
+
+    explicit ObjectHeader(KernelObjectKind k) : kind_(k) {}
+
+    KernelObjectKind kind() const { return kind_; }
+    RamObject* owner_ram() const noexcept { return owner_ram_; }
+    void set_owner_ram(RamObject* owner) noexcept { owner_ram_ = owner; }
+
+    CdtRoot* cdt_root_ptr() noexcept { return &cap_cdt_root_; }
+    const CdtRoot* cdt_root_ptr() const noexcept { return &cap_cdt_root_; }
+    ByteSpinlock& cdt_lock() noexcept OZ_RETURN_CAPABILITY(cap_cdt_root_.header_.lock_) {
+        return cap_cdt_root_.cdt_lock();
+    }
+
+    CdtLink* ram_member_link() noexcept { return &ram_member_link_; }
+    const CdtLink* ram_member_link() const noexcept { return &ram_member_link_; }
+    void init_ram_member_link() noexcept {
+        ram_member_link_.init_internal_link(CapType::RamMember, 0);
+    }
+    static ObjectHeader* from_ram_member_link(CdtLink* link) noexcept {
+        if (!link) return nullptr;
+        return std::launder(reinterpret_cast<ObjectHeader*>(
+            reinterpret_cast<std::uintptr_t>(link) - __builtin_offsetof(ObjectHeader, ram_member_link_)));
+    }
+
+    void add_ref() {
+        std::uint32_t prev = ref_count_.fetch_add(1, std::impl::memory_order::relaxed);
+        if (prev == 0 || prev == 0xFFFFFFFFu) {
+            kernel_panic("ObjectHeader: ref_count invalid in add_ref");
+        }
+    }
+    bool try_add_ref() noexcept {
+        std::uint32_t cur = ref_count_.load(std::impl::memory_order::relaxed);
+        while (cur != 0 && cur != 0xFFFFFFFFu) {
+            if (ref_count_.compare_exchange_weak(
+                    cur, cur + 1,
+                    std::impl::memory_order::acq_rel,
+                    std::impl::memory_order::relaxed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    bool release_ref() {
+        std::uint32_t prev = ref_count_.fetch_sub(1, std::impl::memory_order::acq_rel);
+        if (prev == 0) {
+            kernel_panic("ObjectHeader: ref_count underflow");
+        }
+        return prev == 1;
+    }
+    void release() {
+        if (release_ref()) {
+            release_dead_object(this);
+        }
+    }
+    std::uint32_t get_ref_count() const {
+        return ref_count_.load(std::impl::memory_order::relaxed);
+    }
+};
+static_assert(sizeof(ObjectHeader) == 64, "ObjectHeader must be 64 bytes");
+static_assert(__builtin_offsetof(ObjectHeader, cap_cdt_root_) == 24);
+static_assert(__builtin_offsetof(ObjectHeader, ram_member_link_) == 40);
 
 template <typename T>
     requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
@@ -471,6 +521,7 @@ struct alignas(8) CdtLeaf {
     bool is_pt_table_shadow() const { return link_.is_pt_table_shadow(); }
     bool is_pt_frame_shadow() const { return link_.is_pt_frame_shadow(); }
     bool is_io_pt_shadow() const { return link_.is_io_pt_shadow(); }
+    bool is_io_pt_frame_shadow() const { return link_.is_io_pt_frame_shadow(); }
     bool is_shadow_node() const { return link_.is_shadow_node(); }
     bool is_internal_cdt_node() const { return link_.is_internal_cdt_node(); }
     bool is_null_node() const { return link_.is_null_node(); }
@@ -583,6 +634,10 @@ inline void CdtAccess::clear_fields(CdtLeaf<T>* leaf) noexcept {
         leaf->clear_fields();
     }
 }
+
+void cdt_clear_link_fields(CdtLink* link) noexcept;
+void cdt_unlink_only(CdtLink* target) noexcept;
+void cdt_splice_children_to_revoke_root(CdtHeader* root) noexcept;
 
 } // namespace detail
 

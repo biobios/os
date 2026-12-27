@@ -99,7 +99,7 @@ namespace oz {
             test_ram->children_root_ptr(), CapRights::ALL,
             0xE0000000ULL, 1u, FRAME_FLAG_IS_DEVICE, retain_embedded(&dummy_dev)); // ref = 2
         LC_CHECK_FALSE(pt_bar->map_frame(7, &bar_frame_cap, 0, MapFrameFlags::WRITABLE) != 0); // ref = 3
-        LC_CHECK_FALSE(!pt_bar->frame_shadow_slots()[7].is_pt_frame_shadow() || pt_bar->frame_shadow_slots()[7].data() != &dummy_dev);
+        LC_CHECK_FALSE(!pt_bar->frame_shadow_slots()[7].is_pt_frame_shadow() || pt_bar->frame_shadow_slots()[7].data().device() != &dummy_dev);
         LC_CHECK_FALSE(dummy_dev.ref_count != 3);
         LC_CHECK_FALSE(pt_bar->unmap_entry(7) != 0); // ref = 2
         LC_CHECK_FALSE(dummy_dev.ref_count != 2 || pt_bar->frame_shadow_slots()[7].is_pt_frame_shadow() || pt_bar->frame_shadow_slots()[7].data() != nullptr);

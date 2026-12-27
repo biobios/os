@@ -28,8 +28,9 @@ inline void set_first_child_of(CdtHeader* parent, CdtLink* child) {
 }
 
 void validate_node_factory_type(CapType t) {
-    if (t == CapType::Null || t == CapType::CdtRoot ||
-        t == CapType::PtTableShadow || t == CapType::PtFrameShadow || t == CapType::IoPtShadow) {
+    if (t == CapType::Null || t == CapType::CdtRoot || t == CapType::RamMember ||
+        t == CapType::PtTableShadow || t == CapType::PtFrameShadow ||
+        t == CapType::IoPtShadow || t == CapType::IoPtFrameShadow) {
         kernel_panic("CdtNode: invalid CapType for node factory");
     }
 }
@@ -69,6 +70,12 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
             return;
         case CapType::IoPtShadow:
             io_pt_shadow_release(node);
+            return;
+        case CapType::IoPtFrameShadow:
+            io_pt_frame_shadow_release(node);
+            return;
+        case CapType::RamMember:
+            ram_member_link_release(node);
             return;
         case CapType::RamRoot:
             detail::CdtAccess::clear_fields(reinterpret_cast<CdtNode*>(node));
@@ -119,7 +126,7 @@ std::size_t collect_preorder_revoke_batch(CdtRoot& revoke_root, RevokeBatch& bat
         if (!curr) break;
 
         CdtLink* next = curr->next_sibling();
-        CdtLink* first_child = curr->is_shadow_node()
+        CdtLink* first_child = curr->is_leaf_cdt_link()
             ? nullptr
             : reinterpret_cast<CdtNode*>(curr)->first_child();
 
@@ -189,7 +196,7 @@ void drain_destruction() {
 }
 
 void unlink_and_reparent_cdt_node(CdtLink* target) {
-    CdtLink* first_child = target->is_shadow_node()
+    CdtLink* first_child = target->is_leaf_cdt_link()
         ? nullptr
         : reinterpret_cast<CdtNode*>(target)->first_child();
     CdtLink* next = target->next_sibling();
@@ -247,7 +254,7 @@ void unlink_and_reparent_cdt_node(CdtLink* target) {
     }
 
     target->clear_prev();
-    if (!target->is_shadow_node()) {
+    if (!target->is_leaf_cdt_link()) {
         reinterpret_cast<CdtNode*>(target)->set_first_child(nullptr);
     }
     target->set_next_sibling(nullptr);
@@ -256,6 +263,50 @@ void unlink_and_reparent_cdt_node(CdtLink* target) {
 } // namespace
 
 namespace detail {
+
+void cdt_clear_link_fields(CdtLink* link) noexcept {
+    if (!link) return;
+    if (link->is_leaf_cdt_link()) {
+        link->set_type(CapType::Null);
+        link->clear_prev();
+        link->set_next_sibling(nullptr);
+    } else {
+        CdtAccess::clear_fields(reinterpret_cast<CdtNode*>(link));
+    }
+}
+
+void cdt_unlink_only(CdtLink* target) noexcept {
+    if (!target) return;
+    if (target->is_null_node()) {
+        if (target->is_linked()) {
+            kernel_panic("cdt_unlink_only: null node is still linked");
+        }
+        return;
+    }
+    unlink_and_reparent_cdt_node(target);
+}
+
+void cdt_splice_children_to_revoke_root(CdtHeader* root) noexcept {
+    if (!root) return;
+    CdtLink* first = first_child_of(root);
+    if (!first) return;
+    set_first_child_of(root, nullptr);
+
+    PerCpuDrainState& drain = get_cpu_local().drain;
+    CdtRoot& revoke_root = drain.revoke_root;
+
+    CdtLink* old_head = revoke_root.first_child();
+    first->set_prev_parent(revoke_root.cdt_header());
+    if (old_head != nullptr) {
+        CdtLink* last = first;
+        while (last->next_sibling() != nullptr) {
+            last = last->next_sibling();
+        }
+        last->set_next_sibling(old_head);
+        old_head->set_prev_sibling(last);
+    }
+    revoke_root.set_first_child(first);
+}
 
 void cdt_insert_child(CdtHeader* parent, CdtLink* child) {
     if (!parent || !child) {
@@ -272,7 +323,7 @@ void cdt_insert_child(CdtHeader* parent, CdtLink* child) {
     }
     CdtLink* old_first = first_child_of(parent);
     child->set_prev_parent(parent);
-    if (!child->is_shadow_node()) {
+    if (!child->is_leaf_cdt_link()) {
         reinterpret_cast<CdtNode*>(child)->set_first_child(nullptr);
     }
     child->set_next_sibling(old_first);
@@ -308,27 +359,10 @@ void cdt_remove_and_reparent(CdtLink* target) {
 
 void cdt_revoke_children(CdtHeader* root) {
     if (!root) return;
-    CdtLink* first = first_child_of(root);
-    if (!first) return;
-    set_first_child_of(root, nullptr);
+    if (!first_child_of(root)) return;
+    cdt_splice_children_to_revoke_root(root);
 
     PerCpuDrainState& drain = get_cpu_local().drain;
-    CdtRoot& revoke_root = drain.revoke_root;
-
-    // root の直接の子リスト全体を per-CPU revoke_root 先頭へ切り離し連結
-    CdtLink* old_head = revoke_root.first_child();
-    first->set_prev_parent(revoke_root.cdt_header());
-    if (old_head != nullptr) {
-        // drain 中の再入 revoke: 新たに切り離したリストの末尾のみ辿って連結し非再帰ループへ吸収
-        CdtLink* last = first;
-        while (last->next_sibling() != nullptr) {
-            last = last->next_sibling();
-        }
-        last->set_next_sibling(old_head);
-        old_head->set_prev_sibling(last);
-    }
-    revoke_root.set_first_child(first);
-
     if (!drain.in_drain) {
         drain_destruction();
     }

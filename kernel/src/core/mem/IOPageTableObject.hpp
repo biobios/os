@@ -63,18 +63,27 @@ static_assert(alignof(IoPageTable) == 4096, "IoPageTable must be 4096-byte align
 
 class IOPageTableObject : public ObjectHeader {
 public:
-    using IoShadow = CdtLeaf<RefPtr<IOPageTableObject>>;
-    using Body     = ShadowedTableBody<IoPageTable, IoShadow>;
-    static constexpr std::size_t    BODY_PAGES    = Body::BODY_PAGES;
-    static constexpr std::uintptr_t BODY_SIZE     = Body::BODY_SIZE;
-    static constexpr std::uintptr_t SHADOW_OFFSET = Body::SHADOW_OFFSET;
+    using IoShadow    = CdtLeaf<RefPtr<IOPageTableObject>>;
+    using TableShadow = IoShadow;
+    using FrameShadow = CdtLeaf<FrameOwnerRef>;
+
+    static constexpr std::size_t HW_PAGES = 1;
+
+    union ShadowStorage {
+        ShadowSlotArray<TableShadow> table_slots;
+        ShadowSlotArray<FrameShadow> frame_slots;
+
+        constexpr ShadowStorage() noexcept {}
+        ~ShadowStorage() {}
+    };
 
 private:
-    PhysFrame             hw_phys_{};
-    std::uint32_t         bound_group_count_{0};
-    iommu::UniqueDomainId domain_id_{};
-    std::uint8_t          level_{1};
+    PhysFrame                     hw_phys_{};
+    std::uint32_t                 bound_group_count_{0};
+    iommu::UniqueDomainId         domain_id_{};
+    std::uint8_t                  level_{1};
     [[maybe_unused]] std::uint8_t pad_{0};
+    ShadowStorage                 shadow_{};
 
 public:
     explicit IOPageTableObject(PhysFrame hw_phys, std::uint8_t level = 1);
@@ -84,18 +93,33 @@ public:
     std::uint16_t domain_id() const { return domain_id_.get(); }
     std::uint32_t bound_group_count() const { return bound_group_count_; }
 
-    Body* body() const {
-        return std::launder(phys_to_virt<Body>(hw_phys_));
-    }
     IoPageTable* hw_table() const {
-        return &body()->hw;
+        return std::launder(phys_to_virt<IoPageTable>(hw_phys_));
     }
     PhysFrame phys_addr() const noexcept {
         return hw_phys_;
     }
-    IoShadow* shadow_slots() const {
-        return body()->shadow.slots;
+    TableShadow* shadow_slots() noexcept {
+        return shadow_.table_slots.slots;
     }
+    const TableShadow* shadow_slots() const noexcept {
+        return shadow_.table_slots.slots;
+    }
+    TableShadow* table_shadow_slots() noexcept {
+        return shadow_.table_slots.slots;
+    }
+    const TableShadow* table_shadow_slots() const noexcept {
+        return shadow_.table_slots.slots;
+    }
+    FrameShadow* frame_shadow_slots() noexcept {
+        return shadow_.frame_slots.slots;
+    }
+    const FrameShadow* frame_shadow_slots() const noexcept {
+        return shadow_.frame_slots.slots;
+    }
+
+    static IOPageTableObject* from_table_shadow(TableShadow* node, std::size_t idx) noexcept;
+    static IOPageTableObject* from_frame_shadow(FrameShadow* node, std::size_t idx) noexcept;
 
     bool validate_index(std::uint64_t idx, std::size_t& out_index) const {
         if (idx >= 512) {
@@ -113,20 +137,18 @@ public:
     void release_domain_id_for_unbind();
 };
 
-static_assert(sizeof(IOPageTableObject) == 40, "IOPageTableObject header must be 40 bytes");
+static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(IOPageTableObject::ShadowStorage),
+              "IOPageTableObject size mismatch");
 static_assert(alignof(IOPageTableObject) >= 8, "IOPageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(IOPageTableObject), "IOPageTableObject must be non-polymorphic");
-static_assert(__is_standard_layout(IOPageTableObject::Body),
-              "IOPageTableObject::Body must be standard-layout");
-static_assert(sizeof(IOPageTableObject::Body) == IOPageTableObject::BODY_SIZE,
-              "IOPageTableObject::Body size mismatch");
-static_assert(__builtin_offsetof(IOPageTableObject::Body, hw) == 0,
-              "IOPageTableObject::Body::hw must be at offset 0");
-static_assert(__builtin_offsetof(IOPageTableObject::Body, shadow) == IOPageTableObject::SHADOW_OFFSET,
-              "IOPageTableObject::Body::shadow must be at SHADOW_OFFSET");
-static_assert(IOPageTableObject::SHADOW_OFFSET + 512 * sizeof(IOPageTableObject::IoShadow) == IOPageTableObject::BODY_SIZE,
-              "IO shadow slots must occupy +0x1000..+0x4FFF");
+static_assert(__is_standard_layout(IOPageTableObject::TableShadow),
+              "IOPageTableObject::TableShadow must be standard-layout");
+static_assert(__is_standard_layout(IOPageTableObject::FrameShadow),
+              "IOPageTableObject::FrameShadow must be standard-layout");
+static_assert(sizeof(IOPageTableObject::ShadowStorage) == 512 * 32,
+              "ShadowStorage must occupy exactly 16 KiB");
 
 void io_pt_shadow_release(CdtLink* link);
+void io_pt_frame_shadow_release(CdtLink* link);
 
 } // namespace oz

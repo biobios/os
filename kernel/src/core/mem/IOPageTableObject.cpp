@@ -12,10 +12,10 @@ namespace oz {
 namespace {
 
 struct IoPtShadowTraits {
-    using Body       = IOPageTableObject::Body;
+    using Owner      = IOPageTableObject;
     using HwTable    = IoPageTable;
     using HwFlags    = std::uint64_t;
-    using Shadow     = IOPageTableObject::IoShadow;
+    using Shadow     = IOPageTableObject::TableShadow;
     using ShadowData = RefPtr<IOPageTableObject>;
 
     static constexpr CapType     SHADOW_CAP_TYPE = CapType::IoPtShadow;
@@ -23,6 +23,34 @@ struct IoPtShadowTraits {
 
     static bool is_shadow_present(const Shadow& s) { return s.is_io_pt_shadow(); }
     static bool is_shadow_link(const CdtLink* link) { return link->is_io_pt_shadow(); }
+    static Owner* owner_from_shadow_node(Shadow* node, std::size_t idx) {
+        return IOPageTableObject::from_table_shadow(node, idx);
+    }
+    static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
+    static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
+        hw->map_entry(idx, target_phys, flags);
+    }
+    static void hw_unmap_entry(HwTable* hw, std::size_t idx) {
+        hw->unmap_entry(idx);
+    }
+};
+
+struct IoPtFrameShadowTraits {
+    using Owner      = IOPageTableObject;
+    using HwTable    = IoPageTable;
+    using HwFlags    = std::uint64_t;
+    using Shadow     = IOPageTableObject::FrameShadow;
+    using ShadowData = FrameOwnerRef;
+
+    static constexpr CapType     SHADOW_CAP_TYPE = CapType::IoPtFrameShadow;
+    static constexpr std::size_t ENTRY_COUNT     = IoPageTable::ENTRY_COUNT;
+
+    static bool is_shadow_present(const Shadow& s) { return s.is_io_pt_frame_shadow(); }
+    static bool is_shadow_link(const CdtLink* link) { return link->is_io_pt_frame_shadow(); }
+    static Owner* owner_from_shadow_node(Shadow* node, std::size_t idx) {
+        return IOPageTableObject::from_frame_shadow(node, idx);
+    }
+    static HwTable* hw_from_owner(Owner* owner) { return owner->hw_table(); }
     static void hw_map_entry(HwTable* hw, std::size_t idx, PhysFrame target_phys, HwFlags flags) {
         hw->map_entry(idx, target_phys, flags);
     }
@@ -32,6 +60,26 @@ struct IoPtShadowTraits {
 };
 
 } // namespace
+
+IOPageTableObject* IOPageTableObject::from_table_shadow(TableShadow* node, std::size_t idx) noexcept {
+    TableShadow* base = node - idx;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+    constexpr std::size_t off = __builtin_offsetof(IOPageTableObject, shadow_);
+#pragma GCC diagnostic pop
+    return std::launder(reinterpret_cast<IOPageTableObject*>(
+        reinterpret_cast<std::uintptr_t>(base) - off));
+}
+
+IOPageTableObject* IOPageTableObject::from_frame_shadow(FrameShadow* node, std::size_t idx) noexcept {
+    FrameShadow* base = node - idx;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+    constexpr std::size_t off = __builtin_offsetof(IOPageTableObject, shadow_);
+#pragma GCC diagnostic pop
+    return std::launder(reinterpret_cast<IOPageTableObject*>(
+        reinterpret_cast<std::uintptr_t>(base) - off));
+}
 
 void IoPageTable::map_entry(std::size_t idx, PhysFrame frame, std::uint64_t flags) {
     if (idx >= ENTRY_COUNT) return;
@@ -65,12 +113,22 @@ IOPageTableObject::IOPageTableObject(PhysFrame hw_phys, std::uint8_t level)
       bound_group_count_(0),
       domain_id_{},
       level_(level) {
-    auto* b = std::construct_at(phys_to_virt<Body>(hw_phys_));
-    b->hw.clear_all();
+    IoPageTable* hw = std::construct_at(phys_to_virt<IoPageTable>(hw_phys_));
+    hw->clear_all();
+    if (level_ == 1) {
+        std::construct_at(&shadow_.frame_slots);
+    } else {
+        std::construct_at(&shadow_.table_slots);
+    }
 }
 
 IOPageTableObject::~IOPageTableObject() {
-    std::destroy_at(body());
+    if (level_ == 1) {
+        std::destroy_at(&shadow_.frame_slots);
+    } else {
+        std::destroy_at(&shadow_.table_slots);
+    }
+    std::destroy_at(hw_table());
 }
 
 int IOPageTableObject::map_child_table(std::size_t idx, CapSlot* child_slot) {
@@ -114,8 +172,8 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlot* frame_slot, std::uint
     }
 
     IoPageTable* hw = hw_table();
-    IoShadow* slots = shadow_slots();
-    if (ShadowedPagingOps<IoPtShadowTraits>::is_occupied(hw, slots, valid_idx)) {
+    FrameShadow* slots = frame_shadow_slots();
+    if (ShadowedPagingOps<IoPtFrameShadowTraits>::is_occupied(hw, slots, valid_idx)) {
         return SYS_ERR_BUSY;
     }
 
@@ -130,14 +188,18 @@ int IOPageTableObject::map_frame(std::size_t idx, CapSlot* frame_slot, std::uint
         return SYS_ERR_INVALID;
     }
 
-    return ShadowedPagingOps<IoPtShadowTraits>::map_shadow_entry(
-        hw, slots, valid_idx, target_phys, pte_flags, frame_slot, RefPtr<IOPageTableObject>{});
+    FrameOwnerRef owner_ref = frame->owner_ram ? FrameOwnerRef(frame->owner_ram) : FrameOwnerRef{};
+    return ShadowedPagingOps<IoPtFrameShadowTraits>::map_shadow_entry(
+        hw, slots, valid_idx, target_phys, pte_flags, frame_slot, std::move(owner_ref));
 }
 
 int IOPageTableObject::unmap_entry(std::size_t idx) {
     std::size_t valid_idx = 0;
     if (!validate_index(idx, valid_idx)) return SYS_ERR_INVALID;
-    return ShadowedPagingOps<IoPtShadowTraits>::unmap_shadow_entry(shadow_slots(), valid_idx);
+    if (level_ == 1) {
+        return ShadowedPagingOps<IoPtFrameShadowTraits>::unmap_shadow_entry(frame_shadow_slots(), valid_idx);
+    }
+    return ShadowedPagingOps<IoPtShadowTraits>::unmap_shadow_entry(table_shadow_slots(), valid_idx);
 }
 
 bool IOPageTableObject::acquire_domain_id_for_bind() {
@@ -169,6 +231,10 @@ void IOPageTableObject::release_domain_id_for_unbind() {
 
 void io_pt_shadow_release(CdtLink* link) {
     ShadowedPagingOps<IoPtShadowTraits>::release_shadow_node(link);
+}
+
+void io_pt_frame_shadow_release(CdtLink* link) {
+    ShadowedPagingOps<IoPtFrameShadowTraits>::release_shadow_node(link);
 }
 
 } // namespace oz

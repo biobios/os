@@ -16,18 +16,23 @@ struct PciDeviceEntry;
 class PageTableObject : public ObjectHeader {
 public:
     using TableShadow = CdtLeaf<RefPtr<PageTableObject>>;
-    using FrameShadow = CdtLeaf<RefPtr<PciDeviceEntry>>;
-    using TableBody   = ShadowedTableBody<PageTable, TableShadow>;
-    using FrameBody   = ShadowedTableBody<PageTable, FrameShadow>;
+    using FrameShadow = CdtLeaf<FrameOwnerRef>;
 
-    static constexpr std::size_t    BODY_PAGES    = TableBody::BODY_PAGES;
-    static constexpr std::uintptr_t BODY_SIZE     = TableBody::BODY_SIZE;
-    static constexpr std::uintptr_t SHADOW_OFFSET = TableBody::SHADOW_OFFSET;
+    static constexpr std::size_t HW_PAGES = 1;
+
+    union ShadowStorage {
+        ShadowSlotArray<TableShadow> table_slots;
+        ShadowSlotArray<FrameShadow> frame_slots;
+
+        constexpr ShadowStorage() noexcept {}
+        ~ShadowStorage() {}
+    };
 
 private:
-    PhysFrame    hw_phys_{};
-    std::uint8_t level_{1};
+    PhysFrame                     hw_phys_{};
+    std::uint8_t                  level_{1};
     [[maybe_unused]] std::uint8_t pad_[7]{0};
+    ShadowStorage                 shadow_{};
 
 public:
     explicit PageTableObject(PhysFrame hw_phys, std::uint8_t level = 1);
@@ -35,24 +40,27 @@ public:
 
     std::uint8_t level() const { return level_; }
 
-    TableBody* table_body() const {
-        return std::launder(phys_to_virt<TableBody>(hw_phys_));
-    }
-    FrameBody* frame_body() const {
-        return std::launder(phys_to_virt<FrameBody>(hw_phys_));
-    }
     PageTable* hw_table() const {
-        return (level_ == 1) ? &frame_body()->hw : &table_body()->hw;
+        return std::launder(phys_to_virt<PageTable>(hw_phys_));
     }
     PhysFrame phys_addr() const noexcept {
         return hw_phys_;
     }
-    TableShadow* table_shadow_slots() const {
-        return table_body()->shadow.slots;
+    TableShadow* table_shadow_slots() noexcept {
+        return shadow_.table_slots.slots;
     }
-    FrameShadow* frame_shadow_slots() const {
-        return frame_body()->shadow.slots;
+    const TableShadow* table_shadow_slots() const noexcept {
+        return shadow_.table_slots.slots;
     }
+    FrameShadow* frame_shadow_slots() noexcept {
+        return shadow_.frame_slots.slots;
+    }
+    const FrameShadow* frame_shadow_slots() const noexcept {
+        return shadow_.frame_slots.slots;
+    }
+
+    static PageTableObject* from_table_shadow(TableShadow* node, std::size_t idx) noexcept;
+    static PageTableObject* from_frame_shadow(FrameShadow* node, std::size_t idx) noexcept;
 
     [[nodiscard]] int map_child_table(std::size_t idx, CapSlot* child_slot);
     [[nodiscard]] int map_frame(std::size_t pt_idx, CapSlot* frame_slot, std::uint64_t page_offset, std::uint64_t req_flags);
@@ -69,27 +77,16 @@ public:
     void evict_pml4_from_cr3();
 };
 
-static_assert(sizeof(PageTableObject) == 40, "PageTableObject header must be 40 bytes");
+static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(PageTableObject::ShadowStorage),
+              "PageTableObject size mismatch");
 static_assert(alignof(PageTableObject) >= 8, "PageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(PageTableObject), "PageTableObject must be non-polymorphic");
-static_assert(__is_standard_layout(PageTableObject::TableBody),
-              "PageTableObject::TableBody must be standard-layout");
-static_assert(__is_standard_layout(PageTableObject::FrameBody),
-              "PageTableObject::FrameBody must be standard-layout");
-static_assert(sizeof(PageTableObject::TableBody) == PageTableObject::BODY_SIZE &&
-              sizeof(PageTableObject::FrameBody) == PageTableObject::BODY_SIZE,
-              "PageTableObject body size mismatch");
-static_assert(PageTableObject::TableBody::BODY_PAGES == PageTableObject::FrameBody::BODY_PAGES,
-              "TableBody and FrameBody page counts must match");
-static_assert(__builtin_offsetof(PageTableObject::TableBody, hw) == 0 &&
-              __builtin_offsetof(PageTableObject::FrameBody, hw) == 0,
-              "PageTableObject body hw must be at offset 0");
-static_assert(__builtin_offsetof(PageTableObject::TableBody, shadow) == PageTableObject::SHADOW_OFFSET &&
-              __builtin_offsetof(PageTableObject::FrameBody, shadow) == PageTableObject::SHADOW_OFFSET,
-              "PageTableObject body shadow must be at SHADOW_OFFSET");
-static_assert(PageTableObject::SHADOW_OFFSET + 512 * sizeof(PageTableObject::TableShadow) == PageTableObject::BODY_SIZE &&
-              PageTableObject::SHADOW_OFFSET + 512 * sizeof(PageTableObject::FrameShadow) == PageTableObject::BODY_SIZE,
-              "Shadow slots must occupy +0x1000..+0x4FFF");
+static_assert(__is_standard_layout(PageTableObject::TableShadow),
+              "PageTableObject::TableShadow must be standard-layout");
+static_assert(__is_standard_layout(PageTableObject::FrameShadow),
+              "PageTableObject::FrameShadow must be standard-layout");
+static_assert(sizeof(PageTableObject::ShadowStorage) == 512 * 32,
+              "ShadowStorage must occupy exactly 16 KiB");
 
 using VSpace = PageTableObject;
 

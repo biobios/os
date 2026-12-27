@@ -8,7 +8,7 @@ namespace oz {
 
 inline int test_cnode_and_slotref_algorithms() {
     // 1. Basic CNode sizing
-    static_assert(sizeof(CNode) == 40, "CNode header must be exactly 40 bytes");
+    static_assert(sizeof(CNode) == 80, "CNode header must be exactly 80 bytes");
     static_assert(alignof(CNode) == 8, "CNode must be 8-byte aligned");
 
     // 2. cptr encoding/decoding

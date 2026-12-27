@@ -14,7 +14,8 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
             return fa && fb && (fa->phys_base == fb->phys_base) &&
                    (fa->page_count == fb->page_count) &&
                    (fa->frame_flags == fb->frame_flags) &&
-                   (fa->owner_device == fb->owner_device);
+                   (fa->owner_device == fb->owner_device) &&
+                   (fa->owner_ram == fb->owner_ram);
         }
         case CapType::IOPort: {
             const auto* ia = a->as<IOPortData>();
@@ -109,6 +110,8 @@ bool is_same_kernel_object(const CapSlot* a, const CapSlot* b) {
         case CapType::RamRoot:
         case CapType::IoPtShadow:
         case CapType::CdtRoot:
+        case CapType::RamMember:
+        case CapType::IoPtFrameShadow:
             kernel_panic("is_same_kernel_object: internal CDT node reached CapSlot comparison");
     }
     return false;

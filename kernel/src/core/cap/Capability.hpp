@@ -383,4 +383,9 @@ public:
     }
 };
 
+CdtRoot* ioport_cdt_root_ptr() noexcept;
+CdtRoot* boot_frame_cdt_root_ptr() noexcept;
+CdtRoot* cdt_root_for_slot(const CapSlot& slot) noexcept;
+ByteSpinlock& cdt_lock_for_slot(const CapSlot& slot) noexcept;
+
 } // namespace oz

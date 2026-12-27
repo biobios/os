@@ -43,12 +43,15 @@ namespace oz {
     static_assert(sizeof(PageTableObject::TableShadow) == 32 && __is_standard_layout(PageTableObject::TableShadow));
     static_assert(sizeof(PageTableObject::FrameShadow) == 32 && __is_standard_layout(PageTableObject::FrameShadow));
     static_assert(sizeof(IOPageTableObject::IoShadow) == 32 && __is_standard_layout(IOPageTableObject::IoShadow));
+    static_assert(sizeof(IOPageTableObject::FrameShadow) == 32 && __is_standard_layout(IOPageTableObject::FrameShadow));
     static_assert(sizeof(CdtNode) == 32 && __is_standard_layout(CdtNode));
     static_assert(sizeof(CapSlot) == 64 && alignof(CapSlot) == 64 && __is_standard_layout(CapSlot));
-    static_assert(sizeof(ObjectHeader) == 24, "ObjectHeader must be exactly 24 bytes");
-    static_assert(sizeof(RamObject) == 96, "RamObject must be exactly 96 bytes");
-    static_assert(sizeof(PageTableObject) == 40, "PageTableObject must be exactly 40 bytes");
-    static_assert(sizeof(IOPageTableObject) == 40, "IOPageTableObject must be exactly 40 bytes");
+    static_assert(sizeof(ObjectHeader) == 64, "ObjectHeader must be exactly 64 bytes");
+    static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes");
+    static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(PageTableObject::ShadowStorage),
+                  "PageTableObject size mismatch");
+    static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(IOPageTableObject::ShadowStorage),
+                  "IOPageTableObject size mismatch");
     static_assert(sizeof(IOPageTableData) == 32, "IOPageTableData must be 32 bytes");
     static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
     static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
@@ -56,9 +59,7 @@ namespace oz {
     static_assert(__is_standard_layout(ShadowSlotArray<PageTableObject::TableShadow>));
     static_assert(__is_standard_layout(ShadowSlotArray<PageTableObject::FrameShadow>));
     static_assert(__is_standard_layout(ShadowSlotArray<IOPageTableObject::IoShadow>));
-    static_assert(__is_standard_layout(PageTableObject::TableBody));
-    static_assert(__is_standard_layout(PageTableObject::FrameBody));
-    static_assert(__is_standard_layout(IOPageTableObject::Body));
+    static_assert(__is_standard_layout(ShadowSlotArray<IOPageTableObject::FrameShadow>));
 
     static_assert(std::is_same_v<TCB, Thread>, "TCB must be an alias of Thread");
 
@@ -92,7 +93,7 @@ namespace oz {
         LC_CHECK_FALSE(pt_tbl_node.pt_shadow_index() != 512);
 
         PageTableObject::FrameShadow pt_frame_node =
-            anchor.create_child_leaf<RefPtr<PciDeviceEntry>>(CapType::PtFrameShadow, 513, {});
+            anchor.create_child_leaf<FrameOwnerRef>(CapType::PtFrameShadow, 513, {});
         LC_CHECK_FALSE(pt_frame_node.type() != CapType::PtFrameShadow || !pt_frame_node.is_pt_frame_shadow() || pt_frame_node.is_pt_table_shadow());
         LC_CHECK_FALSE(!pt_frame_node.is_internal_cdt_node() || !pt_frame_node.is_shadow_node() || pt_frame_node.pt_shadow_index() != 513);
 
@@ -119,6 +120,8 @@ namespace oz {
         LC_CHECK_FALSE(!is_internal_cap_type(CapType::IoPtShadow));
         LC_CHECK_FALSE(!is_internal_cap_type(CapType::PtFrameShadow));
         LC_CHECK_FALSE(!is_internal_cap_type(CapType::CdtRoot));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::RamMember));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::IoPtFrameShadow));
         LC_CHECK_FALSE(!is_internal_cap_type(static_cast<CapType>(0xFF)));
         LC_CHECK_FALSE(!is_internal_cap_type(CapType::Placeholder));
         LC_CHECK_FALSE(is_internal_cap_type(CapType::Null));
@@ -551,16 +554,16 @@ namespace oz {
             RefPtr<CNode> prev_ref = test_ram->retype_cnode(1);
             LC_CHECK_FALSE(!prev_ref);
             CNode* prev = prev_ref.get();
-            CapSlot head_slot = CapSlot::create<CNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
+            CapSlot head_slot = CapSlot::create<CNodeData>(prev->cdt_root_ptr(), CapRights::ALL, std::move(prev_ref));
 
             for (std::size_t i = 1; i < kChainDepth; ++i) {
                 RefPtr<CNode> next_ref = test_ram->retype_cnode(1);
                 LC_CHECK_FALSE(!next_ref);
                 CNode* next = next_ref.get();
-                *prev->getSlot(0) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
+                *prev->getSlot(0) = CapSlot::create<CNodeData>(next->cdt_root_ptr(), CapRights::ALL, std::move(next_ref));
                 prev = next;
             }
-            *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
+            *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(sentinel_ep.cdt_root_ptr(), CapRights::ALL, retain_embedded(&sentinel_ep));
             LC_CHECK_FALSE(sentinel_ep.get_ref_count() != 2);
 
             head_slot.reset();
@@ -571,25 +574,24 @@ namespace oz {
         test_ram->reset();
         {
             Endpoint sentinel_ep;
-            CapSlot revoke_root_slot = CapSlot::create<FrameData>(nullptr, CapRights::ALL, 0x20000000u, 1u);
-
             RefPtr<CNode> prev_ref = test_ram->retype_cnode(1);
             LC_CHECK_FALSE(!prev_ref);
             CNode* prev = prev_ref.get();
-            CapSlot head_slot = revoke_root_slot.create_child<CNodeData>(CapRights::ALL, std::move(prev_ref));
-
+            CapSlot head_slot = CapSlot::create<CNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
+            // Wait: use test_ram->children_root_ptr() as parent so revoking test_ram->children_root_ptr() cleans it,
+            // or attach to test_ram->retype_cnode root:
             for (std::size_t i = 1; i < kChainDepth; ++i) {
                 RefPtr<CNode> next_ref = test_ram->retype_cnode(1);
                 LC_CHECK_FALSE(!next_ref);
                 CNode* next = next_ref.get();
-                *prev->getSlot(0) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
+                *prev->getSlot(0) = CapSlot::create<CNodeData>(next->cdt_root_ptr(), CapRights::ALL, std::move(next_ref));
                 prev = next;
             }
-            *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep));
+            *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(sentinel_ep.cdt_root_ptr(), CapRights::ALL, retain_embedded(&sentinel_ep));
             LC_CHECK_FALSE(sentinel_ep.get_ref_count() != 2);
 
-            revoke_root_slot.revoke_children();
-            LC_CHECK_FALSE(revoke_root_slot.is_null() || revoke_root_slot.cdt().first_child() != nullptr);
+            test_ram->children_root_ptr()->revoke_children();
+            LC_CHECK_FALSE(test_ram->children_root_ptr()->first_child() != nullptr);
             LC_CHECK_FALSE(!head_slot.is_null() || sentinel_ep.get_ref_count() != 1);
         }
 
@@ -642,7 +644,7 @@ namespace oz {
         LC_CHECK_FALSE(!sub_ram_ref);
         RamObject* sub_ram = sub_ram_ref.get();
         CapSlot sub_cap = CapSlot::create<RamData>(
-            test_ram->children_root_ptr(),
+            sub_ram->cdt_root_ptr(),
             CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
             std::move(sub_ram_ref));
 
@@ -650,15 +652,15 @@ namespace oz {
         RefPtr<CNode> prev_ref = sub_ram->retype_cnode(1);
         LC_CHECK_FALSE(!prev_ref);
         CNode* prev = prev_ref.get();
-        CapSlot sub_head_slot = CapSlot::create<CNodeData>(sub_ram->children_root_ptr(), CapRights::ALL, std::move(prev_ref));
+        CapSlot sub_head_slot = CapSlot::create<CNodeData>(prev->cdt_root_ptr(), CapRights::ALL, std::move(prev_ref));
         for (std::size_t i = 1; i < 64; ++i) {
             RefPtr<CNode> next_ref = sub_ram->retype_cnode(1);
             LC_CHECK_FALSE(!next_ref);
             CNode* next = next_ref.get();
-            *prev->getSlot(0) = CapSlot::create<CNodeData>(nullptr, CapRights::ALL, std::move(next_ref));
+            *prev->getSlot(0) = CapSlot::create<CNodeData>(next->cdt_root_ptr(), CapRights::ALL, std::move(next_ref));
             prev = next;
         }
-        *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(nullptr, CapRights::ALL, retain_embedded(&sentinel_ep2));
+        *prev->getSlot(0) = CapSlot::create<RecvEndpointData>(sentinel_ep2.cdt_root_ptr(), CapRights::ALL, retain_embedded(&sentinel_ep2));
         LC_CHECK_FALSE(sentinel_ep2.get_ref_count() != 2);
 
         sub_ram->reset();
@@ -883,8 +885,8 @@ namespace oz {
             RefPtr<Endpoint> ep1 = child_ram->retype_endpoint();
             RefPtr<Endpoint> ep2 = child_ram->retype_endpoint();
             LC_CHECK_FALSE(!ep1 || !ep2);
-            CapSlot ep1_slot = CapSlot::create<RecvEndpointData>(child_ram->children_root_ptr(), CapRights::ALL, std::move(ep1));
-            CapSlot ep2_slot = CapSlot::create<RecvEndpointData>(child_ram->children_root_ptr(), CapRights::ALL, std::move(ep2));
+            CapSlot ep1_slot = CapSlot::create<RecvEndpointData>(ep1->cdt_root_ptr(), CapRights::ALL, std::move(ep1));
+            CapSlot ep2_slot = CapSlot::create<RecvEndpointData>(ep2->cdt_root_ptr(), CapRights::ALL, std::move(ep2));
             CapSlot ep1_dup = ep1_slot.create_child<RecvEndpointData>(CapRights::ALL, retain_embedded(ep1_slot.as<RecvEndpointData>()->endpoint.get()));
 
             // Also attach a COPY_REVOKE ipc_send_slot whose teardown re-enters revoke_children()

@@ -28,23 +28,29 @@ namespace oz {
 // ===========================================================================
 class RamObject : public ObjectHeader {
 private:
-    CdtNode     children_root_{};  // 32B: CapType::RamRoot
-    PhysFrame   phys_base_{};      //  8B: 4 KiB アライン済み開始物理ページフレーム
-    std::size_t total_bytes_{0};   //  8B: 総サイズ（4 KiB 倍数）
-    std::size_t                front_offset_{0};      //  8B: 先頭側使用済みバイト数
-    std::size_t                tail_offset_{0};       //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
-    std::atomic<std::uint32_t> live_child_count_{0};  //  4B: 配下生存オブジェクト数（Reset 回収待機用）
-    [[maybe_unused]] std::uint8_t pad_[4]{0};         //  4B: 明示パディング
+    CdtRoot                    children_root_{};     // 16B: 配下 Frame / RamMember の CDT ルート
+    PhysFrame                  phys_base_{};         //  8B: 4 KiB アライン済み開始物理ページフレーム
+    std::size_t                total_bytes_{0};      //  8B: 総サイズ（4 KiB 倍数）
+    std::size_t                front_offset_{0};     //  8B: 先頭側使用済みバイト数
+    std::size_t                tail_offset_{0};      //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
+    std::atomic<std::uint32_t> live_child_count_{0}; //  4B: 配下生存オブジェクト数（Reset 回収待機用）
+    [[maybe_unused]] std::uint8_t pad_[4]{0};        //  4B: 明示パディング
 
     template <typename U>
         requires std::is_base_of_v<ObjectHeader, U>
     RefPtr<U> attach_child_object(RefPtr<U> obj) noexcept {
         if (!obj) return {};
+        this->add_ref();
         std::uint32_t prev = live_child_count_.fetch_add(1, std::impl::memory_order::relaxed);
         if (prev == 0xFFFFFFFFu) {
             kernel_panic("RamObject: live_child_count overflow");
         }
         obj->set_owner_ram(this);
+        obj->init_ram_member_link();
+        {
+            ByteSpinlockGuard g_cdt(children_root_.cdt_lock(), LockRank::Rank6_Cdt, "ram_children_cdt");
+            detail::cdt_insert_child(children_root_.cdt_header(), obj->ram_member_link());
+        }
         return obj;
     }
 
@@ -65,10 +71,10 @@ private:
 
         std::size_t new_front = hdr_off + sizeof(PtObj);
         std::size_t max_pages = (tail_offset_ - new_front) / 4096ULL;
-        if (PtObj::BODY_PAGES > max_pages) return {};
+        if (PtObj::HW_PAGES > max_pages) return {};
 
         front_offset_ = new_front;
-        std::size_t body_bytes = PtObj::BODY_PAGES * 4096ULL;
+        std::size_t body_bytes = PtObj::HW_PAGES * 4096ULL;
         tail_offset_ -= body_bytes;
 
         PhysFrame body_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
@@ -81,12 +87,9 @@ private:
 
 public:
     RamObject()
+        : ObjectHeader(KernelObjectKind::RamObject) {}
+    RamObject(PhysFrame phys_base, std::size_t page_count)
         : ObjectHeader(KernelObjectKind::RamObject),
-          children_root_(CdtNode::create_rootless(CapType::RamRoot)) {}
-    RamObject(PhysFrame phys_base, std::size_t page_count, CdtNode* parent_root = nullptr)
-        : ObjectHeader(KernelObjectKind::RamObject),
-          children_root_(parent_root ? parent_root->create_child_node(CapType::RamRoot)
-                                     : CdtNode::create_rootless(CapType::RamRoot)),
           phys_base_(phys_base),
           total_bytes_((page_count <= SIZE_MAX / PAGE_SIZE) ? (page_count * PAGE_SIZE) : 0),
           front_offset_(0),
@@ -105,7 +108,9 @@ public:
     RamObject& operator=(RamObject&&) = delete;
     ~RamObject() = default;
 
-    CdtNode* children_root_ptr() { return &children_root_; }
+    CdtRoot* children_root_ptr() { return &children_root_; }
+    const CdtRoot* children_root_ptr() const { return &children_root_; }
+    ByteSpinlock& children_cdt_lock() noexcept { return children_root_.cdt_lock(); }
     PhysFrame phys_base() const noexcept { return phys_base_; }
     std::size_t total_bytes() const { return total_bytes_; }
     std::size_t page_count() const { return total_bytes_ / 4096ULL; }
@@ -227,7 +232,7 @@ public:
         PhysFrame child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
         void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
-        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages, &children_root_);
+        RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages);
         return attach_child_object(std::move(child));
     }
 
@@ -241,7 +246,7 @@ public:
         tail_offset_  = total_bytes_;
     }
 };
-static_assert(sizeof(RamObject) == 96, "RamObject must be exactly 96 bytes");
+static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes");
 static_assert(alignof(RamObject) >= 8, "RamObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(RamObject), "RamObject must be non-polymorphic");
 
