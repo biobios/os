@@ -62,6 +62,10 @@ namespace oz {
 #endif
     static_assert(sizeof(IOPageTableData) == 32, "IOPageTableData must be 32 bytes");
     static_assert(sizeof(DeviceControlData) == 32, "DeviceControlData must be 32 bytes");
+    static_assert(sizeof(CpuControlData) == 32, "CpuControlData must be 32 bytes");
+    static_assert(sizeof(CpuCoreData) == 32, "CpuCoreData must be 32 bytes");
+    static_assert(sizeof(BoundCpuBaseSchedData) == 32, "BoundCpuBaseSchedData must be 32 bytes");
+    static_assert(sizeof(BoundLegacyIrqData) == 32, "BoundLegacyIrqData must be 32 bytes");
     static_assert(sizeof(IommuGroupData) == 32, "IommuGroupData must be 32 bytes");
     static_assert(sizeof(DeviceData) == 32, "DeviceData must be 32 bytes");
     static_assert(__is_standard_layout(ShadowSlotArray<PageTableObject::TableShadow>));
@@ -118,6 +122,10 @@ namespace oz {
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::IoPtShadow)) != CapType::Null);
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::IOPageTable)) != CapType::IOPageTable);
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::DeviceControl)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::CpuControl)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::CpuCore)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::BoundCpuBaseSched)) != CapType::Null);
+        LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::BoundLegacyIrq)) != CapType::Null);
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::IommuGroup)) != CapType::Null);
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::Device)) != CapType::Null);
         LC_CHECK_FALSE(to_retype_cap_type(static_cast<std::uint32_t>(CapType::Ram)) != CapType::Null);
@@ -136,6 +144,10 @@ namespace oz {
         LC_CHECK_FALSE(is_internal_cap_type(CapType::Frame));
         LC_CHECK_FALSE(is_internal_cap_type(CapType::IOPageTable));
         LC_CHECK_FALSE(is_internal_cap_type(CapType::DeviceControl));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::CpuControl));
+        LC_CHECK_FALSE(is_internal_cap_type(CapType::CpuCore));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::BoundCpuBaseSched));
+        LC_CHECK_FALSE(!is_internal_cap_type(CapType::BoundLegacyIrq));
         LC_CHECK_FALSE(is_internal_cap_type(CapType::SendEndpoint));
 
         IOPageTableObject::IoShadow iopt_node =
@@ -454,6 +466,9 @@ namespace oz {
         static_assert(ObjectRightEnum<ObjectRights::RecvEndpoint>);
         static_assert(ObjectRightEnum<ObjectRights::IommuGroup>);
         static_assert(ObjectRightEnum<ObjectRights::Device>);
+        static_assert(ObjectRightEnum<ObjectRights::DeviceControl>);
+        static_assert(ObjectRightEnum<ObjectRights::CpuControl>);
+        static_assert(ObjectRightEnum<ObjectRights::CpuCore>);
 
         static_assert(!ObjectRightEnum<SlotRights>);
         static_assert(!ObjectRightEnum<CommRights>);
@@ -482,7 +497,15 @@ namespace oz {
         static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_IN));
         static_assert(io_rights.has_object(ObjectRights::IOPort::PORT_OUT));
         constexpr CapRights dc_rights = CapRights::for_device_control(SlotRights::REVOKE, CommRights::NONE);
-        static_assert(dc_rights.object == 0 && dc_rights.has(SlotRights::REVOKE));
+        static_assert(dc_rights.has_object(ObjectRights::DeviceControl::ALL) && dc_rights.has(SlotRights::REVOKE));
+        constexpr CapRights dc_enum_rights = CapRights::for_device_control(SlotRights::NONE, CommRights::NONE, ObjectRights::DeviceControl::ENUMERATE);
+        static_assert(dc_enum_rights.has_object(ObjectRights::DeviceControl::ENUMERATE) &&
+                      !dc_enum_rights.has_object(ObjectRights::DeviceControl::CONFIGURE_LEGACY_IRQ));
+        constexpr CapRights cc_rights = CapRights::for_cpu_control(SlotRights::DUPLICATE, CommRights::NONE, ObjectRights::CpuControl::ALL);
+        static_assert(cc_rights.has_object(ObjectRights::CpuControl::READ_INFO | ObjectRights::CpuControl::CREATE_CORE));
+        constexpr CapRights core_rights = CapRights::for_cpu_core(SlotRights::NONE, CommRights::NONE, ObjectRights::CpuCore::BIND_BASE_SCHED);
+        static_assert(core_rights.has_object(ObjectRights::CpuCore::BIND_BASE_SCHED) &&
+                      !core_rights.has_object(ObjectRights::CpuCore::CREATE_IRQ));
         constexpr CapRights made_rights = CapRights::make(SlotRights::NONE, CommRights::GRANT, ObjectRights::SchedNode::USE);
         static_assert(made_rights.has_object(ObjectRights::SchedNode::USE));
         constexpr CapRights parts_rights = CapRights::from_parts(SlotRights::NONE, CommRights::NONE, 0x0005);
@@ -504,6 +527,10 @@ namespace oz {
         static_assert(!can_has_right(static_cast<CapSlotRefOf<SendEndpointData>*>(nullptr), static_cast<ObjectRights::RecvEndpoint*>(nullptr)));
         static_assert(!can_has_right(static_cast<CapSlotRefOf<PlaceholderData>*>(nullptr), static_cast<ObjectRights::Memory*>(nullptr)));
         static_assert(!can_has_right(static_cast<CapSlotRefOf<DeviceControlData>*>(nullptr), static_cast<ObjectRights::Device*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<DeviceControlData>*>(nullptr), static_cast<ObjectRights::DeviceControl*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<CpuControlData>*>(nullptr), static_cast<ObjectRights::CpuControl*>(nullptr)));
+        static_assert(can_has_right(static_cast<CapSlotRefOf<CpuCoreData>*>(nullptr), static_cast<ObjectRights::CpuCore*>(nullptr)));
+        static_assert(!can_has_right(static_cast<CapSlotRefOf<CpuCoreData>*>(nullptr), static_cast<ObjectRights::CpuControl*>(nullptr)));
         static_assert(!__is_constructible(CapSlotRefOf<FrameData>));
 
         static_assert(requires(CapSlotRefOf<SendEndpointData> ep) {

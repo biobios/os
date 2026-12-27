@@ -8,6 +8,9 @@
 
 #include "core/cap/CNode.hpp"
 #include "core/cap/Capability.hpp"
+#include "core/device/IRQDispatch.hpp"
+#include "core/device/IRQHandler.hpp"
+#include "core/device/IoApic.hpp"
 #include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/ipc/Notification.hpp"
@@ -1179,6 +1182,152 @@ bool test_smp_ram_reset_stress(RamObject& boot_ram) noexcept {
     return true;
 }
 
+// =============================================================================
+// Suite 7: Issue 0143 — CpuControl/CpuCore, BaseDomain bind/revoke, per-CPU IRQHandler
+// =============================================================================
+bool test_smp_0143_cpu_core_irq_ioapic(RamObject& boot_ram) noexcept {
+    const std::uint32_t online_cnt = online_cpu_count();
+    if (online_cnt == 0) return fail_step("0143", 1);
+
+    // 7a. Per-CPU IRQHandler allocation & isolation across cores
+    if (oz::irq::perCpuHandlerCount() != detected_cpu_count()) return fail_step("0143", 2);
+    IRQHandler* h0 = oz::irq::getPerCpuHandler(0, 0x4E);
+    if (!h0 || h0->owner_cpu_id != 0 || h0->vector != 0x4E) return fail_step("0143", 3);
+
+    if (online_cnt <= 1) {
+        ASSERT_NO_LOCKS_HELD();
+        return true;
+    }
+
+    RefPtr<RamObject> ram = boot_ram.slice(24);
+    if (!ram) return fail_step("0143", 4);
+
+    if (online_cnt > 1) {
+        IRQHandler* h1 = oz::irq::getPerCpuHandler(1, 0x4E);
+        if (!h1 || h1 == h0 || h1->owner_cpu_id != 1 || h1->vector != 0x4E) return fail_step("0143", 5);
+
+        // 7b. CpuControl -> CpuCore -> IRQHandler CDT hierarchy & revoke preservation
+        CapSlot cc_slot = CapSlot::create<CpuControlData>(
+            cpu_irq_cdt_root_ptr(),
+            CapRights::for_cpu_control(SlotRights::ALL, CommRights::ALL, ObjectRights::CpuControl::ALL));
+        CapSlot core1_slot = cc_slot.create_child<CpuCoreData>(
+            CapRights::for_cpu_core(SlotRights::ALL, CommRights::ALL, ObjectRights::CpuCore::ALL), 1U);
+        CapSlot irq1_slot = core1_slot.create_child<IRQHandlerData>(
+            CapRights::for_irq_handler(SlotRights::ALL, CommRights::ALL, ObjectRights::IRQHandler::ALL),
+            0x4EULL, h1);
+
+        // Cross-CPU real hardware IPI targeting AP 1's per-CPU IRQHandler (CPU 0's h0 must stay untouched)
+        RefPtr<Notification> n0 = ram->retype_notification();
+        RefPtr<Notification> n1 = ram->retype_notification();
+        if (!n0 || !n1) return fail_step("0143", 6);
+        CapSlot s0 = CapSlot::create<SendNotificationData>(n0->cdt_root_ptr(), CapRights::ALL, n0, 0x1ULL, 0ULL);
+        CapSlot s1 = CapSlot::create<SendNotificationData>(n1->cdt_root_ptr(), CapRights::ALL, n1, 0x2ULL, 0ULL);
+        if (!h0->setNotification(&s0, NotifMask{0x1ULL, 0ULL})) return fail_step("0143", 7);
+        if (!h1->setNotification(&s1, NotifMask{0x2ULL, 0ULL})) return fail_step("0143", 8);
+        if (!h0->registerHandler() || !h1->registerHandler()) return fail_step("0143", 9);
+        h0->unmask();
+        h1->unmask();
+
+        CpuLocal* ap1 = get_cpu_local_by_id(1);
+        if (!ap1) return fail_step("0143", 10);
+        oz::x86_64::sendLAPICIPIToTarget(ap1->lapic_id, 0x4E);
+
+        bool got_ap1 = false;
+        for (std::uint32_t spin = 0; spin < 2000000U; ++spin) {
+            if (n1->has_signals()) {
+                got_ap1 = true;
+                break;
+            }
+            poll_remote_ipis();
+            __asm__ volatile("pause");
+        }
+        if (!got_ap1) return fail_step("0143", 11);
+        if (n0->has_signals()) return fail_step("0143", 12);
+        if (n1->poll().lo != 0x2ULL) return fail_step("0143", 13);
+
+        // Revoking CpuCore destroys derived IRQHandler Cap while preserving handler's software bindings
+        core1_slot.revoke_children();
+        if (!irq1_slot.is_null()) return fail_step("0143", 14);
+        if (!h1->isRegistered()) return fail_step("0143", 15);
+
+        // Explicit cleanup
+        h0->mask();
+        h1->mask();
+        (void)h0->setNotification(nullptr, {});
+        (void)h1->setNotification(nullptr, {});
+        h0->unregisterHandler();
+        h1->unregisterHandler();
+        s1.reset();
+        s0.reset();
+        n1.reset();
+        n0.reset();
+        core1_slot.reset();
+        cc_slot.reset();
+
+        // 7c. BaseDomain bind / 1-to-1 exclusivity / overwrite / NONE unbind / SchedNode::Revoke on AP 1
+        RefPtr<SchedNode> sn_a = ram->retype_sched_node();
+        RefPtr<SchedNode> sn_b = ram->retype_sched_node();
+        if (!sn_a || !sn_b) return fail_step("0143", 16);
+        sn_a->set_remaining_time(12345);
+        sn_b->set_remaining_time(67890);
+
+        CapSlot c_a = CapSlot::create<SchedNodeData>(sn_a->cdt_root_ptr(), CapRights::ALL, sn_a);
+        CapSlot c_b = CapSlot::create<SchedNodeData>(sn_b->cdt_root_ptr(), CapRights::ALL, sn_b);
+
+        if (bind_cpu_base_sched(1, &c_a) != 0) return fail_step("0143", 17);
+        if (!sn_a->is_infinite || sn_a->remaining_us != ~0ULL || sn_a->bound_base_cpu_id() != 1) {
+            return fail_step("0143", 18);
+        }
+        if (ap1->bound_base_sched != sn_a.get() || ap1->base_sched_cslot.is_null()) {
+            return fail_step("0143", 19);
+        }
+        if (find_active_cpu_for_sched(sn_a.get()) != 1) return fail_step("0143", 20);
+
+        // 1-to-1 exclusivity: binding already-bound sn_a to another CPU fails with SYS_ERR_BUSY
+        if (online_cnt > 2) {
+            if (bind_cpu_base_sched(2, &c_a) != SYS_ERR_BUSY) return fail_step("0143", 21);
+        }
+
+        // Overwrite AP 1 with sn_b -> sn_a returns to non-infinite/0
+        if (bind_cpu_base_sched(1, &c_b) != 0) return fail_step("0143", 22);
+        if (sn_a->is_infinite || sn_a->remaining_us != 0 || sn_a->bound_base_cpu_id() != INVALID_CPU_ID) {
+            return fail_step("0143", 23);
+        }
+        if (!sn_b->is_infinite || sn_b->remaining_us != ~0ULL || sn_b->bound_base_cpu_id() != 1) {
+            return fail_step("0143", 24);
+        }
+
+        // Explicit NONE unbind
+        if (bind_cpu_base_sched(1, nullptr) != 0) return fail_step("0143", 25);
+        if (ap1->bound_base_sched != nullptr || !ap1->base_sched_cslot.is_null()) {
+            return fail_step("0143", 26);
+        }
+        if (sn_b->is_infinite || sn_b->bound_base_cpu_id() != INVALID_CPU_ID) {
+            return fail_step("0143", 27);
+        }
+
+        // Rebind then Revoke parent SchedNode Cap -> automatic teardown via BoundCpuBaseSched
+        if (bind_cpu_base_sched(1, &c_a) != 0) return fail_step("0143", 28);
+        c_a.revoke_children();
+        if (ap1->bound_base_sched != nullptr || !ap1->base_sched_cslot.is_null()) {
+            return fail_step("0143", 29);
+        }
+        if (sn_a->is_infinite || sn_a->remaining_us != 0 || sn_a->bound_base_cpu_id() != INVALID_CPU_ID) {
+            return fail_step("0143", 30);
+        }
+
+        c_b.reset();
+        c_a.reset();
+        sn_b.reset();
+        sn_a.reset();
+    }
+
+    if (ram->reset() != 0) return fail_step("0143", 31);
+    ram.reset();
+    ASSERT_NO_LOCKS_HELD();
+    return true;
+}
+
 }  // namespace
 
 int test_smp_stress_0142(RamObject& boot_ram) {
@@ -1189,6 +1338,7 @@ int test_smp_stress_0142(RamObject& boot_ram) {
     if (!test_smp_sched_exec_lock_stress(boot_ram)) return 4;
     if (!test_smp_pagetable_tlb_shootdown(boot_ram)) return 5;
     if (!test_smp_ram_reset_stress(boot_ram)) return 6;
+    if (!test_smp_0143_cpu_core_irq_ioapic(boot_ram)) return 7;
     ASSERT_NO_LOCKS_HELD();
     return 0;
 }

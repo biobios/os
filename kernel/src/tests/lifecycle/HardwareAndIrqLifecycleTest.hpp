@@ -8,11 +8,13 @@
 #include "core/mem/IOPageTableObject.hpp"
 #include "core/mem/RamObject.hpp"
 #include "core/device/DeviceManager.hpp"
+#include "core/device/IoApic.hpp"
 #include "core/device/IRQDispatch.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/sched/Scheduler.hpp"
+#include "hardware/ACPI.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/x86_64.hpp"
 #include "memory/IFrameManager.hpp"
@@ -277,16 +279,140 @@ namespace oz {
 
             // Exclusive IRQHandler ownership check in configure_msi (checked before IRTE allocation)
             IRQHandler excl_irq;
-            excl_irq.init(120);
+            excl_irq.init(120, 0);
             excl_irq.setHwMaskOwner(&flr_dev, 0, nullptr);
             PciDeviceEntry other_dev{};
             other_dev.config_virt = cfg_virt;
             other_dev.msi.present = true;
-            CapSlot irq_cap = CapSlot::create<IRQHandlerData>(nullptr, CapRights::ALL, 120ULL, &excl_irq);
+            CapSlot irq_cap = CapSlot::create<IRQHandlerData>(cpu_irq_cdt_root_ptr(), CapRights::ALL, 120ULL, &excl_irq);
             LC_CHECK_FALSE(other_dev.configure_msi(0, &irq_cap) != SYS_ERR_BUSY);
             excl_irq.clearHwMaskOwner(&flr_dev, 0);
             irq_cap.reset();
             test_ram->reset();
+        }
+
+        // 11g. ACPI MADT Type 1/2 parsing, ISO decoding & IOAPIC Remappable Format RTE layout
+        {
+            alignas(8) std::uint8_t madt_buf[128]{};
+            auto* madt = reinterpret_cast<ACPI::MadtTable*>(madt_buf);
+            madt->SDTH.Signature[0] = 'A';
+            madt->SDTH.Signature[1] = 'P';
+            madt->SDTH.Signature[2] = 'I';
+            madt->SDTH.Signature[3] = 'C';
+            madt->LocalApicAddress = 0xFEE0'0000U;
+            madt->Flags = 1;
+
+            std::size_t off = sizeof(ACPI::MadtTable);
+            ACPI::MadtIoApic ioa{};
+            ioa.Header.Type = 1;
+            ioa.Header.Length = sizeof(ACPI::MadtIoApic);
+            ioa.IoApicId = 2;
+            ioa.IoApicAddress = 0xFEC0'0000U;
+            ioa.GlobalSystemInterruptBase = 0;
+            __builtin_memcpy(madt_buf + off, &ioa, sizeof(ioa));
+            off += sizeof(ioa);
+
+            ACPI::MadtInterruptSourceOverride iso0{};
+            iso0.Header.Type = 2;
+            iso0.Header.Length = sizeof(ACPI::MadtInterruptSourceOverride);
+            iso0.BusSource = 0;
+            iso0.IrqSource = 0;
+            iso0.GsiLo = 2;
+            iso0.GsiHi = 0;
+            iso0.Flags = 0x0; // Bus default: Edge / Active-High
+            __builtin_memcpy(madt_buf + off, &iso0, sizeof(iso0));
+            off += sizeof(iso0);
+
+            ACPI::MadtInterruptSourceOverride iso9{};
+            iso9.Header.Type = 2;
+            iso9.Header.Length = sizeof(ACPI::MadtInterruptSourceOverride);
+            iso9.BusSource = 0;
+            iso9.IrqSource = 9;
+            iso9.GsiLo = 9;
+            iso9.GsiHi = 0;
+            iso9.Flags = 0x000F; // Level (3<<2) | Active-Low (3)
+            __builtin_memcpy(madt_buf + off, &iso9, sizeof(iso9));
+            off += sizeof(iso9);
+
+            madt->SDTH.Length = static_cast<std::uint32_t>(off);
+
+            const x86_64::IoApicTopology io_topo = x86_64::parseMadtIoApicFromTable(madt);
+            LC_CHECK_FALSE(io_topo.ioapic_count != 1);
+            LC_CHECK_FALSE(io_topo.ioapics[0].ioapic_id != 2 ||
+                           io_topo.ioapics[0].mmio_phys != 0xFEC0'0000ULL ||
+                           io_topo.ioapics[0].gsi_base != 0);
+            LC_CHECK_FALSE(io_topo.iso_count != 2);
+
+            bool lvl = false, low = false;
+            LC_CHECK_FALSE(!IoApicManager::resolve_default_from_isos(io_topo.isos, io_topo.iso_count, 2, lvl, low));
+            LC_CHECK_FALSE(lvl || low);
+            LC_CHECK_FALSE(!IoApicManager::resolve_default_from_isos(io_topo.isos, io_topo.iso_count, 9, lvl, low));
+            LC_CHECK_FALSE(!lvl || !low);
+            // Without ISO: GSI 0..15 = Edge/Active-High; GSI >= 16 = Level/Active-Low
+            LC_CHECK_FALSE(IoApicManager::resolve_default_from_isos(io_topo.isos, io_topo.iso_count, 5, lvl, low));
+            LC_CHECK_FALSE(lvl || low);
+            LC_CHECK_FALSE(IoApicManager::resolve_default_from_isos(io_topo.isos, io_topo.iso_count, 16, lvl, low));
+            LC_CHECK_FALSE(!lvl || !low);
+
+            // Remappable Format RTE bit verification (including index MSB bit 15 -> bit 11)
+            const std::uint64_t rte = make_ioapic_remappable_rte(0x45, 0x8123, true, true, true);
+            LC_CHECK_FALSE((rte & 0xFFULL) != 0x45ULL);
+            LC_CHECK_FALSE(((rte >> 11) & 1ULL) != 1ULL);
+            LC_CHECK_FALSE(((rte >> 13) & 1ULL) != 1ULL);
+            LC_CHECK_FALSE(((rte >> 15) & 1ULL) != 1ULL);
+            LC_CHECK_FALSE(((rte >> 16) & 1ULL) != 1ULL);
+            LC_CHECK_FALSE(((rte >> 48) & 1ULL) != 1ULL);
+            LC_CHECK_FALSE(((rte >> 49) & 0x7FFFULL) != 0x0123ULL);
+
+            // BoundLegacyIrq CDT revoke cleanup & exclusive IRQHandler ownership check
+            IoApicManager& ioapic_mgr = IoApicManager::instance();
+            if (ioapic_mgr.max_gsi_exclusive() > 0 && oz::iommu::is_enabled()) {
+                if (IoApicGsiEntry* gsi0 = ioapic_mgr.debug_get_entry(0); gsi0 && gsi0->unit) {
+                    if (gsi0->unit->has_vtd_scope) {
+                        IRQHandler* h_a = oz::irq::getPerCpuHandler(0, 0x46);
+                        IRQHandler* h_b = oz::irq::getPerCpuHandler(0, 0x47);
+                        LC_CHECK_FALSE(!h_a || !h_b);
+                        CapSlot c_a = CapSlot::create<IRQHandlerData>(
+                            cpu_irq_cdt_root_ptr(),
+                            CapRights::for_irq_handler(SlotRights::ALL, CommRights::ALL, ObjectRights::IRQHandler::ALL),
+                            0x46ULL, h_a);
+                        CapSlot c_b = CapSlot::create<IRQHandlerData>(
+                            cpu_irq_cdt_root_ptr(),
+                            CapRights::for_irq_handler(SlotRights::ALL, CommRights::ALL, ObjectRights::IRQHandler::ALL),
+                            0x47ULL, h_b);
+
+                        LC_CHECK_FALSE(ioapic_mgr.configure_legacy_irq(0, LegacyIrqFlags::USE_MADT_DEFAULT, &c_a) != 0);
+                        LC_CHECK_FALSE(!gsi0->active || gsi0->irq_cslot.is_null());
+                        LC_CHECK_FALSE(!h_a->isHwMaskOwnedBy(gsi0, 0) || !h_a->isMasked());
+                        // Same IRQHandler cannot be bound to another GSI simultaneously
+                        if (ioapic_mgr.max_gsi_exclusive() > 1) {
+                            LC_CHECK_FALSE(ioapic_mgr.configure_legacy_irq(1, LegacyIrqFlags::USE_MADT_DEFAULT, &c_a) != SYS_ERR_BUSY);
+                        }
+                        // Overwrite GSI 0 with h_b
+                        LC_CHECK_FALSE(ioapic_mgr.configure_legacy_irq(0, LegacyIrqFlags::USE_MADT_DEFAULT, &c_b) != 0);
+                        LC_CHECK_FALSE(h_a->hasHwMaskOwner() || !h_b->isHwMaskOwnedBy(gsi0, 0));
+                        // Explicit unbind via nullptr
+                        LC_CHECK_FALSE(ioapic_mgr.configure_legacy_irq(0, 0, nullptr) != 0);
+                        LC_CHECK_FALSE(gsi0->active || !gsi0->irq_cslot.is_null() || h_b->hasHwMaskOwner());
+                        // Rebind then revoke parent IRQHandler Cap
+                        LC_CHECK_FALSE(ioapic_mgr.configure_legacy_irq(0, LegacyIrqFlags::USE_MADT_DEFAULT, &c_a) != 0);
+                        c_a.revoke_children();
+                        LC_CHECK_FALSE(gsi0->active || !gsi0->irq_cslot.is_null() || h_a->hasHwMaskOwner());
+
+                        c_b.reset();
+                        c_a.reset();
+                    } else {
+                        IRQHandler* h_a = oz::irq::getPerCpuHandler(0, 0x46);
+                        CapSlot c_a = CapSlot::create<IRQHandlerData>(
+                            cpu_irq_cdt_root_ptr(),
+                            CapRights::for_irq_handler(SlotRights::ALL, CommRights::ALL, ObjectRights::IRQHandler::ALL),
+                            0x46ULL, h_a);
+                        // Fail-closed when DMAR Type 3 Scope is absent
+                        LC_CHECK_FALSE(ioapic_mgr.configure_legacy_irq(0, LegacyIrqFlags::USE_MADT_DEFAULT, &c_a) != SYS_ERR_NOT_SUPPORTED);
+                        c_a.reset();
+                    }
+                }
+            }
         }
     }
 
