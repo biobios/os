@@ -65,15 +65,18 @@ InvocationOutcome sys_sched_node_switch_handler(
         return fail(SYS_ERR_BUSY);
     }
 
-    // 2. Validate callee (B): must not be in an active chain or already a child of another node
-    if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr || !callee_node->caller_cslot.is_null()) {
+    // 2. Validate callee (B): must not be in an active chain, bound to a BaseDomain, or already a child of another node
+    if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr ||
+        !callee_node->caller_cslot.is_null() || callee_node->bound_base_cpu_id() != INVALID_CPU_ID) {
         return fail(SYS_ERR_DEADLK);
     }
 
-    // 3. Validate cycle & call-chain depth (<= 32) BEFORE any mutation
+    // 3. Validate cycle & call-chain depth (<= 32, excluding internal virtual root) BEFORE any mutation
     std::size_t caller_depth = 0;
     for (SchedNode* p = caller_node; p != nullptr && caller_depth <= 32; p = p->get_caller()) {
-        ++caller_depth;
+        if (!p->is_virtual_root) {
+            ++caller_depth;
+        }
     }
     std::size_t sub_depth = 1;
     if (callee_node->is_frozen_root()) {
@@ -114,7 +117,8 @@ InvocationOutcome sys_sched_node_switch_handler(
             auto g_nodes = lock_two_ordered(caller_node->state_lock(), callee_node->state_lock());
             if (caller_node->get_callee() != nullptr || !caller_node->callee_cslot.is_null()) {
                 bind_err = SYS_ERR_BUSY;
-            } else if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr || !callee_node->caller_cslot.is_null()) {
+            } else if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr ||
+                       !callee_node->caller_cslot.is_null() || callee_node->bound_base_cpu_id() != INVALID_CPU_ID) {
                 bind_err = SYS_ERR_DEADLK;
             } else {
                 {
@@ -161,6 +165,9 @@ InvocationOutcome sys_sched_node_switch_handler(
         rollback_callee_cslot.reset();
     }
     deferred.flush();
+    if (bind_err == 0 && a_is_standalone_wait && caller_node->is_dispatch_ready()) {
+        wake_idle_cpu_for_root_sched(caller_node);
+    }
     if (bind_err != 0) {
         return fail(bind_err);
     }

@@ -2,6 +2,7 @@
 #include "arch/x86_64/CpuContext.hpp"
 #include "arch/x86_64/MmuOps.hpp"
 #include "core/Kernel.hpp"
+#include "core/sched/CartesianTree.hpp"
 #include "core/sched/SchedNode.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/sched/Thread.hpp"
@@ -10,6 +11,7 @@
 #include "hardware/Serial.hpp"
 #include "hardware/x86_64.hpp"
 #include "memory/Address.hpp"
+#include <oz/ErrorCodes.hpp>
 #include <bit>
 #include <new>
 
@@ -20,6 +22,7 @@ namespace oz {
 namespace {
 
 alignas(64) CpuLocal       g_cpu_local_storage[oz::x86_64::MAX_CPUS]{};
+SchedNode                  g_virtual_base_scheds[oz::x86_64::MAX_CPUS]{};
 CpuLocal*                  g_cpu_locals[oz::x86_64::MAX_CPUS]{};
 std::atomic<std::uint64_t> g_online_cpu_mask{0};
 std::uint32_t              g_detected_cpu_count{1};
@@ -219,6 +222,11 @@ std::uint64_t online_cpu_mask() noexcept {
     return g_online_cpu_mask.load(std::impl::memory_order::acquire);
 }
 
+std::uint32_t online_cpu_count() noexcept {
+    const int cnt = __builtin_popcountll(online_cpu_mask());
+    return cnt > 0 ? static_cast<std::uint32_t>(cnt) : 1U;
+}
+
 std::uint32_t detected_cpu_count() noexcept {
     return g_detected_cpu_count;
 }
@@ -331,17 +339,11 @@ void wake_idle_cpu_for_root_sched(const SchedNode* node) noexcept {
     if (!node) {
         return;
     }
-    const std::uint64_t online = g_online_cpu_mask.load(std::impl::memory_order::acquire);
-    const std::uint32_t self_id = get_cpu_local().cpu_id;
-    std::uint64_t pending = (self_id < oz::x86_64::MAX_CPUS) ? (online & ~(1ULL << self_id)) : online;
-    while (pending != 0) {
-        const std::uint32_t cid = static_cast<std::uint32_t>(std::countr_zero(pending));
-        pending &= ~(1ULL << cid);
-        CpuLocal* target = g_cpu_locals[cid];
-        if (target != nullptr && target->sched.base_domain.root_sched == node) {
-            send_resched_ipi(cid);
-        }
+    const std::uint32_t cid = node->bound_base_cpu_id();
+    if (cid == INVALID_CPU_ID || cid == get_cpu_local().cpu_id) {
+        return;
     }
+    send_resched_ipi(cid);
 }
 
 #ifdef OZ_DEBUG
@@ -446,6 +448,8 @@ std::uint32_t find_active_cpu_for_sched(SchedNode* node) noexcept {
             } else {
                 if (SchedDomain* dom = cur->get_owner_domain()) {
                     cpu_id = dom->owner_cpu_id;
+                } else {
+                    cpu_id = cur->bound_base_cpu_id();
                 }
                 found_head = true;
             }
@@ -657,6 +661,14 @@ void init_cpu_local_struct(CpuLocal& cpu, std::uint32_t cpu_id) {
     new (&cpu.exec_lock) Spinlock<LockClass::ExecLock>("cpu_exec_lock");
     cpu.sched.reset(cpu_id);
     cpu.drain.reset();
+    SchedNode* v_base = &g_virtual_base_scheds[cpu_id];
+    v_base->reset_to_wait_start(/*clear_remaining=*/false);
+    v_base->is_infinite = true;
+    v_base->is_virtual_root = true;
+    v_base->set_remaining_time(~0ULL);
+    cpu.virtual_base_sched = v_base;
+    cpu.sched.base_domain.root_sched = v_base;
+    cpu.bound_base_sched = nullptr;
     cpu.tx_ipi_req.kind = IpiKind::None;
     cpu.tx_ipi_req.va_count = 0;
     cpu.tx_ipi_req.target_pml4 = PhysFrame::null();
@@ -684,6 +696,179 @@ void initApCpuLocal(std::uint32_t cpu_id) {
         kernel_panic("initApCpuLocal: invalid cpu_id");
     }
     init_cpu_local_struct(g_cpu_local_storage[cpu_id], cpu_id);
+}
+
+namespace {
+
+void detach_active_base_sched_chain_locked(CpuLocal& target, SchedNode* old_s) noexcept {
+    SchedDomain& dom = target.sched.base_domain;
+    SchedNode* v_base = target.virtual_base_sched;
+    if (v_base && v_base->get_callee() == old_s) {
+        const bool is_self_base = (&target == &get_cpu_local() && target.sched.current_domain == &dom);
+        if (is_self_base && target.current_thread && target.current_thread->last_switched_in != 0) {
+            (void)Kernel::instance().getScheduler().chargeAndPause(
+                target.current_thread, oz::x86_64::rdtsc());
+        }
+        (void)v_base->detachCalleeFromTree(dom.cartesian_root, dom.running_sched);
+        if (v_base->is_in_chain()) {
+            cartesianPopLeaf(dom.cartesian_root, v_base);
+            v_base->detach_chain_links_to_wait_start();
+        }
+        dom.running_sched = nullptr;
+        dom.cartesian_root = nullptr;
+        dom.fractional_tsc = 0;
+        if (is_self_base) {
+            oz::x86_64::stopLAPICTimer();
+        }
+    }
+}
+
+void reset_unbound_base_sched_locked(SchedNode* old_s) noexcept {
+    if (!old_s) return;
+    old_s->is_infinite = false;
+    old_s->set_remaining_time(0);
+    old_s->set_bound_base_cpu(INVALID_CPU_ID);
+}
+
+} // namespace
+
+int bind_cpu_base_sched(std::uint32_t target_cpu_id, CapSlot* sched_slot) {
+    if (target_cpu_id >= oz::x86_64::MAX_CPUS) {
+        return SYS_ERR_INVALID;
+    }
+    CpuLocal* target = get_cpu_local_by_id(target_cpu_id);
+    if (!target) {
+        return SYS_ERR_INVALID;
+    }
+
+    const std::uint32_t self_id = get_cpu_local().cpu_id;
+    const bool binding = (sched_slot != nullptr && !sched_slot->is_null());
+    DetachedCapSlot old_cslot{};
+    bool should_wake = false;
+    bool wake_same_node = false;
+    int err = 0;
+
+    {
+        RemoteCpuStopGuard g_exec(target_cpu_id);
+        SpinlockGuard g_src(maybe_slot_lock(sched_slot), "cpu_bind_base_slot");
+
+        SchedNode* old_s = target->bound_base_sched;
+        std::optional<CapSlotRefOf<SchedNodeData>> src_ref{};
+        SchedNode* new_s = nullptr;
+
+        if (binding) {
+            src_ref = CapSlotRefOf<SchedNodeData>::try_from(sched_slot);
+            if (!src_ref) {
+                return SYS_ERR_INVALID_TYPE;
+            }
+            if (!src_ref->has_right(ObjectRights::SchedNode::USE)) {
+                return SYS_ERR_PERM;
+            }
+            if (!(*src_ref)->sched_node) {
+                return SYS_ERR_INVALID;
+            }
+            new_s = (*src_ref)->sched_node.get();
+        }
+
+        if (new_s != nullptr && new_s == old_s) {
+            if (target_cpu_id != self_id) {
+                SpinlockGuard g_s(new_s->state_lock());
+                wake_same_node = new_s->is_dispatch_ready();
+            }
+        } else {
+            auto run_locked_update = [&]() {
+                if (!target->base_sched_cslot.is_null() && !target->base_sched_cslot.cdt().is_linked()) {
+                    err = SYS_ERR_BUSY;
+                    return;
+                }
+                if (new_s != nullptr) {
+                    if (new_s->bound_base_cpu_id() != INVALID_CPU_ID ||
+                        new_s->is_in_chain() ||
+                        new_s->get_caller() != nullptr ||
+                        !new_s->caller_cslot.is_null()) {
+                        err = SYS_ERR_BUSY;
+                        return;
+                    }
+                }
+
+                if (old_s != nullptr) {
+                    detach_active_base_sched_chain_locked(*target, old_s);
+                    if (!target->base_sched_cslot.is_null()) {
+                        SpinlockGuard g_old_cdt(old_s->cdt_lock(), "cpu_unbind_base_cdt");
+                        target->base_sched_cslot.detach_into(old_cslot);
+                    }
+                    target->bound_base_sched = nullptr;
+                    reset_unbound_base_sched_locked(old_s);
+                }
+
+                if (new_s != nullptr) {
+                    {
+                        SpinlockGuard g_new_cdt(new_s->cdt_lock(), "cpu_bind_base_cdt");
+                        target->base_sched_cslot =
+                            SchedNodeData::create_bound_cpu_base_sched(*src_ref, target_cpu_id, target);
+                    }
+                    if (target->base_sched_cslot.is_null()) {
+                        err = SYS_ERR_INVALID;
+                        return;
+                    }
+                    target->bound_base_sched = new_s;
+                    new_s->is_infinite = true;
+                    new_s->set_remaining_time(~0ULL);
+                    new_s->set_bound_base_cpu(target_cpu_id);
+                    should_wake = (target_cpu_id != self_id) && new_s->is_dispatch_ready();
+                }
+            };
+
+            if (old_s != nullptr && new_s != nullptr) {
+                auto g_nodes = lock_two_ordered(old_s->state_lock(), new_s->state_lock());
+                run_locked_update();
+            } else if (old_s != nullptr) {
+                SpinlockGuard g_old(old_s->state_lock());
+                run_locked_update();
+            } else if (new_s != nullptr) {
+                SpinlockGuard g_new(new_s->state_lock());
+                run_locked_update();
+            } else if (!target->base_sched_cslot.is_null()) {
+                // Defensive cleanup if bound_base_sched was null while base_sched_cslot remained populated
+                SpinlockGuard g_old_cdt(
+                    cdt_lock_for_slot(target->base_sched_cslot.slot()),
+                    "cpu_unbind_stale_base_cdt");
+                target->base_sched_cslot.detach_into(old_cslot);
+            }
+        }
+    }
+
+    old_cslot.reset();
+    if (should_wake || wake_same_node) {
+        send_resched_ipi(target_cpu_id);
+    }
+    return err;
+}
+
+void CpuLocal::on_base_sched_cslot_released(CpuLocal* owner, SchedNode* old_sched) {
+    if (!owner || !old_sched) {
+        return;
+    }
+    bool detached_self_active = false;
+    {
+        RemoteCpuStopGuard g_exec(owner->cpu_id);
+        SpinlockGuard g_s(old_sched->state_lock());
+        if (owner->bound_base_sched != old_sched) {
+            return;
+        }
+        const bool was_active =
+            (owner->virtual_base_sched != nullptr && owner->virtual_base_sched->get_callee() == old_sched);
+        detach_active_base_sched_chain_locked(*owner, old_sched);
+        owner->bound_base_sched = nullptr;
+        reset_unbound_base_sched_locked(old_sched);
+        if (was_active && owner == &get_cpu_local() &&
+            owner->sched.current_domain == &owner->sched.base_domain) {
+            detached_self_active = true;
+        }
+    }
+    if (detached_self_active) {
+        Kernel::instance().getScheduler().setPendingDestructionDecision({nullptr});
+    }
 }
 
 [[noreturn]] void dispatch_to_user(Thread* next) OZ_NO_THREAD_SAFETY_ANALYSIS {
@@ -716,10 +901,11 @@ void initApCpuLocal(std::uint32_t cpu_id) {
         if (!run_sched) {
             cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
             cpu.exec_lock.unlock();
-            if (!next) {
+            DispatchDecision fb = Kernel::instance().getScheduler().resolveCurrentDispatch(nullptr, nullptr, {});
+            if (!fb.next) {
                 enter_idle_loop();
             }
-            kernel_panic("dispatch_to_user: thread/vspace invariant violation");
+            continue;
         }
 
         Thread* resolved = nullptr;
@@ -795,7 +981,6 @@ void initApCpuLocal(std::uint32_t cpu_id) {
             cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
             cpu.exec_lock.unlock();
             charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
-            next = resolved;
             continue;
         }
         if (need_resolve) {
@@ -805,7 +990,6 @@ void initApCpuLocal(std::uint32_t cpu_id) {
             if (!fb.next) {
                 enter_idle_loop();
             }
-            next = fb.next;
             continue;
         }
         if (need_fault_suspend) {
@@ -821,7 +1005,6 @@ void initApCpuLocal(std::uint32_t cpu_id) {
             if (!fb.next) {
                 enter_idle_loop();
             }
-            next = fb.next;
             continue;
         }
 
@@ -865,12 +1048,22 @@ void initApCpuLocal(std::uint32_t cpu_id) {
             poll_remote_ipis();
             __asm__ volatile("pause");
         }
-        SchedNode* rb = cpu.sched.base_domain.root_sched;
-        if (rb && rb->is_dispatch_ready() && rb->has_remaining_time()) {
-            Thread* next = sched.prepareRootSchedNodeResume(rb);
-            if (next) {
-                dispatch_to_user(next);
+        Thread* resume_next = nullptr;
+        {
+            cpu.exec_lock.lock(static_cast<std::uint8_t>(cpu.cpu_id));
+            if (cpu.stop_requested.load(std::impl::memory_order::acquire) == 0) {
+                SchedNode* rb = cpu.bound_base_sched;
+                if (rb != nullptr) {
+                    SpinlockGuard g_rb(rb->state_lock());
+                    if (rb->is_dispatch_ready() && rb->has_remaining_time()) {
+                        resume_next = sched.prepareBaseDomainResume(cpu, rb);
+                    }
+                }
             }
+            cpu.exec_lock.unlock();
+        }
+        if (resume_next != nullptr) {
+            dispatch_to_user(resume_next);
         }
         cpu.in_user_or_idle.store(1, std::impl::memory_order::seq_cst);
         if (cpu.pending_ipi_senders.load(std::impl::memory_order::seq_cst) != 0 ||

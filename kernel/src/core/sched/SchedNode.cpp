@@ -350,10 +350,6 @@ SchedNode::~SchedNode() {
     bound_notif_cslot.reset();
 
     reset_to_wait_start(/*clear_remaining=*/false);
-
-    if (sched.baseDomain().root_sched == this) {
-        sched.baseDomain().root_sched = nullptr;
-    }
 }
 
 Thread* SchedNode::get_effective_thread() const {

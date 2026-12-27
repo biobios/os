@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/cap/Capability.hpp"
+#include "core/sched/SchedDomain.hpp"
 #include <oz/SchedTypes.hpp>
 #include <cstdint>
 
@@ -44,8 +45,10 @@ public:
     std::uint64_t remaining_us{0};               // メモリ上の記録残り時間 (us: RemainingTime)
 
     bool is_infinite{false};                     // ルート SchedNode 専用: 無限仮想時間フラグ
+    bool is_virtual_root{false};                 // CpuLocal::virtual_base_sched / IRQHandler::virtual_sched 専用
 
 private:
+    std::atomic<std::uint32_t> bound_base_cpu_id_{INVALID_CPU_ID}; // BaseDomain バインド先 cpu_id
     SchedNodeState state{SchedNodeState::WAIT_START}; // SchedNode 状態マシン
 
     // --- 委譲チェーン (Call Stack) ポインタ ---
@@ -105,6 +108,12 @@ public:
     SchedNode* get_tail() const { return tail_sched; }
     SchedDomain* get_owner_domain() const { return owner_domain; }
     std::uint64_t get_lazy_delta() const { return lazy_delta; }
+    std::uint32_t bound_base_cpu_id() const noexcept {
+        return bound_base_cpu_id_.load(std::impl::memory_order::acquire);
+    }
+    void set_bound_base_cpu(std::uint32_t cid) noexcept {
+        bound_base_cpu_id_.store(cid, std::impl::memory_order::release);
+    }
 
     inline void detach_chain_links_to_wait_start() {
         if (!callee_cslot.is_null()) {

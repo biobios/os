@@ -101,6 +101,7 @@ public:
     void finishPausedIrqDomain(SchedDomain* dom, SchedNode* notify_s = nullptr);
     void unlinkPausedDomain(SchedDomain* d);
 
+    Thread* prepareBaseDomainResume(CpuLocal& cpu, SchedNode* rb);
     Thread* prepareRootSchedNodeResume(SchedNode* rb);
     DispatchDecision resolveCurrentDispatch(Thread* prev_cur, SchedNode* prev_sched, DispatchDecision pending);
     SchedNode* spliceFrozenSubchain(SchedNode* caller_s, SchedNode* frozen_root);

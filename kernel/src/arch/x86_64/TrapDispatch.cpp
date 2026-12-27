@@ -213,6 +213,7 @@ oz::DispatchDecision handleIRQTrap(std::uint8_t vector) {
         target_sched != nullptr &&
         target_sched->get_state() == oz::SchedNodeState::WAIT_START &&
         target_sched->get_caller() == nullptr &&
+        target_sched->bound_base_cpu_id() == oz::INVALID_CPU_ID &&
         target_sched->is_dispatch_ready()) {
         oz::DispatchDecision dec = oz::Kernel::instance().getScheduler().pushIrqDomain(
             handler, current, target_sched, oz::x86_64::rdtsc());

@@ -59,6 +59,7 @@ void promote_call_subchain(CallNode* new_root, DeferredSignalList* out_deferred)
         if (out_deferred) {
             SpinlockGuard g(notify_s->state_lock());
             notify_s->collect_bound_notif_locked(*out_deferred);
+            wake_idle_cpu_for_root_sched(notify_s);
         } else {
             notify_s->signal_bound_notif();
         }

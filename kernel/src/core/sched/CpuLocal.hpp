@@ -6,6 +6,7 @@
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/cap/Cdt.hpp"
 #include "core/sched/SchedDomain.hpp"
+#include "core/sched/SchedNode.hpp"
 #include "hardware/x86_64.hpp"
 #include "memory/Address.hpp"
 #include "utils/Lockdep.hpp"
@@ -102,6 +103,9 @@ struct alignas(64) CpuLocal {
 #endif
     PerCpuSchedState               sched{};                   // per-CPU scheduler execution state
     PerCpuDrainState               drain{};                   // per-CPU destruction drain queue & revoke_root
+    SchedNode*                     virtual_base_sched{nullptr}; // Infinite virtual root for BaseDomain (Issue 0143)
+    BoundCpuBaseSchedSlot          base_sched_cslot{};        // CDT-participating bound BaseDomain root SchedNode
+    SchedNode*                     bound_base_sched{nullptr}; // Active BaseDomain root SchedNode (protected by exec_lock)
 #ifdef OZ_LOCKDEP
     LockdepState                   lockdep{};                 // per-CPU lock-order verification stack
 #endif
@@ -118,6 +122,9 @@ struct alignas(64) CpuLocal {
 #ifdef OZ_DEBUG
     bool                           test_pf_occurred{false};
 #endif
+
+    // CDT release hook invoked by ~BoundCpuBaseSchedData()
+    static void on_base_sched_cslot_released(CpuLocal* owner, SchedNode* old_sched);
 };
 
 static_assert(__builtin_offsetof(CpuLocal, scratch_user_rsp) == 0);
@@ -138,10 +145,12 @@ void initApCpuLocal(std::uint32_t cpu_id);
 CpuLocal& get_cpu_local_storage(std::uint32_t cpu_id);
 CpuLocal* get_cpu_local_by_id(std::uint32_t cpu_id) noexcept;
 std::uint64_t online_cpu_mask() noexcept;
+std::uint32_t online_cpu_count() noexcept;
 std::uint32_t detected_cpu_count() noexcept;
 void set_detected_cpu_count(std::uint32_t count) noexcept;
 void register_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept;
 void unregister_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept;
+int bind_cpu_base_sched(std::uint32_t target_cpu_id, CapSlot* sched_slot);
 
 bool is_kernel_panicking() noexcept;
 bool try_claim_kernel_panic() noexcept;

@@ -126,6 +126,9 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
         }
     }
     deferred.flush();
+    if (err == 0 && notify_node && notify_before == SchedNodeDispatchState::Unready) {
+        wake_idle_cpu_for_root_sched(notify_node);
+    }
     return InvocationOutcome::payloadOnly(IpcPayload(err));
 }
 
@@ -407,6 +410,7 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                     }
                 }
                 deferred.flush();
+                wake_idle_cpu_for_root_sched(notify_pin.get());
             }
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }

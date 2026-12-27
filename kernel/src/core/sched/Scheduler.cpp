@@ -215,6 +215,11 @@ Thread* Scheduler::unwindDomain(
             finishPausedIrqDomain(dom, notify_pin.get());
             return nullptr;
         }
+        if (dom->owner_irq == nullptr && cur_caller->is_virtual_root) {
+            (void)dom->pop_leaf(cur_caller.get());
+            cur_caller.reset();
+            break;
+        }
 
         cur_caller->callee_sched = nullptr;
         cur_caller->state = SchedNodeState::RUNNING;
@@ -464,24 +469,39 @@ SchedNode* Scheduler::spliceFrozenSubchain(SchedNode* caller_s, SchedNode* froze
     return true_target;
 }
 
-Thread* Scheduler::prepareRootSchedNodeResume(SchedNode* rb) {
+Thread* Scheduler::prepareBaseDomainResume(CpuLocal& cpu, SchedNode* rb) {
     if (!rb || !rb->has_remaining_time()) return nullptr;
     if (rb->state != SchedNodeState::WAIT_START) return nullptr;
 
+    SchedDomain* dom = &cpu.sched.base_domain;
+    cpu.sched.current_domain = dom;
+    SchedNode* v_base = cpu.virtual_base_sched;
+    if (!v_base) {
+        return nullptr;
+    }
+    if (v_base->state != SchedNodeState::WAIT_START) {
+        v_base->reset_to_wait_start(/*clear_remaining=*/false);
+    }
+    dom->push_leaf(nullptr, v_base);
+
     if (rb->is_frozen_root()) {
-        spliceFrozenSubchain(nullptr, rb);
+        spliceFrozenSubchain(v_base, rb);
         return resolveCurrentDispatch(nullptr, nullptr, {}).next;
     }
 
     Thread* actual_target = rb->get_effective_thread();
-    if (!rb->is_dispatch_ready()) return nullptr;
-    if (!actual_target) return nullptr;
+    if (!rb->is_dispatch_ready() || !actual_target) {
+        (void)dom->pop_leaf(v_base);
+        return nullptr;
+    }
 
-    SchedDomain* dom = currentDomain();
-    dom->push_leaf(nullptr, rb);
-
+    dom->push_leaf(v_base, rb);
     rearmLapicTimerFromCartesianRoot();
     return actual_target;
+}
+
+Thread* Scheduler::prepareRootSchedNodeResume(SchedNode* rb) {
+    return prepareBaseDomainResume(get_cpu_local(), rb);
 }
 
 DispatchDecision Scheduler::tick() {
