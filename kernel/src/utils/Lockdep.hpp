@@ -35,8 +35,9 @@ enum class LockdepViolation : std::uint8_t {
     RankInversion  = 3,
     SameRankOrder  = 4,
     RecursiveLock  = 5,
-    LifoViolation  = 6,
-    LocksStillHeld = 7,
+    LifoViolation     = 6,
+    LocksStillHeld    = 7,
+    ExecLockInvariant = 8,
 };
 
 struct HeldLock {
@@ -101,6 +102,15 @@ struct LockdepState {
     LockdepViolation check_no_locks_held() const noexcept {
         return (lock_depth != 0) ? LockdepViolation::LocksStillHeld : LockdepViolation::None;
     }
+
+    LockdepViolation check_only_exec_lock_held(std::uintptr_t exec_lock_addr) const noexcept {
+        if (lock_depth == 1 &&
+            lock_stack[0].rank == LockRank::Rank0_Exec &&
+            lock_stack[0].addr == exec_lock_addr) {
+            return LockdepViolation::None;
+        }
+        return LockdepViolation::ExecLockInvariant;
+    }
 };
 
 namespace lockdep {
@@ -123,6 +133,8 @@ inline const char* violation_message(LockdepViolation v) noexcept {
             return "lockdep: non-LIFO lock release order detected";
         case LockdepViolation::LocksStillHeld:
             return "lockdep: locks still held at ASSERT_NO_LOCKS_HELD boundary";
+        case LockdepViolation::ExecLockInvariant:
+            return "lockdep: expected only Rank0 exec_lock held";
     }
     return "lockdep: unknown violation";
 }
@@ -130,6 +142,7 @@ inline const char* violation_message(LockdepViolation v) noexcept {
 void on_lock_acquire(LockRank rank, std::uint8_t sub_rank, std::uintptr_t addr, const char* name) noexcept;
 void on_lock_release(std::uintptr_t addr) noexcept;
 void assert_no_locks_held() noexcept;
+void assert_only_exec_lock_held(std::uintptr_t exec_lock_addr) noexcept;
 
 } // namespace lockdep
 
@@ -139,12 +152,15 @@ void assert_no_locks_held() noexcept;
     ::oz::lockdep::on_lock_release((addr))
 #define ASSERT_NO_LOCKS_HELD() \
     ::oz::lockdep::assert_no_locks_held()
+#define ASSERT_ONLY_EXEC_LOCK_HELD(addr) \
+    ::oz::lockdep::assert_only_exec_lock_held((addr))
 
 #else
 
 #define OZ_LOCKDEP_ON_ACQUIRE(rank, sub_rank, addr, name) ((void)0)
 #define OZ_LOCKDEP_ON_RELEASE(addr) ((void)0)
 #define ASSERT_NO_LOCKS_HELD() ((void)0)
+#define ASSERT_ONLY_EXEC_LOCK_HELD(addr) ((void)0)
 
 #endif
 

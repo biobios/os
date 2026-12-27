@@ -8,7 +8,7 @@ class Thread;
 
 namespace irq {
     constexpr bool isValidUserVector(std::uint8_t v) {
-        return v > oz::x86_64::APIC_TIMER_VECTOR && v < oz::x86_64::IOMMU_FAULT_VECTOR;
+        return v > oz::x86_64::APIC_TIMER_VECTOR && v < oz::x86_64::VEC_IPI_SYNC;
     }
 
     bool registerHandler(std::uint8_t vector, IRQHandler* handler);

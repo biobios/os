@@ -143,6 +143,7 @@ constexpr std::uintptr_t LAPIC_PHYS_BASE     = 0xFEE0'0000ULL;
 constexpr std::uint32_t  LAPIC_REG_EOI       = 0x0B0U;
 constexpr std::uint32_t  LAPIC_REG_SVR       = 0x0F0U;
 constexpr std::uint32_t  LAPIC_REG_ICR_LOW   = 0x300U;
+constexpr std::uint32_t  LAPIC_REG_ICR_HIGH  = 0x310U;
 constexpr std::uint32_t  LAPIC_REG_LVT_TIMER = 0x320U;
 constexpr std::uint32_t  LAPIC_REG_INIT_CNT  = 0x380U;
 constexpr std::uint32_t  LAPIC_REG_CURR_CNT  = 0x390U;
@@ -413,6 +414,17 @@ void oz::x86_64::sendLAPICIPI(std::uint8_t vector) {
         __asm__ volatile("pause");
     }
     *icr_low = (vector & 0xFF) | (1 << 14) | (1 << 18);
+}
+
+void oz::x86_64::sendLAPICIPIToTarget(std::uint8_t dest_apic_id, std::uint8_t vector) {
+    volatile std::uint32_t* icr_low = lapic_reg(LAPIC_REG_ICR_LOW);
+    volatile std::uint32_t* icr_high = lapic_reg(LAPIC_REG_ICR_HIGH);
+    while ((*icr_low & (1U << 12)) != 0) {
+        __asm__ volatile("pause");
+    }
+    *icr_high = static_cast<std::uint32_t>(dest_apic_id) << 24;
+    // Fixed delivery (000), Physical dest (bit 11=0), Assert (bit 14=1), Edge (bit 15=0), No Shorthand (bits 18-19=00)
+    *icr_low = static_cast<std::uint32_t>(vector) | (1U << 14);
 }
 
 void oz::x86_64::stopLAPICTimer() {

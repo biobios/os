@@ -79,7 +79,9 @@ constexpr std::uint16_t USER_CS32 = 3 * 8;
 constexpr std::uint16_t USER_DS = 4 * 8;
 constexpr std::uint16_t USER_CS = 5 * 8;
 constexpr std::uint16_t TSS_SELECTOR = 6 * 8;
-constexpr std::uint8_t APIC_TIMER_VECTOR = 32;
+constexpr std::uint8_t APIC_TIMER_VECTOR  = 32;
+constexpr std::uint8_t VEC_IPI_SYNC       = 252;
+constexpr std::uint8_t VEC_IPI_RESCHED    = 253;
 constexpr std::uint8_t IOMMU_FAULT_VECTOR = 254;
 
 struct IstStacks {
@@ -116,6 +118,7 @@ void setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector = 32);
 void stopLAPICTimer();
 std::uint32_t getLAPICCurrentCount();
 void sendLAPICIPI(std::uint8_t vector);
+void sendLAPICIPIToTarget(std::uint8_t dest_apic_id, std::uint8_t vector);
 std::uint64_t getTSCTicksPerUs();
 std::uint64_t getLAPICTicksPerUs();
 }  // namespace oz::x86_64

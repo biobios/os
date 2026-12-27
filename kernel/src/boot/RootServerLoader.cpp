@@ -430,7 +430,7 @@ void setup_hardware_device_caps(CNode* init_root_cnode, RamObject& boot_ram) {
         kernel_panic("Kernel: failed to allocate root IRQ CNode");
     }
     CNode* irq_cnode_ptr = irq_cnode.get();
-    for (std::size_t v = 33; v < oz::x86_64::IOMMU_FAULT_VECTOR; ++v) {
+    for (std::size_t v = 33; v < oz::x86_64::VEC_IPI_SYNC; ++v) {
         g_irq_handlers[v].init(static_cast<std::uint8_t>(v));
         *irq_cnode_ptr->getSlot(v) = CapSlot::create<IRQHandlerData>(
             g_irq_handlers[v].cdt_root_ptr(), CapRights::ALL, static_cast<std::uint64_t>(v), &g_irq_handlers[v]);
@@ -463,6 +463,7 @@ void setup_execution_control_caps(Thread* init_thread,
     init_thread->own_sched = root_sched_ptr;
     scheduler.baseDomain() = SchedDomain{};
     scheduler.baseDomain().root_sched = root_sched_ptr;
+    scheduler.baseDomain().owner_cpu_id = get_cpu_local().cpu_id;
     scheduler.currentDomain() = &scheduler.baseDomain();
     scheduler.baseDomain().push_leaf(nullptr, root_sched_ptr);
     *init_root_cnode->getSlot(CAP_ROOT_SCHED_NODE) = CapSlot::create<SchedNodeData>(

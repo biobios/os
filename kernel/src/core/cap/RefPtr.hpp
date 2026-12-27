@@ -127,6 +127,11 @@ public:
     template <typename U>
         requires std::is_base_of_v<ObjectHeader, U>
     friend RefPtr<U> ref_from_this(U* self) noexcept;
+
+    // 非ロック時・破棄競合を許容する自己ピン留め（ref_count == 0 なら null を返す）
+    template <typename U>
+        requires std::is_base_of_v<ObjectHeader, U>
+    friend RefPtr<U> try_ref_from_this(U* self) noexcept;
 };
 
 template <typename U, typename... Args>
@@ -154,6 +159,15 @@ inline RefPtr<U> ref_from_this(U* self) noexcept {
         return {};
     }
     RefTraits<U>::add_ref(self);
+    return RefPtr<U>(self);
+}
+
+template <typename U>
+    requires std::is_base_of_v<ObjectHeader, U>
+inline RefPtr<U> try_ref_from_this(U* self) noexcept {
+    if (!self || !self->try_add_ref()) {
+        return {};
+    }
     return RefPtr<U>(self);
 }
 
