@@ -638,6 +638,7 @@ inline void CdtAccess::clear_fields(CdtLeaf<T>* leaf) noexcept {
 void cdt_clear_link_fields(CdtLink* link) noexcept;
 void cdt_unlink_only(CdtLink* target) noexcept;
 void cdt_splice_children_to_revoke_root(CdtHeader* root) noexcept;
+void cdt_drain_if_not_in_drain();
 
 } // namespace detail
 

@@ -173,6 +173,7 @@ void drain_destruction_loop() {
     PerCpuDrainState& drain = get_cpu_local().drain;
     RevokeBatch batch{};
     while (drain.revoke_root.first_child() != nullptr || drain.dead_head != nullptr) {
+        ASSERT_NO_LOCKS_HELD();
         // 優先順位 A: per-CPU revoke_root から Pre-order バッチ収集して解放
         if (drain.revoke_root.first_child() != nullptr) {
             (void)collect_preorder_revoke_batch(drain.revoke_root, batch);
@@ -357,15 +358,17 @@ void cdt_remove_and_reparent(CdtLink* target) {
     drain.in_drain = false;
 }
 
+void cdt_drain_if_not_in_drain() {
+    if (!get_cpu_local().drain.in_drain) {
+        drain_destruction();
+    }
+}
+
 void cdt_revoke_children(CdtHeader* root) {
     if (!root) return;
     if (!first_child_of(root)) return;
     cdt_splice_children_to_revoke_root(root);
-
-    PerCpuDrainState& drain = get_cpu_local().drain;
-    if (!drain.in_drain) {
-        drain_destruction();
-    }
+    cdt_drain_if_not_in_drain();
 }
 
 } // namespace detail
@@ -463,7 +466,11 @@ CdtNode CdtRoot::create_child_node(CapType node_type, CapRights rights, std::uin
 }
 
 void CdtRoot::revoke_children() {
-    detail::cdt_revoke_children(cdt_header());
+    {
+        ByteSpinlockGuard g(cdt_lock(), LockRank::Rank6_Cdt, "cdt_root_revoke");
+        detail::cdt_splice_children_to_revoke_root(cdt_header());
+    }
+    detail::cdt_drain_if_not_in_drain();
 }
 
 CdtNode CdtNode::create_child_node(CapType node_type, std::uint16_t aux_val) {

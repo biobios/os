@@ -1,6 +1,7 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/sched/CartesianTree.hpp"
 #include "core/sched/CpuLocal.hpp"
+#include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
@@ -155,8 +156,22 @@ bool try_rendezvous_send_waiter(
     DispatchDecision& out_decision)
 {
     Scheduler& sched = Kernel::instance().getScheduler();
-    while (Thread* sender = ep->pop_send_waiter()) {
-        sender->ipc_wait_cslot.reset();
+    while (true) {
+        Thread* sender = nullptr;
+        DetachedCapSlot old_wait{};
+        {
+            SpinlockGuard g_ep(ep->state_lock());
+            sender = ep->pop_send_waiter_locked();
+            if (!sender) {
+                break;
+            }
+            SpinlockGuard g_s(sender->state_lock());
+            if (!sender->ipc_wait_cslot.is_null()) {
+                ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_recv_pop_sender_cdt");
+                sender->ipc_wait_cslot.detach_into(old_wait);
+            }
+        }
+        old_wait.reset();
 
         bool is_fault_sender = sender->is_in_fault_ipc();
         if (!is_fault_sender && sender->ipc_has_send_cap && sender->ipc_send_slot.is_null()) {
@@ -201,9 +216,14 @@ bool try_rendezvous_send_waiter(
         cur->state = ThreadState::Runnable;
         sender_tx.commit();
 
-        if (ep->has_send_waiters()) {
-            ep->signal_bound_notif();
+        DeferredSignalList deferred{};
+        {
+            SpinlockGuard g_ep(ep->state_lock());
+            if (ep->has_send_waiters_locked()) {
+                ep->collect_bound_notif_locked(deferred);
+            }
         }
+        deferred.flush();
 
         if (p1.relinquished) {
             own_guard.commit_if_alive();
@@ -277,14 +297,23 @@ DispatchDecision handle_recv_phase(
     }
 
     if (recv_val.slot) {
+        ByteSpinlockGuard g_slot(recv_val.slot->slot_lock(), LockRank::Rank1_CapSlot, "ipc_recv_ph_slot");
+        ByteSpinlockGuard g_ph(cur->recv_placeholder_root.cdt_lock(), LockRank::Rank6_Cdt, "ipc_recv_ph_cdt");
         place_recv_placeholder(cur, recv_val.slot);
     }
 
-    cur->ipc_reply_completed = reply_done;
-    cur->state = ThreadState::BlockedOnRecv;
-    cur->blocking_ep = ep;
-    cur->ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(ep_cap, cur);
-    ep->add_recv_waiter(cur);
+    {
+        SpinlockGuard g_ep(ep->state_lock());
+        SpinlockGuard g_t(cur->state_lock());
+        cur->ipc_reply_completed = reply_done;
+        cur->state = ThreadState::BlockedOnRecv;
+        cur->blocking_ep = ep;
+        {
+            ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_recv_waiter_cdt");
+            cur->ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(ep_cap, cur);
+        }
+        ep->add_recv_waiter_locked(cur);
+    }
     if (p1.relinquished) {
         own_guard.commit_if_alive();
         if (p1.next_dec.next == cur) {

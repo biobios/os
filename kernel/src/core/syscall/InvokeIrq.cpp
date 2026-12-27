@@ -49,23 +49,31 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, PinnedReceiver& receiver,
                     if (!oz::irq::isValidUserVector(handler.vector)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
-                    if (handler.is_domain_active()) {
-                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-                    }
                     const std::uint64_t budget_us = args.payload[0];
                     const std::uint64_t per_irq_limit_us = args.payload[1];
 
+                    SpinlockGuard g_h(handler.state_lock());
+                    if (handler.is_domain_active()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
+
                     if (budget_us == 0) {
-                        handler.virtual_sched.set_remaining_time(0);
+                        {
+                            SpinlockGuard g_vs(handler.virtual_sched.state_lock());
+                            handler.virtual_sched.set_remaining_time(0);
+                        }
                         handler.per_irq_limit_us = per_irq_limit_us;
-                        handler.mask();
+                        handler.mask_locked();
                         return InvocationOutcome::payloadOnly(IpcPayload(0));
                     }
 
-                    if (!handler.registerHandler()) {
+                    if (!handler.registerHandler_locked()) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                     }
-                    handler.virtual_sched.set_remaining_time(budget_us);
+                    {
+                        SpinlockGuard g_vs(handler.virtual_sched.state_lock());
+                        handler.virtual_sched.set_remaining_time(budget_us);
+                    }
                     handler.per_irq_limit_us = per_irq_limit_us;
                     return InvocationOutcome::payloadOnly(IpcPayload(0));
                 }
@@ -109,7 +117,7 @@ InvocationOutcome dispatch_irq_invocation(Thread* ctx, PinnedReceiver& receiver,
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
                     }
                     if (!in.has_slot()) {
-                        handler.sched_cslot.reset();
+                        (void)handler.bindSchedNode(nullptr);
                         return InvocationOutcome::payloadOnly(IpcPayload(0));
                     }
                     auto sched_opt = PinnedCapRefOf<SchedNodeData>::try_from(in.pin);
@@ -187,7 +195,14 @@ InvocationOutcome dispatch_ioport_invocation(Thread* ctx, PinnedReceiver& receiv
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
 
-                    *out.slot = receiver.cdt_parent_slot()->create_child<IOPortData>(
+                    CapSlot* parent_slot = receiver.cdt_parent_slot();
+                    ScopedLockSet<ByteSpinlock, 2> g_slots(
+                        LockRank::Rank1_CapSlot, "ioport_create_slots", 0,
+                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    ByteSpinlockGuard g_cdt(ioport_cdt_root_ptr()->cdt_lock(), LockRank::Rank6_Cdt, "ioport_create_cdt");
+                    *out.slot = parent_slot->create_child<IOPortData>(
                         io_cap.rights(), new_base_port, new_port_count);
                     return InvocationOutcome::capAttached();
                 }

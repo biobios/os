@@ -43,7 +43,11 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             }
             auto res_src = resolve_src(args.payload[0]);
             if (res_src.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res_src.error));
-            if (!res_src.slot || res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            ScopedLockSet<ByteSpinlock, 4> g_slots(
+                LockRank::Rank1_CapSlot, "cnode_derive_slots", 0,
+                &receiver_slot->slot_lock(), &res_src.slot->slot_lock(), &out.slot->slot_lock());
+            if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+            if (res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
 
             CapRights requested_rights{};
@@ -51,6 +55,8 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(*res_src.slot), LockRank::Rank6_Cdt, "cnode_derive_cdt");
             auto derived = res_src.slot->derive_via(*receiver_slot, requested_rights, 0);
             if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -68,7 +74,13 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res_src.error));
-            if (!res_src.slot || res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            if (!res_src.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+
+            ScopedLockSet<ByteSpinlock, 2> g_slots(
+                LockRank::Rank1_CapSlot, "cnode_copy_slots", 0,
+                &res_dest.slot->slot_lock(), &res_src.slot->slot_lock());
+            if (!res_dest.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            if (res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res_src.slot->rights().has(SlotRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
@@ -76,6 +88,8 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             if (!parse_cap_rights_arg(args.payload[2], new_rights)) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(*res_src.slot), LockRank::Rank6_Cdt, "cnode_copy_cdt");
             auto derived = res_src.slot->derive(new_rights, 0, 0);
             if (!derived) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -93,7 +107,13 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
 
             auto res_src = resolve_src(args.payload[1]);
             if (res_src.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res_src.error));
-            if (!res_src.slot || res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            if (!res_src.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+
+            ScopedLockSet<ByteSpinlock, 2> g_slots(
+                LockRank::Rank1_CapSlot, "cnode_mint_slots", 0,
+                &res_dest.slot->slot_lock(), &res_src.slot->slot_lock());
+            if (!res_dest.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            if (res_src.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (res_src.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res_src.slot->rights().has(SlotRights::DUPLICATE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
@@ -120,6 +140,8 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
                 }
             }
 
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(*res_src.slot), LockRank::Rank6_Cdt, "cnode_mint_cdt");
             auto derived = res_src.slot->derive(
                 new_rights, has_badge ? badge : 0, has_badge ? badge_hi : 0);
             if (!derived) {
@@ -133,10 +155,18 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             // payload[0] = target_cptr
             auto res = resolve_dest(args.payload[0]);
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
-            if (!res.slot || res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            if (!res.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             if (!res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            res.slot->reset();
+            DetachedCapSlot detached{};
+            {
+                ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_delete_slot");
+                if (res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                ByteSpinlockGuard g_cdt(
+                    cdt_lock_for_slot(*res.slot), LockRank::Rank6_Cdt, "cnode_delete_cdt");
+                res.slot->detach_into(detached);
+            }
+            detached.reset();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -144,11 +174,18 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             // payload[0] = target_cptr
             auto res = resolve_src(args.payload[0]);
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
-            if (!res.slot || res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-            if (res.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
-            if (!res.slot->rights().has(SlotRights::REVOKE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+            if (!res.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            {
+                ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_revoke_slot");
+                if (res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                if (res.slot->type() == CapType::Placeholder) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+                if (!res.slot->rights().has(SlotRights::REVOKE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
 
-            res.slot->revoke_children();
+                ByteSpinlockGuard g_cdt(
+                    cdt_lock_for_slot(*res.slot), LockRank::Rank6_Cdt, "cnode_revoke_cdt");
+                res.slot->splice_children_for_revoke_locked();
+            }
+            detail::cdt_drain_if_not_in_drain();
             return InvocationOutcome::payloadOnly(IpcPayload(0));
         }
 
@@ -157,7 +194,7 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             // payload[0] = target_cptr, payload[1] = guard_val, payload[2] = guard_size
             auto res = resolve_dest(args.payload[0]);
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
-            if (!res.slot || res.slot->type() != CapType::CNode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
+            if (!res.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT | ObjectRights::CNode::REMOVE)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (args.payload[2] >= 64) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             std::uint64_t guard_val = args.payload[1];
@@ -167,6 +204,8 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
 
+            ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_setguard_slot");
+            if (res.slot->type() != CapType::CNode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_TYPE));
             if (auto* target_cn = res.slot->as<CNodeData>()) {
                 target_cn->guard_val  = guard_val;
                 target_cn->guard_size = guard_size;
@@ -178,7 +217,10 @@ InvocationOutcome dispatch_cnode_invocation(Thread* ctx, PinnedReceiver& receive
             // payload[0] = target_cptr -> returns (0, packed_meta, size)
             auto res = resolve_dest(args.payload[0]);
             if (res.error != 0) return InvocationOutcome::payloadOnly(IpcPayload(res.error));
-            if (!res.slot || res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+            if (!res.slot) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+
+            ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_identify_slot");
+            if (res.slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
 
             std::uint8_t  type      = static_cast<std::uint8_t>(res.slot->type());
             std::uint8_t  level     = 0;

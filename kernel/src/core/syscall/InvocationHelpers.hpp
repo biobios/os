@@ -26,9 +26,9 @@ struct InputCapResult {
 };
 
 struct ValidatedSendCap {
-    CNode*   parent_cnode{nullptr};
-    CapSlot* slot{nullptr};
-    int      tier1_err{0};
+    RefPtr<CNode> parent_cnode{};
+    CapSlot*      slot{nullptr};
+    int           tier1_err{0};
 };
 
 struct SendCapValidationOptions {
@@ -43,32 +43,36 @@ struct SendCapValidationOptions {
     bool receiver_grant_ok,
     const SendCapValidationOptions& opts) {
     if (opts.require_receiver_grant && !receiver_grant_ok) {
-        return {nullptr, nullptr, SYS_ERR_PERM};
+        return {{}, nullptr, SYS_ERR_PERM};
     }
     if (send_cptr == CPTR_NULL) {
-        return {nullptr, nullptr, SYS_ERR_INVALID_CPTR};
+        return {{}, nullptr, SYS_ERR_INVALID_CPTR};
     }
     ResolvedSlot res = resolve_cslot(ctx, send_cptr);
     if (res.error != 0) {
-        return {nullptr, nullptr, res.error};
+        return {{}, nullptr, res.error};
     }
-    if (!res.slot || res.slot->is_null()) {
-        return {nullptr, nullptr, SYS_ERR_INVALID};
+    if (!res.slot) {
+        return {{}, nullptr, SYS_ERR_INVALID};
+    }
+    ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "validate_send_cap");
+    if (res.slot->is_null()) {
+        return {{}, nullptr, SYS_ERR_INVALID};
     }
     if (res.slot->type() == CapType::Placeholder) {
-        return {nullptr, nullptr, SYS_ERR_INVALID_TYPE};
+        return {{}, nullptr, SYS_ERR_INVALID_TYPE};
     }
     if (opts.require_cnode_remove &&
         !res.parent_rights.has_object(ObjectRights::CNode::REMOVE)) {
-        return {nullptr, nullptr, SYS_ERR_PERM};
+        return {{}, nullptr, SYS_ERR_PERM};
     }
     const bool has_grant =
         res.slot->rights().has(CommRights::GRANT) ||
         (opts.allow_grant_reply && res.slot->rights().has(CommRights::GRANT_REPLY));
     if (!res.slot->has_slot_right(SlotRights::DUPLICATE) || !has_grant) {
-        return {nullptr, nullptr, SYS_ERR_PERM};
+        return {{}, nullptr, SYS_ERR_PERM};
     }
-    return {res.parent_cnode, res.slot, 0};
+    return {std::move(res.parent_cnode), res.slot, 0};
 }
 
 [[nodiscard]] inline ValidatedSendCap validate_ipc_send_cap(
@@ -104,17 +108,21 @@ inline InputCapResult resolve_invocation_input_cap(
     if (val.tier1_err != 0) {
         return {PinnedCap{}, {}, nullptr, val.tier1_err};
     }
-    auto pinned = PinnedCap::try_from(*val.slot);
+    std::optional<PinnedCap> pinned{};
+    {
+        ByteSpinlockGuard g_slot(val.slot->slot_lock(), LockRank::Rank1_CapSlot, "pin_input_cap");
+        pinned = PinnedCap::try_from(*val.slot);
+    }
     if (!pinned) {
         return {PinnedCap{}, {}, nullptr, SYS_ERR_INVALID_TYPE};
     }
-    RefPtr<CNode> parent_ref = val.parent_cnode ? ref_from_this(val.parent_cnode) : RefPtr<CNode>{};
-    return {std::move(*pinned), std::move(parent_ref), val.slot, 0};
+    return {std::move(*pinned), std::move(val.parent_cnode), val.slot, 0};
 }
 
 struct OutputSlotResult {
-    CapSlot* slot{nullptr};
-    int tier1_err{0};
+    RefPtr<CNode> parent_cnode{};
+    CapSlot*      slot{nullptr};
+    int           tier1_err{0};
 };
 
 [[nodiscard]] inline int require_no_input_cap(const InvocationArgs& args) {
@@ -210,24 +218,27 @@ constexpr bool is_derive_op(std::uint64_t raw_op, OpEnum op) {
     Thread* t, std::uint64_t recv_cptr, bool required = false) {
     if (recv_cptr == CPTR_NULL) {
         if (required) {
-            return {nullptr, SYS_ERR_INVALID_CPTR};
+            return {{}, nullptr, SYS_ERR_INVALID_CPTR};
         }
-        return {nullptr, 0};
+        return {{}, nullptr, 0};
     }
     ResolvedSlot res = resolve_cslot(t, recv_cptr);
     if (res.error != 0) {
-        return {nullptr, res.error};
+        return {{}, nullptr, res.error};
     }
     if (!res.parent_rights.has_object(ObjectRights::CNode::INSERT)) {
-        return {nullptr, SYS_ERR_PERM};
+        return {{}, nullptr, SYS_ERR_PERM};
     }
     if (!res.parent_cnode || !res.slot) {
-        return {nullptr, SYS_ERR_INVALID_CPTR};
+        return {{}, nullptr, SYS_ERR_INVALID_CPTR};
     }
-    if (!res.slot->is_null()) {
-        return {nullptr, SYS_ERR_SLOT_OCCUPIED};
+    {
+        ByteSpinlockGuard g_slot(res.slot->slot_lock(), LockRank::Rank1_CapSlot, "validate_recv_slot");
+        if (!res.slot->is_null()) {
+            return {{}, nullptr, SYS_ERR_SLOT_OCCUPIED};
+        }
     }
-    return {res.slot, 0};
+    return {std::move(res.parent_cnode), res.slot, 0};
 }
 
 [[nodiscard]] inline OutputSlotResult resolve_invocation_output_slot(
@@ -266,6 +277,17 @@ inline InvocationOutcome handle_object_derive(Thread* ctx, PinnedReceiver& recei
     std::uint64_t badge = args.payload[1];
     std::uint64_t badge_hi = args.payload[2];
 
+    ScopedLockSet<ByteSpinlock, 4> g_slots(
+        LockRank::Rank1_CapSlot, "obj_derive_slots", 0,
+        &receiver_slot->slot_lock(), &parent_slot.slot_lock(), &out.slot->slot_lock());
+    if (!out.slot->is_null()) {
+        return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+    }
+    if (parent_slot.is_null() || receiver_slot->is_null()) {
+        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+    }
+    ByteSpinlockGuard g_cdt(
+        cdt_lock_for_slot(parent_slot), LockRank::Rank6_Cdt, "obj_derive_cdt");
     auto derived = parent_slot.derive_via(*receiver_slot, requested_rights, badge, badge_hi);
     if (!derived) {
         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));

@@ -59,7 +59,14 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                     CapRights parent_r = dc_cap.rights();
                     CapRights child_rights = CapRights::for_iommu_group(
                         parent_r.slot, parent_r.comm, ObjectRights::IommuGroup::ALL);
-                    *out.slot = receiver.cdt_parent_slot()->create_child<IommuGroupData>(
+                    CapSlot* parent_slot = receiver.cdt_parent_slot();
+                    ScopedLockSet<ByteSpinlock, 2> g_slots(
+                        LockRank::Rank1_CapSlot, "dc_create_grp_slots", 0,
+                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    ByteSpinlockGuard g_cdt(dm.device_cdt_lock(), LockRank::Rank6_Cdt, "dc_create_grp_cdt");
+                    *out.slot = parent_slot->create_child<IommuGroupData>(
                         child_rights, retain_embedded(grp), grp->group_id);
                     return InvocationOutcome::capAttached();
                 }
@@ -122,7 +129,14 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, PinnedReceiver& r
                     CapRights parent_r = grp_cap.rights();
                     CapRights child_rights = CapRights::for_device(
                         parent_r.slot, parent_r.comm, ObjectRights::Device::ALL);
-                    *out.slot = receiver.cdt_parent_slot()->create_child<DeviceData>(
+                    CapSlot* parent_slot = receiver.cdt_parent_slot();
+                    ScopedLockSet<ByteSpinlock, 2> g_slots(
+                        LockRank::Rank1_CapSlot, "grp_create_dev_slots", 0,
+                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    ByteSpinlockGuard g_cdt(DeviceManager::instance().device_cdt_lock(), LockRank::Rank6_Cdt, "grp_create_dev_cdt");
+                    *out.slot = parent_slot->create_child<DeviceData>(
                         child_rights, retain_embedded(target_dev), target_dev->segment_bdf());
                     return InvocationOutcome::capAttached();
                 }
@@ -141,6 +155,7 @@ InvocationOutcome dispatch_iommu_group_invocation(Thread* ctx, PinnedReceiver& r
                     if (!grp_cap.has_right(ObjectRights::IommuGroup::SET_FAULT_NOTIF)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                     }
+                    SpinlockGuard g(grp->state_lock());
                     std::uint64_t addr = grp->last_fault_addr;
                     std::uint64_t info = grp->last_fault_info;
                     grp->last_fault_info &= ~(1ULL << 63);
@@ -167,18 +182,29 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, PinnedReceiver& receiv
                     if (!dev_cap.has_right(ObjectRights::Device::BUS_MASTER)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                     }
-                    if (dev->flr_in_progress) {
-                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
-                    }
                     bool enable = (args.payload[0] != 0);
                     if (enable) {
-                        if (!dev->group || dev->group->ioas_cslot.is_null()) {
+                        if (!dev->group) {
+                            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
+                        }
+                        SpinlockGuard g_grp(dev->group->state_lock());
+                        if (dev->group->ioas_cslot.is_null()) {
                             return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID_STATE));
                         }
                         // Ensure pending Context/IOTLB updates are visible before device begins DMA
                         iommu::flush_iotlb_if_pending();
+                        SpinlockGuard g_dev(dev->state_lock());
+                        if (dev->flr_in_progress) {
+                            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                        }
+                        dev->set_bus_master_locked(true);
+                        return InvocationOutcome::payloadOnly(IpcPayload(0));
                     }
-                    dev->set_bus_master(enable);
+                    SpinlockGuard g_dev(dev->state_lock());
+                    if (dev->flr_in_progress) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
+                    dev->set_bus_master_locked(false);
                     return InvocationOutcome::payloadOnly(IpcPayload(0));
                 }
 
@@ -191,7 +217,14 @@ InvocationOutcome dispatch_device_invocation(Thread* ctx, PinnedReceiver& receiv
                     }
                     std::uint64_t bar_idx = args.payload[0];
                     if (bar_idx >= 6) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                    int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), receiver.cdt_parent_slot(), out.slot);
+                    CapSlot* parent_slot = receiver.cdt_parent_slot();
+                    ScopedLockSet<ByteSpinlock, 2> g_slots(
+                        LockRank::Rank1_CapSlot, "dev_bar_slots", 0,
+                        &parent_slot->slot_lock(), &out.slot->slot_lock());
+                    if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    if (parent_slot->is_null()) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    ByteSpinlockGuard g_cdt(DeviceManager::instance().device_cdt_lock(), LockRank::Rank6_Cdt, "dev_bar_cdt");
+                    int res = dev->derive_bar_frame(static_cast<std::size_t>(bar_idx), parent_slot, out.slot);
                     return (res == 0) ? InvocationOutcome::capAttached() : InvocationOutcome::payloadOnly(IpcPayload(res));
                 }
 

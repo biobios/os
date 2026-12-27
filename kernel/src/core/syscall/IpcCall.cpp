@@ -1,5 +1,6 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/sched/CpuLocal.hpp"
+#include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/Kernel.hpp"
 #include "core/KernelUtils.hpp"
@@ -77,7 +78,20 @@ DispatchDecision handle_send_endpoint_call(
         cur->ipc_send_flags = (cap_mode == IpcSendCapMode::COPY_REVOKE) ? IPC_SEND_FLAG_AUTOREVOKE : 0;
     }
 
-    Thread* receiver = ep->pop_recv_waiter();
+    Thread* receiver = nullptr;
+    DetachedCapSlot old_recv_wait{};
+    {
+        SpinlockGuard g_ep(ep->state_lock());
+        receiver = ep->pop_recv_waiter_locked();
+        if (receiver) {
+            SpinlockGuard g_r(receiver->state_lock());
+            if (!receiver->ipc_wait_cslot.is_null()) {
+                ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_call_pop_recv_cdt");
+                receiver->ipc_wait_cslot.detach_into(old_recv_wait);
+            }
+        }
+    }
+    old_recv_wait.reset();
 
     std::uint64_t sender_badge = ep_cap->badge;
     cur->reply_grant_allowed = ep_cap.has_comm_right(CommRights::GRANT) ||
@@ -85,11 +99,12 @@ DispatchDecision handle_send_endpoint_call(
     cur->ipc_badge = sender_badge;
 
     if (recv_val.slot) {
+        ByteSpinlockGuard g_slot(recv_val.slot->slot_lock(), LockRank::Rank1_CapSlot, "ipc_call_ph_slot");
+        ByteSpinlockGuard g_ph(cur->recv_placeholder_root.cdt_lock(), LockRank::Rank6_Cdt, "ipc_call_ph_cdt");
         place_recv_placeholder(cur, recv_val.slot);
     }
 
     if (receiver) {
-        receiver->ipc_wait_cslot.reset();
         CapSlot* server_recv_slot = consume_or_release_recv_placeholder(receiver);
         bool cap_transferred = false;
         if (cur->ipc_has_send_cap && server_recv_slot != nullptr && server_recv_slot->is_null()) {
@@ -118,12 +133,20 @@ DispatchDecision handle_send_endpoint_call(
     }
 
     // Server not waiting
-    cur->state = ThreadState::BlockedOnCall;
-    cur->blocking_ep = ep;
-    cur->ipc_wait_cslot = SendEndpointData::create_bound_send_waiter(ep_cap, cur);
-    ep->add_send_waiter(cur);
-
-    ep->signal_bound_notif();
+    DeferredSignalList deferred{};
+    {
+        SpinlockGuard g_ep(ep->state_lock());
+        SpinlockGuard g_t(cur->state_lock());
+        cur->state = ThreadState::BlockedOnCall;
+        cur->blocking_ep = ep;
+        {
+            ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "ipc_call_waiter_cdt");
+            cur->ipc_wait_cslot = SendEndpointData::create_bound_send_waiter(ep_cap, cur);
+        }
+        ep->add_send_waiter_locked(cur);
+        ep->collect_bound_notif_locked(deferred);
+    }
+    deferred.flush();
 
     std::uint64_t now = oz::x86_64::rdtsc();
     Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
@@ -196,20 +219,25 @@ DispatchDecision sys_call_handler(Thread* cur, TrapFrame* tf) {
     // Kernel Object Invocation
     InvocationOutcome outcome{};
     {
-        auto pin_opt = PinnedCap::try_from(*resolved.slot);
+        std::optional<PinnedCap> pin_opt{};
+        {
+            ByteSpinlockGuard g_slot(resolved.slot->slot_lock(), LockRank::Rank1_CapSlot, "pin_receiver");
+            pin_opt = PinnedCap::try_from(*resolved.slot);
+        }
         if (!pin_opt) {
             set_ipc_status_only(cur, static_cast<std::uint64_t>(SYS_ERR_INVALID_TYPE));
             return {cur};
         }
         PinnedReceiver receiver{
             std::move(*pin_opt),
-            resolved.parent_cnode ? ref_from_this(resolved.parent_cnode) : RefPtr<CNode>{},
+            std::move(resolved.parent_cnode),
             resolved.slot,
             resolved.parent_rights,
         };
         InvocationArgs args = make_invocation_args(rdi, rsi, rdx, r10, r8, r9, r12, recv_cptr, raw_rax);
         outcome = dispatch_kernel_invocation(cur, receiver, args);
     }
+    ASSERT_NO_LOCKS_HELD();
     return finalize_kernel_invocation(cur, cur_sched, outcome, cap_mode);
 }
 

@@ -37,9 +37,12 @@ public:
 
     NotifMask poll();
 
+    bool has_signals_locked() const {
+        return (value_[0] | value_[1]) != 0;
+    }
     bool has_signals() const {
         SpinlockGuard g(state_lock_);
-        return (value_[0] | value_[1]) != 0;
+        return has_signals_locked();
     }
     NotifMask get_and_clear_value_locked() {
         NotifMask v{value_[0], value_[1]};

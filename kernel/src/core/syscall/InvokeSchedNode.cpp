@@ -1,6 +1,7 @@
 #include <oz/SchedTypes.hpp>
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/sched/SchedNode.hpp"
+#include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Notification.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/sched/CartesianTree.hpp"
@@ -98,20 +99,43 @@ InvocationOutcome sys_sched_node_switch_handler(
         }
     }
 
-    // 5. Bind mutual CDT delegation link A <-> B
-    caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
-    if (caller_node->callee_cslot.is_null()) {
-        return fail(SYS_ERR_NO_MEMORY);
+    // 5. Bind mutual CDT delegation link A <-> B under R1 -> R4 -> R6
+    DetachedCapSlot rollback_callee_cslot{};
+    {
+        ScopedLockSet<ByteSpinlock, 2> g_slots(
+            LockRank::Rank1_CapSlot, "sched_switch_slots", 0,
+            &caller_slot.slot_lock(), &callee_slot.slot_lock());
+        auto g_nodes = lock_two_ordered(caller_node->state_lock(), callee_node->state_lock());
+        if (caller_node->get_callee() != nullptr || !caller_node->callee_cslot.is_null()) {
+            return fail(SYS_ERR_BUSY);
+        }
+        if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr || !callee_node->caller_cslot.is_null()) {
+            return fail(SYS_ERR_DEADLK);
+        }
+        {
+            ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_callee_cdt");
+            caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
+        }
+        if (caller_node->callee_cslot.is_null()) {
+            return fail(SYS_ERR_NO_MEMORY);
+        }
+        {
+            ByteSpinlockGuard g_cdt(caller_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_caller_cdt");
+            callee_node->caller_cslot = SchedNodeData::create_bound_caller_sched(caller_cap, callee_node);
+        }
+        if (callee_node->caller_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_rollback_cdt");
+            caller_node->callee_cslot.detach_into(rollback_callee_cslot);
+        } else {
+            // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
+            if (time_limit_us > 0) {
+                callee_node->set_remaining_time(time_limit_us);
+            }
+        }
     }
-    callee_node->caller_cslot = SchedNodeData::create_bound_caller_sched(caller_cap, callee_node);
-    if (callee_node->caller_cslot.is_null()) {
-        caller_node->callee_cslot.reset();
+    if (!rollback_callee_cslot.is_null()) {
+        rollback_callee_cslot.reset();
         return fail(SYS_ERR_NO_MEMORY);
-    }
-
-    // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
-    if (time_limit_us > 0) {
-        callee_node->set_remaining_time(time_limit_us);
     }
 
     // 7. Attach as frozen pre-link or push onto active domain and let resolveCurrentDispatch switch/unwind
@@ -141,22 +165,54 @@ IpcPayload sys_sched_node_bind_notification_handler(
     if (!sched_cap->sched_node) return IpcPayload(SYS_ERR_INVALID);
     SchedNode* node = sched_cap->sched_node.get();
 
-    auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
-    if (notif_val.error != 0) {
-        return IpcPayload(notif_val.error);
-    }
-    mask = notif_val.effective_mask;
+    DetachedCapSlot old_notif{};
+    DeferredSignalList deferred{};
+    int err = 0;
+    {
+        ScopedLockSet<ByteSpinlock, 1> g_src(
+            LockRank::Rank1_CapSlot, "sched_bind_notif_slot", 0,
+            notif_slot ? &notif_slot->slot_lock() : nullptr);
+        auto notif_val = validate_notification_binding(notif_slot, mask.lo, mask.hi);
+        if (notif_val.error != 0) {
+            return IpcPayload(notif_val.error);
+        }
+        mask = notif_val.effective_mask;
 
-    if (!rebind_cslot<SendNotificationData>(
-            node->bound_notif_cslot, notif_slot, &SendNotificationData::create_bound_notif, mask)) {
-        return IpcPayload(SYS_ERR_INVALID);
+        SpinlockGuard g_s(node->state_lock());
+        if (notif_slot && !notif_slot->is_null()) {
+            auto src_ref = CapSlotRefOf<SendNotificationData>::try_from(notif_slot);
+            if (!src_ref || !(*src_ref)->notification) {
+                return IpcPayload(SYS_ERR_INVALID);
+            }
+            if (!node->bound_notif_cslot.is_null()) {
+                ByteSpinlockGuard g_old(
+                    cdt_lock_for_slot(node->bound_notif_cslot.slot()),
+                    LockRank::Rank6_Cdt, "sched_unbind_notif_cdt");
+                node->bound_notif_cslot.detach_into(old_notif);
+            }
+            {
+                ByteSpinlockGuard g_cdt(
+                    (*src_ref)->notification->cdt_lock(),
+                    LockRank::Rank6_Cdt, "sched_bind_notif_cdt");
+                node->bound_notif_cslot = SendNotificationData::create_bound_notif(*src_ref, mask);
+                if (node->bound_notif_cslot.is_null()) {
+                    err = SYS_ERR_INVALID;
+                }
+            }
+            if (err == 0 && !node->bound_notif_cslot.is_null() &&
+                node->dispatch_state() == SchedNodeDispatchState::Ready) {
+                node->collect_bound_notif_locked(deferred);
+            }
+        } else if (!node->bound_notif_cslot.is_null()) {
+            ByteSpinlockGuard g_old(
+                cdt_lock_for_slot(node->bound_notif_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_unbind_notif_cdt");
+            node->bound_notif_cslot.detach_into(old_notif);
+        }
     }
-    if (!node->bound_notif_cslot.is_null() &&
-        node->dispatch_state() == SchedNodeDispatchState::Ready) {
-        node->signal_bound_notif();
-    }
-
-    return IpcPayload(0);
+    old_notif.reset();
+    deferred.flush();
+    return IpcPayload(err);
 }
 
 InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, PinnedReceiver& receiver, const InvocationArgs& args) {
@@ -189,31 +245,35 @@ InvocationOutcome dispatch_sched_node_invocation(Thread* ctx, PinnedReceiver& re
             }
             SchedNode* node = sched_cap->sched_node.get();
             std::uint64_t remaining_us = 0;
-            if (node->is_infinite) {
-                remaining_us = ~0ULL;
-            } else {
-                SchedNodeChainLocation loc = locate_sched_node_chain(node);
-                if (node->is_in_chain() || (loc.frozen_root != nullptr && loc.frozen_root != node)) {
-                    cartesianPushDownPathTo(node);
-                }
-                remaining_us = node->get_effective_remaining();
-                Scheduler& sched = Kernel::instance().getScheduler();
-                if (loc.domain != nullptr && loc.domain == sched.currentDomain() &&
-                    ctx != nullptr && ctx->last_switched_in != 0) {
-                    const std::uint64_t now = oz::x86_64::rdtsc();
-                    if (now >= ctx->last_switched_in) {
-                        const std::uint64_t elapsed_us = Scheduler::computeElapsedUs(
-                            loc.domain->fractional_tsc, now - ctx->last_switched_in, nullptr);
-                        remaining_us = (remaining_us > elapsed_us) ? (remaining_us - elapsed_us) : 0;
+            std::uint64_t meta = 0;
+            {
+                SpinlockGuard g_s(node->state_lock());
+                if (node->is_infinite) {
+                    remaining_us = ~0ULL;
+                } else {
+                    SchedNodeChainLocation loc = locate_sched_node_chain(node);
+                    if (node->is_in_chain() || (loc.frozen_root != nullptr && loc.frozen_root != node)) {
+                        cartesianPushDownPathTo(node);
+                    }
+                    remaining_us = node->get_effective_remaining();
+                    Scheduler& sched = Kernel::instance().getScheduler();
+                    if (loc.domain != nullptr && loc.domain == sched.currentDomain() &&
+                        ctx != nullptr && ctx->last_switched_in != 0) {
+                        const std::uint64_t now = oz::x86_64::rdtsc();
+                        if (now >= ctx->last_switched_in) {
+                            const std::uint64_t elapsed_us = Scheduler::computeElapsedUs(
+                                loc.domain->fractional_tsc, now - ctx->last_switched_in, nullptr);
+                            remaining_us = (remaining_us > elapsed_us) ? (remaining_us - elapsed_us) : 0;
+                        }
                     }
                 }
+                meta = pack_sched_node_state_meta(
+                    node->get_state(),
+                    node->dispatch_state(),
+                    node->is_infinite,
+                    node->get_callee() != nullptr,
+                    node->get_bound_tcb() != nullptr);
             }
-            const std::uint64_t meta = pack_sched_node_state_meta(
-                node->get_state(),
-                node->dispatch_state(),
-                node->is_infinite,
-                node->get_callee() != nullptr,
-                node->get_bound_tcb() != nullptr);
             return InvocationOutcome::payloadOnly(IpcPayload(0, meta, remaining_us));
         }
 

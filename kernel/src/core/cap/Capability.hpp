@@ -43,7 +43,12 @@ public:
     }
 
     // CDT 変更操作の安全なラッパー（非 const CdtNode& は外部非公開）
-    void revoke_children() { cdt_.revoke_children(); }
+    void splice_children_for_revoke_locked() noexcept {
+        if (!is_null()) {
+            detail::cdt_splice_children_to_revoke_root(cdt_.cdt_header());
+        }
+    }
+    void revoke_children();
     bool is_descendant_of(const CapSlot& ancestor) const {
         return cdt_.is_descendant_of(ancestor.cdt_);
     }
@@ -137,11 +142,7 @@ public:
         return std::launder(reinterpret_cast<const DataType*>(data_));
     }
 
-    void reset() {
-        if (!is_null()) {
-            cdt_.reset();
-        }
-    }
+    void reset();
 
     // Unlink under caller's Rank 6 cdt_lock and move raw 32B payload into `out`,
     // leaving this slot clean-null so ~DataT() / ~RefPtr() runs AFTER all locks unlock.

@@ -61,91 +61,113 @@ static_assert(alignof(CNode) >= 8, "CNode must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(CNode), "CNode must be non-polymorphic");
 
 struct ResolvedSlot {
-    CNode*    parent_cnode{nullptr};          // 親 CNode (Root CSlot 指定時は nullptr)
-    CapSlot*  slot{nullptr};                  // 対象スロット
-    CapRights parent_rights{CapRights::NONE}; // 親 CNode に対する権限
-    int       error{0};
+    RefPtr<CNode> parent_cnode{};                 // 親 CNode の生存保証 (Root CSlot 指定時は nullptr)
+    CapSlot*      slot{nullptr};                  // 対象スロット
+    CapRights     parent_rights{CapRights::NONE}; // 親 CNode に対する権限
+    int           error{0};
 };
 
 inline ResolvedSlot resolve_cslot(CapSlot* root_slot, std::uint64_t packed_cptr,
                                   CapRights root_parent_rights = CapRights::NONE) {
     DecodedCptr decoded = decode_cptr(packed_cptr);
     if (!decoded.is_valid) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+        return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
     }
 
     // 1. Root CSlot 自体の直接参照 (depth = 0)
     if (decoded.is_root) {
-        return {nullptr, root_slot, root_parent_rights, 0};
+        return {{}, root_slot, root_parent_rights, 0};
     }
 
-    // 2. 階層走査: root_slot が CNode であり LOOKUP 権限を持つことを検証
-    if (!root_slot || root_slot->type() != CapType::CNode) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
-    }
-    if (!root_slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
+    if (!root_slot) {
+        return {{}, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
     }
 
-    const auto* root_cap = root_slot->as<CNodeData>();
-    if (!root_cap || !root_cap->cnode) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
-    auto* root_cnode = root_cap->cnode.get();
+    // 2. 階層走査: ホップごとに Rank 1 slot_lock() を取得して RefPtr<CNode>/guard/rights をコピー
+    RefPtr<CNode> current_cnode{};
+    CapRights current_rights = CapRights::NONE;
+    std::uint64_t guard_val  = 0;
+    std::uint8_t  guard_size = 0;
+    {
+        ByteSpinlockGuard g(root_slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_lookup_root");
+        if (root_slot->type() != CapType::CNode) {
+            return {{}, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+        }
+        if (!root_slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
+            return {{}, nullptr, CapRights::NONE, SYS_ERR_PERM};
+        }
+        const auto* root_cap = root_slot->as<CNodeData>();
+        if (!root_cap || !root_cap->cnode) {
+            return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+        }
+        current_cnode = root_cap->cnode;
+        current_rights = root_slot->rights();
+        guard_val = root_cap->guard_val;
+        guard_size = root_cap->guard_size;
+    }
 
-    const CapSlot* current_cap = root_slot;
-    CNode* current_cnode = root_cnode;
-    CapRights current_rights = root_slot->rights();
     std::uint64_t rem_bits = decoded.address;
     std::uint8_t  rem_depth = decoded.depth;
 
     while (true) {
-        const auto* cnode_cap = current_cap->as<CNodeData>();
-        if (!cnode_cap) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
-        std::uint64_t guard_val  = cnode_cap->guard_val;
-        std::uint8_t  guard_size = cnode_cap->guard_size;
-        std::uint8_t  radix_bits = current_cnode->size_bits();
+        std::uint8_t radix_bits = current_cnode->size_bits();
 
         // 進行不能判定: guard_size + radix_bits == 0 の場合は即座にエラーで無限ループを防止
         if (guard_size + radix_bits == 0) {
-            return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+            return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
         }
 
         // 1. Guard の検証 (下位詰め比較)
         if (guard_size > 0) {
-            if (rem_depth < guard_size) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+            if (rem_depth < guard_size) return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
             std::uint64_t guard_mask = (guard_size == 64) ? ~0ULL : ((1ULL << guard_size) - 1);
             std::uint64_t path_guard = (rem_bits >> (rem_depth - guard_size)) & guard_mask;
             if (path_guard != guard_val) {
-                return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_GUARD_MISMATCH};
+                return {{}, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_GUARD_MISMATCH};
             }
             rem_depth -= guard_size;
         }
 
         // 2. Radix bits によるスロットインデックス取得
-        if (rem_depth < radix_bits) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+        if (rem_depth < radix_bits) return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
         std::uint64_t radix_mask = (radix_bits == 64) ? ~0ULL : ((1ULL << radix_bits) - 1);
         std::uint64_t slot_index = (rem_bits >> (rem_depth - radix_bits)) & radix_mask;
         rem_depth -= radix_bits;
 
         CapSlot* slot = current_cnode->getSlot(slot_index);
-        if (!slot) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
+        if (!slot) return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID_CPTR};
 
         // 3. 終端到達判定
         if (rem_depth == 0) {
-            return {current_cnode, slot, current_rights, 0};
+            return {std::move(current_cnode), slot, current_rights, 0};
         }
 
-        // 4. 中間ノードの検証と次レベル走査
-        if (slot->type() != CapType::CNode) {
-            return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+        // 4. 中間ノードの検証と次レベル走査（Rank 1 slot_lock() を取得して値コピー後すぐ解放）
+        RefPtr<CNode> next_cnode{};
+        CapRights next_rights = CapRights::NONE;
+        std::uint64_t next_guard_val = 0;
+        std::uint8_t next_guard_size = 0;
+        {
+            ByteSpinlockGuard g(slot->slot_lock(), LockRank::Rank1_CapSlot, "cnode_lookup_hop");
+            if (slot->type() != CapType::CNode) {
+                return {{}, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+            }
+            if (!slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
+                return {{}, nullptr, CapRights::NONE, SYS_ERR_PERM};
+            }
+            const auto* next_cap = slot->as<CNodeData>();
+            if (!next_cap || !next_cap->cnode) {
+                return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+            }
+            next_cnode = next_cap->cnode;
+            next_rights = slot->rights();
+            next_guard_val = next_cap->guard_val;
+            next_guard_size = next_cap->guard_size;
         }
-        if (!slot->rights().has_object(ObjectRights::CNode::LOOKUP)) {
-            return {nullptr, nullptr, CapRights::NONE, SYS_ERR_PERM};
-        }
-        current_cap = slot;
-        current_rights = slot->rights();
-        auto* next_cap = slot->as<CNodeData>();
-        if (!next_cap || !next_cap->cnode) return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
-        current_cnode = next_cap->cnode.get();
+        current_cnode = std::move(next_cnode);
+        current_rights = next_rights;
+        guard_val = next_guard_val;
+        guard_size = next_guard_size;
     }
 }
 

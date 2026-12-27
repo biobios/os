@@ -4,6 +4,7 @@
 
 #include "arch/x86_64/TrapFrame.hpp"
 #include "core/sched/CpuLocal.hpp"
+#include "core/ipc/DeferredSignalList.hpp"
 #include "core/ipc/Endpoint.hpp"
 #include "core/device/IRQDispatch.hpp"
 #include "core/device/IRQHandler.hpp"
@@ -115,10 +116,22 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
         current->ipc_has_send_cap = false;
         current->ipc_send_flags = 0;
 
-        Thread* pager = ep->pop_recv_waiter();
+        Thread* pager = nullptr;
+        DetachedCapSlot old_pager_wait{};
+        {
+            SpinlockGuard g_ep(ep->state_lock());
+            pager = ep->pop_recv_waiter_locked();
+            if (pager) {
+                SpinlockGuard g_p(pager->state_lock());
+                if (!pager->ipc_wait_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "trap_pop_pager_cdt");
+                    pager->ipc_wait_cslot.detach_into(old_pager_wait);
+                }
+            }
+        }
+        old_pager_wait.reset();
 
         if (pager) {
-            pager->ipc_wait_cslot.reset();
             consume_or_release_recv_placeholder(pager);
             IpcPayload fault_payload(vec, fault_addr, tf->error_code, tf->rip, tf->rsp, 0);
             set_ipc_message_result(pager, 0, fbadge, fault_payload);
@@ -140,11 +153,16 @@ oz::DispatchDecision handleCpuExceptionTrap(oz::TrapFrame* tf) {
             return {pager};
         }
 
-        current->state = ThreadState::BlockedOnCall;
-        current->blocking_ep = ep;
-        ep->add_send_waiter(current);
-
-        ep->signal_bound_notif();
+        DeferredSignalList deferred{};
+        {
+            SpinlockGuard g_ep(ep->state_lock());
+            SpinlockGuard g_t(current->state_lock());
+            current->state = ThreadState::BlockedOnCall;
+            current->blocking_ep = ep;
+            ep->add_send_waiter_locked(current);
+            ep->collect_bound_notif_locked(deferred);
+        }
+        deferred.flush();
 
         std::uint64_t now = oz::x86_64::rdtsc();
         Thread* next = Kernel::instance().getScheduler().popSchedNodeAndReturnToCaller(
@@ -240,7 +258,9 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
     }
 
     if (dec.next) {
+        ASSERT_NO_LOCKS_HELD();
         dispatch_to_user(dec.next);
     }
+    ASSERT_NO_LOCKS_HELD();
     enter_idle_loop();
 }

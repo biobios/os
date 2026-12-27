@@ -255,32 +255,6 @@ void destroy_dead_object(ObjectHeader* obj) {
 namespace {
 
 template <typename DataT>
-inline DataT* slot_data_at(CdtNode* node) {
-    return std::launder(reinterpret_cast<DataT*>(
-        reinterpret_cast<std::byte*>(node) + 32));
-}
-
-inline void clear_cap_slot_node(CdtNode* node) {
-    __builtin_memset(reinterpret_cast<std::byte*>(node) + 32, 0, 32);
-    detail::CdtAccess::clear_fields(node);
-}
-
-// 1. ローカルへ所有権をムーブアウト → 2. スロット上のムーブ済みオブジェクト破棄 & 先行 Null 化
-// → 3. ブロックスコープ終了で ~DataT()（解除フック・通知フック・cancel_ipc・release）発火
-template <typename DataT>
-inline void release_typed_slot_data(CdtNode* node) {
-    DataT* src = slot_data_at<DataT>(node);
-    if constexpr (__is_trivially_destructible(DataT)) {
-        std::destroy_at(src);
-        clear_cap_slot_node(node);
-    } else {
-        DataT temp(std::move(*src));
-        std::destroy_at(src);
-        clear_cap_slot_node(node);
-    }
-}
-
-template <typename DataT>
 inline void move_typed_slot_data(std::byte* dst, std::byte* src) noexcept {
     DataT* src_obj = std::launder(reinterpret_cast<DataT*>(src));
     std::construct_at(reinterpret_cast<DataT*>(dst), std::move(*src_obj));
@@ -818,6 +792,39 @@ void PinnedCap::reset() noexcept {
     destroy_moved_pinned_data(t, tmp);
 }
 
+void CapSlot::reset() {
+    if (is_null()) {
+        return;
+    }
+    if (CdtRoot* root = cdt_root_for_slot(*this)) {
+        DetachedCapSlot detached{};
+        {
+            ByteSpinlockGuard g_cdt(root->cdt_lock(), LockRank::Rank6_Cdt, "cap_slot_reset_cdt");
+            if (!is_null()) {
+                detach_into(detached);
+            }
+        }
+        detached.reset();
+        return;
+    }
+    cdt_.reset();
+}
+
+void CapSlot::revoke_children() {
+    if (is_null()) {
+        return;
+    }
+    if (CdtRoot* root = cdt_root_for_slot(*this)) {
+        {
+            ByteSpinlockGuard g_cdt(root->cdt_lock(), LockRank::Rank6_Cdt, "cap_slot_revoke_cdt");
+            splice_children_for_revoke_locked();
+        }
+        detail::cdt_drain_if_not_in_drain();
+        return;
+    }
+    cdt_.revoke_children();
+}
+
 void CapSlot::detach_into(DetachedCapSlot& out) noexcept {
     if (!out.is_null()) {
         kernel_panic("CapSlot::detach_into: destination DetachedCapSlot is not empty");
@@ -874,107 +881,23 @@ void release_cap_slot_node(CdtNode* node) {
     if (node->is_linked() || node->first_child() != nullptr) {
         kernel_panic("release_cap_slot_node: called on linked CDT node");
     }
-
-    switch (t) {
-        case CapType::Null:
-            return;
-        case CapType::Frame:
-            release_typed_slot_data<FrameData>(node);
-            return;
-        case CapType::IOPort:
-            release_typed_slot_data<IOPortData>(node);
-            return;
-        case CapType::DeviceControl:
-            release_typed_slot_data<DeviceControlData>(node);
-            return;
-        case CapType::IommuGroup:
-            release_typed_slot_data<IommuGroupData>(node);
-            return;
-        case CapType::Device:
-            release_typed_slot_data<DeviceData>(node);
-            return;
-        case CapType::IRQHandler:
-            release_typed_slot_data<IRQHandlerData>(node);
-            return;
-        case CapType::Ram:
-            release_typed_slot_data<RamData>(node);
-            return;
-        case CapType::PageTable:
-        case CapType::VSpace:
-            release_typed_slot_data<PageTableData>(node);
-            return;
-        case CapType::IOPageTable:
-            release_typed_slot_data<IOPageTableData>(node);
-            return;
-        case CapType::RecvEndpoint:
-            release_typed_slot_data<RecvEndpointData>(node);
-            return;
-        case CapType::SendEndpoint:
-            release_typed_slot_data<SendEndpointData>(node);
-            return;
-        case CapType::RecvNotification:
-            release_typed_slot_data<RecvNotificationData>(node);
-            return;
-        case CapType::SendNotification:
-            release_typed_slot_data<SendNotificationData>(node);
-            return;
-        case CapType::SchedNode:
-            release_typed_slot_data<SchedNodeData>(node);
-            return;
-        case CapType::TCB:
-            release_typed_slot_data<TcbData>(node);
-            return;
-        case CapType::CNode:
-            release_typed_slot_data<CNodeData>(node);
-            return;
-        case CapType::Placeholder:
-            release_typed_slot_data<PlaceholderData>(node);
-            return;
-        case CapType::BoundThreadVSpace:
-            release_typed_slot_data<BoundVSpaceData>(node);
-            return;
-        case CapType::BoundThreadFaultEp:
-            release_typed_slot_data<BoundFaultEpData>(node);
-            return;
-        case CapType::BoundThreadOwnSched:
-            release_typed_slot_data<BoundOwnSchedData>(node);
-            return;
-        case CapType::BoundSchedCallee:
-            release_typed_slot_data<BoundCalleeSchedData>(node);
-            return;
-        case CapType::BoundSchedCaller:
-            release_typed_slot_data<BoundCallerSchedData>(node);
-            return;
-        case CapType::BoundSchedTcb:
-            release_typed_slot_data<BoundSchedTcbData>(node);
-            return;
-        case CapType::BoundIommuGroupIoas:
-            release_typed_slot_data<BoundIoasData>(node);
-            return;
-        case CapType::BoundDeviceIrq:
-            release_typed_slot_data<BoundDeviceIrqData>(node);
-            return;
-        case CapType::BoundIrqSched:
-            release_typed_slot_data<BoundIrqSchedData>(node);
-            return;
-        case CapType::BoundSendWaiter:
-            release_typed_slot_data<BoundSendWaiterData>(node);
-            return;
-        case CapType::BoundRecvWaiter:
-            release_typed_slot_data<BoundRecvWaiterData>(node);
-            return;
-        case CapType::BoundNotifWaiter:
-            release_typed_slot_data<BoundNotifWaiterData>(node);
-            return;
-        case CapType::PtTableShadow:
-        case CapType::PtFrameShadow:
-        case CapType::RamRoot:
-        case CapType::IoPtShadow:
-        case CapType::CdtRoot:
-        case CapType::RamMember:
-        case CapType::IoPtFrameShadow:
-            kernel_panic("release_cap_slot_node: internal CDT node reached CapSlot path");
+    if (node->is_internal_cdt_node()) {
+        kernel_panic("release_cap_slot_node: internal CDT node reached CapSlot path");
     }
+
+    DetachedCapSlot detached{};
+    if (!is_bound_cap_type(t)) {
+        auto* slot = reinterpret_cast<CapSlot*>(node);
+        ByteSpinlockGuard g_slot(slot->slot_lock(), LockRank::Rank1_CapSlot, "release_cap_slot");
+        t = slot->type();
+        if (t != CapType::Null) {
+            slot->detach_into(detached);
+        }
+    } else {
+        auto* slot = reinterpret_cast<CapSlot*>(node);
+        slot->detach_into(detached);
+    }
+    detached.reset();
 }
 
 } // namespace oz

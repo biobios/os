@@ -240,15 +240,12 @@ public:
 
 inline ResolvedSlot resolve_cslot(Thread* ctx, std::uint64_t packed_cptr) {
     if (!ctx) {
-        return {nullptr, nullptr, CapRights::NONE, SYS_ERR_INVALID};
+        return {{}, nullptr, CapRights::NONE, SYS_ERR_INVALID};
     }
     if (packed_cptr == CPTR_ROOT) {
-        return {nullptr, &ctx->root_cslot.slot(), CapRights::NONE, 0};
+        return {{}, &ctx->root_cslot.slot(), CapRights::NONE, 0};
     }
-    if (ctx->root_cslot.type() == CapType::CNode) {
-        return resolve_cslot(ctx->root_cslot.slot(), packed_cptr, CapRights::NONE);
-    }
-    return {nullptr, nullptr, CapRights::NONE, SYS_ERR_LOOKUP_NOT_CNODE};
+    return resolve_cslot(ctx->root_cslot.slot(), packed_cptr, CapRights::NONE);
 }
 
 static_assert(alignof(Thread) == 64, "Thread must be 64-byte aligned");

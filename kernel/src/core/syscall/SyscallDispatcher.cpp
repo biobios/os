@@ -49,6 +49,7 @@ extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf) {
         }
     }
 
+    ASSERT_NO_LOCKS_HELD();
     if (dec.next) {
         dispatch_to_user(dec.next);
     }
