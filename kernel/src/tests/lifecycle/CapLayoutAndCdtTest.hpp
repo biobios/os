@@ -49,13 +49,13 @@ namespace oz {
     static_assert(sizeof(ObjectHeader) == 64, "ObjectHeader must be exactly 64 bytes");
 #ifndef OZ_LOCKDEP
     static_assert(sizeof(RamObject) == 120, "RamObject must be exactly 120 bytes without OZ_LOCKDEP");
-    static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(PageTableObject::ShadowStorage),
+    static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 32 + sizeof(PageTableObject::ShadowStorage),
                   "PageTableObject size mismatch without OZ_LOCKDEP");
     static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 16 + sizeof(IOPageTableObject::ShadowStorage),
                   "IOPageTableObject size mismatch without OZ_LOCKDEP");
 #else
     static_assert(sizeof(RamObject) == 136, "RamObject must be exactly 136 bytes with OZ_LOCKDEP");
-    static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 32 + sizeof(PageTableObject::ShadowStorage),
+    static_assert(sizeof(PageTableObject) == sizeof(ObjectHeader) + 48 + sizeof(PageTableObject::ShadowStorage),
                   "PageTableObject size mismatch with OZ_LOCKDEP");
     static_assert(sizeof(IOPageTableObject) == sizeof(ObjectHeader) + 32 + sizeof(IOPageTableObject::ShadowStorage),
                   "IOPageTableObject size mismatch with OZ_LOCKDEP");

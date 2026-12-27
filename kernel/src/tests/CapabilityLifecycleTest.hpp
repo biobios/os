@@ -8,6 +8,7 @@
 #include "tests/lifecycle/HardwareAndIrqLifecycleTest.hpp"
 #include "tests/lifecycle/SchedNodeLifecycleTest.hpp"
 #include "tests/lifecycle/FineGrainedLockingTest.hpp"
+#include "tests/lifecycle/SmpSyncAndTlbShootdownTest.hpp"
 
 namespace oz {
 
@@ -52,6 +53,7 @@ inline int test_capability_lifecycle_algorithms(RamObject& boot_ram) {
     if (int rc = run_suite(5, [&] { return test_irq_and_hardware_lifecycle(test_ram); }); rc != 0) return rc;
     if (int rc = run_suite(6, [&] { return test_sched_node_lifecycle(test_ram); }); rc != 0) return rc;
     if (int rc = run_suite(7, [&] { return test_fine_grained_locking_0140(test_ram); }); rc != 0) return rc;
+    if (int rc = run_suite(8, [&] { return test_smp_sync_and_tlb_shootdown_0141(boot_ram, test_ram); }); rc != 0) return rc;
 
     // Reclaim test_ram slice cleanly
     test_ram_slot.reset();

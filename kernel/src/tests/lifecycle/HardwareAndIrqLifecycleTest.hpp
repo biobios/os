@@ -55,9 +55,13 @@ namespace oz {
         IRQHandler dummy1, dummy2;
         LC_CHECK_FALSE(oz::irq::registerHandler(0, &dummy1));
         LC_CHECK_FALSE(oz::irq::registerHandler(31, &dummy1));
-        LC_CHECK_FALSE(oz::irq::isValidUserVector(32) || oz::irq::isValidUserVector(254) || oz::irq::isValidUserVector(255));
-        LC_CHECK_FALSE(!oz::irq::isValidUserVector(33) || !oz::irq::isValidUserVector(253));
+        LC_CHECK_FALSE(oz::irq::isValidUserVector(32) || oz::irq::isValidUserVector(252) ||
+                       oz::irq::isValidUserVector(253) || oz::irq::isValidUserVector(254) ||
+                       oz::irq::isValidUserVector(255));
+        LC_CHECK_FALSE(!oz::irq::isValidUserVector(33) || !oz::irq::isValidUserVector(251));
         LC_CHECK_FALSE(oz::irq::registerHandler(32, &dummy1));
+        LC_CHECK_FALSE(oz::irq::registerHandler(252, &dummy1));
+        LC_CHECK_FALSE(oz::irq::registerHandler(253, &dummy1));
         LC_CHECK_FALSE(oz::irq::registerHandler(254, &dummy1));
         LC_CHECK_FALSE(oz::irq::registerHandler(255, &dummy1));
         LC_CHECK_FALSE(oz::irq::registerHandler(250, nullptr));
@@ -423,7 +427,7 @@ namespace oz {
         // 12e. CallNode layout (call_leaf added in Issue 0145) & IRQHandler::init() clean-null checks
         static_assert(sizeof(CallNode) == 40);
         IRQHandler irq_test;
-        irq_test.init(252);
+        irq_test.init(251);
         LC_CHECK_FALSE(!irq_test.irq_notif_cslot.is_clean_null());
         LC_CHECK_FALSE(!irq_test.sched_cslot.is_clean_null());
         LC_CHECK_FALSE(!irq_test.virtual_sched.bound_notif_cslot.is_clean_null());
