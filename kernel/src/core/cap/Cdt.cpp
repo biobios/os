@@ -126,9 +126,16 @@ void drain_destruction_loop() {
                 }
                 curr = node->first_child();
             }
-            CdtHeader* p = curr->parent();
-            set_first_child_of(p, curr->next_sibling());
-            curr->set_parent(nullptr);
+            CdtHeader* p = curr->prev_as_parent();
+            if (!p) {
+                kernel_panic("drain_destruction_loop: expected parent link on head node");
+            }
+            CdtLink* next = curr->next_sibling();
+            set_first_child_of(p, next);
+            if (next) {
+                next->set_prev_parent(p);
+            }
+            curr->clear_prev();
             curr->set_next_sibling(nullptr);
             release_cdt_node_nonrecursive(curr);
             continue;
@@ -150,47 +157,64 @@ void drain_destruction() {
 }
 
 void unlink_and_reparent_cdt_node(CdtLink* target) {
-    CdtHeader* parent = target->parent();
     CdtLink* first_child = target->is_shadow_node()
         ? nullptr
         : reinterpret_cast<CdtNode*>(target)->first_child();
-    CdtLink* last_child = nullptr;
-    for (CdtLink* c = first_child; c != nullptr; ) {
-        CdtLink* next = c->next_sibling();
-        c->set_parent(parent);
-        if (!parent) {
+    CdtLink* next = target->next_sibling();
+
+    if (!target->is_linked()) {
+        for (CdtLink* c = first_child; c != nullptr; ) {
+            CdtLink* c_next = c->next_sibling();
+            c->clear_prev();
             c->set_next_sibling(nullptr);
+            c = c_next;
         }
-        last_child = c;
-        c = next;
-    }
-
-    if (parent) {
-        if (first_child_of(parent) == target) {
-            if (last_child) {
-                last_child->set_next_sibling(target->next_sibling());
-                set_first_child_of(parent, first_child);
-            } else {
-                set_first_child_of(parent, target->next_sibling());
+    } else if (first_child == nullptr) {
+        // O(1) leaf unlink
+        if (target->prev_is_parent()) {
+            CdtHeader* p = target->prev_as_parent();
+            if (!p || first_child_of(p) != target) {
+                kernel_panic("unlink_and_reparent_cdt_node: target is not parent's first child");
             }
+            set_first_child_of(p, next);
         } else {
-            CdtLink* prev = first_child_of(parent);
-            while (prev && prev->next_sibling() != target) {
-                prev = prev->next_sibling();
+            CdtLink* prev = target->prev_as_sibling();
+            if (!prev || prev->next_sibling() != target) {
+                kernel_panic("unlink_and_reparent_cdt_node: broken prev sibling link");
             }
-            if (!prev) {
-                kernel_panic("unlink_and_reparent_cdt_node: target not found in parent child list");
+            prev->set_next_sibling(next);
+        }
+        if (next) {
+            next->set_raw_prev_tagged(target->raw_prev_tagged());
+        }
+    } else {
+        // Linked interior node: promote child list into target's position
+        if (target->prev_is_parent()) {
+            CdtHeader* p = target->prev_as_parent();
+            if (!p || first_child_of(p) != target) {
+                kernel_panic("unlink_and_reparent_cdt_node: target is not parent's first child");
             }
-            if (last_child) {
-                last_child->set_next_sibling(target->next_sibling());
-                prev->set_next_sibling(first_child);
-            } else {
-                prev->set_next_sibling(target->next_sibling());
+            set_first_child_of(p, first_child);
+        } else {
+            CdtLink* prev = target->prev_as_sibling();
+            if (!prev || prev->next_sibling() != target) {
+                kernel_panic("unlink_and_reparent_cdt_node: broken prev sibling link");
             }
+            prev->set_next_sibling(first_child);
+        }
+        first_child->set_raw_prev_tagged(target->raw_prev_tagged());
+
+        CdtLink* last_child = first_child;
+        while (last_child->next_sibling() != nullptr) {
+            last_child = last_child->next_sibling();
+        }
+        last_child->set_next_sibling(next);
+        if (next) {
+            next->set_prev_sibling(last_child);
         }
     }
 
-    target->set_parent(nullptr);
+    target->clear_prev();
     if (!target->is_shadow_node()) {
         reinterpret_cast<CdtNode*>(target)->set_first_child(nullptr);
     }
@@ -211,21 +235,25 @@ void cdt_insert_child(CdtHeader* parent, CdtLink* child) {
     if (child->is_null_node()) {
         kernel_panic("cdt_insert_child: child is null node");
     }
-    if (child->parent() != nullptr) {
+    if (child->is_linked()) {
         kernel_panic("cdt_insert_child: already linked");
     }
-    child->set_parent(parent);
+    CdtLink* old_first = first_child_of(parent);
+    child->set_prev_parent(parent);
     if (!child->is_shadow_node()) {
         reinterpret_cast<CdtNode*>(child)->set_first_child(nullptr);
     }
-    child->set_next_sibling(first_child_of(parent));
+    child->set_next_sibling(old_first);
+    if (old_first) {
+        old_first->set_prev_sibling(child);
+    }
     set_first_child_of(parent, child);
 }
 
 void cdt_remove_and_reparent(CdtLink* target) {
     if (!target) return;
     if (target->is_null_node()) {
-        if (target->parent() != nullptr) {
+        if (target->is_linked()) {
             kernel_panic("cdt_remove_and_reparent: null node is still linked");
         }
         return;
@@ -251,13 +279,17 @@ void cdt_revoke_children(CdtHeader* root) {
     CdtLink* first = first_child_of(root);
     if (!first) return;
 
-    // root の直接の子リスト全体を g_revoke_root 配下へ O(直接の子数) で移譲 (splice)
-    CdtLink* last = nullptr;
-    for (CdtLink* c = first; c != nullptr; c = c->next_sibling()) {
-        c->set_parent(g_revoke_root.cdt_header());
-        last = c;
+    // root の直接の子リスト全体を g_revoke_root 配下へ移譲 (splice)
+    CdtLink* old_head = g_revoke_root.first_child();
+    first->set_prev_parent(g_revoke_root.cdt_header());
+    if (old_head != nullptr) {
+        CdtLink* last = first;
+        while (last->next_sibling() != nullptr) {
+            last = last->next_sibling();
+        }
+        last->set_next_sibling(old_head);
+        old_head->set_prev_sibling(last);
     }
-    last->set_next_sibling(g_revoke_root.first_child());
     g_revoke_root.set_first_child(first);
     set_first_child_of(root, nullptr);
 
@@ -278,27 +310,31 @@ void release_dead_object(ObjectHeader* obj) {
 
 void CdtLink::move_link_from(CdtLink& other) noexcept {
     if (this == &other) return;
-    if (other.is_null_node() && other.parent_ == nullptr) {
+    if (other.is_null_node() && !other.is_linked()) {
         clear_fields();
         return;
     }
-    if (other.parent_ != nullptr) {
-        CdtHeader* p = other.parent_;
-        if (first_child_of(p) == &other) {
-            set_first_child_of(p, this);
-        } else {
-            CdtLink* prev = first_child_of(p);
-            while (prev && prev->next_sibling() != &other) {
-                prev = prev->next_sibling();
-            }
-            if (!prev) {
-                kernel_panic("CdtLink::move_link_from: source not found in parent child list");
-            }
-            prev->set_next_sibling(this);
+    if (other.prev_is_parent()) {
+        CdtHeader* p = other.prev_as_parent();
+        if (!p || first_child_of(p) != &other) {
+            kernel_panic("CdtLink::move_link_from: source is not parent's first child");
         }
+        set_first_child_of(p, this);
+    } else if (other.prev_is_sibling()) {
+        CdtLink* prev = other.prev_as_sibling();
+        if (!prev || prev->next_sibling() != &other) {
+            kernel_panic("CdtLink::move_link_from: broken prev sibling link");
+        }
+        prev->set_next_sibling(this);
+    }
+    if (CdtLink* next = other.next_sibling_) {
+        if (!next->prev_is_sibling() || next->prev_as_sibling() != &other) {
+            kernel_panic("CdtLink::move_link_from: broken next sibling prev link");
+        }
+        next->set_prev_sibling(this);
     }
     header_.copy_metadata_from(other.header_);
-    parent_ = other.parent_;
+    prev_tagged_ = other.prev_tagged_;
     next_sibling_ = other.next_sibling_;
     other.clear_fields();
 }
@@ -309,7 +345,7 @@ CdtNode::CdtNode(CdtNode&& other) noexcept {
 
 CdtNode& CdtNode::operator=(CdtNode&& other) noexcept {
     if (this == &other) return *this;
-    if (!is_null_node() || parent() != nullptr) {
+    if (!is_null_node() || is_linked()) {
         reset();
     }
     move_node_from(other);
@@ -317,15 +353,19 @@ CdtNode& CdtNode::operator=(CdtNode&& other) noexcept {
 }
 
 void CdtNode::move_node_from(CdtNode& other) noexcept {
-    if (other.is_null_node() && other.parent() == nullptr && other.child_ == nullptr) {
+    if (other.is_null_node() && !other.is_linked() && other.child_ == nullptr) {
         clear_fields();
         return;
     }
+    CdtHeader* old_hdr = other.cdt_header();
     link_.move_link_from(other.link_);
     child_ = other.child_;
     other.child_ = nullptr;
-    for (CdtLink* c = child_; c != nullptr; c = c->next_sibling()) {
-        c->set_parent(cdt_header());
+    if (child_) {
+        if (!child_->prev_is_parent() || child_->prev_as_parent() != old_hdr) {
+            kernel_panic("CdtNode::move_node_from: broken first child parent link");
+        }
+        child_->set_prev_parent(cdt_header());
     }
 }
 

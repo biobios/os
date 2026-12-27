@@ -114,7 +114,7 @@ public:
     bool is_valid() const { return !is_null(); }
     bool is_clean_null() const {
         return is_null() && cdt_.is_metadata_zero() &&
-               cdt_.parent() == nullptr && cdt_.first_child() == nullptr && cdt_.next_sibling() == nullptr;
+               !cdt_.is_linked() && cdt_.first_child() == nullptr && cdt_.next_sibling() == nullptr;
     }
 
     bool has_rights(CapRights r) const { return r.is_subset_of(rights()); }

@@ -62,7 +62,7 @@ namespace oz {
         sub_cap2.reset();
         LC_CHECK_FALSE(!sub_cap2.is_null());
         LC_CHECK_FALSE(frame_in_sub.is_null());
-        LC_CHECK_FALSE(frame_in_sub.cdt().parent() != test_ram->children_root_ptr()->cdt_header());
+        LC_CHECK_FALSE(frame_in_sub.cdt().resolve_parent() != test_ram->children_root_ptr()->cdt_header());
 
         // test_ram->reset() collects frame_in_sub cleanly
         test_ram->reset();
@@ -363,7 +363,7 @@ namespace oz {
             send_child->reset();
             LC_CHECK_FALSE(wt.state != ThreadState::BlockedOnCall || wt.blocking_ep != &ep ||
                 !ep.has_send_waiters() || wt.ipc_wait_cslot.is_null() ||
-                wt.ipc_wait_cslot.cdt().parent() != send_parent.cdt().cdt_header());
+                wt.ipc_wait_cslot.cdt().resolve_parent() != send_parent.cdt().cdt_header());
 
             // Revoke send_parent -> cancels wait and releases waiter slot
             send_parent.revoke_children();
@@ -410,7 +410,7 @@ namespace oz {
             recv_child->reset();
             LC_CHECK_FALSE(wt.state != ThreadState::BlockedOnRecv || wt.blocking_ep != &ep ||
                 !ep.has_recv_waiters() || wt.ipc_wait_cslot.is_null() ||
-                wt.ipc_wait_cslot.cdt().parent() != recv_parent.cdt().cdt_header());
+                wt.ipc_wait_cslot.cdt().resolve_parent() != recv_parent.cdt().cdt_header());
 
             recv_parent.revoke_children();
             LC_CHECK_FALSE(wt.state != ThreadState::Runnable || wt.blocking_ep != nullptr ||
@@ -455,7 +455,7 @@ namespace oz {
             notif_child->reset();
             LC_CHECK_FALSE(wt.state != ThreadState::BlockedOnNotif || wt.blocking_notif != &notif ||
                 !notif.has_waiters() || wt.ipc_wait_cslot.is_null() ||
-                wt.ipc_wait_cslot.cdt().parent() != notif_parent.cdt().cdt_header());
+                wt.ipc_wait_cslot.cdt().resolve_parent() != notif_parent.cdt().cdt_header());
 
             notif_parent.revoke_children();
             LC_CHECK_FALSE(wt.state != ThreadState::Runnable || wt.blocking_notif != nullptr ||

@@ -300,9 +300,12 @@ static_assert(__builtin_offsetof(CdtRoot, header_) == 0 &&
               __builtin_offsetof(CdtRoot, child_) == 8);
 
 struct alignas(8) CdtLink {
-    CdtHeader  header_{};              // offset 0  (8B)
-    CdtHeader* parent_{nullptr};       // offset 8  (8B): CdtRoot または CdtNode の先頭
-    CdtLink*   next_sibling_{nullptr}; // offset 16 (8B)
+    static constexpr std::uintptr_t PREV_IS_PARENT = 1u;
+    static constexpr std::uintptr_t PREV_PTR_MASK  = ~std::uintptr_t{1u};
+
+    CdtHeader      header_{};              // offset 0  (8B)
+    std::uintptr_t prev_tagged_{0};        // offset 8  (8B): bit0==1 -> CdtHeader* (親), bit0==0 -> CdtLink* (前の兄弟), 0 -> 未リンク
+    CdtLink*       next_sibling_{nullptr}; // offset 16 (8B)
 
     CdtLink() = default;
     CdtLink(const CdtLink&) = delete;
@@ -310,20 +313,64 @@ struct alignas(8) CdtLink {
     CdtLink(CdtLink&& other) noexcept { move_link_from(other); }
     CdtLink& operator=(CdtLink&& other) noexcept {
         if (this == &other) return *this;
-        if (!is_null_node() || parent_ != nullptr) {
+        if (!is_null_node() || is_linked()) {
             kernel_panic("CdtLink::operator=: target is not null/unlinked");
         }
         move_link_from(other);
         return *this;
     }
     ~CdtLink() {
-        if (!is_null_node() || parent_ != nullptr) {
+        if (!is_null_node() || is_linked()) {
             kernel_panic("~CdtLink: destroyed while non-null or linked");
         }
     }
 
-    CdtHeader* parent() const { return parent_; }
-    void set_parent(CdtHeader* p) { parent_ = p; }
+    bool is_linked() const noexcept { return prev_tagged_ != 0; }
+    bool prev_is_parent() const noexcept { return (prev_tagged_ & PREV_IS_PARENT) != 0; }
+    bool prev_is_sibling() const noexcept { return prev_tagged_ != 0 && (prev_tagged_ & PREV_IS_PARENT) == 0; }
+    CdtHeader* prev_as_parent() const noexcept {
+        return prev_is_parent() ? reinterpret_cast<CdtHeader*>(prev_tagged_ & PREV_PTR_MASK) : nullptr;
+    }
+    CdtLink* prev_as_sibling() const noexcept {
+        return prev_is_sibling() ? reinterpret_cast<CdtLink*>(prev_tagged_) : nullptr;
+    }
+    std::uintptr_t raw_prev_tagged() const noexcept { return prev_tagged_; }
+
+    void set_prev_parent(CdtHeader* p) noexcept {
+        if (!p) {
+            prev_tagged_ = 0;
+            return;
+        }
+        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(p);
+        if ((addr & PREV_IS_PARENT) != 0) {
+            kernel_panic("CdtLink::set_prev_parent: unaligned parent header");
+        }
+        prev_tagged_ = addr | PREV_IS_PARENT;
+    }
+    void set_prev_sibling(CdtLink* s) noexcept {
+        if (!s) {
+            prev_tagged_ = 0;
+            return;
+        }
+        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(s);
+        if ((addr & PREV_IS_PARENT) != 0) {
+            kernel_panic("CdtLink::set_prev_sibling: unaligned sibling link");
+        }
+        prev_tagged_ = addr;
+    }
+    void set_raw_prev_tagged(std::uintptr_t raw) noexcept { prev_tagged_ = raw; }
+    void clear_prev() noexcept { prev_tagged_ = 0; }
+
+    CdtHeader* resolve_parent() const noexcept {
+        if (prev_tagged_ == 0) return nullptr;
+        const CdtLink* cur = this;
+        while (!cur->prev_is_parent()) {
+            cur = cur->prev_as_sibling();
+            if (!cur) return nullptr;
+        }
+        return cur->prev_as_parent();
+    }
+
     CdtLink* next_sibling() const { return next_sibling_; }
     void set_next_sibling(CdtLink* s) { next_sibling_ = s; }
 
@@ -355,12 +402,12 @@ private:
 
     void clear_fields() noexcept {
         header_.clear_metadata();
-        parent_ = nullptr;
+        prev_tagged_ = 0;
         next_sibling_ = nullptr;
     }
 
     void init_internal_link(CapType node_type, std::uint16_t aux_val = 0) noexcept {
-        parent_ = nullptr;
+        prev_tagged_ = 0;
         next_sibling_ = nullptr;
         header_.set_metadata(node_type, aux_val, 0);
     }
@@ -372,7 +419,10 @@ private:
     void move_link_from(CdtLink& other) noexcept;
 };
 static_assert(sizeof(CdtLink) == 24 && alignof(CdtLink) == 8 && __is_standard_layout(CdtLink));
-static_assert(__builtin_offsetof(CdtLink, header_) == 0);
+static_assert(__builtin_offsetof(CdtLink, header_) == 0 &&
+              __builtin_offsetof(CdtLink, prev_tagged_) == 8 &&
+              __builtin_offsetof(CdtLink, next_sibling_) == 16);
+static_assert(alignof(CdtHeader) >= 8 && alignof(CdtLink) >= 8);
 
 template <typename T>
     requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
@@ -389,17 +439,17 @@ struct alignas(8) CdtLeaf {
     }
     CdtLeaf& operator=(CdtLeaf&& other) noexcept {
         if (this == &other) return *this;
-        if (!is_null_node() || parent() != nullptr) {
+        if (!is_null_node() || is_linked()) {
             reset();
         }
-        if (!other.is_null_node() || other.parent() != nullptr) {
+        if (!other.is_null_node() || other.is_linked()) {
             data_ = other.take_data();
             link_ = std::move(other.link_);
         }
         return *this;
     }
     ~CdtLeaf() {
-        if (!is_null_node() || parent() != nullptr) {
+        if (!is_null_node() || is_linked()) {
             reset();
         }
     }
@@ -407,7 +457,12 @@ struct alignas(8) CdtLeaf {
     CdtLink* cdt_link() { return &link_; }
     const CdtLink* cdt_link() const { return &link_; }
 
-    CdtHeader* parent() const { return link_.parent(); }
+    bool is_linked() const noexcept { return link_.is_linked(); }
+    bool prev_is_parent() const noexcept { return link_.prev_is_parent(); }
+    bool prev_is_sibling() const noexcept { return link_.prev_is_sibling(); }
+    CdtHeader* prev_as_parent() const noexcept { return link_.prev_as_parent(); }
+    CdtLink* prev_as_sibling() const noexcept { return link_.prev_as_sibling(); }
+    CdtHeader* resolve_parent() const noexcept { return link_.resolve_parent(); }
     CdtLink* next_sibling() const { return link_.next_sibling(); }
     CapType type() const { return link_.type(); }
     std::uint16_t aux() const { return link_.aux(); }
@@ -456,7 +511,7 @@ struct alignas(8) CdtNode {
     CdtNode(CdtNode&& other) noexcept;
     CdtNode& operator=(CdtNode&& other) noexcept;
     ~CdtNode() {
-        if (!is_null_node() || parent() != nullptr) {
+        if (!is_null_node() || is_linked()) {
             reset();
         }
     }
@@ -466,8 +521,12 @@ struct alignas(8) CdtNode {
     CdtLink* cdt_link() { return &link_; }
     const CdtLink* cdt_link() const { return &link_; }
 
-    CdtHeader* parent() const { return link_.parent(); }
-    void set_parent(CdtHeader* p) { link_.set_parent(p); }
+    bool is_linked() const noexcept { return link_.is_linked(); }
+    bool prev_is_parent() const noexcept { return link_.prev_is_parent(); }
+    bool prev_is_sibling() const noexcept { return link_.prev_is_sibling(); }
+    CdtHeader* prev_as_parent() const noexcept { return link_.prev_as_parent(); }
+    CdtLink* prev_as_sibling() const noexcept { return link_.prev_as_sibling(); }
+    CdtHeader* resolve_parent() const noexcept { return link_.resolve_parent(); }
     CdtLink* next_sibling() const { return link_.next_sibling(); }
     void set_next_sibling(CdtLink* s) { link_.set_next_sibling(s); }
     CdtLink* first_child() const { return child_; }
@@ -562,11 +621,11 @@ template <typename T>
 inline bool CdtNode::is_descendant_of(const CdtNode& ancestor) const {
     const CdtHeader* anc_hdr = ancestor.cdt_header();
     if (cdt_header() == anc_hdr) return true;
-    const CdtHeader* cur = parent();
+    const CdtHeader* cur = resolve_parent();
     while (cur != nullptr) {
         if (cur == anc_hdr) return true;
         if (cur->is_cdt_root()) return false;
-        cur = reinterpret_cast<const CdtNode*>(cur)->parent();
+        cur = reinterpret_cast<const CdtNode*>(cur)->resolve_parent();
     }
     return false;
 }

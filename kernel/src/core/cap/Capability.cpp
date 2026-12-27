@@ -411,7 +411,7 @@ void release_cap_slot_node(CdtNode* node) {
     if (!node) return;
     CapType t = node->type();
     if (t == CapType::Null) return;
-    if (node->parent() != nullptr || node->first_child() != nullptr) {
+    if (node->is_linked() || node->first_child() != nullptr) {
         kernel_panic("release_cap_slot_node: called on linked CDT node");
     }
 

@@ -270,7 +270,7 @@ namespace oz {
                 LC_CHECK_FALSE(!grand);
                 child_n = std::move(*grand);
             }
-            LC_CHECK_FALSE(child_n.is_null() || child_n.cdt().parent() != parent_n.cdt().cdt_header());
+            LC_CHECK_FALSE(child_n.is_null() || child_n.cdt().resolve_parent() != parent_n.cdt().cdt_header());
             child_n.reset();
             parent_n.reset();
             LC_CHECK_FALSE(n.get_ref_count() != 1);

@@ -300,14 +300,14 @@ namespace oz {
             test_ram->children_root_ptr(),
             CapRights::for_recv_notification(SlotRights::ALL, CommRights::ALL, ObjectRights::RecvNotification::ALL),
             std::move(n_owned_ref));
-        LC_CHECK_FALSE(n_owned->get_ref_count() != 1 || adopt_slot.cdt().parent() != test_ram->children_root_ptr()->cdt_header());
+        LC_CHECK_FALSE(n_owned->get_ref_count() != 1 || adopt_slot.cdt().resolve_parent() != test_ram->children_root_ptr()->cdt_header());
         CapSlot send_unmasked = adopt_slot.create_child<SendNotificationData>(
             CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
             retain_embedded(n_owned), 0ULL, 0ULL);
         CapSlot send_masked = adopt_slot.create_child<SendNotificationData>(
             CapRights::for_send_notification(SlotRights::ALL, CommRights::ALL),
             retain_embedded(n_owned), 0x10ULL, 0x20ULL);
-        LC_CHECK_FALSE(n_owned->get_ref_count() != 3 || send_unmasked.cdt().parent() != adopt_slot.cdt().cdt_header());
+        LC_CHECK_FALSE(n_owned->get_ref_count() != 3 || send_unmasked.cdt().resolve_parent() != adopt_slot.cdt().cdt_header());
 
         Endpoint ep_owned;
         CapSlot ep_recv_slot = adopt_slot.create_child<RecvEndpointData>(CapRights::ALL, retain_embedded(&ep_owned));

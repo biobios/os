@@ -40,22 +40,22 @@ namespace oz {
         // 12a. CdtNode single move (rootless, under CdtRoot, under CdtNode)
         {
             CdtNode rootless_src = CdtNode::create_rootless(CapType::RamRoot);
-            LC_CHECK_FALSE(!rootless_src.is_ram_root() || rootless_src.parent() != nullptr);
+            LC_CHECK_FALSE(!rootless_src.is_ram_root() || rootless_src.is_linked());
             CdtNode rootless_dst(std::move(rootless_src));
-            LC_CHECK_FALSE(!rootless_dst.is_ram_root() || rootless_dst.parent() != nullptr);
-            LC_CHECK_FALSE(!rootless_src.is_null_node() || rootless_src.parent() != nullptr || rootless_src.first_child() != nullptr);
+            LC_CHECK_FALSE(!rootless_dst.is_ram_root() || rootless_dst.is_linked());
+            LC_CHECK_FALSE(!rootless_src.is_null_node() || rootless_src.is_linked() || rootless_src.first_child() != nullptr);
 
             CdtRoot root{};
             CdtNode n1 = root.create_child_node(CapType::RamRoot);
-            LC_CHECK_FALSE(root.first_child() != n1.cdt_link() || n1.parent() != root.cdt_header());
+            LC_CHECK_FALSE(root.first_child() != n1.cdt_link() || n1.resolve_parent() != root.cdt_header());
             CdtNode n1_moved(std::move(n1));
-            LC_CHECK_FALSE(root.first_child() != n1_moved.cdt_link() || n1_moved.parent() != root.cdt_header());
-            LC_CHECK_FALSE(!n1.is_null_node() || n1.parent() != nullptr || n1.first_child() != nullptr);
+            LC_CHECK_FALSE(root.first_child() != n1_moved.cdt_link() || n1_moved.resolve_parent() != root.cdt_header());
+            LC_CHECK_FALSE(!n1.is_null_node() || n1.is_linked() || n1.first_child() != nullptr);
 
             CdtNode sub = n1_moved.create_child_node(CapType::RamRoot);
             CdtNode sub_moved(std::move(sub));
-            LC_CHECK_FALSE(n1_moved.first_child() != sub_moved.cdt_link() || sub_moved.parent() != n1_moved.cdt_header());
-            LC_CHECK_FALSE(!sub.is_null_node() || sub.parent() != nullptr);
+            LC_CHECK_FALSE(n1_moved.first_child() != sub_moved.cdt_link() || sub_moved.resolve_parent() != n1_moved.cdt_header());
+            LC_CHECK_FALSE(!sub.is_null_node() || sub.is_linked());
         }
 
         // 12b. CdtNode move with siblings (head, middle, tail under CdtRoot)
@@ -68,15 +68,15 @@ namespace oz {
             LC_CHECK_FALSE(root.first_child() != tail.cdt_link() || tail.next_sibling() != mid.cdt_link() || mid.next_sibling() != head.cdt_link());
 
             CdtNode tail_m(std::move(tail));
-            LC_CHECK_FALSE(root.first_child() != tail_m.cdt_link() || tail_m.next_sibling() != mid.cdt_link() || tail_m.parent() != root.cdt_header());
+            LC_CHECK_FALSE(root.first_child() != tail_m.cdt_link() || tail_m.next_sibling() != mid.cdt_link() || tail_m.resolve_parent() != root.cdt_header());
             LC_CHECK_FALSE(!tail.is_null_node());
 
             CdtNode mid_m(std::move(mid));
-            LC_CHECK_FALSE(tail_m.next_sibling() != mid_m.cdt_link() || mid_m.next_sibling() != head.cdt_link() || mid_m.parent() != root.cdt_header());
+            LC_CHECK_FALSE(tail_m.next_sibling() != mid_m.cdt_link() || mid_m.next_sibling() != head.cdt_link() || mid_m.resolve_parent() != root.cdt_header());
             LC_CHECK_FALSE(!mid.is_null_node());
 
             CdtNode head_m(std::move(head));
-            LC_CHECK_FALSE(mid_m.next_sibling() != head_m.cdt_link() || head_m.next_sibling() != nullptr || head_m.parent() != root.cdt_header());
+            LC_CHECK_FALSE(mid_m.next_sibling() != head_m.cdt_link() || head_m.next_sibling() != nullptr || head_m.resolve_parent() != root.cdt_header());
             LC_CHECK_FALSE(!head.is_null_node());
         }
 
@@ -89,9 +89,9 @@ namespace oz {
 
             CdtNode parent_m(std::move(parent));
             LC_CHECK_FALSE(root.first_child() != parent_m.cdt_link());
-            LC_CHECK_FALSE(!parent.is_null_node() || parent.first_child() != nullptr || parent.parent() != nullptr);
+            LC_CHECK_FALSE(!parent.is_null_node() || parent.first_child() != nullptr || parent.is_linked());
             LC_CHECK_FALSE(parent_m.first_child() != c2.cdt_link() || c2.next_sibling() != c1.cdt_link());
-            LC_CHECK_FALSE(c1.parent() != parent_m.cdt_header() || c2.parent() != parent_m.cdt_header());
+            LC_CHECK_FALSE(c1.resolve_parent() != parent_m.cdt_header() || c2.resolve_parent() != parent_m.cdt_header());
             LC_CHECK_FALSE(!c1.is_descendant_of(parent_m) || !c2.is_descendant_of(parent_m));
 
             root.revoke_children();
@@ -108,16 +108,16 @@ namespace oz {
 
             victim = std::move(replacement);
             LC_CHECK_FALSE(!replacement.is_null_node() || !victim.is_ram_root());
-            LC_CHECK_FALSE(reparented.parent() != root.cdt_header());
+            LC_CHECK_FALSE(reparented.resolve_parent() != root.cdt_header());
             LC_CHECK_FALSE(root.first_child() != victim.cdt_link() || victim.next_sibling() != reparented.cdt_link());
 
             CdtNode& self = victim;
             victim = static_cast<CdtNode&&>(self);
-            LC_CHECK_FALSE(!victim.is_ram_root() || victim.parent() != root.cdt_header() || root.first_child() != victim.cdt_link());
+            LC_CHECK_FALSE(!victim.is_ram_root() || victim.resolve_parent() != root.cdt_header() || root.first_child() != victim.cdt_link());
 
             CdtNode empty_src{};
             victim = std::move(empty_src);
-            LC_CHECK_FALSE(!victim.is_null_node() || victim.parent() != nullptr || root.first_child() != reparented.cdt_link());
+            LC_CHECK_FALSE(!victim.is_null_node() || victim.is_linked() || root.first_child() != reparented.cdt_link());
         }
 
         // 12e. CdtNode RAII destructor auto-release & reparenting
@@ -127,9 +127,9 @@ namespace oz {
             {
                 CdtNode inner = root.create_child_node(CapType::RamRoot);
                 surviving_child = inner.create_child_node(CapType::RamRoot);
-                LC_CHECK_FALSE(surviving_child.parent() != inner.cdt_header());
+                LC_CHECK_FALSE(surviving_child.resolve_parent() != inner.cdt_header());
             }
-            LC_CHECK_FALSE(surviving_child.parent() != root.cdt_header() || root.first_child() != surviving_child.cdt_link());
+            LC_CHECK_FALSE(surviving_child.resolve_parent() != root.cdt_header() || root.first_child() != surviving_child.cdt_link());
             surviving_child.reset();
             LC_CHECK_FALSE(root.first_child() != nullptr || !surviving_child.is_null_node());
         }
@@ -151,7 +151,7 @@ namespace oz {
 
                 // Single move of head (leaf2) with sibling (leaf1)
                 auto leaf2_m(std::move(leaf2));
-                LC_CHECK_FALSE(!leaf2.is_null_node() || leaf2.data() != nullptr || leaf2.parent() != nullptr);
+                LC_CHECK_FALSE(!leaf2.is_null_node() || leaf2.data() != nullptr || leaf2.is_linked());
                 LC_CHECK_FALSE(root.first_child() != leaf2_m.cdt_link() || leaf2_m.next_sibling() != leaf1.cdt_link());
                 LC_CHECK_FALSE(leaf2_m.data() != &dev_b || dev_b.ref_count != 2);
 
@@ -196,12 +196,12 @@ namespace oz {
             CdtRoot root{};
             CdtParentPtr p_root(&root);
             CdtNode child = p_root.create_child_node(CapType::RamRoot);
-            LC_CHECK_FALSE(child.parent() != root.cdt_header() || root.first_child() != child.cdt_link());
+            LC_CHECK_FALSE(child.resolve_parent() != root.cdt_header() || root.first_child() != child.cdt_link());
 
             CdtParentPtr p_node(&child);
             auto grandchild = p_node.create_child_node(CapType::RamRoot);
             auto leaf = p_node.create_child_leaf<RefPtr<PciDeviceEntry>>(CapType::PtFrameShadow, 515, {});
-            LC_CHECK_FALSE(grandchild.parent() != child.cdt_header() || leaf.parent() != child.cdt_header());
+            LC_CHECK_FALSE(grandchild.resolve_parent() != child.cdt_header() || leaf.resolve_parent() != child.cdt_header());
             LC_CHECK_FALSE(child.first_child() != leaf.cdt_link() || leaf.next_sibling() != grandchild.cdt_link());
             LC_CHECK_FALSE(leaf.pt_shadow_index() != 515);
         }
@@ -253,7 +253,7 @@ namespace oz {
             LC_CHECK_FALSE(root.first_child() != sib2.cdt().cdt_link() ||
                 sib2.cdt().next_sibling() != mid_moved.cdt().cdt_link() ||
                 mid_moved.cdt().next_sibling() != sib1.cdt().cdt_link());
-            LC_CHECK_FALSE(child.cdt().parent() != mid_moved.cdt().cdt_header() ||
+            LC_CHECK_FALSE(child.cdt().resolve_parent() != mid_moved.cdt().cdt_header() ||
                 !child.is_descendant_of(mid_moved));
 
             mid_moved.revoke_children();
@@ -278,7 +278,7 @@ namespace oz {
                 dst = std::move(src);
                 LC_CHECK_FALSE(!src.is_clean_null());
                 LC_CHECK_FALSE(dev_old.ref_count != 1 || dev_new.ref_count != 2);
-                LC_CHECK_FALSE(child.cdt().parent() != root.cdt_header());
+                LC_CHECK_FALSE(child.cdt().resolve_parent() != root.cdt_header());
                 const auto* f = dst.as<FrameData>();
                 LC_CHECK_FALSE(!f || f->phys_base != 0xC2000ULL || f->page_count != 2u);
 
@@ -332,7 +332,7 @@ namespace oz {
                     CapRights::ALL, retain_embedded(&n), 0x2ULL, 0ULL);
                 LC_CHECK_FALSE(&s1.slot() != reinterpret_cast<CapSlot*>(&s1));
                 LC_CHECK_FALSE(n.get_ref_count() != 3);
-                LC_CHECK_FALSE(s1.cdt().parent() != parent.cdt().cdt_header());
+                LC_CHECK_FALSE(s1.cdt().resolve_parent() != parent.cdt().cdt_header());
 
                 SendNotifSlot s2(std::move(s1));
                 LC_CHECK_FALSE(!s1.is_clean_null() || !s2.is_valid() || n.get_ref_count() != 3);
@@ -411,7 +411,7 @@ namespace oz {
             CapSlot frame_src = CapSlot::create<FrameData>(nullptr, frame_reduced, 0x2000u, 1u);
             auto frame_dup = frame_src.derive();
             LC_CHECK_FALSE(!frame_dup || frame_dup->rights() != frame_reduced);
-            LC_CHECK_FALSE(frame_dup->cdt().parent() != frame_src.cdt().cdt_header());
+            LC_CHECK_FALSE(frame_dup->cdt().resolve_parent() != frame_src.cdt().cdt_header());
 
             constexpr CapRights frame_sub = CapRights::for_frame(
                 SlotRights::REVOKE, CommRights::NONE, ObjectRights::Memory::READ);
@@ -504,7 +504,7 @@ namespace oz {
             // 3. CapSlot::derive_unchecked()
             auto unchecked_dup = frame_sub_dup->derive_unchecked();
             LC_CHECK_FALSE(!unchecked_dup || unchecked_dup->rights() != frame_sub);
-            LC_CHECK_FALSE(unchecked_dup->cdt().parent() != frame_sub_dup->cdt().cdt_header());
+            LC_CHECK_FALSE(unchecked_dup->cdt().resolve_parent() != frame_sub_dup->cdt().cdt_header());
             LC_CHECK_FALSE(null_slot.derive_unchecked().has_value());
             CapSlot ph2 = CapSlot::create<PlaceholderData>(nullptr, CapRights::ALL, &dummy_t);
             LC_CHECK_FALSE(ph2.derive_unchecked().has_value());
@@ -518,7 +518,7 @@ namespace oz {
             LC_CHECK_FALSE(!bound_default.get() ||
                 bound_default.get()->mask[0] != 0x11ULL ||
                 bound_default.get()->mask[1] != 0x22ULL);
-            LC_CHECK_FALSE(bound_default.cdt().parent() != send_notif.cdt().cdt_header());
+            LC_CHECK_FALSE(bound_default.cdt().resolve_parent() != send_notif.cdt().cdt_header());
 
             auto masked_ref = CapSlotRefOf<SendNotificationData>::try_from(*masked_notif);
             LC_CHECK_FALSE(!masked_ref);

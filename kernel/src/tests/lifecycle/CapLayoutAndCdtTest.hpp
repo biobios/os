@@ -526,11 +526,11 @@ namespace oz {
 
     LC_CHECK_FALSE(root_slot.cdt().first_child() != childB.cdt().cdt_link());
     LC_CHECK_FALSE(childB.cdt().next_sibling() != childA.cdt().cdt_link());
-    LC_CHECK_FALSE(childA.cdt().parent() != root_slot.cdt().cdt_header());
+    LC_CHECK_FALSE(childA.cdt().resolve_parent() != root_slot.cdt().cdt_header());
 
     childA.reset();
     LC_CHECK_FALSE(!childA.is_null());
-    LC_CHECK_FALSE(grandA1.cdt().parent() != root_slot.cdt().cdt_header() || grandA2.cdt().parent() != root_slot.cdt().cdt_header());
+    LC_CHECK_FALSE(grandA1.cdt().resolve_parent() != root_slot.cdt().cdt_header() || grandA2.cdt().resolve_parent() != root_slot.cdt().cdt_header());
 
     root_slot.revoke_children();
     LC_CHECK_FALSE(root_slot.cdt().first_child() != nullptr);
