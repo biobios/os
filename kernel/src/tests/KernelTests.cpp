@@ -4,6 +4,7 @@
 #include "tests/CapabilityLifecycleTest.hpp"
 #include "tests/CartesianTreeTest.hpp"
 #include "tests/CNodeTest.hpp"
+#include "tests/SmpStressTest.hpp"
 #include "utils/utils.hpp"
 #endif
 
@@ -39,6 +40,16 @@ void run_kernel_self_tests([[maybe_unused]] RamObject& boot_ram) {
         dprint_dec(cnode_test_res);
         dprint("\n\r");
         kernel_panic("Kernel: CNode & cptr addressing self-tests failed");
+    }
+
+    int smp_test_res = test_smp_stress_0142(boot_ram);
+    if (smp_test_res == 0) {
+        dprint("[Kernel] SMP stress self-tests PASSED!\n\r");
+    } else {
+        dprint("[Kernel] SMP stress self-tests FAILED at step ");
+        dprint_dec(smp_test_res);
+        dprint("\n\r");
+        kernel_panic("Kernel: SMP stress self-tests failed");
     }
 #endif
 }

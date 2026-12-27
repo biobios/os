@@ -105,7 +105,7 @@ function(add_os_test_target NAME INITRD_TARGET)
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_BINARY_DIR}/assets_${NAME}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets_${NAME}"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${CMAKE_BINARY_DIR}/assets_${NAME}"
-        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/initrd_${NAME}.tar" "${CMAKE_BINARY_DIR}/assets_${NAME}/initrd.tar"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/${INITRD_TARGET}.tar" "${CMAKE_BINARY_DIR}/assets_${NAME}/initrd.tar"
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/create_image.py"
             --image "${TEST_IMG}"
             --size-mb "${HDD_SIZE_MB}"
@@ -145,6 +145,7 @@ add_os_test_target(guitest     initrd_guitest)
 add_os_test_target(xhcitest    initrd_xhcitest -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0)
 add_os_test_target(sandboxtest initrd_sandboxtest)
 add_os_test_target(ptest       initrd_ptest)
+add_os_test_target(kernel-test-smp initrd_ktest -smp 4)
 
 if(QEMU_EXECUTABLE)
     get_property(_oz_test_run_targets GLOBAL PROPERTY OZ_TEST_RUN_TARGETS)

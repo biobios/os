@@ -58,12 +58,14 @@ namespace oz {
 
     // 2. RemoteCpuStopGuard / RemoteCpuStopPair ordering, dedup & stop_requested symmetry
     {
+        constexpr std::uint32_t kMockCpuId = static_cast<std::uint32_t>(oz::x86_64::MAX_CPUS - 1);
+        LC_CHECK(get_cpu_local_by_id(kMockCpuId) == nullptr);
         CpuLocal mock_cpu{};
-        mock_cpu.cpu_id = 1;
-        mock_cpu.lapic_id = 1;
+        mock_cpu.cpu_id = kMockCpuId;
+        mock_cpu.lapic_id = static_cast<std::uint8_t>(kMockCpuId);
         mock_cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
         mock_cpu.stop_requested.store(0, std::impl::memory_order::relaxed);
-        register_cpu_local(1, &mock_cpu);
+        register_cpu_local(kMockCpuId, &mock_cpu);
 
         {
             RemoteCpuStopGuard empty_g(INVALID_CPU_ID);
@@ -77,17 +79,17 @@ namespace oz {
         }
         LC_CHECK(!g_bsp_cpu_local.exec_lock.is_locked_debug());
         {
-            RemoteCpuStopGuard rem_g(1);
-            LC_CHECK(rem_g.is_holding() && rem_g.cpu_id() == 1);
+            RemoteCpuStopGuard rem_g(kMockCpuId);
+            LC_CHECK(rem_g.is_holding() && rem_g.cpu_id() == kMockCpuId);
             LC_CHECK(mock_cpu.stop_requested.load(std::impl::memory_order::relaxed) == 1);
             LC_CHECK(mock_cpu.exec_lock.is_locked_debug());
         }
         LC_CHECK(mock_cpu.stop_requested.load(std::impl::memory_order::relaxed) == 0);
         LC_CHECK(!mock_cpu.exec_lock.is_locked_debug());
 
-        // Reverse order (1, 0) must still acquire (0 then 1) under OZ_LOCKDEP
+        // Reverse order (kMockCpuId, 0) must still acquire (0 then kMockCpuId) under OZ_LOCKDEP
         {
-            RemoteCpuStopPair pair(1, 0);
+            RemoteCpuStopPair pair(kMockCpuId, 0);
             LC_CHECK(pair.count() == 2);
             LC_CHECK(g_bsp_cpu_local.exec_lock.is_locked_debug());
             LC_CHECK(mock_cpu.exec_lock.is_locked_debug());
@@ -97,15 +99,15 @@ namespace oz {
         LC_CHECK(!mock_cpu.exec_lock.is_locked_debug());
         LC_CHECK(mock_cpu.stop_requested.load(std::impl::memory_order::relaxed) == 0);
 
-        // Dedup (1, 1) acquires only once
+        // Dedup (kMockCpuId, kMockCpuId) acquires only once
         {
-            RemoteCpuStopPair dup(1, 1);
+            RemoteCpuStopPair dup(kMockCpuId, kMockCpuId);
             LC_CHECK(dup.count() == 1);
             LC_CHECK(mock_cpu.stop_requested.load(std::impl::memory_order::relaxed) == 1);
         }
         LC_CHECK(mock_cpu.stop_requested.load(std::impl::memory_order::relaxed) == 0);
 
-        unregister_cpu_local(1, &mock_cpu);
+        unregister_cpu_local(kMockCpuId, &mock_cpu);
         ASSERT_NO_LOCKS_HELD();
     }
 
@@ -175,11 +177,13 @@ namespace oz {
     // 4. Soft IPI polling loopback tests (TlbInvPage, TlbFlushContext, TlbFlushAll, TlbEvictContext)
     {
         CpuLocal& self = get_cpu_local();
-        // Loopback using a mock sender slot (cpu_id=2) targeting BSP (cpu_id=0)
+        // Loopback using a mock sender slot (MAX_CPUS - 2) targeting BSP (cpu_id=0)
+        constexpr std::uint32_t kMockSenderId = static_cast<std::uint32_t>(oz::x86_64::MAX_CPUS - 2);
+        LC_CHECK(get_cpu_local_by_id(kMockSenderId) == nullptr);
         CpuLocal mock_sender{};
-        mock_sender.cpu_id = 2;
+        mock_sender.cpu_id = kMockSenderId;
         mock_sender.lapic_id = self.lapic_id;
-        register_cpu_local(2, &mock_sender);
+        register_cpu_local(kMockSenderId, &mock_sender);
 
         // TlbInvPage loopback
         {
@@ -188,7 +192,7 @@ namespace oz {
             mock_sender.tx_ipi_req.vas[0] = 0x1000ULL;
             mock_sender.tx_ipi_req.va_count = 1;
             mock_sender.tx_ipi_req.ack_mask.store(1ULL, std::impl::memory_order::release);
-            self.pending_ipi_senders.fetch_or(1ULL << 2, std::impl::memory_order::acq_rel);
+            self.pending_ipi_senders.fetch_or(1ULL << kMockSenderId, std::impl::memory_order::acq_rel);
             poll_remote_ipis();
             LC_CHECK(self.pending_ipi_senders.load(std::impl::memory_order::acquire) == 0);
             LC_CHECK(mock_sender.tx_ipi_req.ack_mask.load(std::impl::memory_order::acquire) == 0);
@@ -201,7 +205,7 @@ namespace oz {
             mock_sender.tx_ipi_req.target_pml4 = PhysFrame::from_raw_checked(self.kernel_cr3);
             mock_sender.tx_ipi_req.va_count = 0;
             mock_sender.tx_ipi_req.ack_mask.store(1ULL, std::impl::memory_order::release);
-            self.pending_ipi_senders.fetch_or(1ULL << 2, std::impl::memory_order::acq_rel);
+            self.pending_ipi_senders.fetch_or(1ULL << kMockSenderId, std::impl::memory_order::acq_rel);
             poll_remote_ipis();
             LC_CHECK(!self.tlb_flush_pending);
             LC_CHECK(mock_sender.tx_ipi_req.ack_mask.load(std::impl::memory_order::acquire) == 0);
@@ -214,7 +218,7 @@ namespace oz {
             mock_sender.tx_ipi_req.target_pml4 = PhysFrame::null();
             mock_sender.tx_ipi_req.va_count = 0;
             mock_sender.tx_ipi_req.ack_mask.store(1ULL, std::impl::memory_order::release);
-            self.pending_ipi_senders.fetch_or(1ULL << 2, std::impl::memory_order::acq_rel);
+            self.pending_ipi_senders.fetch_or(1ULL << kMockSenderId, std::impl::memory_order::acq_rel);
             poll_remote_ipis();
             LC_CHECK(!self.tlb_flush_pending);
             LC_CHECK(mock_sender.tx_ipi_req.ack_mask.load(std::impl::memory_order::acquire) == 0);
@@ -234,7 +238,7 @@ namespace oz {
             mock_sender.tx_ipi_req.target_pml4 = l4_ev->phys_addr();
             mock_sender.tx_ipi_req.va_count = 0;
             mock_sender.tx_ipi_req.ack_mask.store(1ULL, std::impl::memory_order::release);
-            self.pending_ipi_senders.fetch_or(1ULL << 2, std::impl::memory_order::acq_rel);
+            self.pending_ipi_senders.fetch_or(1ULL << kMockSenderId, std::impl::memory_order::acq_rel);
             poll_remote_ipis();
             LC_CHECK(self.active_vspace == nullptr);
             LC_CHECK(l4_ev->active_cpus() == 0);
@@ -243,7 +247,7 @@ namespace oz {
             evict_ram.reset();
         }
 
-        unregister_cpu_local(2, &mock_sender);
+        unregister_cpu_local(kMockSenderId, &mock_sender);
         ASSERT_NO_LOCKS_HELD();
     }
 
