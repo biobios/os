@@ -235,22 +235,40 @@ oz::DispatchDecision oz::suspend_current_on_unhandled_fault(oz::Thread* cur) {
 
 extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
     using namespace oz;
-    DispatchDecision dec{};
     std::uint64_t vec = tf->trap_num;
 
+    // Fatal IST exceptions (#DF, NMI, #MC) halt immediately without touching exec_lock
+    if (vec == 2 || vec == 8 || vec == 18) {
+        dumpTrapAndHalt(exceptionName(vec), tf);
+    }
+
+    // Release Rank 0 exec_lock lock-free only when entering from CPL=3 user space
+    if ((tf->cs & 3) == 3) {
+        on_kernel_entry_from_user();
+    } else {
+        get_cpu_local().in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+        ASSERT_NO_LOCKS_HELD();
+    }
+
+    DispatchDecision dec{};
     if (vec == 0xFF) {
         // LAPIC Spurious Interrupt: do NOT send EOI
         dec = {get_cpu_local().current_thread};
     } else if (vec == oz::x86_64::APIC_TIMER_VECTOR) {
         oz::x86_64::notifyEndOfInterrupt();
         dec = Kernel::instance().getScheduler().tick();
+    } else if (vec == oz::x86_64::VEC_IPI_SYNC) {
+        oz::x86_64::notifyEndOfInterrupt();
+        poll_remote_ipis();
+        dec = {get_cpu_local().current_thread};
     } else if (vec == oz::x86_64::IOMMU_FAULT_VECTOR) {
         oz::iommu::handle_fault_interrupt();
         oz::x86_64::notifyEndOfInterrupt();
         dec = {get_cpu_local().current_thread};
-    } else if (vec >= 33 && vec <= 253) {
+    } else if (vec <= 0xFF && oz::irq::isValidUserVector(static_cast<std::uint8_t>(vec))) {
         dec = handleIRQTrap(static_cast<std::uint8_t>(vec));
     } else if (vec >= 32) {
+        // Covers VEC_IPI_RESCHED (EOI + return to dispatch/idle loop to observe stop_requested) and unmapped vectors
         oz::x86_64::notifyEndOfInterrupt();
         dec = {get_cpu_local().current_thread};
     } else {

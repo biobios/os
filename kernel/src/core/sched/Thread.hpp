@@ -324,8 +324,8 @@ inline SchedNode* get_call_chain_sched(const CallNode* t) {
     return t->call_root->own_sched;
 }
 
-void promote_call_subchain(CallNode* new_root);
-std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr);
+void promote_call_subchain(CallNode* new_root, DeferredSignalList* out_deferred = nullptr);
+std::int64_t cut_call_chain_after(CallNode* s, Thread* cur = nullptr, DeferredSignalList* out_deferred = nullptr);
 bool teardown_call_chain_on_death(Thread* t, bool set_pending_decision);
 
 inline void set_invocation_result_words(Thread* t, std::uint64_t d0 = 0, std::uint64_t d1 = 0,

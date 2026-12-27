@@ -80,36 +80,39 @@ InvocationOutcome tcb_bind_sched_node(CapSlotRefOf<TcbData>& tcb_cap, CapSlot& s
     DetachedCapSlot rollback_own{};
     DeferredSignalList deferred{};
     int err = 0;
+    const std::uint32_t target_cpu = find_active_cpu_for_sched(new_sched);
     {
+        RemoteCpuStopGuard g_exec(target_cpu);
         ScopedLockSet<ByteSpinlock, 2> g_slots(
             LockRank::Rank1_CapSlot, "tcb_bind_sched_slots", 0,
             &tcb_cap.slot().slot_lock(), &sched_slot.slot_lock());
         SpinlockGuard g_s(new_sched->state_lock());
         SpinlockGuard g_t(target_thread->state_lock());
         if (!target_thread->own_sched_cslot.is_null() || !new_sched->tcb_cslot.is_null()) {
-            return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-        }
-        {
-            ByteSpinlockGuard g_cdt(new_sched->cdt_lock(), LockRank::Rank6_Cdt, "tcb_bind_own_sched_cdt");
-            target_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(sched_cap, target_thread);
-        }
-        if (target_thread->own_sched_cslot.is_null()) {
             err = SYS_ERR_INVALID;
         } else {
             {
-                ByteSpinlockGuard g_cdt(target_thread->cdt_lock(), LockRank::Rank6_Cdt, "sched_bind_tcb_cdt");
-                new_sched->tcb_cslot = TcbData::create_bound_sched_tcb(tcb_cap, new_sched);
+                ByteSpinlockGuard g_cdt(new_sched->cdt_lock(), LockRank::Rank6_Cdt, "tcb_bind_own_sched_cdt");
+                target_thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(sched_cap, target_thread);
             }
-            if (new_sched->tcb_cslot.is_null()) {
-                ByteSpinlockGuard g_cdt(new_sched->cdt_lock(), LockRank::Rank6_Cdt, "tcb_rollback_own_sched_cdt");
-                target_thread->own_sched_cslot.detach_into(rollback_own);
+            if (target_thread->own_sched_cslot.is_null()) {
                 err = SYS_ERR_INVALID;
             } else {
-                target_thread->own_sched = new_sched;
-                if (notify_node == new_sched &&
-                    notify_before == SchedNodeDispatchState::Unready &&
-                    new_sched->dispatch_state() == SchedNodeDispatchState::Ready) {
-                    new_sched->collect_bound_notif_locked(deferred);
+                {
+                    ByteSpinlockGuard g_cdt(target_thread->cdt_lock(), LockRank::Rank6_Cdt, "sched_bind_tcb_cdt");
+                    new_sched->tcb_cslot = TcbData::create_bound_sched_tcb(tcb_cap, new_sched);
+                }
+                if (new_sched->tcb_cslot.is_null()) {
+                    ByteSpinlockGuard g_cdt(new_sched->cdt_lock(), LockRank::Rank6_Cdt, "tcb_rollback_own_sched_cdt");
+                    target_thread->own_sched_cslot.detach_into(rollback_own);
+                    err = SYS_ERR_INVALID;
+                } else {
+                    target_thread->own_sched = new_sched;
+                    if (notify_node == new_sched &&
+                        notify_before == SchedNodeDispatchState::Unready &&
+                        new_sched->dispatch_state() == SchedNodeDispatchState::Ready) {
+                        new_sched->collect_bound_notif_locked(deferred);
+                    }
                 }
             }
         }
@@ -155,37 +158,41 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                 }
             }
             DetachedCapSlot old_root{};
+            std::int64_t out_err = 0;
+            const std::uint32_t target_cpu = find_active_cpu_for_tcb(target_thread);
             {
+                RemoteCpuStopGuard g_exec(target_cpu);
                 ScopedLockSet<ByteSpinlock, 2> g_slots(
                     LockRank::Rank1_CapSlot, "tcb_set_cspace_slots", 0,
                     &in.slot_ptr()->slot_lock(), &target_thread->root_cslot.slot().slot_lock());
                 SpinlockGuard g_t(target_thread->state_lock());
                 std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
                 if (guard_err != 0) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
+                    out_err = guard_err;
+                } else if (in.slot_ptr()->is_null()) {
+                    out_err = SYS_ERR_INVALID;
+                } else {
+                    std::optional<CapSlot> derived{};
+                    {
+                        ByteSpinlockGuard g_cdt(
+                            cdt_lock_for_slot(*in.slot_ptr()), LockRank::Rank6_Cdt, "tcb_set_cspace_cdt");
+                        derived = in.slot_ptr()->derive(req_rights);
+                    }
+                    if (!derived) {
+                        out_err = SYS_ERR_INVALID;
+                    } else {
+                        if (!target_thread->root_cslot.is_null()) {
+                            ByteSpinlockGuard g_old(
+                                cdt_lock_for_slot(target_thread->root_cslot.slot()),
+                                LockRank::Rank6_Cdt, "tcb_old_cspace_cdt");
+                            target_thread->root_cslot.detach_into(old_root);
+                        }
+                        target_thread->root_cslot = CNodeSlot(std::move(*derived));
+                    }
                 }
-                if (in.slot_ptr()->is_null()) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
-                std::optional<CapSlot> derived{};
-                {
-                    ByteSpinlockGuard g_cdt(
-                        cdt_lock_for_slot(*in.slot_ptr()), LockRank::Rank6_Cdt, "tcb_set_cspace_cdt");
-                    derived = in.slot_ptr()->derive(req_rights);
-                }
-                if (!derived) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
-                if (!target_thread->root_cslot.is_null()) {
-                    ByteSpinlockGuard g_old(
-                        cdt_lock_for_slot(target_thread->root_cslot.slot()),
-                        LockRank::Rank6_Cdt, "tcb_old_cspace_cdt");
-                    target_thread->root_cslot.detach_into(old_root);
-                }
-                target_thread->root_cslot = CNodeSlot(std::move(*derived));
             }
             old_root.reset();
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
+            return InvocationOutcome::payloadOnly(IpcPayload(out_err));
         }
 
         case TCBOp::SetVSpace: {
@@ -205,31 +212,35 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
             DetachedCapSlot old_vspace{};
-            int err = 0;
+            std::int64_t err = 0;
+            const std::uint32_t target_cpu = find_active_cpu_for_tcb(target_thread);
             {
+                RemoteCpuStopGuard g_exec(target_cpu);
                 ByteSpinlockGuard g_src(in.slot_ptr()->slot_lock(), LockRank::Rank1_CapSlot, "tcb_set_vspace_slot");
                 SpinlockGuard g_t(target_thread->state_lock());
                 std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
                 if (guard_err != 0) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
-                }
-                auto src_ref = CapSlotRefOf<PageTableData>::try_from(in.slot_ptr());
-                if (!src_ref || !(*src_ref)->self_pt) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
-                }
-                if (!target_thread->vspace_cslot.is_null()) {
-                    ByteSpinlockGuard g_old(
-                        cdt_lock_for_slot(target_thread->vspace_cslot.slot()),
-                        LockRank::Rank6_Cdt, "tcb_unbind_vspace_cdt");
-                    target_thread->vspace_cslot.detach_into(old_vspace);
-                }
-                {
-                    ByteSpinlockGuard g_cdt(
-                        (*src_ref)->self_pt->cdt_lock(), LockRank::Rank6_Cdt, "tcb_bind_vspace_cdt");
-                    target_thread->vspace_cslot = PageTableData::create_bound_vspace(*src_ref, target_thread);
-                }
-                if (target_thread->vspace_cslot.is_null()) {
-                    err = SYS_ERR_INVALID;
+                    err = guard_err;
+                } else {
+                    auto src_ref = CapSlotRefOf<PageTableData>::try_from(in.slot_ptr());
+                    if (!src_ref || !(*src_ref)->self_pt) {
+                        err = SYS_ERR_INVALID;
+                    } else {
+                        if (!target_thread->vspace_cslot.is_null()) {
+                            ByteSpinlockGuard g_old(
+                                cdt_lock_for_slot(target_thread->vspace_cslot.slot()),
+                                LockRank::Rank6_Cdt, "tcb_unbind_vspace_cdt");
+                            target_thread->vspace_cslot.detach_into(old_vspace);
+                        }
+                        {
+                            ByteSpinlockGuard g_cdt(
+                                (*src_ref)->self_pt->cdt_lock(), LockRank::Rank6_Cdt, "tcb_bind_vspace_cdt");
+                            target_thread->vspace_cslot = PageTableData::create_bound_vspace(*src_ref, target_thread);
+                        }
+                        if (target_thread->vspace_cslot.is_null()) {
+                            err = SYS_ERR_INVALID;
+                        }
+                    }
                 }
             }
             old_vspace.reset();
@@ -245,15 +256,17 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
                 !UserVirtAddr::try_from(user_rsp, user_stack) || !user_stack.is_non_null()) {
                 return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
             }
+            std::int64_t guard_err = 0;
+            const std::uint32_t target_cpu = find_active_cpu_for_tcb(target_thread);
             {
+                RemoteCpuStopGuard g_exec(target_cpu);
                 SpinlockGuard g_t(target_thread->state_lock());
-                std::int64_t guard_err = validate_tcb_reconfig_guards(target_thread);
-                if (guard_err != 0) {
-                    return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
+                guard_err = validate_tcb_reconfig_guards(target_thread);
+                if (guard_err == 0) {
+                    target_thread->init_user_context(rip, user_rsp);
                 }
-                target_thread->init_user_context(rip, user_rsp);
             }
-            return InvocationOutcome::payloadOnly(IpcPayload(0));
+            return InvocationOutcome::payloadOnly(IpcPayload(guard_err));
         }
 
         case TCBOp::SetFaultEp: {
@@ -423,7 +436,14 @@ InvocationOutcome dispatch_tcb_invocation(Thread* ctx, PinnedReceiver& receiver,
             if (!tcb_cap.has_right(ObjectRights::Tcb::CANCEL_IPC)) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
             if (target_thread->state == ThreadState::BlockedOnCall && target_thread->call_next != nullptr) {
                 Thread* cur_t = ctx;
-                std::int64_t err = cut_call_chain_after(target_thread, cur_t);
+                std::int64_t err = 0;
+                DeferredSignalList deferred{};
+                const std::uint32_t target_cpu = find_active_cpu_for_tcb(target_thread);
+                {
+                    RemoteCpuStopGuard g_exec(target_cpu);
+                    err = cut_call_chain_after(target_thread, cur_t, &deferred);
+                }
+                deferred.flush();
                 if (err != 0) {
                     return InvocationOutcome::payloadOnly(IpcPayload(static_cast<std::uint64_t>(err)));
                 }

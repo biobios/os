@@ -2,18 +2,25 @@
 #include "arch/x86_64/CpuContext.hpp"
 #include "arch/x86_64/MmuOps.hpp"
 #include "core/Kernel.hpp"
+#include "core/sched/SchedNode.hpp"
 #include "core/sched/Scheduler.hpp"
 #include "core/sched/Thread.hpp"
 #include "core/mem/PageTableObject.hpp"
 #include "hardware/IOMMU.hpp"
 #include "hardware/Serial.hpp"
+#include "hardware/x86_64.hpp"
 #include "memory/Address.hpp"
+#include <bit>
+#include <new>
 
 void dprint(const char*);
 
 namespace oz {
 
 namespace {
+
+CpuLocal*                  g_cpu_locals[oz::x86_64::MAX_CPUS]{};
+std::atomic<std::uint64_t> g_online_cpu_mask{0};
 
 void charge_prev_thread(Thread* prev, std::uint64_t& now, bool update_scheduler_domain) {
     if (!prev || prev->last_switched_in == 0) {
@@ -32,19 +39,115 @@ void charge_prev_thread(Thread* prev, std::uint64_t& now, bool update_scheduler_
     prev->last_consumed_tsc = slice;
 }
 
-void save_and_charge_prev_thread(Thread* prev, std::uint64_t& now, bool update_scheduler_domain) {
-    if (!prev) {
-        return;
+void execute_local_tlb_op(CpuLocal& cpu,
+                          IpiKind kind,
+                          PhysFrame target_pml4,
+                          const std::uintptr_t* vas,
+                          std::size_t va_count) noexcept {
+    switch (kind) {
+        case IpiKind::None:
+            return;
+        case IpiKind::TlbInvPage:
+            if (target_pml4 && arch::is_address_space_active(target_pml4)) {
+                for (std::size_t i = 0; i < va_count; ++i) {
+                    arch::invalidate_tlb_page(vas[i]);
+                }
+            }
+            return;
+        case IpiKind::TlbFlushContext:
+            if (target_pml4 && arch::is_address_space_active(target_pml4)) {
+                arch::flush_current_tlb();
+                cpu.tlb_flush_pending = false;
+            }
+            return;
+        case IpiKind::TlbFlushAll:
+            arch::flush_current_tlb();
+            cpu.tlb_flush_pending = false;
+            return;
+        case IpiKind::TlbEvictContext:
+            if ((cpu.active_vspace != nullptr && cpu.active_vspace->phys_addr() == target_pml4) ||
+                (target_pml4 && arch::is_address_space_active(target_pml4))) {
+                PageTableObject* prev = cpu.active_vspace;
+                (void)arch::switch_address_space(cpu.kernel_cr3);
+                cpu.active_vspace = nullptr;
+                cpu.tlb_flush_pending = false;
+                if (prev != nullptr) {
+                    prev->clear_cpu_active(cpu.cpu_id);
+                }
+            }
+            return;
     }
-    charge_prev_thread(prev, now, update_scheduler_domain);
-    arch::save_user_context(prev);
 }
 
-void switch_or_flush_address_space(CpuLocal& cpu, std::uint64_t target_cr3) {
-    if (target_cr3 != 0 && arch::switch_address_space(target_cr3)) {
-        cpu.tlb_flush_pending = false;
-    } else {
-        flush_tlb_if_pending();
+void send_sync_tlb_ipi(std::uint64_t target_cpus,
+                       IpiKind kind,
+                       PhysFrame target_pml4,
+                       const std::uintptr_t* vas,
+                       std::size_t va_count) noexcept {
+    ASSERT_NO_LOCKS_HELD();
+    if (target_cpus == 0 || kind == IpiKind::None) {
+        return;
+    }
+
+    CpuLocal& self = get_cpu_local();
+    const std::uint64_t self_bit = (self.cpu_id < oz::x86_64::MAX_CPUS)
+        ? (1ULL << self.cpu_id)
+        : 0ULL;
+    const std::uint64_t online = g_online_cpu_mask.load(std::impl::memory_order::acquire);
+    const std::uint64_t remote_mask = (target_cpus & online) & ~self_bit;
+
+    if (remote_mask != 0) {
+        IpiRequest& req = self.tx_ipi_req;
+        req.kind = kind;
+        req.va_count = static_cast<std::uint8_t>(va_count <= IPI_TLB_INV_BATCH_MAX ? va_count : 0);
+        req.target_pml4 = target_pml4;
+        for (std::size_t i = 0; i < req.va_count; ++i) {
+            req.vas[i] = vas[i];
+        }
+        req.ack_mask.store(remote_mask, std::impl::memory_order::release);
+
+        std::uint64_t pending = remote_mask;
+        while (pending != 0) {
+            const unsigned dest = static_cast<unsigned>(std::countr_zero(pending));
+            pending &= ~(1ULL << dest);
+            CpuLocal* target = g_cpu_locals[dest];
+            if (target == nullptr) {
+                req.ack_mask.fetch_and(~(1ULL << dest), std::impl::memory_order::release);
+                continue;
+            }
+            target->pending_ipi_senders.fetch_or(self_bit, std::impl::memory_order::acq_rel);
+            oz::x86_64::sendLAPICIPIToTarget(target->lapic_id, oz::x86_64::VEC_IPI_SYNC);
+        }
+    }
+
+    if ((target_cpus & self_bit) != 0) {
+        execute_local_tlb_op(self, kind, target_pml4, vas, va_count);
+    }
+
+    if (remote_mask != 0) {
+        while (self.tx_ipi_req.ack_mask.load(std::impl::memory_order::acquire) != 0) {
+            poll_remote_ipis();
+            __asm__ volatile("pause");
+        }
+    }
+}
+
+void acquire_exec_lock_for_cpu(CpuLocal& target, std::uint32_t cid, bool is_remote) noexcept
+    OZ_NO_THREAD_SAFETY_ANALYSIS {
+    if (is_remote) {
+        target.stop_requested.fetch_add(1, std::impl::memory_order::seq_cst);
+        if (target.in_user_or_idle.load(std::impl::memory_order::seq_cst) != 0) {
+            oz::x86_64::sendLAPICIPIToTarget(target.lapic_id, oz::x86_64::VEC_IPI_RESCHED);
+        }
+    }
+    target.exec_lock.lock(static_cast<std::uint8_t>(cid));
+}
+
+void release_exec_lock_for_cpu(CpuLocal& target, bool is_remote) noexcept
+    OZ_NO_THREAD_SAFETY_ANALYSIS {
+    target.exec_lock.unlock();
+    if (is_remote) {
+        target.stop_requested.fetch_sub(1, std::impl::memory_order::release);
     }
 }
 
@@ -52,8 +155,284 @@ void switch_or_flush_address_space(CpuLocal& cpu, std::uint64_t target_cr3) {
 
 CpuLocal g_bsp_cpu_local{};
 
+CpuLocal* get_cpu_local_by_id(std::uint32_t cpu_id) noexcept {
+    if (cpu_id >= oz::x86_64::MAX_CPUS) {
+        return nullptr;
+    }
+    return g_cpu_locals[cpu_id];
+}
+
+std::uint64_t online_cpu_mask() noexcept {
+    return g_online_cpu_mask.load(std::impl::memory_order::acquire);
+}
+
+void register_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept {
+    if (cpu_id >= oz::x86_64::MAX_CPUS || !cpu) {
+        kernel_panic("register_cpu_local: invalid cpu_id or pointer");
+    }
+    g_cpu_locals[cpu_id] = cpu;
+    g_online_cpu_mask.fetch_or(1ULL << cpu_id, std::impl::memory_order::release);
+}
+
+void unregister_cpu_local(std::uint32_t cpu_id, CpuLocal* cpu) noexcept {
+    if (cpu_id >= oz::x86_64::MAX_CPUS) {
+        return;
+    }
+    if (g_cpu_locals[cpu_id] == cpu) {
+        g_online_cpu_mask.fetch_and(~(1ULL << cpu_id), std::impl::memory_order::release);
+        g_cpu_locals[cpu_id] = nullptr;
+    }
+}
+
 void poll_remote_ipis() noexcept {
-    // Single-core no-op in Issue 0138; connected to soft IPI polling in Issue 0141.
+    CpuLocal& self = get_cpu_local();
+    if (self.pending_ipi_senders.load(std::impl::memory_order::relaxed) == 0) {
+        return;
+    }
+    std::uint64_t senders = self.pending_ipi_senders.exchange(0, std::impl::memory_order::acq_rel);
+    const std::uint64_t self_bit = (self.cpu_id < oz::x86_64::MAX_CPUS)
+        ? (1ULL << self.cpu_id)
+        : 0ULL;
+    while (senders != 0) {
+        const unsigned src = static_cast<unsigned>(std::countr_zero(senders));
+        senders &= ~(1ULL << src);
+        CpuLocal* sender = g_cpu_locals[src];
+        if (sender == nullptr) {
+            continue;
+        }
+        IpiRequest& req = sender->tx_ipi_req;
+        execute_local_tlb_op(self, req.kind, req.target_pml4, req.vas, req.va_count);
+        req.ack_mask.fetch_and(~self_bit, std::impl::memory_order::release);
+    }
+}
+
+void send_tlb_inv_page(std::uint64_t target_cpus, PhysFrame pml4, std::uintptr_t va) noexcept {
+    send_sync_tlb_ipi(target_cpus, IpiKind::TlbInvPage, pml4, &va, 1);
+}
+
+void send_tlb_inv_pages(std::uint64_t target_cpus, PhysFrame pml4,
+                        const std::uintptr_t* vas, std::size_t count) noexcept {
+    if (count == 0) {
+        return;
+    }
+    if (count > IPI_TLB_INV_BATCH_MAX || !vas) {
+        send_sync_tlb_ipi(target_cpus, IpiKind::TlbFlushContext, pml4, nullptr, 0);
+        return;
+    }
+    send_sync_tlb_ipi(target_cpus, IpiKind::TlbInvPage, pml4, vas, count);
+}
+
+void send_tlb_flush_context(std::uint64_t target_cpus, PhysFrame pml4) noexcept {
+    send_sync_tlb_ipi(target_cpus, IpiKind::TlbFlushContext, pml4, nullptr, 0);
+}
+
+void send_tlb_flush_all(std::uint64_t target_cpus) noexcept {
+    send_sync_tlb_ipi(target_cpus, IpiKind::TlbFlushAll, PhysFrame::null(), nullptr, 0);
+}
+
+void send_tlb_evict_context(std::uint64_t target_cpus, PhysFrame pml4) noexcept {
+    send_sync_tlb_ipi(target_cpus, IpiKind::TlbEvictContext, pml4, nullptr, 0);
+}
+
+void send_resched_ipi(std::uint32_t target_cpu_id) noexcept {
+    if (target_cpu_id >= oz::x86_64::MAX_CPUS) {
+        return;
+    }
+    if (target_cpu_id == get_cpu_local().cpu_id) {
+        return;
+    }
+    CpuLocal* target = g_cpu_locals[target_cpu_id];
+    if (!target) {
+        return;
+    }
+    oz::x86_64::sendLAPICIPIToTarget(target->lapic_id, oz::x86_64::VEC_IPI_RESCHED);
+}
+
+void switch_active_vspace(CpuLocal& cpu, PageTableObject* next_vspace) noexcept {
+    PageTableObject* prev_vspace = cpu.active_vspace;
+    if (prev_vspace == next_vspace) {
+        const std::uint64_t target_cr3 = next_vspace ? next_vspace->phys_addr().raw() : cpu.kernel_cr3;
+        if (target_cr3 != 0 && arch::switch_address_space(target_cr3)) {
+            cpu.tlb_flush_pending = false;
+        } else {
+            flush_tlb_if_pending();
+        }
+        return;
+    }
+
+    if (next_vspace != nullptr) {
+        next_vspace->mark_cpu_active(cpu.cpu_id);
+    }
+
+    const std::uint64_t target_cr3 = next_vspace ? next_vspace->phys_addr().raw() : cpu.kernel_cr3;
+    if (target_cr3 != 0 && arch::switch_address_space(target_cr3)) {
+        cpu.tlb_flush_pending = false;
+    } else {
+        flush_tlb_if_pending();
+    }
+
+    cpu.active_vspace = next_vspace;
+
+    if (prev_vspace != nullptr) {
+        prev_vspace->clear_cpu_active(cpu.cpu_id);
+    }
+}
+
+void switch_to_kernel_vspace() noexcept {
+    CpuLocal& cpu = get_cpu_local();
+    switch_active_vspace(cpu, nullptr);
+}
+
+void on_kernel_entry_from_user() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+    CpuLocal& cpu = get_cpu_local();
+    ASSERT_ONLY_EXEC_LOCK_HELD(cpu.exec_lock.lock_address());
+    cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+    if (Thread* cur = cpu.current_thread) {
+        arch::save_user_context(cur);
+    }
+    cpu.exec_lock.unlock();
+    ASSERT_NO_LOCKS_HELD();
+}
+
+std::uint32_t find_active_cpu_for_sched(SchedNode* node) noexcept {
+    if (!node) {
+        return INVALID_CPU_ID;
+    }
+    RefPtr<SchedNode> cur = try_ref_from_this(node);
+    std::size_t depth = 0;
+    while (cur && depth < 64) {
+        RefPtr<SchedNode> next{};
+        bool found_head = false;
+        std::uint32_t cpu_id = INVALID_CPU_ID;
+        {
+            SpinlockGuard g(cur->state_lock());
+            if (SchedNode* caller = cur->get_caller()) {
+                next = try_ref_from_this(caller);
+            } else {
+                if (SchedDomain* dom = cur->get_owner_domain()) {
+                    cpu_id = dom->owner_cpu_id;
+                }
+                found_head = true;
+            }
+        }
+        if (found_head) {
+            return cpu_id;
+        }
+        cur = std::move(next);
+        ++depth;
+    }
+    return INVALID_CPU_ID;
+}
+
+std::uint32_t find_active_cpu_for_tcb(Thread* t) noexcept {
+    if (!t) {
+        return INVALID_CPU_ID;
+    }
+    RefPtr<Thread> cur_t = try_ref_from_this(t);
+    if (!cur_t) {
+        return INVALID_CPU_ID;
+    }
+
+    RefPtr<Thread> root_t{};
+    RefPtr<SchedNode> root_sched{};
+    {
+        SpinlockGuard g_t(cur_t->state_lock());
+        if (cur_t->call_prev != nullptr && cur_t->call_root != nullptr) {
+            root_t = try_ref_from_this(as_thread(cur_t->call_root));
+        } else if (cur_t->own_sched != nullptr) {
+            root_sched = try_ref_from_this(cur_t->own_sched);
+        }
+    }
+    if (root_t && !root_sched) {
+        SpinlockGuard g_r(root_t->state_lock());
+        if (root_t->own_sched != nullptr) {
+            root_sched = try_ref_from_this(root_t->own_sched);
+        }
+    }
+    cur_t.reset();
+    root_t.reset();
+    return root_sched ? find_active_cpu_for_sched(root_sched.get()) : INVALID_CPU_ID;
+}
+
+RemoteCpuStopGuard::RemoteCpuStopGuard(std::uint32_t target_cpu_id) noexcept {
+    if (target_cpu_id >= oz::x86_64::MAX_CPUS) {
+        return;
+    }
+    CpuLocal* target = g_cpu_locals[target_cpu_id];
+    if (!target) {
+        return;
+    }
+    const bool is_remote = (target_cpu_id != get_cpu_local().cpu_id);
+    acquire_exec_lock_for_cpu(*target, target_cpu_id, is_remote);
+    target_ = target;
+    cpu_id_ = target_cpu_id;
+    remote_ = is_remote;
+}
+
+RemoteCpuStopGuard::~RemoteCpuStopGuard() noexcept {
+    release();
+}
+
+void RemoteCpuStopGuard::release() noexcept {
+    if (target_) {
+        CpuLocal* t = target_;
+        bool rem = remote_;
+        target_ = nullptr;
+        cpu_id_ = INVALID_CPU_ID;
+        remote_ = false;
+        release_exec_lock_for_cpu(*t, rem);
+    }
+}
+
+void RemoteCpuStopPair::acquire_one(std::uint32_t cid) noexcept {
+    if (cid >= oz::x86_64::MAX_CPUS) {
+        return;
+    }
+    CpuLocal* target = g_cpu_locals[cid];
+    if (!target) {
+        return;
+    }
+    const bool is_remote = (cid != get_cpu_local().cpu_id);
+    acquire_exec_lock_for_cpu(*target, cid, is_remote);
+    targets_[count_] = target;
+    cpu_ids_[count_] = cid;
+    remotes_[count_] = is_remote;
+    ++count_;
+}
+
+RemoteCpuStopPair::RemoteCpuStopPair(std::uint32_t cpu_a, std::uint32_t cpu_b) noexcept {
+    if (cpu_a == INVALID_CPU_ID && cpu_b == INVALID_CPU_ID) {
+        return;
+    }
+    if (cpu_a == INVALID_CPU_ID) {
+        acquire_one(cpu_b);
+    } else if (cpu_b == INVALID_CPU_ID || cpu_a == cpu_b) {
+        acquire_one(cpu_a);
+    } else if (cpu_a < cpu_b) {
+        acquire_one(cpu_a);
+        acquire_one(cpu_b);
+    } else {
+        acquire_one(cpu_b);
+        acquire_one(cpu_a);
+    }
+}
+
+RemoteCpuStopPair::~RemoteCpuStopPair() noexcept {
+    release();
+}
+
+void RemoteCpuStopPair::release() noexcept {
+    while (count_ > 0) {
+        --count_;
+        CpuLocal* t = targets_[count_];
+        bool rem = remotes_[count_];
+        targets_[count_] = nullptr;
+        cpu_ids_[count_] = INVALID_CPU_ID;
+        remotes_[count_] = false;
+        if (t) {
+            release_exec_lock_for_cpu(*t, rem);
+        }
+    }
 }
 
 #ifdef OZ_LOCKDEP
@@ -78,6 +457,13 @@ void on_lock_release(std::uintptr_t addr) noexcept {
 
 void assert_no_locks_held() noexcept {
     LockdepViolation v = get_cpu_local().lockdep.check_no_locks_held();
+    if (v != LockdepViolation::None) {
+        kernel_panic(violation_message(v));
+    }
+}
+
+void assert_only_exec_lock_held(std::uintptr_t exec_lock_addr) noexcept {
+    LockdepViolation v = get_cpu_local().lockdep.check_only_exec_lock_held(exec_lock_addr);
     if (v != LockdepViolation::None) {
         kernel_panic(violation_message(v));
     }
@@ -112,20 +498,32 @@ void initCpuLocal() {
     g_bsp_cpu_local.current_thread = nullptr;
     g_bsp_cpu_local.self = &g_bsp_cpu_local;
     g_bsp_cpu_local.kernel_cr3 = kernel_virt_to_phys(getMasterPML4()).raw();
+    g_bsp_cpu_local.active_vspace = nullptr;
+    g_bsp_cpu_local.pending_ipi_senders.store(0, std::impl::memory_order::relaxed);
     g_bsp_cpu_local.cpu_id = 0;
+    g_bsp_cpu_local.stop_requested.store(0, std::impl::memory_order::relaxed);
+    g_bsp_cpu_local.lapic_id = oz::x86_64::getLocalAPICID();
+    g_bsp_cpu_local.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
     g_bsp_cpu_local.in_idle = false;
     g_bsp_cpu_local.tlb_flush_pending = false;
-    g_bsp_cpu_local.sched.reset();
+    new (&g_bsp_cpu_local.exec_lock) Spinlock(LockRank::Rank0_Exec, "cpu_exec_lock", 0);
+    g_bsp_cpu_local.sched.reset(0);
     g_bsp_cpu_local.drain.reset();
+    g_bsp_cpu_local.tx_ipi_req.kind = IpiKind::None;
+    g_bsp_cpu_local.tx_ipi_req.va_count = 0;
+    g_bsp_cpu_local.tx_ipi_req.target_pml4 = PhysFrame::null();
+    g_bsp_cpu_local.tx_ipi_req.ack_mask.store(0, std::impl::memory_order::relaxed);
 #ifdef OZ_LOCKDEP
     g_bsp_cpu_local.lockdep.reset();
 #endif
 
+    register_cpu_local(0, &g_bsp_cpu_local);
     arch::init_cpu_local_msrs(&g_bsp_cpu_local);
     oz::hardware::Serial::enableLocking();
 }
 
-[[noreturn]] void dispatch_to_user(Thread* next) {
+[[noreturn]] void dispatch_to_user(Thread* next) OZ_NO_THREAD_SAFETY_ANALYSIS {
+    ASSERT_NO_LOCKS_HELD();
     CpuLocal& cpu = get_cpu_local();
     Thread* prev = cpu.current_thread;
     std::uint64_t now = 0;
@@ -135,67 +533,146 @@ void initCpuLocal() {
     }
 
     while (true) {
-        if (!next || next->state != ThreadState::Runnable) {
+        oz::iommu::flush_iotlb_if_pending();
+
+        while (cpu.stop_requested.load(std::impl::memory_order::acquire) != 0) {
+            poll_remote_ipis();
+            __asm__ volatile("pause");
+        }
+
+        cpu.exec_lock.lock(static_cast<std::uint8_t>(cpu.cpu_id));
+        cpu.in_user_or_idle.store(1, std::impl::memory_order::seq_cst);
+        if (cpu.stop_requested.load(std::impl::memory_order::seq_cst) != 0) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            cpu.exec_lock.unlock();
+            continue;
+        }
+
+        SchedNode* run_sched = cpu.sched.current_domain ? cpu.sched.current_domain->running_sched : nullptr;
+        if (!run_sched) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            cpu.exec_lock.unlock();
+            if (!next) {
+                enter_idle_loop();
+            }
             kernel_panic("dispatch_to_user: thread/vspace invariant violation");
         }
 
-        UserVirtAddr next_rip{};
-        if (!UserVirtAddr::try_from(next->trap_frame.rip, next_rip) ||
-            next->trap_frame.cs != USER_CS_SELECTOR ||
-            next->trap_frame.ss != USER_DS_SELECTOR) {
-            if (next == prev) {
-                charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
+        Thread* resolved = nullptr;
+        bool need_retry = false;
+        bool need_resolve = false;
+        bool need_fault_suspend = false;
+        bool need_charge_prev = false;
+
+        {
+            SpinlockGuard g_s(run_sched->state_lock());
+            Thread* root_t = run_sched->get_bound_tcb();
+            if (!root_t) {
+                need_resolve = true;
+            } else {
+                Thread* leaf_t = root_t->get_call_leaf();
+                if (!leaf_t) {
+                    need_resolve = true;
+                } else {
+                    auto g_t = lock_two_ordered(root_t->state_lock(), leaf_t->state_lock());
+                    if (root_t->get_call_leaf() != leaf_t) {
+                        need_retry = true;
+                    } else if (leaf_t->state != ThreadState::Runnable) {
+                        need_resolve = true;
+                    } else {
+                        UserVirtAddr next_rip{};
+                        if (!UserVirtAddr::try_from(leaf_t->trap_frame.rip, next_rip) ||
+                            leaf_t->trap_frame.cs != USER_CS_SELECTOR ||
+                            leaf_t->trap_frame.ss != USER_DS_SELECTOR) {
+                            resolved = leaf_t;
+                            need_fault_suspend = true;
+                        } else if (prev && prev != leaf_t && prev->last_switched_in != 0) {
+                            resolved = leaf_t;
+                            need_charge_prev = true;
+                        } else {
+                            resolved = leaf_t;
+                            resolved->trap_frame.rflags =
+                                (resolved->trap_frame.rflags & USER_RFLAGS_MASK) | USER_RFLAGS_FIXED;
+
+                            if (now == 0) {
+                                now = arch::read_cpu_timestamp();
+                            }
+                            if (prev != resolved) {
+                                resolved->last_switched_in = now;
+                                arch::restore_user_context(resolved);
+                            } else if (resolved->last_switched_in == 0) {
+                                resolved->last_switched_in = now;
+                            }
+
+                            const auto* vs_cap = resolved->vspace_cslot.get();
+                            PageTableObject* new_vspace = (vs_cap && vs_cap->self_pt)
+                                ? vs_cap->self_pt.get()
+                                : nullptr;
+                            switch_active_vspace(cpu, new_vspace);
+
+                            std::uint64_t tf_end =
+                                reinterpret_cast<std::uintptr_t>(&resolved->trap_frame) + sizeof(TrapFrame);
+                            cpu.current_thread = resolved;
+                            cpu.current_trap_frame_end = tf_end;
+                            cpu.in_idle = false;
+                            arch::set_current_kernel_stack(tf_end);
+                        }
+                    }
+                }
             }
-            next->trap_frame.trap_num = 13;
-            next->trap_frame.error_code = 0;
-            next->fault_addr = 0;
-            DispatchDecision fb = suspend_current_on_unhandled_fault(next);
+        }
+
+        if (need_retry) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            cpu.exec_lock.unlock();
+            continue;
+        }
+        if (need_charge_prev) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            cpu.exec_lock.unlock();
+            charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
+            next = resolved;
+            continue;
+        }
+        if (need_resolve) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            cpu.exec_lock.unlock();
+            DispatchDecision fb = Kernel::instance().getScheduler().resolveCurrentDispatch(nullptr, nullptr, {});
             if (!fb.next) {
                 enter_idle_loop();
             }
             next = fb.next;
             continue;
         }
-        break;
+        if (need_fault_suspend) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            cpu.exec_lock.unlock();
+            if (resolved == prev) {
+                charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
+            }
+            resolved->trap_frame.trap_num = 13;
+            resolved->trap_frame.error_code = 0;
+            resolved->fault_addr = 0;
+            DispatchDecision fb = suspend_current_on_unhandled_fault(resolved);
+            if (!fb.next) {
+                enter_idle_loop();
+            }
+            next = fb.next;
+            continue;
+        }
+
+        ASSERT_ONLY_EXEC_LOCK_HELD(cpu.exec_lock.lock_address());
+        restore_trap_frame_and_iretq(&resolved->trap_frame);
     }
-
-    next->trap_frame.rflags = (next->trap_frame.rflags & USER_RFLAGS_MASK) | USER_RFLAGS_FIXED;
-
-    if (now == 0) {
-        now = arch::read_cpu_timestamp();
-    }
-
-    if (prev && prev != next) {
-        save_and_charge_prev_thread(prev, now, /*update_scheduler_domain=*/true);
-    }
-
-    if (prev != next) {
-        next->last_switched_in = now;
-        arch::restore_user_context(next);
-    } else if (next->last_switched_in == 0) {
-        next->last_switched_in = now;
-    }
-
-    std::uint64_t tf_end = reinterpret_cast<std::uintptr_t>(&next->trap_frame) + sizeof(TrapFrame);
-    cpu.current_thread = next;
-    cpu.current_trap_frame_end = tf_end;
-    cpu.in_idle = false;
-    arch::set_current_kernel_stack(tf_end);
-
-    PhysFrame pml4 = next->get_pml4_phys();
-    std::uint64_t target_cr3 = pml4 ? pml4.raw() : cpu.kernel_cr3;
-    switch_or_flush_address_space(cpu, target_cr3);
-
-    oz::iommu::flush_iotlb_if_pending();
-    restore_trap_frame_and_iretq(&next->trap_frame);
 }
 
 [[noreturn]] void enter_idle_loop() {
+    ASSERT_NO_LOCKS_HELD();
     CpuLocal& cpu = get_cpu_local();
     Thread* prev = cpu.current_thread;
     std::uint64_t now = 0;
     if (prev) {
-        save_and_charge_prev_thread(prev, now, /*update_scheduler_domain=*/false);
+        charge_prev_thread(prev, now, /*update_scheduler_domain=*/false);
     }
 
     cpu.current_thread = nullptr;
@@ -203,7 +680,7 @@ void initCpuLocal() {
     cpu.in_idle = true;
     arch::set_current_kernel_stack(0);
 
-    switch_or_flush_address_space(cpu, cpu.kernel_cr3);
+    switch_to_kernel_vspace();
     oz::iommu::flush_iotlb_if_pending();
     arch::stop_cpu_timer();
 
@@ -212,14 +689,27 @@ void initCpuLocal() {
 
 [[noreturn]] void idle_loop_body() {
     Scheduler& sched = Kernel::instance().getScheduler();
+    CpuLocal& cpu = get_cpu_local();
     while (true) {
         arch::disable_interrupts();
-        SchedNode* rb = get_cpu_local().sched.base_domain.root_sched;
+        cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+        poll_remote_ipis();
+        while (cpu.stop_requested.load(std::impl::memory_order::acquire) != 0) {
+            poll_remote_ipis();
+            __asm__ volatile("pause");
+        }
+        SchedNode* rb = cpu.sched.base_domain.root_sched;
         if (rb && rb->is_dispatch_ready() && rb->has_remaining_time()) {
             Thread* next = sched.prepareRootSchedNodeResume(rb);
             if (next) {
                 dispatch_to_user(next);
             }
+        }
+        cpu.in_user_or_idle.store(1, std::impl::memory_order::seq_cst);
+        if (cpu.pending_ipi_senders.load(std::impl::memory_order::seq_cst) != 0 ||
+            cpu.stop_requested.load(std::impl::memory_order::seq_cst) != 0) {
+            cpu.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+            continue;
         }
         arch::enable_interrupts_and_halt();
     }

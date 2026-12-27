@@ -90,9 +90,9 @@ void SchedNode::detach_callee_link() {
     old_caller_cslot.reset();
 }
 
-void SchedNode::attach_prelinked_callee(SchedNode* child) {
+void SchedNode::attach_prelinked_callee(SchedNode* child, DeferredSignalList* out_deferred) {
     if (!child) return;
-    SchedNodeNotifyTx self_tx(this);
+    SchedNodeDispatchState before = dispatch_state();
 
     callee_sched = child;
     child->caller_sched = this;
@@ -114,6 +114,16 @@ void SchedNode::attach_prelinked_callee(SchedNode* child) {
         tail_sched    = child;
     }
     state = SchedNodeState::WAIT_START;
+
+    if (before == SchedNodeDispatchState::Unready &&
+        dispatch_state() == SchedNodeDispatchState::Ready) {
+        if (out_deferred) {
+            SpinlockGuard g(state_lock_);
+            collect_bound_notif_locked(*out_deferred);
+        } else {
+            signal_bound_notif();
+        }
+    }
 }
 
 void unwind_frozen_from_caller(SchedNode* root, SchedNode* prev) {
@@ -227,53 +237,57 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
     RefPtr<SchedNode> caller_pin = ref_from_this(caller);
     RefPtr<SchedNode> callee_pin = ref_from_this(callee);
 
-    auto reset_peer_cslots = [](SchedNode* c, SchedNode* e) {
-        DetachedCapSlot old_callee_cslot{};
-        DetachedCapSlot old_caller_cslot{};
-        {
-            auto pair = lock_two_ordered(c->state_lock_, e->state_lock_);
-            if (c->get_bound_callee() == e && !c->callee_cslot.is_null()) {
-                ByteSpinlockGuard g_cdt(
-                    cdt_lock_for_slot(c->callee_cslot.slot()),
-                    LockRank::Rank6_Cdt, "sched_unlink_callee_cdt");
-                c->callee_cslot.detach_into(old_callee_cslot);
-            }
-            if (e->get_bound_caller() == c && !e->caller_cslot.is_null()) {
-                ByteSpinlockGuard g_cdt(
-                    cdt_lock_for_slot(e->caller_cslot.slot()),
-                    LockRank::Rank6_Cdt, "sched_unlink_caller_cdt");
-                e->caller_cslot.detach_into(old_caller_cslot);
-            }
+    auto detach_peer_cslots = [](SchedNode* c, SchedNode* e,
+                                 DetachedCapSlot& out_callee,
+                                 DetachedCapSlot& out_caller) {
+        auto pair = lock_two_ordered(c->state_lock_, e->state_lock_);
+        if (c->get_bound_callee() == e && !c->callee_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(c->callee_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_unlink_callee_cdt");
+            c->callee_cslot.detach_into(out_callee);
         }
-        old_callee_cslot.reset();
-        old_caller_cslot.reset();
+        if (e->get_bound_caller() == c && !e->caller_cslot.is_null()) {
+            ByteSpinlockGuard g_cdt(
+                cdt_lock_for_slot(e->caller_cslot.slot()),
+                LockRank::Rank6_Cdt, "sched_unlink_caller_cdt");
+            e->caller_cslot.detach_into(out_caller);
+        }
     };
 
+    const std::uint32_t target_cpu = find_active_cpu_for_sched(caller);
+    DetachedCapSlot old_callee_cslot{};
+    DetachedCapSlot old_caller_cslot{};
     SchedNodeChainLocation loc = locate_sched_node_chain(caller);
 
     if (loc.domain != nullptr) {
         Scheduler& sched = Kernel::instance().getScheduler();
         SchedDomain* dom = loc.domain;
         const bool is_current = (dom == sched.currentDomain());
-        SchedNode* old_tail = dom->running_sched;
-        if (is_current) {
-            CpuLocal& cpu = get_cpu_local();
-            Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
-                                   ? cpu.current_thread
-                                   : (old_tail ? old_tail->get_effective_thread() : nullptr);
-            (void)sched.chargeAndPause(charge_t, oz::x86_64::rdtsc());
+        Thread* next = nullptr;
+        {
+            RemoteCpuStopGuard g_exec(target_cpu);
+            SchedNode* old_tail = dom->running_sched;
+            if (is_current) {
+                CpuLocal& cpu = get_cpu_local();
+                Thread* charge_t = (cpu.current_thread && cpu.current_thread->last_switched_in != 0)
+                                       ? cpu.current_thread
+                                       : (old_tail ? old_tail->get_effective_thread() : nullptr);
+                (void)sched.chargeAndPause(charge_t, oz::x86_64::rdtsc());
+            }
+
+            (void)caller->detachCalleeFromTree(dom->cartesian_root, old_tail);
+            detach_peer_cslots(caller, callee, old_callee_cslot, old_caller_cslot);
+            dom->running_sched = caller;
         }
-
-        (void)caller->detachCalleeFromTree(dom->cartesian_root, old_tail);
-
-        reset_peer_cslots(caller, callee);
+        old_callee_cslot.reset();
+        old_caller_cslot.reset();
 
         if (callee->dispatch_state() == SchedNodeDispatchState::Ready) {
             callee->signal_bound_notif();
         }
 
-        dom->running_sched = caller;
-        Thread* next = sched.unwindDomain(dom, caller, UnwindReason::Revoked);
+        next = sched.unwindDomain(dom, caller, UnwindReason::Revoked);
         if (is_current) {
             sched.setPendingDestructionDecision({next});
         }
@@ -287,8 +301,9 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
         SchedNode* old_tail = root->tail_sched;
 
         (void)caller->detachCalleeFromTree(root->sub_min_sched, old_tail);
-
-        reset_peer_cslots(caller, callee);
+        detach_peer_cslots(caller, callee, old_callee_cslot, old_caller_cslot);
+        old_callee_cslot.reset();
+        old_caller_cslot.reset();
 
         if (callee->dispatch_state() == SchedNodeDispatchState::Ready) {
             callee->signal_bound_notif();
@@ -302,7 +317,9 @@ void SchedNode::on_delegation_link_released(SchedNode* caller, SchedNode* callee
     caller->callee_sched = nullptr;
     callee->caller_sched = nullptr;
     callee->state = SchedNodeState::WAIT_START;
-    reset_peer_cslots(caller, callee);
+    detach_peer_cslots(caller, callee, old_callee_cslot, old_caller_cslot);
+    old_callee_cslot.reset();
+    old_caller_cslot.reset();
 }
 
 SchedNode::~SchedNode() {

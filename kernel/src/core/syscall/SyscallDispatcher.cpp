@@ -9,6 +9,7 @@
 namespace oz {
 
 extern "C" [[noreturn]] void handleSyscallTrap(TrapFrame* tf) {
+    on_kernel_entry_from_user();
     Thread* cur = get_cpu_local().current_thread;
     std::uint64_t raw_rax = tf->rax;
     auto num = static_cast<Syscall>(raw_rax & oz::SYSCALL_NUM_MASK);

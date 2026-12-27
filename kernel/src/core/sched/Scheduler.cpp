@@ -112,6 +112,7 @@ DispatchDecision Scheduler::pushIrqDomain(
     dom->prev_domain = currentDomain();
     dom->root_sched = &irq->virtual_sched;
     dom->owner_irq = irq;
+    dom->owner_cpu_id = get_cpu_local().cpu_id;
     currentDomain() = dom;
 
     SchedNode* v_irq = &irq->virtual_sched;

@@ -99,58 +99,70 @@ InvocationOutcome sys_sched_node_switch_handler(
         }
     }
 
-    // 5. Bind mutual CDT delegation link A <-> B under R1 -> R4 -> R6
+    // 5. Phase 1: discover active CPUs; Phase 2: Rank 0 (CpuId asc) -> Rank 1 -> Rank 4 -> Rank 6
+    const std::uint32_t cpu_a = find_active_cpu_for_sched(caller_node);
+    const std::uint32_t cpu_b = find_active_cpu_for_sched(callee_node);
     DetachedCapSlot rollback_callee_cslot{};
+    DeferredSignalList deferred{};
+    std::int64_t bind_err = 0;
     {
-        ScopedLockSet<ByteSpinlock, 2> g_slots(
-            LockRank::Rank1_CapSlot, "sched_switch_slots", 0,
-            &caller_slot.slot_lock(), &callee_slot.slot_lock());
-        auto g_nodes = lock_two_ordered(caller_node->state_lock(), callee_node->state_lock());
-        if (caller_node->get_callee() != nullptr || !caller_node->callee_cslot.is_null()) {
-            return fail(SYS_ERR_BUSY);
-        }
-        if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr || !callee_node->caller_cslot.is_null()) {
-            return fail(SYS_ERR_DEADLK);
-        }
+        RemoteCpuStopPair g_exec(cpu_a, cpu_b);
         {
-            ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_callee_cdt");
-            caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
+            ScopedLockSet<ByteSpinlock, 2> g_slots(
+                LockRank::Rank1_CapSlot, "sched_switch_slots", 0,
+                &caller_slot.slot_lock(), &callee_slot.slot_lock());
+            auto g_nodes = lock_two_ordered(caller_node->state_lock(), callee_node->state_lock());
+            if (caller_node->get_callee() != nullptr || !caller_node->callee_cslot.is_null()) {
+                bind_err = SYS_ERR_BUSY;
+            } else if (callee_node->is_in_chain() || callee_node->get_caller() != nullptr || !callee_node->caller_cslot.is_null()) {
+                bind_err = SYS_ERR_DEADLK;
+            } else {
+                {
+                    ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_callee_cdt");
+                    caller_node->callee_cslot = SchedNodeData::create_bound_callee_sched(callee_cap, caller_node);
+                }
+                if (caller_node->callee_cslot.is_null()) {
+                    bind_err = SYS_ERR_NO_MEMORY;
+                } else {
+                    {
+                        ByteSpinlockGuard g_cdt(caller_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_caller_cdt");
+                        callee_node->caller_cslot = SchedNodeData::create_bound_caller_sched(caller_cap, callee_node);
+                    }
+                    if (callee_node->caller_cslot.is_null()) {
+                        ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_rollback_cdt");
+                        caller_node->callee_cslot.detach_into(rollback_callee_cslot);
+                        bind_err = SYS_ERR_NO_MEMORY;
+                    } else {
+                        // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
+                        if (time_limit_us > 0) {
+                            callee_node->set_remaining_time(time_limit_us);
+                        }
+                    }
+                }
+            }
         }
-        if (caller_node->callee_cslot.is_null()) {
-            return fail(SYS_ERR_NO_MEMORY);
-        }
-        {
-            ByteSpinlockGuard g_cdt(caller_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_caller_cdt");
-            callee_node->caller_cslot = SchedNodeData::create_bound_caller_sched(caller_cap, callee_node);
-        }
-        if (callee_node->caller_cslot.is_null()) {
-            ByteSpinlockGuard g_cdt(callee_node->cdt_lock(), LockRank::Rank6_Cdt, "sched_switch_rollback_cdt");
-            caller_node->callee_cslot.detach_into(rollback_callee_cslot);
-        } else {
-            // 6. Apply TimeLimit if specified (0 preserves existing RemainingTime)
-            if (time_limit_us > 0) {
-                callee_node->set_remaining_time(time_limit_us);
+        if (bind_err == 0) {
+            // 7. Attach as frozen pre-link or push onto active domain and let resolveCurrentDispatch switch/unwind
+            if (a_is_standalone_wait) {
+                caller_node->attach_prelinked_callee(callee_node, &deferred);
+            } else {
+                std::uint64_t now = oz::x86_64::rdtsc();
+                (void)sched.chargeAndPause(cur, now);
+
+                if (callee_node->is_frozen_root()) {
+                    sched.spliceFrozenSubchain(caller_node, callee_node);
+                } else {
+                    sched.currentDomain()->push_leaf(caller_node, callee_node);
+                }
             }
         }
     }
     if (!rollback_callee_cslot.is_null()) {
         rollback_callee_cslot.reset();
-        return fail(SYS_ERR_NO_MEMORY);
     }
-
-    // 7. Attach as frozen pre-link or push onto active domain and let resolveCurrentDispatch switch/unwind
-    if (a_is_standalone_wait) {
-        caller_node->attach_prelinked_callee(callee_node);
-        return InvocationOutcome::payloadOnly(IpcPayload(0));
-    }
-
-    std::uint64_t now = oz::x86_64::rdtsc();
-    (void)sched.chargeAndPause(cur, now);
-
-    if (callee_node->is_frozen_root()) {
-        sched.spliceFrozenSubchain(caller_node, callee_node);
-    } else {
-        sched.currentDomain()->push_leaf(caller_node, callee_node);
+    deferred.flush();
+    if (bind_err != 0) {
+        return fail(bind_err);
     }
     // Return payloadOnly(0) so finalize_kernel_invocation writes immediate success to cur
     // before resolveCurrentDispatch switches to callee's tail or immediately unwinds back to A.

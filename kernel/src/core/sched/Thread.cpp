@@ -37,26 +37,35 @@ Thread::Thread(std::uint64_t id)
     init_user_context(0, 0);
 }
 
-void promote_call_subchain(CallNode* new_root) {
+void promote_call_subchain(CallNode* new_root, DeferredSignalList* out_deferred) {
     if (!new_root) return;
-    SchedNodeNotifyTx tx(new_root->own_sched);
+    SchedNode* notify_s = new_root->own_sched;
+    SchedNodeDispatchState before = notify_s ? notify_s->dispatch_state() : SchedNodeDispatchState::Unready;
     new_root->call_prev = nullptr;
     if (new_root->call_next == nullptr) {
         new_root->call_root = nullptr;
         new_root->call_leaf = nullptr;
-        return;
+    } else {
+        CallNode* leaf = new_root;
+        for (CallNode* p = new_root; p != nullptr; p = p->call_next) {
+            p->call_root = new_root;
+            p->call_leaf = nullptr;
+            leaf = p;
+        }
+        new_root->call_leaf = leaf;
     }
-
-    CallNode* leaf = new_root;
-    for (CallNode* p = new_root; p != nullptr; p = p->call_next) {
-        p->call_root = new_root;
-        p->call_leaf = nullptr;
-        leaf = p;
+    if (notify_s && before == SchedNodeDispatchState::Unready &&
+        notify_s->dispatch_state() == SchedNodeDispatchState::Ready) {
+        if (out_deferred) {
+            SpinlockGuard g(notify_s->state_lock());
+            notify_s->collect_bound_notif_locked(*out_deferred);
+        } else {
+            notify_s->signal_bound_notif();
+        }
     }
-    new_root->call_leaf = leaf;
 }
 
-std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
+std::int64_t cut_call_chain_after(CallNode* s, Thread* cur, DeferredSignalList* out_deferred) {
     if (!s || !s->call_next) {
         return SYS_ERR_INVALID_STATE;
     }
@@ -89,7 +98,7 @@ std::int64_t cut_call_chain_after(CallNode* s, Thread* cur) {
         root->call_leaf = s;
     }
 
-    promote_call_subchain(child);
+    promote_call_subchain(child, out_deferred);
 
     return 0;
 }
@@ -290,9 +299,17 @@ Thread::~Thread() {
 void Thread::on_vspace_cslot_released(Thread* t, PageTableObject* old_pt) {
     if (!t || !old_pt) return;
     PhysFrame my_phys = old_pt->phys_addr();
-    if (t == get_cpu_local().current_thread &&
-        arch::is_address_space_active(my_phys)) {
-        Kernel::instance().getKernelSpace().activate();
+    CpuLocal& self = get_cpu_local();
+    if (t == self.current_thread &&
+        (self.active_vspace == old_pt || arch::is_address_space_active(my_phys))) {
+        switch_to_kernel_vspace();
+    }
+    const std::uint64_t self_bit = (self.cpu_id < oz::x86_64::MAX_CPUS)
+        ? (1ULL << self.cpu_id)
+        : 0ULL;
+    const std::uint64_t remote = old_pt->active_cpus() & ~self_bit;
+    if (remote != 0) {
+        send_tlb_evict_context(remote, my_phys);
     }
 }
 
@@ -397,6 +414,8 @@ void Thread::detach_own_sched_binding() {
     DetachedCapSlot old_own_cslot{};
     DetachedCapSlot old_tcb_cslot{};
     if (sched_pin) {
+        const std::uint32_t target_cpu = find_active_cpu_for_sched(sched_pin.get());
+        RemoteCpuStopGuard g_exec(target_cpu);
         SpinlockGuard g_s(sched_pin->state_lock());
         SpinlockGuard g_t(state_lock_);
         own_sched = nullptr;
@@ -441,6 +460,8 @@ void Thread::on_own_sched_binding_released(Thread* t, SchedNode* old_sched) {
     Thread* effective_t = nullptr;
     bool was_running = false;
     {
+        const std::uint32_t target_cpu = find_active_cpu_for_sched(old_sched);
+        RemoteCpuStopGuard g_exec(target_cpu);
         SpinlockGuard g_s(old_sched->state_lock());
         SpinlockGuard g_t(t->state_lock_);
         if (t->own_sched != old_sched) {
