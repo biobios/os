@@ -417,8 +417,8 @@ namespace oz {
         LC_CHECK_FALSE(!typed_bump || typed_bump[0].phys_addr != 0x1234000ULL);
         LC_CHECK_FALSE(blk.withMetadata<BuddyFreeListEntry>());
 
-        // 12e. CallNode layout (virtual_irq_owner removed in Issue 0120) & IRQHandler::init() clean-null checks
-        static_assert(sizeof(CallNode) == 32);
+        // 12e. CallNode layout (call_leaf added in Issue 0145) & IRQHandler::init() clean-null checks
+        static_assert(sizeof(CallNode) == 40);
         IRQHandler irq_test;
         irq_test.init(252);
         LC_CHECK_FALSE(!irq_test.irq_notif_cslot.is_clean_null());

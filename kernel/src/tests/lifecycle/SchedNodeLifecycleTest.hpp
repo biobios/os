@@ -72,9 +72,9 @@ namespace oz {
             LC_CHECK_FALSE(!a_r || !b_r || !bl_r || !tb_r || !nb_r);
 
             sb->bound_notif_cslot = SendNotificationData::create_bound_notif(*nb_r, NotifMask{0x1360ULL, 0});
-            sb->thread = cap_tb.as<TcbData>()->tcb.get();
-            sb->thread->own_sched = sb;
-            sb->thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, sb->thread);
+            Thread* tb = cap_tb.as<TcbData>()->tcb.get();
+            tb->own_sched = sb;
+            tb->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, tb);
             sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
 
             sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*bl_r, sa);
@@ -149,9 +149,9 @@ namespace oz {
 
                 sa->bound_notif_cslot = SendNotificationData::create_bound_notif(*na_r, NotifMask{0x11ULL, 0});
                 sb->bound_notif_cslot = SendNotificationData::create_bound_notif(*nb_r, NotifMask{0x22ULL, 0});
-                sb->thread = cap_tb.as<TcbData>()->tcb.get();
-                sb->thread->own_sched = sb;
-                sb->thread->own_sched_cslot = SchedNodeData::create_bound_own_sched(*bt_r, sb->thread);
+                Thread* tb = cap_tb.as<TcbData>()->tcb.get();
+                tb->own_sched = sb;
+                tb->own_sched_cslot = SchedNodeData::create_bound_own_sched(*bt_r, tb);
                 sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
 
                 sa->callee_cslot = SchedNodeData::create_bound_callee_sched(*bc_r, sa);
@@ -262,18 +262,17 @@ namespace oz {
             t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
             s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
             t->own_sched = s;
-            s->thread = t;
 
             LC_CHECK_FALSE(s->tcb_cslot.type() != CapType::BoundSchedTcb || s->tcb_cslot.get()->owner != s);
             LC_CHECK_FALSE(s->get_bound_tcb() != t || t->get_bound_own_sched() != s);
 
             cap_t.reset();
             LC_CHECK_FALSE(t->get_ref_count() != 1);
-            LC_CHECK_FALSE(s->thread != t || s->dispatch_state() != SchedNodeDispatchState::Ready);
+            LC_CHECK_FALSE(s->get_effective_thread() != t || s->dispatch_state() != SchedNodeDispatchState::Ready);
 
             cap_s.revoke_children();
             LC_CHECK_FALSE(!t->own_sched_cslot.is_null() || !s->tcb_cslot.is_null());
-            LC_CHECK_FALSE(s->thread != nullptr || s->dispatch_state() != SchedNodeDispatchState::Unready);
+            LC_CHECK_FALSE(s->get_effective_thread() != nullptr || s->dispatch_state() != SchedNodeDispatchState::Unready);
 
             cap_s.reset();
             test_ram->reset();
@@ -308,7 +307,6 @@ namespace oz {
             t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
             s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
             t->own_sched = s;
-            s->thread = t;
 
             cap_s.reset();
             LC_CHECK_FALSE(s->get_ref_count() != 1);
@@ -340,8 +338,10 @@ namespace oz {
 
             c->call_root = c;
             c->call_next = s1;
+            c->call_leaf = s1;
             s1->call_root = c;
             s1->call_prev = c;
+            s1->call_leaf = nullptr;
 
             CapSlot cap_s_orig = CapSlot::create<SchedNodeData>(
                 test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
@@ -359,9 +359,8 @@ namespace oz {
             c->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sc_r, c);
             s->tcb_cslot = TcbData::create_bound_sched_tcb(*cc_r, s);
             c->own_sched = s;
-            s->thread = s1; // IPC Call Chain leaf, while s->tcb_cslot points to root C
 
-            LC_CHECK_FALSE(s->get_bound_tcb() != c || s->thread != s1);
+            LC_CHECK_FALSE(s->get_bound_tcb() != c || s->get_effective_thread() != s1);
 
             if (dir == 0) {
                 cap_s_orig.revoke_children();
@@ -369,13 +368,15 @@ namespace oz {
                 cap_c_orig.revoke_children();
             }
             LC_CHECK_FALSE(!c->own_sched_cslot.is_null() || !s->tcb_cslot.is_null());
-            LC_CHECK_FALSE(c->own_sched != nullptr || s->thread != nullptr);
+            LC_CHECK_FALSE(c->own_sched != nullptr || s->get_effective_thread() != nullptr);
 
             // Detach raw CallNode pointers before teardown
             c->call_next = nullptr;
             c->call_root = nullptr;
+            c->call_leaf = nullptr;
             s1->call_prev = nullptr;
             s1->call_root = nullptr;
+            s1->call_leaf = nullptr;
 
             cap_c_child->reset();
             cap_s_child->reset();
@@ -431,17 +432,14 @@ namespace oz {
             ta->own_sched_cslot = SchedNodeData::create_bound_own_sched(*a_r, ta);
             sa->tcb_cslot = TcbData::create_bound_sched_tcb(*ta_r, sa);
             ta->own_sched = sa;
-            sa->thread = ta;
 
             tb->own_sched_cslot = SchedNodeData::create_bound_own_sched(*b_r, tb);
             sb->tcb_cslot = TcbData::create_bound_sched_tcb(*tb_r, sb);
             tb->own_sched = sb;
-            sb->thread = tb;
 
             tc->own_sched_cslot = SchedNodeData::create_bound_own_sched(*c_r, tc);
             sc->tcb_cslot = TcbData::create_bound_sched_tcb(*tc_r, sc);
             tc->own_sched = sc;
-            sc->thread = tc;
 
             sb->callee_cslot = SchedNodeData::create_bound_callee_sched(*c_r, sb);
             sc->caller_cslot = SchedNodeData::create_bound_caller_sched(*b_r, sc);
@@ -463,6 +461,259 @@ namespace oz {
             test_ram->reset();
             LC_CHECK_FALSE(!cap_a.is_null() || !cap_b.is_null() || !cap_c.is_null() ||
                 !cap_ta.is_null() || !cap_tb.is_null() || !cap_tc.is_null());
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 19: CallNode::call_leaf invariants & SchedNode::get_effective_thread() (Issue 0145)
+    // -------------------------------------------------------------------------
+    {
+        // 19a. Standalone bound TCB
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> s_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> t_ref = test_ram->retype_tcb();
+            LC_CHECK_FALSE(!s_ref || !t_ref);
+            SchedNode* s = s_ref.get();
+            Thread* t = t_ref.get();
+            s->remaining_us = 10000;
+            t->state = ThreadState::Runnable;
+
+            CapSlot cap_s = CapSlot::create<SchedNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(s_ref));
+            CapSlot cap_t = CapSlot::create<TcbData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(t_ref));
+            auto s_r = CapSlotRefOf<SchedNodeData>::try_from(cap_s);
+            auto t_r = CapSlotRefOf<TcbData>::try_from(cap_t);
+            LC_CHECK_FALSE(!s_r || !t_r);
+
+            t->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_r, t);
+            s->tcb_cslot = TcbData::create_bound_sched_tcb(*t_r, s);
+            t->own_sched = s;
+
+            LC_CHECK_FALSE(t->call_leaf != nullptr);
+            LC_CHECK_FALSE(t->get_call_leaf() != t);
+            LC_CHECK_FALSE(s->get_effective_thread() != t);
+
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 19b. 3-hop chain c -> s1 -> s2: cut_call_chain_after(s1) then cut_call_chain_after(c)
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> sr_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sm_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> s_leaf_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> c_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s1_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s2_ref = test_ram->retype_tcb();
+            RefPtr<Notification> nm_ref = test_ram->retype_notification();
+            RefPtr<Notification> nl_ref = test_ram->retype_notification();
+            LC_CHECK_FALSE(!sr_ref || !sm_ref || !s_leaf_ref || !c_ref || !s1_ref || !s2_ref || !nm_ref || !nl_ref);
+
+            SchedNode* sr = sr_ref.get();
+            SchedNode* sm = sm_ref.get();
+            SchedNode* s_leaf = s_leaf_ref.get();
+            Thread* c = c_ref.get();
+            Thread* s1 = s1_ref.get();
+            Thread* s2 = s2_ref.get();
+            Notification* nm = nm_ref.get();
+            Notification* nl = nl_ref.get();
+            sr->remaining_us = 10000;
+            sm->remaining_us = 10000;
+            s_leaf->remaining_us = 10000;
+            c->state = ThreadState::BlockedOnCall;
+            s1->state = ThreadState::BlockedOnCall;
+            s2->state = ThreadState::Runnable;
+
+            CapSlot cap_sr = CapSlot::create<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(sr_ref));
+            CapSlot cap_sm = CapSlot::create<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(sm_ref));
+            CapSlot cap_s_leaf = CapSlot::create<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s_leaf_ref));
+            CapSlot cap_c  = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(c_ref));
+            CapSlot cap_s1 = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s1_ref));
+            CapSlot cap_s2 = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s2_ref));
+            CapSlot cap_nm = CapSlot::create<SendNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, nm_ref, 0x1451ULL, 0ULL);
+            CapSlot cap_nl = CapSlot::create<SendNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, nl_ref, 0x1452ULL, 0ULL);
+
+            auto sr_r = CapSlotRefOf<SchedNodeData>::try_from(cap_sr);
+            auto sm_r = CapSlotRefOf<SchedNodeData>::try_from(cap_sm);
+            auto s_leaf_r = CapSlotRefOf<SchedNodeData>::try_from(cap_s_leaf);
+            auto c_r  = CapSlotRefOf<TcbData>::try_from(cap_c);
+            auto s1_r = CapSlotRefOf<TcbData>::try_from(cap_s1);
+            auto s2_r = CapSlotRefOf<TcbData>::try_from(cap_s2);
+            auto nm_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nm);
+            auto nl_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nl);
+            LC_CHECK_FALSE(!sr_r || !sm_r || !s_leaf_r || !c_r || !s1_r || !s2_r || !nm_r || !nl_r);
+
+            sm->bound_notif_cslot = SendNotificationData::create_bound_notif(*nm_r, NotifMask{0x1451ULL, 0});
+            s_leaf->bound_notif_cslot = SendNotificationData::create_bound_notif(*nl_r, NotifMask{0x1452ULL, 0});
+
+            c->own_sched_cslot  = SchedNodeData::create_bound_own_sched(*sr_r, c);
+            sr->tcb_cslot       = TcbData::create_bound_sched_tcb(*c_r, sr);
+            c->own_sched        = sr;
+            s1->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sm_r, s1);
+            sm->tcb_cslot       = TcbData::create_bound_sched_tcb(*s1_r, sm);
+            s1->own_sched       = sm;
+            s2->own_sched_cslot = SchedNodeData::create_bound_own_sched(*s_leaf_r, s2);
+            s_leaf->tcb_cslot   = TcbData::create_bound_sched_tcb(*s2_r, s_leaf);
+            s2->own_sched       = s_leaf;
+
+            c->call_root  = c;  c->call_prev  = nullptr; c->call_next  = s1; c->call_leaf  = s2;
+            s1->call_root = c;  s1->call_prev = c;       s1->call_next = s2; s1->call_leaf = nullptr;
+            s2->call_root = c;  s2->call_prev = s1;      s2->call_next = nullptr; s2->call_leaf = nullptr;
+
+            LC_CHECK_FALSE(c->get_call_leaf() != s2 || sr->get_effective_thread() != s2);
+            LC_CHECK_FALSE(sm->dispatch_state() != SchedNodeDispatchState::Unready);
+            LC_CHECK_FALSE(s_leaf->dispatch_state() != SchedNodeDispatchState::Unready);
+
+            LC_CHECK(cut_call_chain_after(s1) == 0);
+            LC_CHECK_FALSE(c->call_leaf != s1 || s1->call_leaf != nullptr || s2->call_leaf != nullptr);
+            LC_CHECK_FALSE(c->call_root != c || s1->call_root != c || s2->call_root != nullptr);
+            LC_CHECK_FALSE(sr->get_effective_thread() != s1);
+            LC_CHECK_FALSE(s_leaf->dispatch_state() != SchedNodeDispatchState::Ready);
+            LC_CHECK_FALSE(nl->poll().lo != 0x1452ULL);
+
+            s1->state = ThreadState::Runnable;
+            LC_CHECK(cut_call_chain_after(c) == 0);
+            LC_CHECK_FALSE(c->call_root != nullptr || c->call_leaf != nullptr);
+            LC_CHECK_FALSE(s1->call_root != nullptr || s1->call_leaf != nullptr);
+            LC_CHECK_FALSE(sr->get_effective_thread() != c);
+            LC_CHECK_FALSE(sm->dispatch_state() != SchedNodeDispatchState::Ready);
+            LC_CHECK_FALSE(nm->poll().lo != 0x1451ULL);
+
+            nm_ref.reset();
+            nl_ref.reset();
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 19c. Multi-hop promote_call_subchain via cut_call_chain_after(c) on c -> s1 -> s2
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> sr_ref = test_ram->retype_sched_node();
+            RefPtr<SchedNode> sm_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> c_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s1_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s2_ref = test_ram->retype_tcb();
+            RefPtr<Notification> nm_ref = test_ram->retype_notification();
+            LC_CHECK_FALSE(!sr_ref || !sm_ref || !c_ref || !s1_ref || !s2_ref || !nm_ref);
+
+            SchedNode* sr = sr_ref.get();
+            SchedNode* sm = sm_ref.get();
+            Thread* c = c_ref.get();
+            Thread* s1 = s1_ref.get();
+            Thread* s2 = s2_ref.get();
+            Notification* nm = nm_ref.get();
+            sr->remaining_us = 10000;
+            sm->remaining_us = 10000;
+            c->state = ThreadState::BlockedOnCall;
+            s1->state = ThreadState::BlockedOnCall;
+            s2->state = ThreadState::Runnable;
+
+            CapSlot cap_sr = CapSlot::create<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(sr_ref));
+            CapSlot cap_sm = CapSlot::create<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(sm_ref));
+            CapSlot cap_c  = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(c_ref));
+            CapSlot cap_s1 = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s1_ref));
+            CapSlot cap_s2 = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s2_ref));
+            CapSlot cap_nm = CapSlot::create<SendNotificationData>(test_ram->children_root_ptr(), CapRights::ALL, nm_ref, 0x1453ULL, 0ULL);
+
+            auto sr_r = CapSlotRefOf<SchedNodeData>::try_from(cap_sr);
+            auto sm_r = CapSlotRefOf<SchedNodeData>::try_from(cap_sm);
+            auto c_r  = CapSlotRefOf<TcbData>::try_from(cap_c);
+            auto s1_r = CapSlotRefOf<TcbData>::try_from(cap_s1);
+            auto nm_r = CapSlotRefOf<SendNotificationData>::try_from(cap_nm);
+            LC_CHECK_FALSE(!sr_r || !sm_r || !c_r || !s1_r || !nm_r);
+
+            sm->bound_notif_cslot = SendNotificationData::create_bound_notif(*nm_r, NotifMask{0x1453ULL, 0});
+            c->own_sched_cslot  = SchedNodeData::create_bound_own_sched(*sr_r, c);
+            sr->tcb_cslot       = TcbData::create_bound_sched_tcb(*c_r, sr);
+            c->own_sched        = sr;
+            s1->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sm_r, s1);
+            sm->tcb_cslot       = TcbData::create_bound_sched_tcb(*s1_r, sm);
+            s1->own_sched       = sm;
+
+            c->call_root  = c;  c->call_prev  = nullptr; c->call_next  = s1; c->call_leaf  = s2;
+            s1->call_root = c;  s1->call_prev = c;       s1->call_next = s2; s1->call_leaf = nullptr;
+            s2->call_root = c;  s2->call_prev = s1;      s2->call_next = nullptr; s2->call_leaf = nullptr;
+
+            LC_CHECK(cut_call_chain_after(c) == 0);
+            LC_CHECK_FALSE(c->call_root != nullptr || c->call_leaf != nullptr || sr->get_effective_thread() != c);
+            LC_CHECK_FALSE(s1->call_prev != nullptr || s1->call_root != s1 || s1->call_leaf != s2);
+            LC_CHECK_FALSE(s2->call_root != s1 || s2->call_leaf != nullptr);
+            LC_CHECK_FALSE(sm->get_effective_thread() != s2);
+            LC_CHECK_FALSE(sm->dispatch_state() != SchedNodeDispatchState::Ready);
+            LC_CHECK_FALSE(nm->poll().lo != 0x1453ULL);
+
+            // Detach raw CallNode pointers before teardown
+            s1->call_next = nullptr;
+            s1->call_root = nullptr;
+            s1->call_leaf = nullptr;
+            s2->call_prev = nullptr;
+            s2->call_root = nullptr;
+
+            nm_ref.reset();
+            test_ram->reset();
+            LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
+        }
+
+        // 19d. teardown_call_chain_on_death on leaf (s2) and on middle node (s1) in c -> s1 -> s2
+        test_ram->reset();
+        {
+            RefPtr<SchedNode> sr_ref = test_ram->retype_sched_node();
+            RefPtr<Thread> c_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s1_ref = test_ram->retype_tcb();
+            RefPtr<Thread> s2_ref = test_ram->retype_tcb();
+            LC_CHECK_FALSE(!sr_ref || !c_ref || !s1_ref || !s2_ref);
+
+            SchedNode* sr = sr_ref.get();
+            Thread* c = c_ref.get();
+            Thread* s1 = s1_ref.get();
+            Thread* s2 = s2_ref.get();
+            sr->remaining_us = 10000;
+            c->state = ThreadState::BlockedOnCall;
+            s1->state = ThreadState::BlockedOnCall;
+            s2->state = ThreadState::Runnable;
+
+            CapSlot cap_sr = CapSlot::create<SchedNodeData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(sr_ref));
+            CapSlot cap_c  = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(c_ref));
+            CapSlot cap_s1 = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s1_ref));
+            CapSlot cap_s2 = CapSlot::create<TcbData>(test_ram->children_root_ptr(), CapRights::ALL, std::move(s2_ref));
+
+            auto sr_r = CapSlotRefOf<SchedNodeData>::try_from(cap_sr);
+            auto c_r  = CapSlotRefOf<TcbData>::try_from(cap_c);
+            LC_CHECK_FALSE(!sr_r || !c_r);
+
+            c->own_sched_cslot = SchedNodeData::create_bound_own_sched(*sr_r, c);
+            sr->tcb_cslot      = TcbData::create_bound_sched_tcb(*c_r, sr);
+            c->own_sched       = sr;
+
+            // Teardown leaf s2 -> c->call_leaf becomes s1, s1 becomes Runnable
+            c->call_root  = c;  c->call_prev  = nullptr; c->call_next  = s1; c->call_leaf  = s2;
+            s1->call_root = c;  s1->call_prev = c;       s1->call_next = s2; s1->call_leaf = nullptr;
+            s2->call_root = c;  s2->call_prev = s1;      s2->call_next = nullptr; s2->call_leaf = nullptr;
+
+            (void)teardown_call_chain_on_death(s2, /*set_pending_decision=*/false);
+            LC_CHECK_FALSE(c->call_leaf != s1 || s1->call_leaf != nullptr || s2->call_leaf != nullptr);
+            LC_CHECK_FALSE(s1->state != ThreadState::Runnable);
+            LC_CHECK_FALSE(sr->get_effective_thread() != s1);
+
+            // Re-link c -> s1 -> s2 and teardown middle node s1 -> c & s2 standalone
+            c->state = ThreadState::BlockedOnCall;
+            s1->state = ThreadState::BlockedOnCall;
+            s2->state = ThreadState::Runnable;
+            c->call_root  = c;  c->call_prev  = nullptr; c->call_next  = s1; c->call_leaf  = s2;
+            s1->call_root = c;  s1->call_prev = c;       s1->call_next = s2; s1->call_leaf = nullptr;
+            s2->call_root = c;  s2->call_prev = s1;      s2->call_next = nullptr; s2->call_leaf = nullptr;
+
+            (void)teardown_call_chain_on_death(s1, /*set_pending_decision=*/false);
+            LC_CHECK_FALSE(c->call_root != nullptr || c->call_next != nullptr || c->call_leaf != nullptr);
+            LC_CHECK_FALSE(s2->call_root != nullptr || s2->call_prev != nullptr || s2->call_leaf != nullptr);
+            LC_CHECK_FALSE(c->state != ThreadState::Runnable);
+            LC_CHECK_FALSE(sr->get_effective_thread() != c);
+
+            test_ram->reset();
             LC_CHECK_FALSE(test_ram->remaining_bytes() != test_ram->total_bytes());
         }
     }
