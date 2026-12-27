@@ -52,7 +52,9 @@ struct IoPtShadowTraits {
         }
         return false;
     }
-    static void after_unmap_unlocked() noexcept {}
+    struct UnmapContext {};
+    static void prepare_unmap_locked(Owner*, std::size_t, const ShadowData&, UnmapContext&) noexcept {}
+    static void after_unmap_unlocked(UnmapContext&) noexcept {}
 };
 
 struct IoPtFrameShadowTraits {
@@ -84,7 +86,9 @@ struct IoPtFrameShadowTraits {
         }
         return false;
     }
-    static void after_unmap_unlocked() noexcept {}
+    struct UnmapContext {};
+    static void prepare_unmap_locked(Owner*, std::size_t, const ShadowData&, UnmapContext&) noexcept {}
+    static void after_unmap_unlocked(UnmapContext&) noexcept {}
 };
 
 } // namespace

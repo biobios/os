@@ -62,6 +62,7 @@ struct ShadowedPagingOps {
 
     static int unmap_shadow_entry(Owner* owner, Shadow* slots, std::size_t idx) {
         ShadowData held_ref{};
+        typename Traits::UnmapContext unmap_ctx{};
         bool did_unmap = false;
         {
             SpinlockGuard g_pt(owner->state_lock());
@@ -78,9 +79,12 @@ struct ShadowedPagingOps {
             }
             HwTable* hw = Traits::hw_from_owner(owner);
             did_unmap = Traits::hw_unmap_entry(hw, idx);
+            if (did_unmap) {
+                Traits::prepare_unmap_locked(owner, idx, held_ref, unmap_ctx);
+            }
         }
         if (did_unmap) {
-            Traits::after_unmap_unlocked();
+            Traits::after_unmap_unlocked(unmap_ctx);
         }
         return 0;
     }
@@ -91,6 +95,7 @@ struct ShadowedPagingOps {
 
         std::size_t idx = node->pt_shadow_index();
         ShadowData held_ref{};
+        typename Traits::UnmapContext unmap_ctx{};
         bool did_unmap = false;
 
         if (idx < Traits::ENTRY_COUNT) {
@@ -101,9 +106,12 @@ struct ShadowedPagingOps {
                 HwTable* hw = Traits::hw_from_owner(owner);
                 did_unmap = Traits::hw_unmap_entry(hw, idx);
                 detail::CdtAccess::clear_fields(node);
+                if (did_unmap) {
+                    Traits::prepare_unmap_locked(owner, idx, held_ref, unmap_ctx);
+                }
             }
             if (did_unmap) {
-                Traits::after_unmap_unlocked();
+                Traits::after_unmap_unlocked(unmap_ctx);
             }
         } else {
             held_ref = node->take_data();
