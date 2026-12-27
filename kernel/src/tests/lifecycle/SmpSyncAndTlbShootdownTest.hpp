@@ -40,17 +40,17 @@ namespace oz {
         LockdepState ld{};
         constexpr std::uintptr_t kExecAddr = 0x1000;
         LC_CHECK(ld.check_only_exec_lock_held(kExecAddr) == LockdepViolation::ExecLockInvariant);
-        LC_CHECK(ld.try_acquire(LockRank::Rank0_Exec, 0, kExecAddr, "exec") == LockdepViolation::None);
+        LC_CHECK(ld.try_acquire(LockClass::ExecLock, 0, kExecAddr, "exec") == LockdepViolation::None);
         LC_CHECK(ld.check_only_exec_lock_held(kExecAddr) == LockdepViolation::None);
         LC_CHECK(ld.check_only_exec_lock_held(0x2000) == LockdepViolation::ExecLockInvariant);
-        LC_CHECK(ld.try_acquire(LockRank::Rank4_SchedNode, 0, 0x3000, "sn") == LockdepViolation::None);
+        LC_CHECK(ld.try_acquire(LockClass::SchedNode, 0, 0x3000, "sn") == LockdepViolation::None);
         LC_CHECK(ld.check_only_exec_lock_held(kExecAddr) == LockdepViolation::ExecLockInvariant);
         LC_CHECK(ld.try_release(0x3000) == LockdepViolation::None);
         LC_CHECK(ld.check_only_exec_lock_held(kExecAddr) == LockdepViolation::None);
         LC_CHECK(ld.try_release(kExecAddr) == LockdepViolation::None);
         LC_CHECK(ld.check_only_exec_lock_held(kExecAddr) == LockdepViolation::ExecLockInvariant);
         // Non-exec lock at depth 1 must fail
-        LC_CHECK(ld.try_acquire(LockRank::Rank1_CapSlot, 0, kExecAddr, "slot") == LockdepViolation::None);
+        LC_CHECK(ld.try_acquire(LockClass::CapSlot, 0, kExecAddr, "slot") == LockdepViolation::None);
         LC_CHECK(ld.check_only_exec_lock_held(kExecAddr) == LockdepViolation::ExecLockInvariant);
         LC_CHECK(ld.try_release(kExecAddr) == LockdepViolation::None);
 #endif

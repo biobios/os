@@ -530,25 +530,58 @@ namespace oz {
         LC_CHECK_FALSE(virt_to_phys_direct(rt_virt) != rt_frame.addr());
         test_ram->reset();
 
-        // 12i. Hardware RAII guards, TSA, OZ_LOCKDEP, VT-d encapsulation, MSI descendant guard & CpuLocal TLB flag
-        static_assert(sizeof(ByteSpinlock) == 1 && alignof(ByteSpinlock) == 1 &&
-                      __is_standard_layout(ByteSpinlock) && __is_trivially_destructible(ByteSpinlock));
+        // 12i. Hardware RAII guards, TSA, OZ_LOCKDEP (LockClass DAG), VT-d encapsulation, MSI descendant guard & CpuLocal TLB flag
+        using TestRamLock   = Spinlock<LockClass::Ram>;
+        using TestSlotRef   = ByteSpinlockRef<LockClass::CapSlot>;
+        using TestCdtRef    = ByteSpinlockRef<LockClass::CdtRoot>;
+        using TestSchedLock = Spinlock<LockClass::SchedNode>;
+        using TestTcbLock   = Spinlock<LockClass::TCB>;
+        using TestEpLock    = Spinlock<LockClass::Endpoint>;
+        using TestIrqLock   = Spinlock<LockClass::IRQHandler>;
+        using TestLockGuard = SpinlockGuard<TestRamLock>;
+        using TestByteGuard = SpinlockGuard<TestSlotRef>;
+
+        static_assert(sizeof(RawByteSpinlock) == 1 && alignof(RawByteSpinlock) == 1 &&
+                      __is_standard_layout(RawByteSpinlock) && __is_trivially_destructible(RawByteSpinlock));
 #ifndef OZ_LOCKDEP
-        static_assert(sizeof(Spinlock) == 1 && alignof(Spinlock) == 1,
-                      "Spinlock must be 1 byte when OZ_LOCKDEP is disabled");
+        static_assert(sizeof(TestRamLock) == 1 && alignof(TestRamLock) == 1,
+                      "Spinlock<Cls> must be 1 byte when OZ_LOCKDEP is disabled");
 #endif
-        static_assert(!__is_constructible(Spinlock, const Spinlock&));
-        static_assert(!__is_constructible(Spinlock, Spinlock&&));
-        static_assert(!__is_constructible(ByteSpinlock, const ByteSpinlock&));
-        static_assert(!__is_constructible(ByteSpinlock, ByteSpinlock&&));
-        static_assert(!__is_constructible(SpinlockGuard, const SpinlockGuard&));
-        static_assert(!__is_constructible(SpinlockGuard, SpinlockGuard&&));
-        static_assert(!__is_assignable(SpinlockGuard&, const SpinlockGuard&));
-        static_assert(!__is_assignable(SpinlockGuard&, SpinlockGuard&&));
-        static_assert(!__is_constructible(ByteSpinlockGuard, const ByteSpinlockGuard&));
-        static_assert(!__is_constructible(ByteSpinlockGuard, ByteSpinlockGuard&&));
-        static_assert(!__is_assignable(ByteSpinlockGuard&, const ByteSpinlockGuard&));
-        static_assert(!__is_assignable(ByteSpinlockGuard&, ByteSpinlockGuard&&));
+        static_assert(!__is_constructible(TestRamLock, const TestRamLock&));
+        static_assert(!__is_constructible(TestRamLock, TestRamLock&&));
+        static_assert(!__is_constructible(RawByteSpinlock, const RawByteSpinlock&));
+        static_assert(!__is_constructible(RawByteSpinlock, RawByteSpinlock&&));
+        static_assert(!__is_constructible(TestLockGuard, const TestLockGuard&));
+        static_assert(!__is_constructible(TestLockGuard, TestLockGuard&&));
+        static_assert(!__is_assignable(TestLockGuard&, const TestLockGuard&));
+        static_assert(!__is_assignable(TestLockGuard&, TestLockGuard&&));
+        static_assert(!__is_constructible(TestByteGuard, const TestByteGuard&));
+        static_assert(!__is_constructible(TestByteGuard, TestByteGuard&&));
+        static_assert(!__is_assignable(TestByteGuard&, const TestByteGuard&));
+        static_assert(!__is_assignable(TestByteGuard&, TestByteGuard&&));
+
+        // Compile-time rejection of cross-class mixing and non-nestable classes
+        auto can_pair_locks = []<typename A, typename B>(A*, B*) consteval -> bool {
+            return requires(A& a, B& b) { lock_two_ordered(a, b); };
+        };
+        auto can_set_spinlocks = []<typename A, typename B>(A*, B*) consteval -> bool {
+            return requires(A* a, B* b) { lock_set_ordered(a, b); };
+        };
+        auto can_set_byterefs = []<typename A, typename B>(A*, B*) consteval -> bool {
+            return requires(A a, B b) { lock_set_ordered("test", a, b); };
+        };
+        static_assert(can_pair_locks(static_cast<TestSchedLock*>(nullptr), static_cast<TestSchedLock*>(nullptr)));
+        static_assert(!can_pair_locks(static_cast<TestTcbLock*>(nullptr), static_cast<TestSchedLock*>(nullptr)));
+        static_assert(!can_pair_locks(static_cast<TestEpLock*>(nullptr), static_cast<TestEpLock*>(nullptr)));
+        static_assert(!can_pair_locks(static_cast<TestIrqLock*>(nullptr), static_cast<TestIrqLock*>(nullptr)));
+        static_assert(can_pair_locks(static_cast<TestSlotRef*>(nullptr), static_cast<TestSlotRef*>(nullptr)));
+        static_assert(!can_pair_locks(static_cast<TestSlotRef*>(nullptr), static_cast<TestCdtRef*>(nullptr)));
+        static_assert(can_set_spinlocks(static_cast<TestSchedLock*>(nullptr), static_cast<TestSchedLock*>(nullptr)));
+        static_assert(!can_set_spinlocks(static_cast<TestTcbLock*>(nullptr), static_cast<TestSchedLock*>(nullptr)));
+        static_assert(!can_set_spinlocks(static_cast<TestEpLock*>(nullptr), static_cast<TestEpLock*>(nullptr)));
+        static_assert(!can_set_spinlocks(static_cast<TestIrqLock*>(nullptr), static_cast<TestIrqLock*>(nullptr)));
+        static_assert(can_set_byterefs(static_cast<TestSlotRef*>(nullptr), static_cast<TestSlotRef*>(nullptr)));
+        static_assert(!can_set_byterefs(static_cast<TestSlotRef*>(nullptr), static_cast<TestCdtRef*>(nullptr)));
         {
             auto read_rflags = []() -> std::uint64_t {
                 std::uint64_t rf = 0;
@@ -556,7 +589,7 @@ namespace oz {
                 return rf;
             };
             ASSERT_NO_LOCKS_HELD();
-            Spinlock lk(LockRank::Rank2_ObjectState, "test_spinlock");
+            TestRamLock lk("test_spinlock");
             LC_CHECK_FALSE(lk.is_locked_debug());
             std::uint64_t before_if = read_rflags() & (1ULL << 9);
             LC_CHECK_FALSE(before_if != 0);
@@ -572,10 +605,10 @@ namespace oz {
             LC_CHECK_FALSE((read_rflags() & (1ULL << 9)) != before_if);
             ASSERT_NO_LOCKS_HELD();
 
-            // TSA-annotated local struct + Locked<T>
+            // TSA-annotated local struct + Locked<T, LockClass>
             struct TsaCounter {
-                Spinlock mu{LockRank::Rank2_ObjectState, "tsa_counter"};
-                int      count OZ_GUARDED_BY(mu){0};
+                TestRamLock mu{"tsa_counter"};
+                int         count OZ_GUARDED_BY(mu){0};
 
                 void add(int delta) noexcept OZ_REQUIRES(!mu) {
                     SpinlockGuard g(mu);
@@ -593,7 +626,7 @@ namespace oz {
             tc.add(5);
             LC_CHECK_FALSE(tc.get() != 5);
 
-            Locked<int> locked_val(in_place_lock, LockRank::Rank2_ObjectState, "locked_val", 10);
+            Locked<int, LockClass::Ram> locked_val(in_place_lock, "locked_val", 10);
             {
                 auto g = locked_val.lock();
                 *g += 7;
@@ -604,33 +637,35 @@ namespace oz {
                 LC_CHECK_FALSE(*g != 17);
             }
 
-            // ByteSpinlock + lock_two_ordered (both orders & same-object deduplication)
-            ByteSpinlock bs_a{};
-            ByteSpinlock bs_b{};
+            // RawByteSpinlock + ByteSpinlockRef + lock_two_ordered (both orders & same-object deduplication)
+            RawByteSpinlock bs_a{};
+            RawByteSpinlock bs_b{};
+            TestSlotRef ref_a(bs_a);
+            TestSlotRef ref_b(bs_b);
             {
-                auto pair1 = lock_two_ordered(bs_a, bs_b, LockRank::Rank1_CapSlot, "bs_pair");
-                LC_CHECK_FALSE(!bs_a.is_locked_debug() || !bs_b.is_locked_debug());
+                auto pair1 = lock_two_ordered(ref_a, ref_b, "bs_pair");
+                LC_CHECK_FALSE(!ref_a.is_locked_debug() || !ref_b.is_locked_debug());
 #ifdef OZ_LOCKDEP
                 LC_CHECK_FALSE(get_cpu_local().lockdep.lock_depth != 2);
 #endif
             }
-            LC_CHECK_FALSE(bs_a.is_locked_debug() || bs_b.is_locked_debug());
+            LC_CHECK_FALSE(ref_a.is_locked_debug() || ref_b.is_locked_debug());
             {
-                auto pair2 = lock_two_ordered(bs_b, bs_a, LockRank::Rank1_CapSlot, "bs_pair");
-                LC_CHECK_FALSE(!bs_a.is_locked_debug() || !bs_b.is_locked_debug());
+                auto pair2 = lock_two_ordered(ref_b, ref_a, "bs_pair");
+                LC_CHECK_FALSE(!ref_a.is_locked_debug() || !ref_b.is_locked_debug());
             }
             {
-                auto pair_same = lock_two_ordered(bs_a, bs_a, LockRank::Rank1_CapSlot, "bs_same");
-                LC_CHECK_FALSE(!bs_a.is_locked_debug() || bs_b.is_locked_debug());
+                auto pair_same = lock_two_ordered(ref_a, ref_a, "bs_same");
+                LC_CHECK_FALSE(!ref_a.is_locked_debug() || ref_b.is_locked_debug());
 #ifdef OZ_LOCKDEP
                 LC_CHECK_FALSE(get_cpu_local().lockdep.lock_depth != 1);
 #endif
             }
-            LC_CHECK_FALSE(bs_a.is_locked_debug());
+            LC_CHECK_FALSE(ref_a.is_locked_debug());
 
             // Spinlock lock_two_ordered (both orders & same-object deduplication)
-            Spinlock sp_a(LockRank::Rank4_SchedNode, "sp_a");
-            Spinlock sp_b(LockRank::Rank4_SchedNode, "sp_b");
+            TestSchedLock sp_a("sp_a");
+            TestSchedLock sp_b("sp_b");
             {
                 auto sp_pair1 = lock_two_ordered(sp_a, sp_b);
                 LC_CHECK_FALSE(!sp_a.is_locked_debug() || !sp_b.is_locked_debug());
@@ -645,26 +680,22 @@ namespace oz {
             }
             ASSERT_NO_LOCKS_HELD();
 
-            // Real nested monotonic rank acquisition (Rank 0 -> 7)
+            // Real nested DSL-permitted lock chain (ExecLock -> CapSlot -> SchedNode -> TCB -> CdtRoot -> Serial)
             {
-                Spinlock l0(LockRank::Rank0_Exec, "l0");
-                Spinlock l1(LockRank::Rank1_CapSlot, "l1");
-                Spinlock l2(LockRank::Rank2_ObjectState, "l2");
-                Spinlock l3(LockRank::Rank3_Notification, "l3");
-                Spinlock l4(LockRank::Rank4_SchedNode, "l4");
-                Spinlock l5(LockRank::Rank5_Tcb, "l5");
-                Spinlock l6(LockRank::Rank6_Cdt, "l6");
-                Spinlock l7(LockRank::Rank7_HwLeaf, "l7");
-                SpinlockGuard g0(l0);
-                SpinlockGuard g1(l1);
-                SpinlockGuard g2(l2);
-                SpinlockGuard g3(l3);
-                SpinlockGuard g4(l4);
-                SpinlockGuard g5(l5);
-                SpinlockGuard g6(l6);
-                SpinlockGuard g7(l7);
+                Spinlock<LockClass::ExecLock>  l_exec("l_exec");
+                Spinlock<LockClass::CapSlot>   l_slot("l_slot");
+                Spinlock<LockClass::SchedNode> l_sched("l_sched");
+                Spinlock<LockClass::TCB>       l_tcb("l_tcb");
+                Spinlock<LockClass::CdtRoot>   l_cdt("l_cdt");
+                Spinlock<LockClass::Serial>    l_serial("l_serial");
+                SpinlockGuard g_exec(l_exec);
+                SpinlockGuard g_slot(l_slot);
+                SpinlockGuard g_sched(l_sched);
+                SpinlockGuard g_tcb(l_tcb);
+                SpinlockGuard g_cdt(l_cdt);
+                SpinlockGuard g_serial(l_serial);
 #ifdef OZ_LOCKDEP
-                LC_CHECK_FALSE(get_cpu_local().lockdep.lock_depth != 8);
+                LC_CHECK_FALSE(get_cpu_local().lockdep.lock_depth != 6);
 #endif
             }
             ASSERT_NO_LOCKS_HELD();
@@ -676,22 +707,24 @@ namespace oz {
                 LC_CHECK_FALSE(ld.check_no_locks_held() != LockdepViolation::None);
                 LC_CHECK_FALSE(ld.try_release(0x1000) != LockdepViolation::LifoViolation);
 
-                // Monotonic rank ordering + LIFO release
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank1_CapSlot, 0, 0x2000, "r1") != LockdepViolation::None);
+                // DSL-permitted edges, DisallowedEdge, RecursiveLock, SameClassOrder, LIFO release
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::CapSlot, 0, 0x2000, "slot") != LockdepViolation::None);
                 LC_CHECK_FALSE(ld.check_no_locks_held() != LockdepViolation::LocksStillHeld);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank0_Exec, 0, 0x1000, "r0") != LockdepViolation::RankInversion);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank1_CapSlot, 0, 0x2000, "r1_dup") != LockdepViolation::RecursiveLock);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank1_CapSlot, 0, 0x1F00, "r1_lo") != LockdepViolation::SameRankOrder);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank1_CapSlot, 0, 0x2100, "r1_hi") != LockdepViolation::None);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank2_ObjectState, 1, 0x3000, "r2_s1") != LockdepViolation::None);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank2_ObjectState, 0, 0x4000, "r2_s0") != LockdepViolation::SameRankOrder);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::ExecLock, 0, 0x1000, "exec") != LockdepViolation::DisallowedEdge);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::CapSlot, 0, 0x2000, "slot_dup") != LockdepViolation::RecursiveLock);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::CapSlot, 0, 0x1F00, "slot_lo") != LockdepViolation::SameClassOrder);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::CapSlot, 0, 0x2100, "slot_hi") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::PageTable, 1, 0x3000, "pt_s1") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::PageTable, 0, 0x4000, "pt_s0") != LockdepViolation::SameClassOrder);
                 // Higher sub_rank is allowed even with a lower address
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank2_ObjectState, 2, 0x1000, "r2_s2") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::PageTable, 2, 0x1000, "pt_s2") != LockdepViolation::None);
                 // Non-LIFO release rejected
                 LC_CHECK_FALSE(ld.try_release(0x2000) != LockdepViolation::LifoViolation);
-                // Rank7 hardware leaf forbids acquiring any further lock
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank7_HwLeaf, 0, 0x7000, "r7") != LockdepViolation::None);
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank7_HwLeaf, 0, 0x8000, "r7_next") != LockdepViolation::LeafHeld);
+                // Universal leaf (Serial) allowed under any non-leaf locks, but forbids acquiring anything else while held
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Serial, 0, 0x7000, "serial") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Serial, 0, 0x7000, "serial_dup") != LockdepViolation::RecursiveLock);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Serial, 0, 0x8000, "serial_next") != LockdepViolation::LeafHeld);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::CdtRoot, 0, 0x9000, "cdt_after_leaf") != LockdepViolation::LeafHeld);
                 LC_CHECK_FALSE(ld.try_release(0x7000) != LockdepViolation::None);
                 LC_CHECK_FALSE(ld.try_release(0x1000) != LockdepViolation::None);
                 LC_CHECK_FALSE(ld.try_release(0x3000) != LockdepViolation::None);
@@ -699,11 +732,36 @@ namespace oz {
                 LC_CHECK_FALSE(ld.try_release(0x2000) != LockdepViolation::None);
                 LC_CHECK_FALSE(ld.check_no_locks_held() != LockdepViolation::None);
 
+                // DisallowedEdge on unrelated classes & non-universal leaf (Vtd)
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Endpoint, 0, 0xA000, "ep") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::IRQHandler, 0, 0xA100, "irq") != LockdepViolation::DisallowedEdge);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Endpoint, 0, 0xA200, "ep2") != LockdepViolation::SameClassForbidden);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Serial, 0, 0xA300, "serial") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_release(0xA300) != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_release(0xA000) != LockdepViolation::None);
+
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::IRQHandler, 0, 0xB000, "irq1") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::IRQHandler, 0, 0xB100, "irq2") != LockdepViolation::SameClassForbidden);
+                LC_CHECK_FALSE(ld.try_release(0xB000) != LockdepViolation::None);
+
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::ExecLock, 0, 0xC000, "exec") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Vtd, 0, 0xC100, "vtd_disallowed") != LockdepViolation::DisallowedEdge);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Serial, 0, 0xC200, "serial_allowed") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_release(0xC200) != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_release(0xC000) != LockdepViolation::None);
+
+                // Non-universal leaf (Vtd) allowed from DSL parent (IOPageTable), forbids anything after
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::IOPageTable, 0, 0xD000, "iopt") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Vtd, 0, 0xD100, "vtd_ok") != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::Serial, 0, 0xD200, "serial_after_vtd") != LockdepViolation::LeafHeld);
+                LC_CHECK_FALSE(ld.try_release(0xD100) != LockdepViolation::None);
+                LC_CHECK_FALSE(ld.try_release(0xD000) != LockdepViolation::None);
+
                 // Stack overflow check (> MAX_HELD_LOCKS)
                 for (std::size_t i = 0; i < LockdepState::MAX_HELD_LOCKS; ++i) {
-                    LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank1_CapSlot, 0, 0x10000 + i * 64, "fill") != LockdepViolation::None);
+                    LC_CHECK_FALSE(ld.try_acquire(LockClass::CapSlot, 0, 0x10000 + i * 64, "fill") != LockdepViolation::None);
                 }
-                LC_CHECK_FALSE(ld.try_acquire(LockRank::Rank2_ObjectState, 0, 0x20000, "overflow") != LockdepViolation::StackOverflow);
+                LC_CHECK_FALSE(ld.try_acquire(LockClass::CdtRoot, 0, 0x20000, "overflow") != LockdepViolation::StackOverflow);
             }
 #endif
         }

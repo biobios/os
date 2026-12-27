@@ -205,18 +205,18 @@ namespace oz {
         static_assert(!has_cdt_lock(static_cast<CdtLink*>(nullptr)));
         static_assert(!has_cdt_lock(static_cast<CdtNode*>(nullptr)));
 
-        // Runtime CapSlot::slot_lock() (Rank 1) + CdtRoot::cdt_lock() (Rank 6) and move metadata preservation
+        // Runtime CapSlot::slot_lock() (CapSlot) + CdtRoot::cdt_lock() (CdtRoot) and move metadata preservation
         {
             CdtRoot lock_root{};
             CapSlot s1 = CapSlot::create<FrameData>(&lock_root, CapRights::ALL, 0x9000u, 1u);
             CapSlot s2 = CapSlot::create<FrameData>(&lock_root, CapRights::for_frame(SlotRights::DUPLICATE, CommRights::NONE, ObjectRights::Memory::READ), 0xA000u, 1u);
             {
-                ByteSpinlockGuard g_slot(s1.slot_lock(), LockRank::Rank1_CapSlot, "test_slot");
-                ByteSpinlockGuard g_cdt(lock_root.cdt_lock(), LockRank::Rank6_Cdt, "test_cdt");
+                SpinlockGuard g_slot(s1.slot_lock(), "test_slot");
+                SpinlockGuard g_cdt(lock_root.cdt_lock(), "test_cdt");
                 LC_CHECK_FALSE(!s1.slot_lock().is_locked_debug() || !lock_root.cdt_lock().is_locked_debug());
             }
             {
-                auto pair = lock_two_ordered(s2.slot_lock(), s1.slot_lock(), LockRank::Rank1_CapSlot, "two_slots");
+                auto pair = lock_two_ordered(s2.slot_lock(), s1.slot_lock(), "two_slots");
                 LC_CHECK_FALSE(!s1.slot_lock().is_locked_debug() || !s2.slot_lock().is_locked_debug());
             }
             CapSlot moved_s2 = std::move(s2);

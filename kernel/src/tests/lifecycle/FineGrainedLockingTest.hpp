@@ -66,15 +66,22 @@ inline LifecycleTestResult test_fine_grained_locking_0140(RamObject* test_ram) {
         LC_CHECK(PageTableObject::from_table_shadow(&pt4->table_shadow_slots()[13], 13) == pt4.get());
         LC_CHECK(PageTableObject::from_frame_shadow(&pt1->frame_shadow_slots()[42], 42) == pt1.get());
 
-        // Rank 2 sub-rank hierarchy: IommuGroup(0) -> PciDevice(1) -> IRQHandler(2) -> PT L4(3) -> PT L1(6)
+        // DSL-verified inter-class and intra-class lock chains
         {
             IommuGroupEntry grp{};
             IRQHandler irq_h{};
-            SpinlockGuard g_grp(grp.state_lock());
-            SpinlockGuard g_dev(fake_dev.state_lock());
-            SpinlockGuard g_irq(irq_h.state_lock());
-            SpinlockGuard g_pt4(pt4->state_lock());
-            SpinlockGuard g_pt1(pt1->state_lock());
+            {
+                SpinlockGuard g_grp(grp.state_lock());
+                SpinlockGuard g_dev(fake_dev.state_lock());
+            }
+            {
+                SpinlockGuard g_dev(fake_dev.state_lock());
+                SpinlockGuard g_irq(irq_h.state_lock());
+            }
+            {
+                SpinlockGuard g_pt4(pt4->state_lock());
+                SpinlockGuard g_pt1(pt1->state_lock());
+            }
         }
 
         RefPtr<IOPageTableObject> iopt4 = pt_ram->retype_io_pagetable(iommu::pt_levels());
@@ -83,6 +90,8 @@ inline LifecycleTestResult test_fine_grained_locking_0140(RamObject* test_ram) {
         LC_CHECK(IOPageTableObject::from_table_shadow(&iopt4->table_shadow_slots()[5], 5) == iopt4.get());
         LC_CHECK(IOPageTableObject::from_frame_shadow(&iopt1->frame_shadow_slots()[9], 9) == iopt1.get());
         {
+            IommuGroupEntry grp{};
+            SpinlockGuard g_grp(grp.state_lock());
             SpinlockGuard g_i4(iopt4->state_lock());
             SpinlockGuard g_i1(iopt1->state_lock());
         }
@@ -97,40 +106,42 @@ inline LifecycleTestResult test_fine_grained_locking_0140(RamObject* test_ram) {
         ASSERT_NO_LOCKS_HELD();
     }
 
-    // 2. ScopedLockSet (null-skip, dedup, reverse-address ordering, LIFO unlock under OZ_LOCKDEP)
+    // 2. ScopedLockSet / lock_set_ordered (null-skip, dedup, reverse-address ordering, LIFO unlock under OZ_LOCKDEP)
     {
-        Spinlock s_arr[4]{
-            Spinlock(LockRank::Rank2_ObjectState, "sls_0", 0),
-            Spinlock(LockRank::Rank2_ObjectState, "sls_1", 0),
-            Spinlock(LockRank::Rank2_ObjectState, "sls_2", 0),
-            Spinlock(LockRank::Rank2_ObjectState, "sls_3", 0),
+        Spinlock<LockClass::SchedNode> s_arr[4]{
+            Spinlock<LockClass::SchedNode>("sls_0", 0),
+            Spinlock<LockClass::SchedNode>("sls_1", 0),
+            Spinlock<LockClass::SchedNode>("sls_2", 0),
+            Spinlock<LockClass::SchedNode>("sls_3", 0),
         };
         {
-            ScopedLockSet<Spinlock, 4> empty(static_cast<Spinlock*>(nullptr), static_cast<Spinlock*>(nullptr));
+            ScopedLockSet<Spinlock<LockClass::SchedNode>, 4> empty(
+                static_cast<Spinlock<LockClass::SchedNode>*>(nullptr),
+                static_cast<Spinlock<LockClass::SchedNode>*>(nullptr));
             LC_CHECK(empty.locked_count() == 0);
         }
         {
-            ScopedLockSet<Spinlock, 4> set(&s_arr[3], nullptr, &s_arr[1], &s_arr[3]);
+            ScopedLockSet<Spinlock<LockClass::SchedNode>, 4> set(&s_arr[3], nullptr, &s_arr[1], &s_arr[3]);
             LC_CHECK(set.locked_count() == 2);
             LC_CHECK(s_arr[1].is_locked_debug() && s_arr[3].is_locked_debug());
             LC_CHECK(!s_arr[0].is_locked_debug() && !s_arr[2].is_locked_debug());
         }
         {
-            ScopedLockSet<Spinlock, 4> all(&s_arr[3], &s_arr[2], &s_arr[1], &s_arr[0]);
+            auto all = lock_set_ordered(&s_arr[3], &s_arr[2], &s_arr[1], &s_arr[0]);
             LC_CHECK(all.locked_count() == 4);
         }
         LC_CHECK(!s_arr[0].is_locked_debug() && !s_arr[1].is_locked_debug() &&
                  !s_arr[2].is_locked_debug() && !s_arr[3].is_locked_debug());
 
-        ByteSpinlock b_arr[3]{};
+        RawByteSpinlock b_arr[3]{};
+        ByteSpinlockRef<LockClass::CapSlot> b0(b_arr[0]);
+        ByteSpinlockRef<LockClass::CapSlot> b2(b_arr[2]);
         {
-            ScopedLockSet<ByteSpinlock, 4> bset(
-                LockRank::Rank1_CapSlot, "sls_byte", 0,
-                &b_arr[2], nullptr, &b_arr[0], &b_arr[2]);
+            auto bset = lock_set_ordered("sls_byte", b2, ByteSpinlockRef<LockClass::CapSlot>{}, b0, b2);
             LC_CHECK(bset.locked_count() == 2);
-            LC_CHECK(b_arr[0].is_locked_debug() && b_arr[2].is_locked_debug());
+            LC_CHECK(b0.is_locked_debug() && b2.is_locked_debug());
         }
-        LC_CHECK(!b_arr[0].is_locked_debug() && !b_arr[2].is_locked_debug());
+        LC_CHECK(!b0.is_locked_debug() && !b2.is_locked_debug());
         ASSERT_NO_LOCKS_HELD();
     }
 
@@ -200,7 +211,7 @@ inline LifecycleTestResult test_fine_grained_locking_0140(RamObject* test_ram) {
             t->state = ThreadState::BlockedOnRecv;
             t->blocking_ep = ep.get();
             {
-                ByteSpinlockGuard g_cdt(ep->cdt_lock(), LockRank::Rank6_Cdt, "test_ep_wait_cdt");
+                SpinlockGuard g_cdt(ep->cdt_lock(), "test_ep_wait_cdt");
                 t->ipc_wait_cslot = RecvEndpointData::create_bound_recv_waiter(*ep_ref, t.get());
             }
             ep->add_recv_waiter_locked(t.get());
@@ -220,7 +231,7 @@ inline LifecycleTestResult test_fine_grained_locking_0140(RamObject* test_ram) {
             t->state = ThreadState::BlockedOnNotif;
             t->blocking_notif = notif.get();
             {
-                ByteSpinlockGuard g_cdt(notif->cdt_lock(), LockRank::Rank6_Cdt, "test_notif_wait_cdt");
+                SpinlockGuard g_cdt(notif->cdt_lock(), "test_notif_wait_cdt");
                 t->ipc_wait_cslot = RecvNotificationData::create_bound_notif_waiter(*notif_ref, t.get());
             }
             notif->add_waiter_locked(t.get());
