@@ -3,13 +3,14 @@
 #include "utils/LockAnnotations.hpp"
 #include "utils/Lockdep.hpp"
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
 namespace oz {
 
 [[noreturn]] void kernel_panic(const char* msg);
-// Remote IPI polling hook (single-core no-op in Issue 0138; connected in Issue 0141).
+// Remote IPI polling hook (connected to CpuLocal::pending_ipi_senders in Issue 0141).
 void poll_remote_ipis() noexcept;
 
 namespace detail {
@@ -47,24 +48,24 @@ inline void ttas_release(std::atomic<std::uint8_t>& locked) noexcept {
 
 } // namespace detail
 
-// 1-byte TTAS spinlock (IF=0 non-preemptive kernel assumption).
-// Designed for embedding inside CdtHeader (Rank 1 CapSlot / Rank 6 CdtRoot).
-class OZ_CAPABILITY("mutex") ByteSpinlock {
+// Untyped 1-byte TTAS spinlock embedded inside CdtHeader (shared by CapSlot and CdtRoot).
+// Always acquired through a typed ByteSpinlockRef<LockClass> returned by accessors.
+class OZ_CAPABILITY("mutex") RawByteSpinlock {
 private:
     std::atomic<std::uint8_t> locked_{0};
 
 public:
-    constexpr ByteSpinlock() noexcept = default;
-    ByteSpinlock(const ByteSpinlock&) = delete;
-    ByteSpinlock& operator=(const ByteSpinlock&) = delete;
-    ByteSpinlock(ByteSpinlock&&) = delete;
-    ByteSpinlock& operator=(ByteSpinlock&&) = delete;
-    ~ByteSpinlock() = default;
+    constexpr RawByteSpinlock() noexcept = default;
+    RawByteSpinlock(const RawByteSpinlock&) = delete;
+    RawByteSpinlock& operator=(const RawByteSpinlock&) = delete;
+    RawByteSpinlock(RawByteSpinlock&&) = delete;
+    RawByteSpinlock& operator=(RawByteSpinlock&&) = delete;
+    ~RawByteSpinlock() = default;
 
-    void lock([[maybe_unused]] LockRank rank,
+    void lock([[maybe_unused]] LockClass cls,
               [[maybe_unused]] std::uint8_t sub_rank = 0,
               [[maybe_unused]] const char* name = "byte_spinlock") noexcept OZ_ACQUIRE() {
-        OZ_LOCKDEP_ON_ACQUIRE(rank, sub_rank, lock_address(), name);
+        OZ_LOCKDEP_ON_ACQUIRE(cls, sub_rank, lock_address(), name);
         detail::ttas_acquire(locked_);
     }
 
@@ -81,57 +82,75 @@ public:
         return reinterpret_cast<std::uintptr_t>(&locked_);
     }
 
-    const ByteSpinlock& operator!() const noexcept { return *this; }
+    const RawByteSpinlock& operator!() const noexcept { return *this; }
 };
-static_assert(sizeof(ByteSpinlock) == 1 && alignof(ByteSpinlock) == 1 &&
-              __is_standard_layout(ByteSpinlock) && __is_trivially_destructible(ByteSpinlock),
-              "ByteSpinlock must be 1 byte, standard-layout, and trivially destructible");
+static_assert(sizeof(RawByteSpinlock) == 1 && alignof(RawByteSpinlock) == 1 &&
+              __is_standard_layout(RawByteSpinlock) && __is_trivially_destructible(RawByteSpinlock),
+              "RawByteSpinlock must be 1 byte, standard-layout, and trivially destructible");
 
-class [[nodiscard]] OZ_SCOPED_CAPABILITY ByteSpinlockGuard {
+// Lightweight nullable non-owning typed handle for RawByteSpinlock.
+template <LockClass Cls>
+class ByteSpinlockRef {
 private:
-    ByteSpinlock& lock_;
+    RawByteSpinlock* ptr_{nullptr};
 
 public:
-    ByteSpinlockGuard(ByteSpinlock& lock,
-                      LockRank rank,
-                      const char* name = "byte_spinlock",
-                      std::uint8_t sub_rank = 0) noexcept OZ_ACQUIRE(lock)
-        : lock_(lock) {
-        lock_.lock(rank, sub_rank, name);
+    static constexpr LockClass lock_class = Cls;
+
+    constexpr ByteSpinlockRef() noexcept = default;
+    constexpr ByteSpinlockRef(std::nullptr_t) noexcept : ptr_(nullptr) {}
+    explicit constexpr ByteSpinlockRef(RawByteSpinlock& raw) noexcept : ptr_(&raw) {}
+    explicit constexpr ByteSpinlockRef(RawByteSpinlock* raw) noexcept : ptr_(raw) {}
+
+    explicit constexpr operator bool() const noexcept { return ptr_ != nullptr; }
+    constexpr RawByteSpinlock* raw_ptr() const noexcept { return ptr_; }
+
+    bool is_locked_debug() const noexcept {
+        return ptr_ != nullptr && ptr_->is_locked_debug();
     }
 
-    ~ByteSpinlockGuard() noexcept OZ_RELEASE() {
-        lock_.unlock();
+    std::uintptr_t lock_address() const noexcept {
+        return ptr_ != nullptr ? ptr_->lock_address() : 0;
     }
 
-    ByteSpinlockGuard(const ByteSpinlockGuard&) = delete;
-    ByteSpinlockGuard& operator=(const ByteSpinlockGuard&) = delete;
-    ByteSpinlockGuard(ByteSpinlockGuard&&) = delete;
-    ByteSpinlockGuard& operator=(ByteSpinlockGuard&&) = delete;
+    void lock(const char* name = "byte_spinlock",
+              std::uint8_t sub_rank = 0) const noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        if (ptr_ != nullptr) {
+            ptr_->lock(Cls, sub_rank, name);
+        }
+    }
+
+    void unlock() const noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        if (ptr_ != nullptr) {
+            ptr_->unlock();
+        }
+    }
+
+    friend constexpr bool operator==(ByteSpinlockRef a, ByteSpinlockRef b) noexcept = default;
 };
 
+template <typename LockT>
 class SpinlockGuard;
 
-// Standard TTAS spinlock (IF=0 non-preemptive kernel assumption).
+// Typed TTAS spinlock (IF=0 non-preemptive kernel assumption).
 // Zero metadata overhead in release builds (1 byte).
+template <LockClass Cls>
 class OZ_CAPABILITY("mutex") Spinlock {
 private:
 #ifdef OZ_LOCKDEP
     const char*               name_{"spinlock"};
-    LockRank                  rank_{LockRank::Rank2_ObjectState};
     std::uint8_t              default_sub_rank_{0};
 #endif
     std::atomic<std::uint8_t> locked_{0};
 
-    friend class SpinlockGuard;
-
 public:
+    static constexpr LockClass lock_class = Cls;
+
     constexpr Spinlock() noexcept = default;
-    explicit constexpr Spinlock([[maybe_unused]] LockRank rank,
-                                [[maybe_unused]] const char* name = "spinlock",
+    explicit constexpr Spinlock([[maybe_unused]] const char* name,
                                 [[maybe_unused]] std::uint8_t default_sub_rank = 0) noexcept
 #ifdef OZ_LOCKDEP
-        : name_(name), rank_(rank), default_sub_rank_(default_sub_rank)
+        : name_(name), default_sub_rank_(default_sub_rank)
 #endif
     {}
 
@@ -143,14 +162,14 @@ public:
 
     void lock() noexcept OZ_ACQUIRE() {
 #ifdef OZ_LOCKDEP
-        OZ_LOCKDEP_ON_ACQUIRE(rank_, default_sub_rank_, lock_address(), name_);
+        OZ_LOCKDEP_ON_ACQUIRE(Cls, default_sub_rank_, lock_address(), name_);
 #endif
         detail::ttas_acquire(locked_);
     }
 
     void lock([[maybe_unused]] std::uint8_t sub_rank) noexcept OZ_ACQUIRE() {
 #ifdef OZ_LOCKDEP
-        OZ_LOCKDEP_ON_ACQUIRE(rank_, sub_rank, lock_address(), name_);
+        OZ_LOCKDEP_ON_ACQUIRE(Cls, sub_rank, lock_address(), name_);
 #endif
         detail::ttas_acquire(locked_);
     }
@@ -160,8 +179,8 @@ public:
         detail::ttas_release(locked_);
     }
 
-    [[nodiscard]] SpinlockGuard acquire() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS;
-    [[nodiscard]] SpinlockGuard acquire(std::uint8_t sub_rank) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS;
+    [[nodiscard]] SpinlockGuard<Spinlock<Cls>> acquire() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS;
+    [[nodiscard]] SpinlockGuard<Spinlock<Cls>> acquire(std::uint8_t sub_rank) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS;
 
     bool is_locked_debug() const noexcept {
         return locked_.load(std::impl::memory_order::relaxed) != 0;
@@ -175,21 +194,23 @@ public:
 };
 
 #ifndef OZ_LOCKDEP
-static_assert(sizeof(Spinlock) == 1 && alignof(Spinlock) == 1,
-              "Spinlock must be 1 byte when OZ_LOCKDEP is disabled");
+static_assert(sizeof(Spinlock<LockClass::ExecLock>) == 1 &&
+              alignof(Spinlock<LockClass::ExecLock>) == 1,
+              "Spinlock<Cls> must be 1 byte when OZ_LOCKDEP is disabled");
 #endif
 
-class [[nodiscard]] OZ_SCOPED_CAPABILITY SpinlockGuard {
+template <LockClass Cls>
+class [[nodiscard]] OZ_SCOPED_CAPABILITY SpinlockGuard<Spinlock<Cls>> {
 private:
-    Spinlock& lock_;
+    Spinlock<Cls>& lock_;
 
 public:
-    explicit SpinlockGuard(Spinlock& lock) noexcept OZ_ACQUIRE(lock)
+    explicit SpinlockGuard(Spinlock<Cls>& lock) noexcept OZ_ACQUIRE(lock)
         : lock_(lock) {
         lock_.lock();
     }
 
-    SpinlockGuard(Spinlock& lock, std::uint8_t sub_rank) noexcept OZ_ACQUIRE(lock)
+    SpinlockGuard(Spinlock<Cls>& lock, std::uint8_t sub_rank) noexcept OZ_ACQUIRE(lock)
         : lock_(lock) {
         lock_.lock(sub_rank);
     }
@@ -204,26 +225,63 @@ public:
     SpinlockGuard& operator=(SpinlockGuard&&) = delete;
 };
 
-inline SpinlockGuard Spinlock::acquire() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
-    return SpinlockGuard(*this);
+template <LockClass Cls>
+class [[nodiscard]] SpinlockGuard<ByteSpinlockRef<Cls>> {
+private:
+    ByteSpinlockRef<Cls> lock_{};
+
+public:
+    explicit SpinlockGuard(ByteSpinlockRef<Cls> lock,
+                           const char* name = "byte_spinlock",
+                           std::uint8_t sub_rank = 0) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS
+        : lock_(lock) {
+        lock_.lock(name, sub_rank);
+    }
+
+    ~SpinlockGuard() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        lock_.unlock();
+    }
+
+    SpinlockGuard(const SpinlockGuard&) = delete;
+    SpinlockGuard& operator=(const SpinlockGuard&) = delete;
+    SpinlockGuard(SpinlockGuard&&) = delete;
+    SpinlockGuard& operator=(SpinlockGuard&&) = delete;
+};
+
+// Explicit CTAD deduction guides (C++23 does not synthesize guides from partial specializations).
+template <LockClass Cls>
+SpinlockGuard(Spinlock<Cls>&) -> SpinlockGuard<Spinlock<Cls>>;
+template <LockClass Cls>
+SpinlockGuard(Spinlock<Cls>&, std::uint8_t) -> SpinlockGuard<Spinlock<Cls>>;
+template <LockClass Cls>
+SpinlockGuard(ByteSpinlockRef<Cls>, const char* = "byte_spinlock", std::uint8_t = 0)
+    -> SpinlockGuard<ByteSpinlockRef<Cls>>;
+
+template <LockClass Cls>
+inline SpinlockGuard<Spinlock<Cls>> Spinlock<Cls>::acquire() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+    return SpinlockGuard<Spinlock<Cls>>(*this);
 }
 
-inline SpinlockGuard Spinlock::acquire(std::uint8_t sub_rank) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
-    return SpinlockGuard(*this, sub_rank);
+template <LockClass Cls>
+inline SpinlockGuard<Spinlock<Cls>> Spinlock<Cls>::acquire(std::uint8_t sub_rank) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+    return SpinlockGuard<Spinlock<Cls>>(*this, sub_rank);
 }
 
-// Acquire two same-rank locks in ascending address order (deduplicating if &a == &b).
+// Acquire two same-class locks in ascending address order (deduplicating if same address).
 template <typename LockT>
 class ScopedLockPair;
 
-template <>
-class [[nodiscard]] ScopedLockPair<Spinlock> {
+template <LockClass Cls>
+class [[nodiscard]] ScopedLockPair<Spinlock<Cls>> {
+    static_assert(lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)],
+                  "LockClass forbids nested same-class acquisition");
+
 private:
-    Spinlock* first_{nullptr};
-    Spinlock* second_{nullptr};
+    Spinlock<Cls>* first_{nullptr};
+    Spinlock<Cls>* second_{nullptr};
 
 public:
-    ScopedLockPair(Spinlock& a, Spinlock& b) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+    ScopedLockPair(Spinlock<Cls>& a, Spinlock<Cls>& b) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
         if (&a == &b) {
             first_ = &a;
             first_->lock();
@@ -240,7 +298,7 @@ public:
         }
     }
 
-    ScopedLockPair(Spinlock& a, Spinlock& b, std::uint8_t sub_rank) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+    ScopedLockPair(Spinlock<Cls>& a, Spinlock<Cls>& b, std::uint8_t sub_rank) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
         if (&a == &b) {
             first_ = &a;
             first_->lock(sub_rank);
@@ -272,40 +330,48 @@ public:
     ScopedLockPair& operator=(ScopedLockPair&&) = delete;
 };
 
-template <>
-class [[nodiscard]] ScopedLockPair<ByteSpinlock> {
+template <LockClass Cls>
+class [[nodiscard]] ScopedLockPair<ByteSpinlockRef<Cls>> {
+    static_assert(lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)],
+                  "LockClass forbids nested same-class acquisition");
+
 private:
-    ByteSpinlock* first_{nullptr};
-    ByteSpinlock* second_{nullptr};
+    ByteSpinlockRef<Cls> first_{};
+    ByteSpinlockRef<Cls> second_{};
 
 public:
-    ScopedLockPair(ByteSpinlock& a,
-                   ByteSpinlock& b,
-                   LockRank rank,
+    ScopedLockPair(ByteSpinlockRef<Cls> a,
+                   ByteSpinlockRef<Cls> b,
                    const char* name = "byte_spinlock",
                    std::uint8_t sub_rank = 0) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
-        if (&a == &b) {
-            first_ = &a;
-            first_->lock(rank, sub_rank, name);
+        if (!a && !b) {
+            return;
+        }
+        if (!a) {
+            first_ = b;
+            first_.lock(name, sub_rank);
+        } else if (!b || a.lock_address() == b.lock_address()) {
+            first_ = a;
+            first_.lock(name, sub_rank);
         } else if (a.lock_address() < b.lock_address()) {
-            first_ = &a;
-            second_ = &b;
-            first_->lock(rank, sub_rank, name);
-            second_->lock(rank, sub_rank, name);
+            first_ = a;
+            second_ = b;
+            first_.lock(name, sub_rank);
+            second_.lock(name, sub_rank);
         } else {
-            first_ = &b;
-            second_ = &a;
-            first_->lock(rank, sub_rank, name);
-            second_->lock(rank, sub_rank, name);
+            first_ = b;
+            second_ = a;
+            first_.lock(name, sub_rank);
+            second_.lock(name, sub_rank);
         }
     }
 
     ~ScopedLockPair() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
         if (second_) {
-            second_->unlock();
+            second_.unlock();
         }
         if (first_) {
-            first_->unlock();
+            first_.unlock();
         }
     }
 
@@ -315,37 +381,48 @@ public:
     ScopedLockPair& operator=(ScopedLockPair&&) = delete;
 };
 
-[[nodiscard]] inline ScopedLockPair<Spinlock> lock_two_ordered(Spinlock& a, Spinlock& b) noexcept {
-    return ScopedLockPair<Spinlock>(a, b);
+template <LockClass Cls>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)])
+[[nodiscard]] inline ScopedLockPair<Spinlock<Cls>> lock_two_ordered(
+    Spinlock<Cls>& a, Spinlock<Cls>& b) noexcept {
+    return ScopedLockPair<Spinlock<Cls>>(a, b);
 }
 
-[[nodiscard]] inline ScopedLockPair<Spinlock> lock_two_ordered(
-    Spinlock& a, Spinlock& b, std::uint8_t sub_rank) noexcept {
-    return ScopedLockPair<Spinlock>(a, b, sub_rank);
+template <LockClass Cls>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)])
+[[nodiscard]] inline ScopedLockPair<Spinlock<Cls>> lock_two_ordered(
+    Spinlock<Cls>& a, Spinlock<Cls>& b, std::uint8_t sub_rank) noexcept {
+    return ScopedLockPair<Spinlock<Cls>>(a, b, sub_rank);
 }
 
-[[nodiscard]] inline ScopedLockPair<ByteSpinlock> lock_two_ordered(
-    ByteSpinlock& a,
-    ByteSpinlock& b,
-    LockRank rank,
+template <LockClass Cls>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)])
+[[nodiscard]] inline ScopedLockPair<ByteSpinlockRef<Cls>> lock_two_ordered(
+    ByteSpinlockRef<Cls> a,
+    ByteSpinlockRef<Cls> b,
     const char* name = "byte_spinlock",
     std::uint8_t sub_rank = 0) noexcept {
-    return ScopedLockPair<ByteSpinlock>(a, b, rank, name, sub_rank);
+    return ScopedLockPair<ByteSpinlockRef<Cls>>(a, b, name, sub_rank);
 }
 
-// Acquire up to MaxN same-rank locks in ascending lock_address() order, skipping nullptr
-// and deduplicating identical addresses. Releases in strict reverse LIFO order.
+// Acquire up to MaxN same-class locks in ascending lock_address() order, skipping empty/nullptr
+// handles and deduplicating identical addresses. Releases in strict reverse LIFO order.
 template <typename LockT, std::size_t MaxN = 4>
-class [[nodiscard]] ScopedLockSet {
+class ScopedLockSet;
+
+template <LockClass Cls, std::size_t MaxN>
+class [[nodiscard]] ScopedLockSet<Spinlock<Cls>, MaxN> {
     static_assert(MaxN >= 1, "ScopedLockSet requires MaxN >= 1");
+    static_assert(lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)],
+                  "LockClass forbids nested same-class acquisition");
 
 private:
-    LockT*      locks_[MaxN]{};
-    std::size_t count_{0};
+    Spinlock<Cls>* locks_[MaxN]{};
+    std::size_t    count_{0};
 
     void sort_and_dedup(std::size_t n) noexcept {
         for (std::size_t i = 1; i < n; ++i) {
-            LockT* key = locks_[i];
+            Spinlock<Cls>* key = locks_[i];
             const std::uintptr_t key_addr = key->lock_address();
             std::size_t j = i;
             while (j > 0 && locks_[j - 1]->lock_address() > key_addr) {
@@ -367,10 +444,12 @@ public:
     ScopedLockSet() noexcept = default;
 
     template <typename... PtrArgs>
-        requires std::is_same_v<LockT, Spinlock> && (sizeof...(PtrArgs) <= MaxN)
+        requires (sizeof...(PtrArgs) >= 1 && sizeof...(PtrArgs) <= MaxN &&
+                  ((std::is_same_v<std::decay_t<PtrArgs>, Spinlock<Cls>*> ||
+                    std::is_same_v<std::decay_t<PtrArgs>, std::nullptr_t>) && ...))
     explicit ScopedLockSet(PtrArgs... ptrs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
         std::size_t n = 0;
-        auto push = [&](Spinlock* p) noexcept {
+        auto push = [&](Spinlock<Cls>* p) noexcept {
             if (p != nullptr) {
                 locks_[n++] = p;
             }
@@ -383,10 +462,12 @@ public:
     }
 
     template <typename... PtrArgs>
-        requires std::is_same_v<LockT, Spinlock> && (sizeof...(PtrArgs) <= MaxN)
+        requires (sizeof...(PtrArgs) <= MaxN &&
+                  ((std::is_same_v<std::decay_t<PtrArgs>, Spinlock<Cls>*> ||
+                    std::is_same_v<std::decay_t<PtrArgs>, std::nullptr_t>) && ...))
     explicit ScopedLockSet(std::uint8_t sub_rank, PtrArgs... ptrs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
         std::size_t n = 0;
-        auto push = [&](Spinlock* p) noexcept {
+        auto push = [&](Spinlock<Cls>* p) noexcept {
             if (p != nullptr) {
                 locks_[n++] = p;
             }
@@ -395,25 +476,6 @@ public:
         sort_and_dedup(n);
         for (std::size_t i = 0; i < count_; ++i) {
             locks_[i]->lock(sub_rank);
-        }
-    }
-
-    template <typename... PtrArgs>
-        requires std::is_same_v<LockT, ByteSpinlock> && (sizeof...(PtrArgs) <= MaxN)
-    explicit ScopedLockSet(LockRank rank,
-                           const char* name,
-                           std::uint8_t sub_rank,
-                           PtrArgs... ptrs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
-        std::size_t n = 0;
-        auto push = [&](ByteSpinlock* p) noexcept {
-            if (p != nullptr) {
-                locks_[n++] = p;
-            }
-        };
-        (push(ptrs), ...);
-        sort_and_dedup(n);
-        for (std::size_t i = 0; i < count_; ++i) {
-            locks_[i]->lock(rank, sub_rank, name);
         }
     }
 
@@ -435,5 +497,129 @@ public:
     ScopedLockSet(ScopedLockSet&&) = delete;
     ScopedLockSet& operator=(ScopedLockSet&&) = delete;
 };
+
+template <LockClass Cls, std::size_t MaxN>
+class [[nodiscard]] ScopedLockSet<ByteSpinlockRef<Cls>, MaxN> {
+    static_assert(MaxN >= 1, "ScopedLockSet requires MaxN >= 1");
+    static_assert(lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)],
+                  "LockClass forbids nested same-class acquisition");
+
+private:
+    ByteSpinlockRef<Cls> locks_[MaxN]{};
+    std::size_t          count_{0};
+
+    void sort_and_dedup(std::size_t n) noexcept {
+        for (std::size_t i = 1; i < n; ++i) {
+            ByteSpinlockRef<Cls> key = locks_[i];
+            const std::uintptr_t key_addr = key.lock_address();
+            std::size_t j = i;
+            while (j > 0 && locks_[j - 1].lock_address() > key_addr) {
+                locks_[j] = locks_[j - 1];
+                --j;
+            }
+            locks_[j] = key;
+        }
+        std::size_t unique = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (unique == 0 || locks_[i].lock_address() != locks_[unique - 1].lock_address()) {
+                locks_[unique++] = locks_[i];
+            }
+        }
+        count_ = unique;
+    }
+
+public:
+    ScopedLockSet() noexcept = default;
+
+    template <typename... RefArgs>
+        requires (sizeof...(RefArgs) <= MaxN &&
+                  ((std::is_same_v<std::decay_t<RefArgs>, ByteSpinlockRef<Cls>> ||
+                    std::is_same_v<std::decay_t<RefArgs>, std::nullptr_t>) && ...))
+    explicit ScopedLockSet(const char* name, std::uint8_t sub_rank, RefArgs... refs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        std::size_t n = 0;
+        auto push = [&](ByteSpinlockRef<Cls> r) noexcept {
+            if (r) {
+                locks_[n++] = r;
+            }
+        };
+        (push(refs), ...);
+        sort_and_dedup(n);
+        for (std::size_t i = 0; i < count_; ++i) {
+            locks_[i].lock(name, sub_rank);
+        }
+    }
+
+    template <typename... RefArgs>
+        requires (sizeof...(RefArgs) <= MaxN &&
+                  ((std::is_same_v<std::decay_t<RefArgs>, ByteSpinlockRef<Cls>> ||
+                    std::is_same_v<std::decay_t<RefArgs>, std::nullptr_t>) && ...))
+    explicit ScopedLockSet(const char* name, RefArgs... refs) noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        std::size_t n = 0;
+        auto push = [&](ByteSpinlockRef<Cls> r) noexcept {
+            if (r) {
+                locks_[n++] = r;
+            }
+        };
+        (push(refs), ...);
+        sort_and_dedup(n);
+        for (std::size_t i = 0; i < count_; ++i) {
+            locks_[i].lock(name, 0);
+        }
+    }
+
+    ~ScopedLockSet() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        unlock_all();
+    }
+
+    void unlock_all() noexcept OZ_NO_THREAD_SAFETY_ANALYSIS {
+        while (count_ > 0) {
+            locks_[--count_].unlock();
+            locks_[count_] = {};
+        }
+    }
+
+    std::size_t locked_count() const noexcept { return count_; }
+
+    ScopedLockSet(const ScopedLockSet&) = delete;
+    ScopedLockSet& operator=(const ScopedLockSet&) = delete;
+    ScopedLockSet(ScopedLockSet&&) = delete;
+    ScopedLockSet& operator=(ScopedLockSet&&) = delete;
+};
+
+template <LockClass Cls, typename... Rest>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)] &&
+              ((std::is_same_v<std::decay_t<Rest>, ByteSpinlockRef<Cls>> ||
+                std::is_same_v<std::decay_t<Rest>, std::nullptr_t>) && ...))
+[[nodiscard]] inline ScopedLockSet<ByteSpinlockRef<Cls>, 1 + sizeof...(Rest)>
+lock_set_ordered(const char* name, ByteSpinlockRef<Cls> first, Rest... rest) noexcept {
+    return ScopedLockSet<ByteSpinlockRef<Cls>, 1 + sizeof...(Rest)>(name, 0, first, rest...);
+}
+
+template <LockClass Cls, typename... Rest>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)] &&
+              ((std::is_same_v<std::decay_t<Rest>, ByteSpinlockRef<Cls>> ||
+                std::is_same_v<std::decay_t<Rest>, std::nullptr_t>) && ...))
+[[nodiscard]] inline ScopedLockSet<ByteSpinlockRef<Cls>, 1 + sizeof...(Rest)>
+lock_set_ordered(const char* name, std::uint8_t sub_rank, ByteSpinlockRef<Cls> first, Rest... rest) noexcept {
+    return ScopedLockSet<ByteSpinlockRef<Cls>, 1 + sizeof...(Rest)>(name, sub_rank, first, rest...);
+}
+
+template <LockClass Cls, typename... Rest>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)] &&
+              ((std::is_same_v<std::decay_t<Rest>, Spinlock<Cls>*> ||
+                std::is_same_v<std::decay_t<Rest>, std::nullptr_t>) && ...))
+[[nodiscard]] inline ScopedLockSet<Spinlock<Cls>, 1 + sizeof...(Rest)>
+lock_set_ordered(Spinlock<Cls>* first, Rest... rest) noexcept {
+    return ScopedLockSet<Spinlock<Cls>, 1 + sizeof...(Rest)>(first, rest...);
+}
+
+template <LockClass Cls, typename... Rest>
+    requires (lockdep::kAllowsSameClassNesting[static_cast<std::uint8_t>(Cls)] &&
+              ((std::is_same_v<std::decay_t<Rest>, Spinlock<Cls>*> ||
+                std::is_same_v<std::decay_t<Rest>, std::nullptr_t>) && ...))
+[[nodiscard]] inline ScopedLockSet<Spinlock<Cls>, 1 + sizeof...(Rest)>
+lock_set_ordered(std::uint8_t sub_rank, Spinlock<Cls>* first, Rest... rest) noexcept {
+    return ScopedLockSet<Spinlock<Cls>, 1 + sizeof...(Rest)>(sub_rank, first, rest...);
+}
 
 } // namespace oz

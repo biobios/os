@@ -86,7 +86,7 @@ struct alignas(64) CpuLocal {
     PageTableObject*               active_vspace{nullptr};    // offset 48: currently loaded L4 PageTableObject (nullptr = kernel)
     std::atomic<std::uint64_t>     pending_ipi_senders{0};    // offset 56: bitmask of CPUs with pending tx_ipi_req
     IpiRequest                     tx_ipi_req{};              // offset 64: outgoing sync TLB shootdown request (own cache lines)
-    Spinlock                       exec_lock{LockRank::Rank0_Exec, "cpu_exec_lock", 0}; // Rank 0
+    Spinlock<LockClass::ExecLock>  exec_lock{"cpu_exec_lock"}; // Rank 0
 #ifndef OZ_LOCKDEP
     [[maybe_unused]] std::uint8_t  pad0_[7]{0};               // pad 1B Spinlock to 8B boundary
 #endif

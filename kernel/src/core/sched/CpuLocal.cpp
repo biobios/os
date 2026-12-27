@@ -438,11 +438,11 @@ void RemoteCpuStopPair::release() noexcept {
 #ifdef OZ_LOCKDEP
 namespace lockdep {
 
-void on_lock_acquire(LockRank rank,
+void on_lock_acquire(LockClass cls,
                      std::uint8_t sub_rank,
                      std::uintptr_t addr,
                      const char* name) noexcept {
-    LockdepViolation v = get_cpu_local().lockdep.try_acquire(rank, sub_rank, addr, name);
+    LockdepViolation v = get_cpu_local().lockdep.try_acquire(cls, sub_rank, addr, name);
     if (v != LockdepViolation::None) {
         kernel_panic(violation_message(v));
     }
@@ -506,7 +506,7 @@ void initCpuLocal() {
     g_bsp_cpu_local.in_user_or_idle.store(0, std::impl::memory_order::relaxed);
     g_bsp_cpu_local.in_idle = false;
     g_bsp_cpu_local.tlb_flush_pending = false;
-    new (&g_bsp_cpu_local.exec_lock) Spinlock(LockRank::Rank0_Exec, "cpu_exec_lock", 0);
+    new (&g_bsp_cpu_local.exec_lock) Spinlock<LockClass::ExecLock>("cpu_exec_lock");
     g_bsp_cpu_local.sched.reset(0);
     g_bsp_cpu_local.drain.reset();
     g_bsp_cpu_local.tx_ipi_req.kind = IpiKind::None;
