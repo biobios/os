@@ -125,6 +125,86 @@ PageFrameDescriptor* FrameManager::allocatePages(std::size_t frame_length) {
     return pfd;
 }
 
+PhysFrame FrameManager::allocateLowPageBelow1MiB() {
+    if (sealed_) oz::kernel_panic("FrameManager: allocation after seal");
+    if (FRAME_SIZE != 4096 || desc_alloc_count_ >= MAX_BOOT_DESCRIPTORS) {
+        return PhysFrame::null();
+    }
+
+    constexpr std::uintptr_t kLowMin = 0x1000ULL;
+    constexpr std::uintptr_t kLowPref = 0x8000ULL;
+    constexpr std::uintptr_t kLowLimit = 0xA0000ULL; // Strictly below EBDA/VGA hole
+
+    auto pick_page_in_range = [&](std::uintptr_t start, std::uintptr_t end, std::uintptr_t& out_page) -> bool {
+        if (start < kLowMin) start = kLowMin;
+        if (end > kLowLimit) end = kLowLimit;
+        std::uintptr_t aligned_start = (start + 0xFFFULL) & ~0xFFFULL;
+        std::uintptr_t aligned_end = end & ~0xFFFULL;
+        if (aligned_end <= aligned_start || (aligned_end - aligned_start) < 0x1000ULL) {
+            return false;
+        }
+        if (aligned_start <= kLowPref && aligned_end >= kLowPref + 0x1000ULL) {
+            out_page = kLowPref;
+            return true;
+        }
+        out_page = aligned_start;
+        return true;
+    };
+
+    auto record_page = [&](std::uintptr_t alloc_phys) -> PhysFrame {
+        PageFrameDescriptor* pfd = &boot_descriptors_[desc_alloc_count_++];
+        pfd->level = 0;
+        pfd->ownerType = PageOwnerType::BOOT_BUMP;
+        pfd->flags = DescriptorFlags::NONE;
+        std::construct_at(reinterpret_cast<BootBumpEntry*>(pfd->ownerData), BootBumpEntry{alloc_phys});
+        return PhysFrame::from_raw_checked(alloc_phys);
+    };
+
+    // 1. Check already-saved regions first.
+    for (std::size_t i = 0; i < saved_region_count_; ++i) {
+        std::uintptr_t r_start = saved_regions_[i].start;
+        std::uintptr_t r_end = r_start + saved_regions_[i].size;
+        std::uintptr_t target = 0;
+        if (!pick_page_in_range(r_start, r_end, target)) {
+            continue;
+        }
+        std::uintptr_t after = target + 0x1000ULL;
+        if (target > r_start && after < r_end) {
+            saved_regions_[i].size = target - r_start;
+            recordSavedRegion(after, r_end);
+        } else if (target > r_start) {
+            saved_regions_[i].size = target - r_start;
+        } else if (after < r_end) {
+            saved_regions_[i].start = after;
+            saved_regions_[i].size = r_end - after;
+        } else {
+            saved_regions_[i].size = 0;
+        }
+        return record_page(target);
+    }
+
+    // 2. Check current active region and scan remaining descriptors below kLowLimit.
+    while (true) {
+        if (current_phys_ < end_phys_) {
+            std::uintptr_t target = 0;
+            if (pick_page_in_range(current_phys_, end_phys_, target)) {
+                std::uintptr_t after = target + 0x1000ULL;
+                if (target > current_phys_) {
+                    recordSavedRegion(current_phys_, target);
+                }
+                current_phys_ = after;
+                return record_page(target);
+            }
+        }
+        if (current_phys_ >= kLowLimit) {
+            return PhysFrame::null();
+        }
+        if (!advanceToNextRegion()) {
+            return PhysFrame::null();
+        }
+    }
+}
+
 PageBlock<> FrameManager::allocateBlock(std::uint8_t level) {
     if (sealed_) oz::kernel_panic("FrameManager: allocation after seal");
     if (level > MAX_LEVEL || FRAME_SIZE == 0) return PageBlock<>{nullptr};

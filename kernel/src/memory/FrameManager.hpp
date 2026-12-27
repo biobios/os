@@ -61,6 +61,7 @@ public:
     PageFrameDescriptor* getDescriptor(PhysFrame phys) const;
 
     PageFrameDescriptor* allocatePages(std::size_t frame_length);
+    PhysFrame allocateLowPageBelow1MiB();
 
     std::size_t getTotalPageCount() const { return total_page_count_; }
     PageFrameDescriptor* getDescriptorArray() const { return const_cast<PageFrameDescriptor*>(boot_descriptors_); }

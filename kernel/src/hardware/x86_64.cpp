@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "hardware/ACPI.hpp"
+#include "hardware/ACPIUtils.hpp"
 #include "memory/Address.hpp"
 #include "utils/utils.hpp"
 
@@ -113,6 +115,13 @@ void oz::x86_64::setInterruptDescriptor(std::uint8_t index, void* handler, std::
     idt[index].reserved = 0;
 }
 
+void oz::x86_64::loadIDTR() {
+    volatile std::uint64_t idtr[2];
+    idtr[0] = (reinterpret_cast<std::uint64_t>(&idt) << 16) | (sizeof(idt) - 1);
+    idtr[1] = (reinterpret_cast<std::uint64_t>(&idt) >> 48);
+    __asm__ volatile("lidt %[idtr]" ::[idtr] "m"(idtr) : "memory");
+}
+
 void oz::x86_64::initIDTR(void* const (&trap_stubs)[MAX_INTERRUPTS_COUNT]) {
     for (std::size_t i = 0; i < MAX_INTERRUPTS_COUNT; i++) {
         std::uint8_t ist = 0;
@@ -122,10 +131,7 @@ void oz::x86_64::initIDTR(void* const (&trap_stubs)[MAX_INTERRUPTS_COUNT]) {
         setInterruptDescriptor(static_cast<std::uint8_t>(i), trap_stubs[i], ist);
     }
 
-    volatile std::uint64_t idtr[2];
-    idtr[0] = (reinterpret_cast<std::uint64_t>(&idt) << 16) | (sizeof(idt) - 1);
-    idtr[1] = (reinterpret_cast<std::uint64_t>(&idt) >> 48);
-    __asm__ volatile("lidt %[idtr]" ::[idtr] "m"(idtr) : "memory");
+    loadIDTR();
 }
 
 std::uint8_t oz::x86_64::getIdtEntryIst(std::uint8_t vector) {
@@ -140,11 +146,14 @@ std::uint64_t oz::x86_64::getTssIst(std::uint8_t ist_index, std::uint32_t cpu_id
 namespace {
 
 constexpr std::uintptr_t LAPIC_PHYS_BASE     = 0xFEE0'0000ULL;
+constexpr std::uint32_t  LAPIC_REG_TPR       = 0x080U;
 constexpr std::uint32_t  LAPIC_REG_EOI       = 0x0B0U;
 constexpr std::uint32_t  LAPIC_REG_SVR       = 0x0F0U;
+constexpr std::uint32_t  LAPIC_REG_ESR       = 0x280U;
 constexpr std::uint32_t  LAPIC_REG_ICR_LOW   = 0x300U;
 constexpr std::uint32_t  LAPIC_REG_ICR_HIGH  = 0x310U;
 constexpr std::uint32_t  LAPIC_REG_LVT_TIMER = 0x320U;
+constexpr std::uint32_t  LAPIC_REG_LVT_ERROR = 0x370U;
 constexpr std::uint32_t  LAPIC_REG_INIT_CNT  = 0x380U;
 constexpr std::uint32_t  LAPIC_REG_CURR_CNT  = 0x390U;
 constexpr std::uint32_t  LAPIC_REG_DIV_CFG   = 0x3E0U;
@@ -195,7 +204,7 @@ void oz::x86_64::enableSSE() {
     );
 }
 
-void oz::x86_64::enableCpuProtections() {
+void oz::x86_64::enableCpuProtections(bool log) {
     // 1. Enable CR0.WP (bit 16): forbid Ring 0 writes to read-only pages
     std::uint64_t cr0 = 0;
     __asm__ volatile("movq %%cr0, %0" : "=r"(cr0));
@@ -223,11 +232,13 @@ void oz::x86_64::enableCpuProtections() {
         __asm__ volatile("movq %0, %%cr4" :: "r"(cr4) : "memory");
     }
 
-    dprint("[CPU] WP=1 SMEP=");
-    dprint_dec(smep_supported ? 1 : 0);
-    dprint(" SMAP=");
-    dprint_dec(smap_supported ? 1 : 0);
-    dprint("\n\r");
+    if (log) {
+        dprint("[CPU] WP=1 SMEP=");
+        dprint_dec(smep_supported ? 1 : 0);
+        dprint(" SMAP=");
+        dprint_dec(smap_supported ? 1 : 0);
+        dprint("\n\r");
+    }
 }
 
 void oz::x86_64::initLAPIC() {
@@ -237,8 +248,81 @@ void oz::x86_64::initLAPIC() {
 
     s_lapic_base = oz::phys_to_virt<volatile std::uint32_t>(oz::PhysAddr::from_raw(LAPIC_PHYS_BASE));
 
+    *lapic_reg(LAPIC_REG_TPR) = 0;
     // Enable LAPIC via Spurious Interrupt Vector Register (SVR): bit 8 = Software Enable, vector = 0xFF
     *lapic_reg(LAPIC_REG_SVR) = 0x1FFU;
+}
+
+void oz::x86_64::initApLAPIC() {
+    if (!s_lapic_base) {
+        oz::kernel_panic("initApLAPIC: BSP LAPIC not initialized");
+    }
+    *lapic_reg(LAPIC_REG_TPR) = 0;
+    *lapic_reg(LAPIC_REG_ESR) = 0;
+    *lapic_reg(LAPIC_REG_ESR) = 0;
+    *lapic_reg(LAPIC_REG_LVT_ERROR) = (1U << 16);
+    *lapic_reg(LAPIC_REG_DIV_CFG) = 0x3U;
+    *lapic_reg(LAPIC_REG_INIT_CNT) = 0;
+    *lapic_reg(LAPIC_REG_LVT_TIMER) = (1U << 16) | APIC_TIMER_VECTOR;
+    *lapic_reg(LAPIC_REG_SVR) = 0x1FFU;
+}
+
+oz::x86_64::CpuTopology oz::x86_64::parseMadtTopologyFromTable(
+    const ACPI::MadtTable* madt, std::uint8_t bsp_lapic_id) noexcept {
+    CpuTopology topo{};
+    topo.lapic_phys_base = LAPIC_PHYS_BASE;
+    topo.cpu_count = 1;
+    topo.lapic_ids[0] = bsp_lapic_id;
+
+    if (!madt || madt->SDTH.Length < sizeof(ACPI::MadtTable)) {
+        return topo;
+    }
+
+    topo.lapic_phys_base = madt->LocalApicAddress;
+
+    const auto* base = reinterpret_cast<const std::uint8_t*>(madt);
+    const std::size_t total_len = madt->SDTH.Length;
+    std::size_t offset = sizeof(ACPI::MadtTable);
+
+    auto has_apic_id = [&](std::uint8_t id) noexcept -> bool {
+        for (std::uint32_t i = 0; i < topo.cpu_count; ++i) {
+            if (topo.lapic_ids[i] == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    while (offset + sizeof(ACPI::MadtEntryHeader) <= total_len) {
+        ACPI::MadtEntryHeader hdr{};
+        __builtin_memcpy(&hdr, base + offset, sizeof(hdr));
+        if (hdr.Length < sizeof(ACPI::MadtEntryHeader) || hdr.Length > total_len - offset) {
+            break;
+        }
+        if (hdr.Type == 0 && hdr.Length >= sizeof(ACPI::MadtLocalApic)) {
+            ACPI::MadtLocalApic lapic{};
+            __builtin_memcpy(&lapic, base + offset, sizeof(lapic));
+            // Bit 0: Enabled, Bit 1: Online Capable
+            if ((lapic.Flags & 0x3U) != 0 && !has_apic_id(lapic.ApicId) && topo.cpu_count < MAX_CPUS) {
+                topo.lapic_ids[topo.cpu_count++] = lapic.ApicId;
+            }
+        } else if (hdr.Type == 5 && hdr.Length >= sizeof(ACPI::MadtLapicAddrOverride)) {
+            ACPI::MadtLapicAddrOverride ovr{};
+            __builtin_memcpy(&ovr, base + offset, sizeof(ovr));
+            topo.lapic_phys_base =
+                static_cast<std::uint64_t>(ovr.LocalApicAddressLo) |
+                (static_cast<std::uint64_t>(ovr.LocalApicAddressHi) << 32);
+        }
+        offset += hdr.Length;
+    }
+
+    return topo;
+}
+
+oz::x86_64::CpuTopology oz::x86_64::parseMadtTopology(
+    const void* rsdp_virt, std::uint8_t bsp_lapic_id) noexcept {
+    const auto* madt = ACPIUtils::findTable<ACPI::MadtTable>(rsdp_virt);
+    return parseMadtTopologyFromTable(madt, bsp_lapic_id);
 }
 
 std::uint8_t oz::x86_64::readIO8(std::uint16_t addr) {
@@ -425,6 +509,77 @@ void oz::x86_64::sendLAPICIPIToTarget(std::uint8_t dest_apic_id, std::uint8_t ve
     *icr_high = static_cast<std::uint32_t>(dest_apic_id) << 24;
     // Fixed delivery (000), Physical dest (bit 11=0), Assert (bit 14=1), Edge (bit 15=0), No Shorthand (bits 18-19=00)
     *icr_low = static_cast<std::uint32_t>(vector) | (1U << 14);
+}
+
+void oz::x86_64::sendLAPICInitIPI(std::uint8_t dest_apic_id) {
+    volatile std::uint32_t* icr_low = lapic_reg(LAPIC_REG_ICR_LOW);
+    volatile std::uint32_t* icr_high = lapic_reg(LAPIC_REG_ICR_HIGH);
+    while ((*icr_low & (1U << 12)) != 0) {
+        __asm__ volatile("pause");
+    }
+    *icr_high = static_cast<std::uint32_t>(dest_apic_id) << 24;
+    // INIT delivery (101b), Physical dest, Assert (bit 14=1), Edge (bit 15=0)
+    *icr_low = (5U << 8) | (1U << 14);
+    while ((*icr_low & (1U << 12)) != 0) {
+        __asm__ volatile("pause");
+    }
+}
+
+void oz::x86_64::sendLAPICSipiIPI(std::uint8_t dest_apic_id, std::uint8_t vector) {
+    volatile std::uint32_t* icr_low = lapic_reg(LAPIC_REG_ICR_LOW);
+    volatile std::uint32_t* icr_high = lapic_reg(LAPIC_REG_ICR_HIGH);
+    while ((*icr_low & (1U << 12)) != 0) {
+        __asm__ volatile("pause");
+    }
+    *icr_high = static_cast<std::uint32_t>(dest_apic_id) << 24;
+    // Startup delivery (110b), Physical dest, Assert (bit 14=1), Edge (bit 15=0)
+    *icr_low = static_cast<std::uint32_t>(vector) | (6U << 8) | (1U << 14);
+    while ((*icr_low & (1U << 12)) != 0) {
+        __asm__ volatile("pause");
+    }
+}
+
+void oz::x86_64::sendLAPICNmiAllExcludingSelf() noexcept {
+    if (!s_lapic_base) {
+        return;
+    }
+    volatile std::uint32_t* icr_low = s_lapic_base + (LAPIC_REG_ICR_LOW / sizeof(std::uint32_t));
+    for (std::uint32_t i = 0; i < 100000U; ++i) {
+        if ((*icr_low & (1U << 12)) == 0) {
+            break;
+        }
+        __asm__ volatile("pause");
+    }
+    // NMI delivery (100b), Assert (bit 14=1), Edge (bit 15=0), All Excluding Self (11b << 18)
+    *icr_low = (4U << 8) | (1U << 14) | (3U << 18);
+}
+
+void oz::x86_64::pitDelayUs(std::uint64_t us) {
+    // PIT oscillator runs at 1,193,182 Hz (~1.193 ticks/us). Chunk by 10ms (11932 ticks).
+    while (us > 0) {
+        const std::uint64_t chunk_us = (us > 10000ULL) ? 10000ULL : us;
+        us -= chunk_us;
+        std::uint64_t ticks = (chunk_us * 1193182ULL + 999999ULL) / 1000000ULL;
+        if (ticks == 0) ticks = 1;
+        if (ticks > 0xFFFFULL) ticks = 0xFFFFULL;
+        const std::uint16_t pit_count = static_cast<std::uint16_t>(ticks);
+
+        std::uint8_t p61 = readIO8(0x61);
+        writeIO8(0x61, static_cast<std::uint8_t>(p61 & 0xFCU));
+
+        // Channel 2, mode 0, binary, access LSB then MSB
+        writeIO8(0x43, 0b10110000);
+        writeIO8(0x42, static_cast<std::uint8_t>(pit_count & 0xFFU));
+        writeIO8(0x42, static_cast<std::uint8_t>((pit_count >> 8) & 0xFFU));
+
+        p61 = readIO8(0x61);
+        writeIO8(0x61, static_cast<std::uint8_t>((p61 & 0xFCU) | 0x01U));
+
+        while ((readIO8(0x61) & 0x20U) == 0) {
+            __asm__ volatile("pause");
+        }
+        writeIO8(0x61, static_cast<std::uint8_t>(p61 & 0xFCU));
+    }
 }
 
 void oz::x86_64::stopLAPICTimer() {

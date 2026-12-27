@@ -2,6 +2,10 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace ACPI {
+struct MadtTable;
+}  // namespace ACPI
+
 namespace oz::x86_64 {
 
 inline constexpr std::size_t MAX_CPUS = 64;
@@ -90,10 +94,20 @@ struct IstStacks {
     std::uint64_t mc_stack_top{0};
 };
 
+struct CpuTopology {
+    std::uint64_t lapic_phys_base{0xFEE0'0000ULL};
+    std::uint32_t cpu_count{1};
+    std::uint8_t  lapic_ids[MAX_CPUS]{};
+};
+
+CpuTopology parseMadtTopologyFromTable(const ACPI::MadtTable* madt, std::uint8_t bsp_lapic_id) noexcept;
+CpuTopology parseMadtTopology(const void* rsdp_virt, std::uint8_t bsp_lapic_id) noexcept;
+
 void initGDTR(const IstStacks& ist, std::uint32_t cpu_id = 0);
 void setKernelStackForCpu(std::uint32_t cpu_id, std::uint64_t rsp);
 void setKernelStack(std::uint64_t rsp);
 void setInterruptDescriptor(std::uint8_t index, void* handler, std::uint8_t ist = 0);
+void loadIDTR();
 void initIDTR(void* const (&trap_stubs)[MAX_INTERRUPTS_COUNT]);
 std::uint8_t getIdtEntryIst(std::uint8_t vector);
 std::uint64_t getTssIst(std::uint8_t ist_index, std::uint32_t cpu_id = 0);
@@ -101,8 +115,9 @@ __attribute__((no_caller_saved_registers))
 void notifyEndOfInterrupt();
 void setPageMap(const void* map);
 void enableSSE();
-void enableCpuProtections();
+void enableCpuProtections(bool log = true);
 void initLAPIC();
+void initApLAPIC();
 std::uint8_t readIO8(std::uint16_t addr);
 std::uint16_t readIO16(std::uint16_t addr);
 std::uint32_t readIO32(std::uint16_t addr);
@@ -112,6 +127,7 @@ void writeIO32(std::uint16_t addr, std::uint32_t value);
 std::uint8_t getLocalAPICID();
 void initAPICTimer();
 void calibrateTimers();
+void pitDelayUs(std::uint64_t us);
 void setLAPICOneShot(std::uint64_t time_budget_us, std::uint8_t vector = 32);
 std::uint32_t usToLAPICTicksClamped(std::uint64_t time_budget_us);
 void setLAPICRemainingTicks(std::uint32_t ticks, std::uint8_t vector = 32);
@@ -119,6 +135,9 @@ void stopLAPICTimer();
 std::uint32_t getLAPICCurrentCount();
 void sendLAPICIPI(std::uint8_t vector);
 void sendLAPICIPIToTarget(std::uint8_t dest_apic_id, std::uint8_t vector);
+void sendLAPICInitIPI(std::uint8_t dest_apic_id);
+void sendLAPICSipiIPI(std::uint8_t dest_apic_id, std::uint8_t vector);
+void sendLAPICNmiAllExcludingSelf() noexcept;
 std::uint64_t getTSCTicksPerUs();
 std::uint64_t getLAPICTicksPerUs();
 }  // namespace oz::x86_64

@@ -117,5 +117,36 @@ struct DmarTable {
 
     static constexpr std::uint8_t SIGNATURE[4] = {'D', 'M', 'A', 'R'};
 };
+
+struct MadtTable {
+    SystemDescriptionTableHeader SDTH;
+    std::uint32_t LocalApicAddress;
+    std::uint32_t Flags;
+
+    static constexpr std::uint8_t SIGNATURE[4] = {'A', 'P', 'I', 'C'};
+};
+static_assert(sizeof(MadtTable) == 44, "MadtTable must be 44 bytes with no padding");
+
+struct MadtEntryHeader {
+    std::uint8_t Type;
+    std::uint8_t Length;
+};
+static_assert(sizeof(MadtEntryHeader) == 2, "MadtEntryHeader must be 2 bytes");
+
+struct MadtLocalApic {
+    MadtEntryHeader Header;
+    std::uint8_t AcpiProcessorUid;
+    std::uint8_t ApicId;
+    std::uint32_t Flags; // bit 0: Enabled, bit 1: Online Capable
+};
+static_assert(sizeof(MadtLocalApic) == 8, "MadtLocalApic must be 8 bytes with no padding");
+
+struct MadtLapicAddrOverride {
+    MadtEntryHeader Header;
+    std::uint16_t Reserved;
+    std::uint32_t LocalApicAddressLo;
+    std::uint32_t LocalApicAddressHi;
+};
+static_assert(sizeof(MadtLapicAddrOverride) == 12, "MadtLapicAddrOverride must be 12 bytes with no padding");
 }  // namespace ACPI
 #pragma GCC diagnostic pop
