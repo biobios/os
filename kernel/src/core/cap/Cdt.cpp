@@ -4,10 +4,8 @@
 
 namespace oz {
 
-// SMP classification (runtime-mutable, single-core BSP in Issue 0125):
-// - g_revoke_root: move to per-CPU + pre-order revoke (Issue 0139).
-// - dead_head / dead_tail / in_drain: migrated to CpuLocal::drain (Issue 0138).
-static CdtRoot g_revoke_root{};
+// SMP classification:
+// - revoke_root / dead_head / dead_tail / in_drain: per-CPU state in CpuLocal::drain (Issues 0138/0139).
 
 bool is_in_destruction_drain() {
     return get_cpu_local().drain.in_drain;
@@ -114,30 +112,64 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
     }
 }
 
+std::size_t collect_preorder_revoke_batch(CdtRoot& revoke_root, RevokeBatch& batch) {
+    batch.clear();
+    while (!batch.full()) {
+        CdtLink* curr = revoke_root.first_child();
+        if (!curr) break;
+
+        CdtLink* next = curr->next_sibling();
+        CdtLink* first_child = curr->is_shadow_node()
+            ? nullptr
+            : reinterpret_cast<CdtNode*>(curr)->first_child();
+
+        if (first_child != nullptr) {
+            // Pre-order promotion: splice curr's direct children to revoke_root head
+            reinterpret_cast<CdtNode*>(curr)->set_first_child(nullptr);
+            first_child->set_prev_parent(revoke_root.cdt_header());
+            revoke_root.set_first_child(first_child);
+            if (next != nullptr) {
+                CdtLink* last_child = first_child;
+                while (last_child->next_sibling() != nullptr) {
+                    last_child = last_child->next_sibling();
+                }
+                last_child->set_next_sibling(next);
+                next->set_prev_sibling(last_child);
+            }
+        } else {
+            revoke_root.set_first_child(next);
+            if (next != nullptr) {
+                next->set_prev_parent(revoke_root.cdt_header());
+            }
+        }
+
+        curr->clear_prev();
+        curr->set_next_sibling(nullptr);
+        batch.push(curr);
+    }
+    return batch.count;
+}
+
+void release_revoke_batch(RevokeBatch& batch) {
+    for (std::size_t i = 0; i < batch.count; ++i) {
+        CdtLink* node = batch.entries[i].node;
+        // Mutual bound slots (e.g. BoundSchedCallee/Caller, BoundOwnSched/SchedTcb)
+        // may already have reset a sibling entry inline while releasing an earlier entry.
+        if (node != nullptr && !node->is_null_node()) {
+            release_cdt_node_nonrecursive(node);
+        }
+    }
+    batch.clear();
+}
+
 void drain_destruction_loop() {
     PerCpuDrainState& drain = get_cpu_local().drain;
-    while (g_revoke_root.first_child() != nullptr || drain.dead_head != nullptr) {
-        // 優先順位 A: g_revoke_root 配下の葉ノードを 1 つ取り出して解放
-        if (CdtLink* curr = g_revoke_root.first_child()) {
-            while (!curr->is_shadow_node()) {
-                auto* node = reinterpret_cast<CdtNode*>(curr);
-                if (node->first_child() == nullptr) {
-                    break;
-                }
-                curr = node->first_child();
-            }
-            CdtHeader* p = curr->prev_as_parent();
-            if (!p) {
-                kernel_panic("drain_destruction_loop: expected parent link on head node");
-            }
-            CdtLink* next = curr->next_sibling();
-            set_first_child_of(p, next);
-            if (next) {
-                next->set_prev_parent(p);
-            }
-            curr->clear_prev();
-            curr->set_next_sibling(nullptr);
-            release_cdt_node_nonrecursive(curr);
+    RevokeBatch batch{};
+    while (drain.revoke_root.first_child() != nullptr || drain.dead_head != nullptr) {
+        // 優先順位 A: per-CPU revoke_root から Pre-order バッチ収集して解放
+        if (drain.revoke_root.first_child() != nullptr) {
+            (void)collect_preorder_revoke_batch(drain.revoke_root, batch);
+            release_revoke_batch(batch);
             continue;
         }
 
@@ -278,11 +310,16 @@ void cdt_revoke_children(CdtHeader* root) {
     if (!root) return;
     CdtLink* first = first_child_of(root);
     if (!first) return;
+    set_first_child_of(root, nullptr);
 
-    // root の直接の子リスト全体を g_revoke_root 配下へ移譲 (splice)
-    CdtLink* old_head = g_revoke_root.first_child();
-    first->set_prev_parent(g_revoke_root.cdt_header());
+    PerCpuDrainState& drain = get_cpu_local().drain;
+    CdtRoot& revoke_root = drain.revoke_root;
+
+    // root の直接の子リスト全体を per-CPU revoke_root 先頭へ切り離し連結
+    CdtLink* old_head = revoke_root.first_child();
+    first->set_prev_parent(revoke_root.cdt_header());
     if (old_head != nullptr) {
+        // drain 中の再入 revoke: 新たに切り離したリストの末尾のみ辿って連結し非再帰ループへ吸収
         CdtLink* last = first;
         while (last->next_sibling() != nullptr) {
             last = last->next_sibling();
@@ -290,10 +327,9 @@ void cdt_revoke_children(CdtHeader* root) {
         last->set_next_sibling(old_head);
         old_head->set_prev_sibling(last);
     }
-    g_revoke_root.set_first_child(first);
-    set_first_child_of(root, nullptr);
+    revoke_root.set_first_child(first);
 
-    if (!get_cpu_local().drain.in_drain) {
+    if (!drain.in_drain) {
         drain_destruction();
     }
 }

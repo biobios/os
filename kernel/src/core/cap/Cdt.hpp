@@ -688,4 +688,25 @@ struct CdtParentPtr {
     }
 };
 
+inline constexpr std::size_t REVOKE_BATCH_CAPACITY = 32;
+
+struct RevokeBatchEntry {
+    CdtLink* node{nullptr};
+    CapType  observed_type{CapType::Null};
+};
+
+struct RevokeBatch {
+    RevokeBatchEntry entries[REVOKE_BATCH_CAPACITY]{};
+    std::size_t      count{0};
+
+    bool empty() const noexcept { return count == 0; }
+    bool full() const noexcept { return count >= REVOKE_BATCH_CAPACITY; }
+    void clear() noexcept { count = 0; }
+    void push(CdtLink* node) noexcept {
+        if (count < REVOKE_BATCH_CAPACITY && node != nullptr) {
+            entries[count++] = {node, node->type()};
+        }
+    }
+};
+
 } // namespace oz
