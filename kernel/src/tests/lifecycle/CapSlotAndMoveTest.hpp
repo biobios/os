@@ -69,14 +69,19 @@ namespace oz {
 
             CdtNode tail_m(std::move(tail));
             LC_CHECK_FALSE(root.first_child() != tail_m.cdt_link() || tail_m.next_sibling() != mid.cdt_link() || tail_m.resolve_parent() != root.cdt_header());
+            LC_CHECK_FALSE(!tail_m.prev_is_parent() || tail_m.prev_as_parent() != root.cdt_header());
+            LC_CHECK_FALSE(!mid.prev_is_sibling() || mid.prev_as_sibling() != tail_m.cdt_link());
             LC_CHECK_FALSE(!tail.is_null_node());
 
             CdtNode mid_m(std::move(mid));
             LC_CHECK_FALSE(tail_m.next_sibling() != mid_m.cdt_link() || mid_m.next_sibling() != head.cdt_link() || mid_m.resolve_parent() != root.cdt_header());
+            LC_CHECK_FALSE(!mid_m.prev_is_sibling() || mid_m.prev_as_sibling() != tail_m.cdt_link());
+            LC_CHECK_FALSE(!head.prev_is_sibling() || head.prev_as_sibling() != mid_m.cdt_link());
             LC_CHECK_FALSE(!mid.is_null_node());
 
             CdtNode head_m(std::move(head));
             LC_CHECK_FALSE(mid_m.next_sibling() != head_m.cdt_link() || head_m.next_sibling() != nullptr || head_m.resolve_parent() != root.cdt_header());
+            LC_CHECK_FALSE(!head_m.prev_is_sibling() || head_m.prev_as_sibling() != mid_m.cdt_link());
             LC_CHECK_FALSE(!head.is_null_node());
         }
 
@@ -91,6 +96,8 @@ namespace oz {
             LC_CHECK_FALSE(root.first_child() != parent_m.cdt_link());
             LC_CHECK_FALSE(!parent.is_null_node() || parent.first_child() != nullptr || parent.is_linked());
             LC_CHECK_FALSE(parent_m.first_child() != c2.cdt_link() || c2.next_sibling() != c1.cdt_link());
+            LC_CHECK_FALSE(!c2.prev_is_parent() || c2.prev_as_parent() != parent_m.cdt_header());
+            LC_CHECK_FALSE(!c1.prev_is_sibling() || c1.prev_as_sibling() != c2.cdt_link());
             LC_CHECK_FALSE(c1.resolve_parent() != parent_m.cdt_header() || c2.resolve_parent() != parent_m.cdt_header());
             LC_CHECK_FALSE(!c1.is_descendant_of(parent_m) || !c2.is_descendant_of(parent_m));
 
@@ -153,6 +160,8 @@ namespace oz {
                 auto leaf2_m(std::move(leaf2));
                 LC_CHECK_FALSE(!leaf2.is_null_node() || leaf2.data() != nullptr || leaf2.is_linked());
                 LC_CHECK_FALSE(root.first_child() != leaf2_m.cdt_link() || leaf2_m.next_sibling() != leaf1.cdt_link());
+                LC_CHECK_FALSE(!leaf2_m.prev_is_parent() || leaf2_m.prev_as_parent() != root.cdt_header());
+                LC_CHECK_FALSE(!leaf1.prev_is_sibling() || leaf1.prev_as_sibling() != leaf2_m.cdt_link());
                 LC_CHECK_FALSE(leaf2_m.data() != &dev_b || dev_b.ref_count != 2);
 
                 // Self move-assignment
@@ -534,6 +543,123 @@ namespace oz {
             bound_vs.reset();
             test_ram->reset();
         }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Test 14g: PinnedCap & PinnedCapRefOf (non-CDT Tx 0 RefPtr pinning)
+    // -------------------------------------------------------------------------
+    {
+        static_assert(sizeof(PinnedCap) == 40 && alignof(PinnedCap) == 8 && __is_standard_layout(PinnedCap));
+        test_ram->reset();
+
+        // 1. Frame, CNode, SendNotification, PageTable/VSpace: zero CDT mutation + RefPtr survival
+        {
+            PciDeviceEntry dev{};
+            dev.add_ref(); // ref_count = 1
+            RefPtr<CNode> cn_ref = test_ram->retype_cnode(2);
+            RefPtr<PageTableObject> pt4_ref = test_ram->retype_pagetable(4);
+            Notification notif{};
+            LC_CHECK_FALSE(!cn_ref || !pt4_ref);
+            CNode* cn_ptr = cn_ref.get();
+            PageTableObject* pt4_ptr = pt4_ref.get();
+
+            CapSlot frame_slot = CapSlot::create<FrameData>(
+                nullptr,
+                CapRights::for_frame(SlotRights::DUPLICATE, CommRights::GRANT, ObjectRights::Memory::READ),
+                0xE2000000ULL, 2u, FRAME_FLAG_IS_DEVICE, retain_embedded(&dev)); // dev rc = 2
+            CapSlot frame_child = frame_slot.create_child<FrameData>(CapRights::ALL, 0xE2000000ULL, 1u);
+            CapSlot cn_slot = CapSlot::create<CNodeData>(
+                test_ram->children_root_ptr(), CapRights::ALL, std::move(cn_ref));
+            CapSlot sn_slot = CapSlot::create<SendNotificationData>(
+                nullptr,
+                CapRights::for_send_notification(SlotRights::DUPLICATE, CommRights::GRANT),
+                retain_embedded(&notif), 0x11ULL, 0x22ULL);
+            CapSlot vs_slot = CapSlot::create<PageTableData>(
+                test_ram->children_root_ptr(),
+                CapType::VSpace,
+                CapRights::for_pagetable(SlotRights::DUPLICATE, CommRights::GRANT, ObjectRights::PageTable::BIND_VSPACE),
+                std::move(pt4_ref));
+
+            const CdtLink* orig_first = frame_slot.cdt().first_child();
+            const bool orig_linked = frame_slot.cdt().is_linked();
+            const CdtLink* orig_next = frame_slot.cdt().next_sibling();
+
+            auto f_pin = PinnedCap::try_from(frame_slot);
+            auto cn_pin = PinnedCap::try_from(cn_slot);
+            auto sn_pin = PinnedCap::try_from(sn_slot);
+            auto vs_pin = PinnedCap::try_from(vs_slot);
+            LC_CHECK_FALSE(!f_pin || !cn_pin || !sn_pin || !vs_pin);
+
+            // CDT of source slots must be completely untouched
+            LC_CHECK_FALSE(frame_slot.cdt().first_child() != orig_first ||
+                           frame_slot.cdt().is_linked() != orig_linked ||
+                           frame_slot.cdt().next_sibling() != orig_next);
+            LC_CHECK_FALSE(dev.ref_count != 3 || cn_ptr->get_ref_count() != 2 ||
+                           notif.get_ref_count() != 3 || pt4_ptr->get_ref_count() != 2);
+
+            // PinnedCapRefOf type checks and rights forwarding
+            auto f_ref = PinnedCapRefOf<FrameData>::try_from(*f_pin);
+            auto sn_ref = PinnedCapRefOf<SendNotificationData>::try_from(*sn_pin);
+            auto vs_ref = PinnedCapRefOf<PageTableData>::try_from(*vs_pin);
+            LC_CHECK_FALSE(!f_ref || !sn_ref || !vs_ref);
+            LC_CHECK_FALSE(PinnedCapRefOf<CNodeData>::try_from(*f_pin).has_value());
+            LC_CHECK_FALSE(!f_ref->has_right(ObjectRights::Memory::READ) ||
+                           f_ref->has_right(ObjectRights::Memory::WRITE));
+            LC_CHECK_FALSE((*sn_ref)->mask[0] != 0x11ULL || (*sn_ref)->mask[1] != 0x22ULL);
+            LC_CHECK_FALSE(!vs_ref->has_right(ObjectRights::PageTable::BIND_VSPACE));
+
+            // Original slot reset keeps objects alive while PinnedCap lives
+            frame_child.reset();
+            frame_slot.reset();
+            cn_slot.reset();
+            sn_slot.reset();
+            vs_slot.reset();
+            LC_CHECK_FALSE(dev.ref_count != 2 || cn_ptr->get_ref_count() != 1 ||
+                           notif.get_ref_count() != 2 || pt4_ptr->get_ref_count() != 1);
+
+            // Move constructor and move assignment
+            PinnedCap f_moved(std::move(*f_pin));
+            LC_CHECK_FALSE(!f_pin->is_null() || !f_moved.is_valid() || dev.ref_count != 2);
+            f_moved = std::move(*cn_pin);
+            LC_CHECK_FALSE(!cn_pin->is_null() || f_moved.type() != CapType::CNode);
+            LC_CHECK_FALSE(dev.ref_count != 1 || cn_ptr->get_ref_count() != 1);
+
+            // Self move-assignment is a safe no-op
+            PinnedCap& self_pin = f_moved;
+            f_moved = static_cast<PinnedCap&&>(self_pin);
+            LC_CHECK_FALSE(f_moved.type() != CapType::CNode || cn_ptr->get_ref_count() != 1);
+
+            f_moved.reset();
+            sn_pin->reset();
+            vs_pin->reset();
+            LC_CHECK_FALSE(notif.get_ref_count() != 1);
+        }
+
+        // 2. Reject Null, Placeholder, and Bound* slots
+        {
+            CapSlot null_slot{};
+            LC_CHECK_FALSE(PinnedCap::try_from(null_slot).has_value());
+            LC_CHECK_FALSE(PinnedCap::try_from(static_cast<const CapSlot*>(nullptr)).has_value());
+
+            Thread dummy_t(0);
+            CapSlot ph = CapSlot::create<PlaceholderData>(nullptr, CapRights::ALL, &dummy_t);
+            LC_CHECK_FALSE(PinnedCap::try_from(ph).has_value());
+            ph.reset();
+
+            RefPtr<PageTableObject> pt4_ref = test_ram->retype_pagetable(4);
+            LC_CHECK_FALSE(!pt4_ref);
+            CapSlot vs_src = CapSlot::create<PageTableData>(
+                test_ram->children_root_ptr(), CapType::VSpace, CapRights::ALL, std::move(pt4_ref));
+            auto vs_ref = CapSlotRefOf<PageTableData>::try_from(vs_src);
+            LC_CHECK_FALSE(!vs_ref);
+            BoundVSpaceSlot bound_vs = PageTableData::create_bound_vspace(*vs_ref, &dummy_t);
+            LC_CHECK_FALSE(PinnedCap::try_from(bound_vs.slot()).has_value());
+            bound_vs.reset();
+            vs_src.reset();
+        }
+
+        test_ram->reset();
     }
 
 

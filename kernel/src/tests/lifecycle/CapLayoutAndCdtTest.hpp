@@ -734,6 +734,187 @@ namespace oz {
         ASSERT_NO_LOCKS_HELD();
     }
 
+    // -------------------------------------------------------------------------
+    // Test 8c: prev_tagged_ reverse-link invariants & O(1) unlink / reparenting
+    // -------------------------------------------------------------------------
+    {
+        CdtRoot root{};
+        CdtNode n1 = root.create_child_node(CapType::RamRoot);
+        CdtNode n2 = root.create_child_node(CapType::RamRoot);
+        CdtNode n3 = root.create_child_node(CapType::RamRoot);
+        // LIFO list: n3 -> n2 -> n1 -> nullptr
+        LC_CHECK_FALSE(!n3.prev_is_parent() || n3.prev_as_parent() != root.cdt_header());
+        LC_CHECK_FALSE(!n2.prev_is_sibling() || n2.prev_as_sibling() != n3.cdt_link());
+        LC_CHECK_FALSE(!n1.prev_is_sibling() || n1.prev_as_sibling() != n2.cdt_link());
+        LC_CHECK_FALSE(n3.resolve_parent() != root.cdt_header() ||
+                       n2.resolve_parent() != root.cdt_header() ||
+                       n1.resolve_parent() != root.cdt_header());
+
+        // Leaf unlink: middle (n2)
+        n2.reset();
+        LC_CHECK_FALSE(n2.is_linked() || n2.next_sibling() != nullptr);
+        LC_CHECK_FALSE(n3.next_sibling() != n1.cdt_link());
+        LC_CHECK_FALSE(!n1.prev_is_sibling() || n1.prev_as_sibling() != n3.cdt_link());
+        LC_CHECK_FALSE(n1.resolve_parent() != root.cdt_header());
+
+        // Leaf unlink: head (n3)
+        n3.reset();
+        LC_CHECK_FALSE(root.first_child() != n1.cdt_link());
+        LC_CHECK_FALSE(!n1.prev_is_parent() || n1.prev_as_parent() != root.cdt_header());
+
+        // Leaf unlink: tail/only (n1)
+        n1.reset();
+        LC_CHECK_FALSE(root.first_child() != nullptr || n1.is_linked());
+
+        // Interior node reparenting at head, middle, and tail of sibling list
+        CdtNode s_tail = root.create_child_node(CapType::RamRoot);
+        CdtNode s_mid  = root.create_child_node(CapType::RamRoot);
+        CdtNode s_head = root.create_child_node(CapType::RamRoot);
+        // Children of s_mid: m2 -> m1
+        CdtNode m1 = s_mid.create_child_node(CapType::RamRoot);
+        CdtNode m2 = s_mid.create_child_node(CapType::RamRoot);
+        // Children of s_head: h2 -> h1
+        CdtNode h1 = s_head.create_child_node(CapType::RamRoot);
+        CdtNode h2 = s_head.create_child_node(CapType::RamRoot);
+        // Children of s_tail: t2 -> t1
+        CdtNode t1 = s_tail.create_child_node(CapType::RamRoot);
+        CdtNode t2 = s_tail.create_child_node(CapType::RamRoot);
+
+        // Reparent middle: s_head -> m2 -> m1 -> s_tail
+        s_mid.reset();
+        LC_CHECK_FALSE(s_head.next_sibling() != m2.cdt_link());
+        LC_CHECK_FALSE(!m2.prev_is_sibling() || m2.prev_as_sibling() != s_head.cdt_link());
+        LC_CHECK_FALSE(!m1.prev_is_sibling() || m1.prev_as_sibling() != m2.cdt_link());
+        LC_CHECK_FALSE(m1.next_sibling() != s_tail.cdt_link());
+        LC_CHECK_FALSE(!s_tail.prev_is_sibling() || s_tail.prev_as_sibling() != m1.cdt_link());
+        LC_CHECK_FALSE(m2.resolve_parent() != root.cdt_header() ||
+                       m1.resolve_parent() != root.cdt_header() ||
+                       s_tail.resolve_parent() != root.cdt_header());
+
+        // Reparent head: h2 -> h1 -> m2 -> m1 -> s_tail
+        s_head.reset();
+        LC_CHECK_FALSE(root.first_child() != h2.cdt_link());
+        LC_CHECK_FALSE(!h2.prev_is_parent() || h2.prev_as_parent() != root.cdt_header());
+        LC_CHECK_FALSE(h1.next_sibling() != m2.cdt_link());
+        LC_CHECK_FALSE(!m2.prev_is_sibling() || m2.prev_as_sibling() != h1.cdt_link());
+
+        // Reparent tail: ... -> m1 -> t2 -> t1 -> nullptr
+        s_tail.reset();
+        LC_CHECK_FALSE(m1.next_sibling() != t2.cdt_link());
+        LC_CHECK_FALSE(!t2.prev_is_sibling() || t2.prev_as_sibling() != m1.cdt_link());
+        LC_CHECK_FALSE(t1.next_sibling() != nullptr);
+        LC_CHECK_FALSE(t1.resolve_parent() != root.cdt_header());
+
+        root.revoke_children();
+        LC_CHECK_FALSE(root.first_child() != nullptr);
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 8d: Wide tree (>3 batches) & branching Pre-order Revoke + re-entrant RamRoot drain
+    // -------------------------------------------------------------------------
+    {
+        static_assert(REVOKE_BATCH_CAPACITY == 32);
+        test_ram->reset();
+
+        // 1. Wide tree: 100 direct CapSlot children (exceeds 3 full batches of 32) + 4 PT frame shadow children
+        {
+            RefPtr<CNode> wide_cn = test_ram->retype_cnode(7); // 128 slots
+            RefPtr<PageTableObject> pt1 = test_ram->retype_pagetable(1);
+            LC_CHECK_FALSE(!wide_cn || !pt1);
+
+            CapSlot* parent = wide_cn->getSlot(0);
+            *parent = CapSlot::create<FrameData>(test_ram->children_root_ptr(), CapRights::ALL, 0x50000000u, 1u);
+
+            // 100 direct CapSlot children (slots 1..100)
+            for (std::size_t i = 1; i <= 100; ++i) {
+                auto dup = parent->derive();
+                LC_CHECK_FALSE(!dup);
+                *wide_cn->getSlot(i) = std::move(*dup);
+            }
+            // Add 4 shadow leaf children under the same parent
+            for (std::size_t idx = 0; idx < 4; ++idx) {
+                LC_CHECK_FALSE(pt1->map_frame(idx, parent, 0, MapFrameFlags::WRITABLE) != 0);
+            }
+            // Add 2-level branching grandchildren under slots 10, 45, 90
+            const std::size_t branch_bases[] = {10, 45, 90};
+            std::size_t g_slot = 101;
+            for (std::size_t b : branch_bases) {
+                for (std::size_t k = 0; k < 4; ++k) {
+                    auto g = wide_cn->getSlot(b)->derive();
+                    LC_CHECK_FALSE(!g);
+                    *wide_cn->getSlot(g_slot++) = std::move(*g);
+                }
+            }
+
+            parent->revoke_children();
+            LC_CHECK_FALSE(parent->is_null() || parent->cdt().first_child() != nullptr);
+            for (std::size_t i = 1; i < g_slot; ++i) {
+                LC_CHECK_FALSE(!wide_cn->getSlot(i)->is_null());
+            }
+            for (std::size_t idx = 0; idx < 4; ++idx) {
+                LC_CHECK_FALSE((*pt1->hw_table())[idx].isPresent());
+            }
+            const PerCpuDrainState& drain = get_cpu_local().drain;
+            LC_CHECK_FALSE(drain.in_drain || drain.revoke_root.first_child() != nullptr ||
+                           drain.dead_head != nullptr || drain.dead_tail != nullptr);
+            parent->reset();
+        }
+
+        // 2. Re-entrant revoke during drain: parent RamObject::reset() revokes a child RamObject
+        //    whose own subtree contains multiple children (absorbed non-recursively into drain.revoke_root)
+        test_ram->reset();
+        {
+            RefPtr<RamObject> parent_ram_ref = test_ram->slice(20);
+            LC_CHECK_FALSE(!parent_ram_ref);
+            RamObject* parent_ram = parent_ram_ref.get();
+            CapSlot parent_ram_cap = CapSlot::create<RamData>(
+                test_ram->children_root_ptr(),
+                CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+                std::move(parent_ram_ref));
+
+            RefPtr<RamObject> child_ram_ref = parent_ram->slice(8);
+            LC_CHECK_FALSE(!child_ram_ref);
+            RamObject* child_ram = child_ram_ref.get();
+            CapSlot child_ram_cap = CapSlot::create<RamData>(
+                parent_ram->children_root_ptr(),
+                CapRights::for_ram(SlotRights::ALL, CommRights::ALL, ObjectRights::Ram::ALL),
+                std::move(child_ram_ref));
+
+            RefPtr<Endpoint> ep1 = child_ram->retype_endpoint();
+            RefPtr<Endpoint> ep2 = child_ram->retype_endpoint();
+            LC_CHECK_FALSE(!ep1 || !ep2);
+            CapSlot ep1_slot = CapSlot::create<RecvEndpointData>(child_ram->children_root_ptr(), CapRights::ALL, std::move(ep1));
+            CapSlot ep2_slot = CapSlot::create<RecvEndpointData>(child_ram->children_root_ptr(), CapRights::ALL, std::move(ep2));
+            CapSlot ep1_dup = ep1_slot.create_child<RecvEndpointData>(CapRights::ALL, retain_embedded(ep1_slot.as<RecvEndpointData>()->endpoint.get()));
+
+            // Also attach a COPY_REVOKE ipc_send_slot whose teardown re-enters revoke_children()
+            Thread t(0);
+            Endpoint sentinel_ep;
+            CapSlot send_parent = CapSlot::create<SendEndpointData>(
+                parent_ram->children_root_ptr(), CapRights::ALL, retain_embedded(&sentinel_ep), 0ULL, 0ULL);
+            auto send_child = send_parent.derive();
+            LC_CHECK_FALSE(!send_child);
+            t.ipc_send_slot = std::move(*send_child);
+            t.ipc_has_send_cap = true;
+            t.ipc_send_flags = IPC_SEND_FLAG_AUTOREVOKE;
+            auto send_grand = t.ipc_send_slot.derive();
+            LC_CHECK_FALSE(!send_grand);
+            CapSlot grand_holder = std::move(*send_grand);
+
+            parent_ram->reset();
+            LC_CHECK_FALSE(!child_ram_cap.is_null() || !ep1_slot.is_null() || !ep2_slot.is_null() || !ep1_dup.is_null());
+            LC_CHECK_FALSE(!send_parent.is_null() || !t.ipc_send_slot.is_null() || !grand_holder.is_null());
+            LC_CHECK_FALSE(sentinel_ep.get_ref_count() != 1);
+            LC_CHECK_FALSE(parent_ram->live_child_count() != 0);
+
+            const PerCpuDrainState& drain = get_cpu_local().drain;
+            LC_CHECK_FALSE(drain.in_drain || drain.revoke_root.first_child() != nullptr ||
+                           drain.dead_head != nullptr || drain.dead_tail != nullptr);
+            parent_ram_cap.reset();
+        }
+        test_ram->reset();
+    }
+
 
     return LifecycleTestResult{};
 }
