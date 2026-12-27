@@ -42,6 +42,8 @@ target_compile_options(kernel PRIVATE
     -O2
     -Wall
     -Wextra
+    -Wthread-safety
+    -Wthread-safety-negative
     $<$<BOOL:${OZ_WERROR}>:-Werror>
     -g
     -fno-exceptions
@@ -51,6 +53,7 @@ target_compile_options(kernel PRIVATE
 
 target_compile_definitions(kernel PRIVATE
     $<$<OR:$<CONFIG:Debug>,$<CONFIG:>>:OZ_DEBUG>
+    $<$<AND:$<BOOL:${OZ_LOCKDEP}>,$<OR:$<CONFIG:Debug>,$<CONFIG:>>>:OZ_LOCKDEP>
 )
 
 target_link_libraries(kernel PRIVATE

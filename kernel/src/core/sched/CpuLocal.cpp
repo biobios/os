@@ -52,6 +52,40 @@ void switch_or_flush_address_space(CpuLocal& cpu, std::uint64_t target_cr3) {
 
 CpuLocal g_bsp_cpu_local{};
 
+void poll_remote_ipis() noexcept {
+    // Single-core no-op in Issue 0138; connected to soft IPI polling in Issue 0141.
+}
+
+#ifdef OZ_LOCKDEP
+namespace lockdep {
+
+void on_lock_acquire(LockRank rank,
+                     std::uint8_t sub_rank,
+                     std::uintptr_t addr,
+                     const char* name) noexcept {
+    LockdepViolation v = get_cpu_local().lockdep.try_acquire(rank, sub_rank, addr, name);
+    if (v != LockdepViolation::None) {
+        kernel_panic(violation_message(v));
+    }
+}
+
+void on_lock_release(std::uintptr_t addr) noexcept {
+    LockdepViolation v = get_cpu_local().lockdep.try_release(addr);
+    if (v != LockdepViolation::None) {
+        kernel_panic(violation_message(v));
+    }
+}
+
+void assert_no_locks_held() noexcept {
+    LockdepViolation v = get_cpu_local().lockdep.check_no_locks_held();
+    if (v != LockdepViolation::None) {
+        kernel_panic(violation_message(v));
+    }
+}
+
+} // namespace lockdep
+#endif
+
 [[noreturn]] void kernel_panic(const char* msg) {
     dprint("[KERNEL PANIC] ");
     dprint(msg ? msg : "unknown error");
@@ -82,6 +116,10 @@ void initCpuLocal() {
     g_bsp_cpu_local.in_idle = false;
     g_bsp_cpu_local.tlb_flush_pending = false;
     g_bsp_cpu_local.sched.reset();
+    g_bsp_cpu_local.drain.reset();
+#ifdef OZ_LOCKDEP
+    g_bsp_cpu_local.lockdep.reset();
+#endif
 
     arch::init_cpu_local_msrs(&g_bsp_cpu_local);
 }

@@ -146,11 +146,11 @@ def check_edge(src_rel: str, inc_rel: str) -> tuple[str, str | None]:
         return (layer, "arch/x86_64 may only include arch/*, utils/*, memory/*, hardware/*, or core/* (excluding core/syscall/*)")
 
     if layer == "core/cap(header)":
-        if inc_rel.startswith("core/cap/"):
+        if inc_rel.startswith(("core/cap/", "utils/")):
             return (layer, None)
         return (
             layer,
-            "core/cap/*.hpp may only include core/cap/* "
+            "core/cap/*.hpp may only include core/cap/* or utils/* "
             "(prevents concrete-object header leaks)",
         )
 

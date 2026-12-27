@@ -34,6 +34,7 @@ find_program(QEMU_EXECUTABLE qemu-system-x86_64)
 
 # Configuration options
 option(OZ_WERROR "Treat compiler warnings as errors" ON)
+option(OZ_LOCKDEP "Enable runtime lock-order verification in debug builds" ON)
 set(OVMF_PATH "/usr/share/ovmf/OVMF.fd" CACHE FILEPATH "Path to OVMF bios file")
 set(HDD_IMAGE "${CMAKE_BINARY_DIR}/hdd.img" CACHE FILEPATH "Path to output HDD image")
 set(HDD_SIZE_MB 200 CACHE STRING "Disk image size in MB")

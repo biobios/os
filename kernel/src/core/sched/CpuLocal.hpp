@@ -3,7 +3,9 @@
 #include <cstddef>
 #include "arch/x86_64/CpuContext.hpp"
 #include "arch/x86_64/TrapFrame.hpp"
+#include "core/cap/Cdt.hpp"
 #include "core/sched/SchedDomain.hpp"
+#include "utils/Lockdep.hpp"
 
 namespace oz {
 
@@ -30,6 +32,20 @@ struct PerCpuSchedState {
     }
 };
 
+struct PerCpuDrainState {
+    CdtRoot       revoke_root{};
+    ObjectHeader* dead_head{nullptr};
+    ObjectHeader* dead_tail{nullptr};
+    bool          in_drain{false};
+
+    void reset() {
+        revoke_root.set_first_child(nullptr);
+        dead_head = nullptr;
+        dead_tail = nullptr;
+        in_drain  = false;
+    }
+};
+
 struct alignas(64) CpuLocal {
     std::uint64_t    scratch_user_rsp{0};       // offset  0: syscall_entry temporary scratch
     std::uint64_t    kernel_stack_top{0};       // offset  8: single kernel stack top (16-byte aligned)
@@ -41,6 +57,10 @@ struct alignas(64) CpuLocal {
     bool             in_idle{false};            // offset 52
     bool             tlb_flush_pending{false};  // offset 53
     PerCpuSchedState sched{};                   // per-CPU scheduler execution state
+    PerCpuDrainState drain{};                   // per-CPU destruction drain queue & revoke_root
+#ifdef OZ_LOCKDEP
+    LockdepState     lockdep{};                 // per-CPU lock-order verification stack
+#endif
 };
 
 static_assert(__builtin_offsetof(CpuLocal, scratch_user_rsp) == 0);
