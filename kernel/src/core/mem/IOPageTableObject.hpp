@@ -144,7 +144,7 @@ static_assert(__is_standard_layout(IOPageTableObject::TableShadow),
               "IOPageTableObject::TableShadow must be standard-layout");
 static_assert(__is_standard_layout(IOPageTableObject::FrameShadow),
               "IOPageTableObject::FrameShadow must be standard-layout");
-static_assert(sizeof(IOPageTableObject::ShadowStorage) == 512 * 32,
+static_assert(sizeof(IOPageTableObject::ShadowStorage) == std::size_t{512} * std::size_t{32},
               "ShadowStorage must occupy exactly 16 KiB");
 
 void io_pt_shadow_release(CdtLink* link);

@@ -33,11 +33,11 @@ private:
     // - Post-boot read-only: array topology (groups_/devices_ slots, device_count_, group_count_, initialized_).
     // - Runtime-mutable: per-entry mutable state inside IommuGroupEntry/PciDeviceEntry
     //   (protected by Rank 2 object locks in Issue 0140).
-    CdtRoot         device_cdt_root_{};
     IommuGroupEntry groups_[MAX_IOMMU_GROUPS]{};
     PciDeviceEntry  devices_[MAX_PCI_DEVICES]{};
     std::size_t     device_count_{0};
     std::size_t     group_count_{0};
+    CdtRoot         device_cdt_root_{};
     bool            initialized_{false};
 };
 

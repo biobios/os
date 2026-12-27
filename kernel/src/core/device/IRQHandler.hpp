@@ -14,23 +14,29 @@ namespace oz {
 // temporarily from virtual_sched (V_IRQ) to a bound user SchedNode (S).
 class IRQHandler {
 public:
-    CdtRoot           cdt_root_{};                  // Rank 6 CDT root for this IRQHandler
-    SchedNode         virtual_sched{};              // Embedded virtual IRQ SchedNode (cumulative budget & exhaustion notif)
-    SchedDomain       domain{};                     // Embedded execution domain for this IRQ
     SendNotifSlot     irq_notif_cslot{};            // CDT-participating event Notification binding
     BoundIrqSchedSlot sched_cslot{};                // CDT-participating optional SchedNode binding
+    SchedNode         virtual_sched{};              // Embedded virtual IRQ SchedNode (cumulative budget & exhaustion notif)
     std::uint64_t     per_irq_limit_us{0};          // Per-interrupt time limit (0 = unlimited, clamped by V_IRQ.remaining_us)
+
+private:
+    using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
+    HwMaskFn         hw_mask_fn_{nullptr};
+    void*            hw_owner_ctx_{nullptr};
+    std::size_t      hw_owner_idx_{0};
+
+public:
+    CdtRoot          cdt_root_{};                   // Rank 6 CDT root for this IRQHandler
 
 private:
     mutable Spinlock state_lock_{LockRank::Rank2_ObjectState, "irq_handler_state", LockSubRank::IRQHandler};
 
-    using HwMaskFn = void (*)(void* ctx, std::size_t idx, bool masked);
-    HwMaskFn    hw_mask_fn_{nullptr};
-    void*       hw_owner_ctx_{nullptr};
-    std::size_t hw_owner_idx_{0};
+public:
+    SchedDomain      domain{};                      // Embedded execution domain for this IRQ
 
-    bool          initialized_{false};
-    bool          is_registered_{false};
+private:
+    bool             initialized_{false};
+    bool             is_registered_{false};
 
 public:
     std::uint8_t vector{0};

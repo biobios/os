@@ -84,7 +84,7 @@ static_assert(__is_standard_layout(PageTableObject::TableShadow),
               "PageTableObject::TableShadow must be standard-layout");
 static_assert(__is_standard_layout(PageTableObject::FrameShadow),
               "PageTableObject::FrameShadow must be standard-layout");
-static_assert(sizeof(PageTableObject::ShadowStorage) == 512 * 32,
+static_assert(sizeof(PageTableObject::ShadowStorage) == std::size_t{512} * std::size_t{32},
               "ShadowStorage must occupy exactly 16 KiB");
 
 using VSpace = PageTableObject;

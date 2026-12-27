@@ -491,7 +491,6 @@ bool cancel_ipc_two_phase(Thread* self, bool raw, bool allow_auto_revoke) {
             if (!self->is_ipc_blocked()) {
                 return false;
             }
-            was_notif = (self->state == ThreadState::BlockedOnNotif);
             if (self->blocking_ep && self->blocking_ep->get_ref_count() > 0) {
                 ep_pin = ref_from_this(self->blocking_ep);
             } else if (self->blocking_notif && self->blocking_notif->get_ref_count() > 0) {

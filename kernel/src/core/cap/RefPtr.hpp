@@ -195,7 +195,7 @@ public:
     constexpr FrameOwnerRef() noexcept = default;
     constexpr FrameOwnerRef(std::nullptr_t) noexcept : tagged_(0) {}
 
-    explicit FrameOwnerRef(RefPtr<RamObject> ram) noexcept {
+    explicit FrameOwnerRef(const RefPtr<RamObject>& ram) noexcept {
         if (ram) {
             RamObject* p = ram.get();
             RefTraits<RamObject>::add_ref(p);
@@ -207,7 +207,7 @@ public:
         }
     }
 
-    explicit FrameOwnerRef(RefPtr<PciDeviceEntry> dev) noexcept {
+    explicit FrameOwnerRef(const RefPtr<PciDeviceEntry>& dev) noexcept {
         if (dev) {
             PciDeviceEntry* p = dev.get();
             RefTraits<PciDeviceEntry>::add_ref(p);

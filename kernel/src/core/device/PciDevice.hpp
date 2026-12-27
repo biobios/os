@@ -39,12 +39,12 @@ struct MsiInfo {
 struct IommuGroupEntry;
 
 struct PciDeviceEntry {
-    mutable Spinlock   state_lock_{LockRank::Rank2_ObjectState, "pci_device_state", LockSubRank::PciDevice};
     BoundDeviceIrqSlot irq_cslots[MAX_DEVICE_IRQS]{};
 
     std::uintptr_t    config_virt{0};
     IommuGroupEntry*  group{nullptr};
     std::uint64_t     flr_start_tsc{0};
+    mutable Spinlock  state_lock_{LockRank::Rank2_ObjectState, "pci_device_state", LockSubRank::PciDevice};
     PciBarInfo        bars[6]{};
 
     std::atomic<std::uint32_t> ref_count{0};

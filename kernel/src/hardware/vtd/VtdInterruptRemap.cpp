@@ -93,9 +93,9 @@ void handle_fault_interrupt() {
     constexpr std::size_t MAX_BATCH_FAULTS = 32;
 
     struct CollectedFault {
+        std::uint64_t addr{0};
         std::uint16_t segment{0};
         std::uint16_t sid{0};
-        std::uint64_t addr{0};
         std::uint8_t  reason{0};
         bool          is_read{false};
     };
@@ -132,9 +132,9 @@ void handle_fault_interrupt() {
                     std::uint64_t lo = mmio_read64(u, fr_off);
                     if (batch_count < MAX_BATCH_FAULTS) {
                         batch[batch_count++] = CollectedFault{
+                            .addr = lo & ~0xFFFULL,
                             .segment = u.segment,
                             .sid = static_cast<std::uint16_t>(hi & 0xFFFFULL),
-                            .addr = lo & ~0xFFFULL,
                             .reason = static_cast<std::uint8_t>((hi >> 32) & 0xFFULL),
                             .is_read = (hi & (1ULL << 62)) != 0,
                         };
