@@ -94,14 +94,39 @@ struct IstStacks {
     std::uint64_t mc_stack_top{0};
 };
 
+inline constexpr std::size_t MAX_IOAPICS = 8;
+inline constexpr std::size_t MAX_MADT_ISOS = 32;
+
 struct CpuTopology {
     std::uint64_t lapic_phys_base{0xFEE0'0000ULL};
     std::uint32_t cpu_count{1};
     std::uint8_t  lapic_ids[MAX_CPUS]{};
 };
 
+struct MadtIoApicInfo {
+    std::uint8_t  ioapic_id{0};
+    std::uint64_t mmio_phys{0};
+    std::uint32_t gsi_base{0};
+};
+
+struct MadtIsoInfo {
+    std::uint8_t  bus_source{0};
+    std::uint8_t  irq_source{0};
+    std::uint32_t gsi{0};
+    std::uint16_t flags{0};
+};
+
+struct IoApicTopology {
+    std::size_t    ioapic_count{0};
+    MadtIoApicInfo ioapics[MAX_IOAPICS]{};
+    std::size_t    iso_count{0};
+    MadtIsoInfo    isos[MAX_MADT_ISOS]{};
+};
+
 CpuTopology parseMadtTopologyFromTable(const ACPI::MadtTable* madt, std::uint8_t bsp_lapic_id) noexcept;
 CpuTopology parseMadtTopology(const void* rsdp_virt, std::uint8_t bsp_lapic_id) noexcept;
+IoApicTopology parseMadtIoApicFromTable(const ACPI::MadtTable* madt) noexcept;
+IoApicTopology parseMadtIoApic(const void* rsdp_virt) noexcept;
 
 void initGDTR(const IstStacks& ist, std::uint32_t cpu_id = 0);
 void setKernelStackForCpu(std::uint32_t cpu_id, std::uint64_t rsp);

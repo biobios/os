@@ -193,7 +193,7 @@ int test_iommu_internal_invariants() {
     units[0].active = false;
     units[0].segment = 0;
     units[0].scope_count = 1;
-    units[0].scopes[0] = {1, 0, 2, 0, 0, 0};
+    units[0].scopes[0] = {1, 0, 0, 2, 0, 0, 0};
 
     units[1].active = true;
     units[1].include_pci_all = true;
@@ -239,6 +239,27 @@ int test_iommu_internal_invariants() {
     for (std::size_t w = 1; w < DID_BITMAP_WORDS; ++w) {
         if (used_dids[w] != 0ULL) return 12;
     }
+
+    // 4. DMAR Device Scope Type 3 (IOAPIC) lookup by EnumerationID
+    DrhdUnit ioapic_units[2]{};
+    ioapic_units[0].active = true;
+    ioapic_units[0].has_ir = false;
+    ioapic_units[0].segment = 0;
+    ioapic_units[0].scope_count = 1;
+    ioapic_units[0].scopes[0] = {3, 2, 0xF0, 0x1F, 0x07, 0, 0};
+
+    ioapic_units[1].active = true;
+    ioapic_units[1].has_ir = true;
+    ioapic_units[1].segment = 0;
+    ioapic_units[1].scope_count = 1;
+    ioapic_units[1].scopes[0] = {3, 0, 0x00, 0x1E, 0x00, 0, 0};
+
+    if (find_ioapic_source_id_in(ioapic_units, 2, 2).valid) return 13; // has_ir=false must be ignored
+    IoApicSourceId found = find_ioapic_source_id_in(ioapic_units, 2, 0);
+    if (!found.valid || found.segment != 0 || found.source_id != ((0x1EU << 3) | 0x0U)) return 14;
+    if (find_drhd_index_in(ioapic_units, 2, 0, 0x00, 0x1E, 0x00) != 1) return 15;
+    if (find_ioapic_source_id_in(ioapic_units, 2, 9).valid) return 16;
+
     return 0;
 }
 #endif

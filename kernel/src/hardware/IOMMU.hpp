@@ -41,6 +41,15 @@ std::size_t drhd_count();
 std::uintptr_t drhd_mmio_base(std::size_t idx);
 std::size_t drhd_mmio_size(std::size_t idx);
 
+struct IoApicSourceId {
+    std::uint16_t segment{0};
+    std::uint16_t source_id{0};
+    bool          valid{false};
+};
+
+// Resolve VT-d DMAR Device Scope Type 3 (IOAPIC) Source ID by MADT ioapic_id.
+IoApicSourceId find_ioapic_source_id(std::uint8_t ioapic_id) noexcept;
+
 // Move-only RAII handle for Interrupt Remapping Table Entry (IRTE).
 // Intentionally provides no release() escape hatch to prevent leaking IRTE indices.
 class UniqueIrte {

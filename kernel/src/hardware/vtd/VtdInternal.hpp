@@ -54,7 +54,8 @@ struct alignas(16) VtdEntry128 {
 static_assert(sizeof(VtdEntry128) == 16);
 
 struct DeviceScopeEntry {
-    std::uint8_t type{0}; // 1=Endpoint, 2=Sub-hierarchy
+    std::uint8_t type{0}; // 1=Endpoint, 2=Sub-hierarchy, 3=IOAPIC
+    std::uint8_t enumeration_id{0};
     std::uint8_t bus{0};
     std::uint8_t dev{0};
     std::uint8_t func{0};
@@ -221,6 +222,7 @@ extern std::uint64_t g_pending_free_did_bitmap[DID_BITMAP_WORDS] OZ_GUARDED_BY(g
 // Internal helpers in VtdInit.cpp
 int find_drhd_index_in(const DrhdUnit* units, std::size_t count,
                        std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
+IoApicSourceId find_ioapic_source_id_in(const DrhdUnit* units, std::size_t count, std::uint8_t ioapic_id) noexcept;
 DrhdUnit* find_drhd_for_device(std::uint16_t segment, std::uint8_t bus, std::uint8_t dev, std::uint8_t func);
 
 // Internal helpers in VtdInvalidation.cpp

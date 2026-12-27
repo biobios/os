@@ -148,5 +148,29 @@ struct MadtLapicAddrOverride {
     std::uint32_t LocalApicAddressHi;
 };
 static_assert(sizeof(MadtLapicAddrOverride) == 12, "MadtLapicAddrOverride must be 12 bytes with no padding");
+
+struct MadtIoApic {
+    MadtEntryHeader Header;
+    std::uint8_t IoApicId;
+    std::uint8_t Reserved;
+    std::uint32_t IoApicAddress;
+    std::uint32_t GlobalSystemInterruptBase;
+};
+static_assert(sizeof(MadtIoApic) == 12, "MadtIoApic must be 12 bytes with no padding");
+
+struct MadtInterruptSourceOverride {
+    MadtEntryHeader Header;
+    std::uint8_t BusSource;
+    std::uint8_t IrqSource;
+    std::uint16_t GsiLo;
+    std::uint16_t GsiHi;
+    std::uint16_t Flags; // [1:0]=polarity (0=bus,1=high,3=low), [3:2]=trigger (0=bus,1=edge,3=level)
+
+    std::uint32_t global_system_interrupt() const noexcept {
+        return static_cast<std::uint32_t>(GsiLo) |
+               (static_cast<std::uint32_t>(GsiHi) << 16);
+    }
+};
+static_assert(sizeof(MadtInterruptSourceOverride) == 10, "MadtInterruptSourceOverride must be 10 bytes with no padding");
 }  // namespace ACPI
 #pragma GCC diagnostic pop

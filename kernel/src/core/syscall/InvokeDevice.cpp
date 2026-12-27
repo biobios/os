@@ -1,5 +1,6 @@
 #include "core/syscall/InvocationHelpers.hpp"
 #include "core/device/DeviceManager.hpp"
+#include "core/device/IoApic.hpp"
 #include "hardware/IOMMU.hpp"
 
 namespace oz {
@@ -11,6 +12,9 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
             DeviceManager& dm = DeviceManager::instance();
             switch (op) {
                 case DeviceControlOp::GetGroupCount: {
+                    if (!dc_cap.has_right(ObjectRights::DeviceControl::ENUMERATE)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
                     return InvocationOutcome::payloadOnly(IpcPayload(
                         0,
                         static_cast<std::uint64_t>(dm.group_count()),
@@ -19,6 +23,9 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                 }
 
                 case DeviceControlOp::GetGroupDeviceCount: {
+                    if (!dc_cap.has_right(ObjectRights::DeviceControl::ENUMERATE)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
                     if (args.payload[0] > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     IommuGroupEntry* grp = dm.get_group(static_cast<std::uint32_t>(args.payload[0]));
                     if (!grp) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
@@ -26,6 +33,9 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                 }
 
                 case DeviceControlOp::GetGroupDeviceInfo: {
+                    if (!dc_cap.has_right(ObjectRights::DeviceControl::ENUMERATE)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
                     if (args.payload[0] > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     IommuGroupEntry* grp = dm.get_group(static_cast<std::uint32_t>(args.payload[0]));
                     std::uint64_t idx = args.payload[1];
@@ -46,7 +56,8 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                     auto out = resolve_invocation_output_slot(ctx, args, true);
                     if (out.tier1_err != 0) return InvocationOutcome::tier1Error(out.tier1_err);
 
-                    if (!dc_cap.has_slot_right(SlotRights::DUPLICATE)) {
+                    if (!dc_cap.has_right(ObjectRights::DeviceControl::CREATE_GROUP) ||
+                        !dc_cap.has_slot_right(SlotRights::DUPLICATE)) {
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
                     }
                     if (args.payload[0] > 0xFFFFFFFFULL) {
@@ -69,6 +80,33 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                     *out.slot = parent_slot->create_child<IommuGroupData>(
                         child_rights, retain_embedded(grp), grp->group_id);
                     return InvocationOutcome::capAttached();
+                }
+
+                case DeviceControlOp::GetLegacyIrqInfo: {
+                    if (!dc_cap.has_right(ObjectRights::DeviceControl::ENUMERATE)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
+                    const IoApicManager& ioapic = IoApicManager::instance();
+                    return InvocationOutcome::payloadOnly(IpcPayload(
+                        0,
+                        static_cast<std::uint64_t>(ioapic.ioapic_count()),
+                        static_cast<std::uint64_t>(ioapic.max_gsi_exclusive())));
+                }
+
+                case DeviceControlOp::ConfigureLegacyIrq: {
+                    auto in = resolve_invocation_input_cap(ctx, receiver, args, false);
+                    if (in.tier1_err != 0) return InvocationOutcome::tier1Error(in.tier1_err);
+                    if (!dc_cap.has_right(ObjectRights::DeviceControl::CONFIGURE_LEGACY_IRQ)) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_PERM));
+                    }
+                    if (args.payload[0] > 0xFFFFFFFFULL) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
+                    }
+                    const int res = IoApicManager::instance().configure_legacy_irq(
+                        static_cast<std::uint32_t>(args.payload[0]),
+                        args.payload[1],
+                        in.slot_ptr());
+                    return InvocationOutcome::payloadOnly(IpcPayload(res));
                 }
 
                 default:

@@ -325,6 +325,56 @@ oz::x86_64::CpuTopology oz::x86_64::parseMadtTopology(
     return parseMadtTopologyFromTable(madt, bsp_lapic_id);
 }
 
+oz::x86_64::IoApicTopology oz::x86_64::parseMadtIoApicFromTable(
+    const ACPI::MadtTable* madt) noexcept {
+    IoApicTopology topo{};
+    if (!madt || madt->SDTH.Length < sizeof(ACPI::MadtTable)) {
+        return topo;
+    }
+
+    const auto* base = reinterpret_cast<const std::uint8_t*>(madt);
+    const std::size_t total_len = madt->SDTH.Length;
+    std::size_t offset = sizeof(ACPI::MadtTable);
+
+    while (offset + sizeof(ACPI::MadtEntryHeader) <= total_len) {
+        ACPI::MadtEntryHeader hdr{};
+        __builtin_memcpy(&hdr, base + offset, sizeof(hdr));
+        if (hdr.Length < sizeof(ACPI::MadtEntryHeader) || hdr.Length > total_len - offset) {
+            break;
+        }
+        if (hdr.Type == 1 && hdr.Length >= sizeof(ACPI::MadtIoApic)) {
+            ACPI::MadtIoApic ioapic{};
+            __builtin_memcpy(&ioapic, base + offset, sizeof(ioapic));
+            if (ioapic.IoApicAddress != 0 && topo.ioapic_count < MAX_IOAPICS) {
+                topo.ioapics[topo.ioapic_count++] = MadtIoApicInfo{
+                    .ioapic_id = ioapic.IoApicId,
+                    .mmio_phys = static_cast<std::uint64_t>(ioapic.IoApicAddress),
+                    .gsi_base = ioapic.GlobalSystemInterruptBase,
+                };
+            }
+        } else if (hdr.Type == 2 && hdr.Length >= sizeof(ACPI::MadtInterruptSourceOverride)) {
+            ACPI::MadtInterruptSourceOverride iso{};
+            __builtin_memcpy(&iso, base + offset, sizeof(iso));
+            if (topo.iso_count < MAX_MADT_ISOS) {
+                topo.isos[topo.iso_count++] = MadtIsoInfo{
+                    .bus_source = iso.BusSource,
+                    .irq_source = iso.IrqSource,
+                    .gsi = iso.global_system_interrupt(),
+                    .flags = iso.Flags,
+                };
+            }
+        }
+        offset += hdr.Length;
+    }
+
+    return topo;
+}
+
+oz::x86_64::IoApicTopology oz::x86_64::parseMadtIoApic(const void* rsdp_virt) noexcept {
+    const auto* madt = ACPIUtils::findTable<ACPI::MadtTable>(rsdp_virt);
+    return parseMadtIoApicFromTable(madt);
+}
+
 std::uint8_t oz::x86_64::readIO8(std::uint16_t addr) {
     std::uint8_t value;
     __asm__ volatile(

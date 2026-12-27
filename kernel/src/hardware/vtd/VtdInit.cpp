@@ -30,7 +30,7 @@ std::uint16_t g_max_domains        = MAX_DOMAINS;
 namespace {
 
 bool scope_matches_device(const DeviceScopeEntry& s, std::uint8_t bus, std::uint8_t dev, std::uint8_t func) {
-    if (s.type == 1) {
+    if (s.type == 1 || s.type == 3) {
         return s.bus == bus && s.dev == dev && s.func == func;
     }
     if (s.type == 2) {
@@ -92,7 +92,7 @@ void parse_drhd_device_scopes(
             break;
         }
         std::size_t path_bytes = ds.Length - sizeof(ACPI::DmarDeviceScope);
-        if ((path_bytes & 1U) == 0 && path_bytes >= 2 && (ds.Type == 1 || ds.Type == 2)) {
+        if ((path_bytes & 1U) == 0 && path_bytes >= 2 && (ds.Type == 1 || ds.Type == 2 || ds.Type == 3)) {
             const std::uint8_t* path = drhd_base + off + sizeof(ACPI::DmarDeviceScope);
             std::size_t hop_count = path_bytes / 2;
             std::uint8_t cur_bus = ds.StartBusNumber;
@@ -129,6 +129,7 @@ void parse_drhd_device_scopes(
                 }
                 DeviceScopeEntry entry{};
                 entry.type = ds.Type;
+                entry.enumeration_id = ds.EnumerationID;
                 entry.bus = cur_bus;
                 entry.dev = t_dev;
                 entry.func = t_func;
@@ -336,6 +337,29 @@ DrhdUnit* find_drhd_for_device(std::uint16_t segment, std::uint8_t bus, std::uin
     return (idx >= 0) ? &g_drhds[idx] : nullptr;
 }
 
+IoApicSourceId find_ioapic_source_id_in(
+    const DrhdUnit* units, std::size_t count, std::uint8_t ioapic_id) noexcept {
+    for (std::size_t i = 0; i < count; ++i) {
+        const DrhdUnit& u = units[i];
+        if (!u.active || !u.has_ir) continue;
+        for (std::size_t s = 0; s < u.scope_count; ++s) {
+            const DeviceScopeEntry& sc = u.scopes[s];
+            if (sc.type == 3 && sc.enumeration_id == ioapic_id) {
+                const auto sid = static_cast<std::uint16_t>(
+                    (static_cast<std::uint16_t>(sc.bus) << 8) |
+                    (static_cast<std::uint16_t>(sc.dev) << 3) |
+                    static_cast<std::uint16_t>(sc.func));
+                return IoApicSourceId{
+                    .segment = u.segment,
+                    .source_id = sid,
+                    .valid = true,
+                };
+            }
+        }
+    }
+    return IoApicSourceId{};
+}
+
 } // namespace oz::iommu::detail
 
 namespace oz::iommu {
@@ -532,6 +556,13 @@ std::uintptr_t drhd_mmio_base(std::size_t idx) {
 }
 std::size_t drhd_mmio_size(std::size_t idx) {
     return (idx < g_drhd_count) ? g_drhds[idx].mmio_size : 0;
+}
+
+IoApicSourceId find_ioapic_source_id(std::uint8_t ioapic_id) noexcept {
+    if (!g_iommu_enabled) {
+        return IoApicSourceId{};
+    }
+    return find_ioapic_source_id_in(g_drhds, g_drhd_count, ioapic_id);
 }
 
 } // namespace oz::iommu

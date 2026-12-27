@@ -7,6 +7,7 @@
 #include "boot/KernelWXRemap.hpp"
 #include "boot/RootServerLoader.hpp"
 #include "core/device/DeviceManager.hpp"
+#include "core/device/IoApic.hpp"
 #include "core/device/IRQDispatch.hpp"
 #include "core/KernelUtils.hpp"
 #include "core/mem/RamObject.hpp"
@@ -72,6 +73,7 @@ void Kernel::run() {
     oz::x86_64::enableCpuProtections();
     oz::x86_64::initAPICTimer();
     boot_application_processors(platform_info_->RSDP, fm, ap_trampoline_phys);
+    oz::irq::initPerCpuHandlers(detected_cpu_count(), fm);
 
     // Probe PCI topology (ACS enable, ATS disable, BAR/MSI-X cache, BME=0) before enabling IOMMU
     DeviceManager::instance().init(platform_info_->RSDP);
@@ -87,6 +89,7 @@ void Kernel::run() {
 
     // Phase 1 IOMMU initialization (VT-d DMA translation + IRTE default-deny)
     oz::iommu::init(platform_info_->RSDP, make_boot_table_allocator(boot_ram));
+    IoApicManager::instance().init(platform_info_->RSDP);
 
     const oz_boot::BootModuleInfo* initrd_file = find_boot_module(platform_info_, "initrd.tar");
     Thread* init_thread = load_root_server_from_initrd(boot_ram, initrd_file);
