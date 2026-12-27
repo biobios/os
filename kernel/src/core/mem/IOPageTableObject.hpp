@@ -113,7 +113,7 @@ public:
     void release_domain_id_for_unbind();
 };
 
-static_assert(sizeof(IOPageTableObject) == 32, "IOPageTableObject header must be 32 bytes");
+static_assert(sizeof(IOPageTableObject) == 40, "IOPageTableObject header must be 40 bytes");
 static_assert(alignof(IOPageTableObject) >= 8, "IOPageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(IOPageTableObject), "IOPageTableObject must be non-polymorphic");
 static_assert(__is_standard_layout(IOPageTableObject::Body),

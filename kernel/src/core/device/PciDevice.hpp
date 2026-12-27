@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include "core/cap/Capability.hpp"
@@ -45,7 +46,7 @@ struct PciDeviceEntry {
     std::uint64_t     flr_start_tsc{0};
     PciBarInfo        bars[6]{};
 
-    std::uint32_t     ref_count{0};
+    std::atomic<std::uint32_t> ref_count{0};
     MsixInfo          msix{};
     std::uint32_t     raw_bars[6]{};
     iommu::UniqueIrte irte_handles[MAX_DEVICE_IRQS]{};

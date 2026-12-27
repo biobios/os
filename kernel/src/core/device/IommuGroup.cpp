@@ -36,17 +36,17 @@ void IommuGroupEntry::add_alias_bdf(std::uint16_t seg, std::uint8_t bus, std::ui
 }
 
 void IommuGroupEntry::add_ref() {
-    if (ref_count == 0xFFFFFFFFu) {
+    std::uint32_t prev = ref_count.fetch_add(1, std::impl::memory_order::relaxed);
+    if (prev == 0xFFFFFFFFu) {
         kernel_panic("IommuGroupEntry: ref_count overflow");
     }
-    ++ref_count;
 }
 
 void IommuGroupEntry::release() {
-    if (ref_count == 0) {
+    std::uint32_t prev = ref_count.fetch_sub(1, std::impl::memory_order::acq_rel);
+    if (prev == 0) {
         kernel_panic("IommuGroupEntry: ref_count underflow");
     }
-    --ref_count;
 }
 
 int IommuGroupEntry::bind_ioas(CapSlot* iopt_slot) {

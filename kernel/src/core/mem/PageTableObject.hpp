@@ -69,7 +69,7 @@ public:
     void evict_pml4_from_cr3();
 };
 
-static_assert(sizeof(PageTableObject) == 32, "PageTableObject header must be 32 bytes");
+static_assert(sizeof(PageTableObject) == 40, "PageTableObject header must be 40 bytes");
 static_assert(alignof(PageTableObject) >= 8, "PageTableObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(PageTableObject), "PageTableObject must be non-polymorphic");
 static_assert(__is_standard_layout(PageTableObject::TableBody),

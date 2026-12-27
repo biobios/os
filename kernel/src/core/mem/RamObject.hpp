@@ -11,6 +11,7 @@
 #include "core/sched/Thread.hpp"
 #include "core/Kernel.hpp"
 #include "memory/Address.hpp"
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <memory>
@@ -30,8 +31,22 @@ private:
     CdtNode     children_root_{};  // 32B: CapType::RamRoot
     PhysFrame   phys_base_{};      //  8B: 4 KiB アライン済み開始物理ページフレーム
     std::size_t total_bytes_{0};   //  8B: 総サイズ（4 KiB 倍数）
-    std::size_t front_offset_{0};  //  8B: 先頭側使用済みバイト数
-    std::size_t tail_offset_{0};   //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
+    std::size_t                front_offset_{0};      //  8B: 先頭側使用済みバイト数
+    std::size_t                tail_offset_{0};       //  8B: 末尾側境界（初期値 = total_bytes_、4 KiB 倍数）
+    std::atomic<std::uint32_t> live_child_count_{0};  //  4B: 配下生存オブジェクト数（Reset 回収待機用）
+    [[maybe_unused]] std::uint8_t pad_[4]{0};         //  4B: 明示パディング
+
+    template <typename U>
+        requires std::is_base_of_v<ObjectHeader, U>
+    RefPtr<U> attach_child_object(RefPtr<U> obj) noexcept {
+        if (!obj) return {};
+        std::uint32_t prev = live_child_count_.fetch_add(1, std::impl::memory_order::relaxed);
+        if (prev == 0xFFFFFFFFu) {
+            kernel_panic("RamObject: live_child_count overflow");
+        }
+        obj->set_owner_ram(this);
+        return obj;
+    }
 
     static constexpr bool align_up_checked(std::size_t val, std::size_t align, std::size_t& out) {
         if (align == 0 || (align & (align - 1)) != 0) return false;
@@ -61,7 +76,7 @@ private:
         void* body_virt = phys_to_virt(body_phys);
         __builtin_memset(hdr_virt, 0, sizeof(PtObj));
         __builtin_memset(body_virt, 0, body_bytes);
-        return make_ref_at<PtObj>(hdr_virt, body_phys, level);
+        return attach_child_object(make_ref_at<PtObj>(hdr_virt, body_phys, level));
     }
 
 public:
@@ -96,6 +111,15 @@ public:
     std::size_t page_count() const { return total_bytes_ / 4096ULL; }
     std::size_t front_offset() const { return front_offset_; }
     std::size_t tail_offset() const { return tail_offset_; }
+    std::uint32_t live_child_count() const noexcept {
+        return live_child_count_.load(std::impl::memory_order::acquire);
+    }
+    void on_child_destroyed() noexcept {
+        std::uint32_t prev = live_child_count_.fetch_sub(1, std::impl::memory_order::release);
+        if (prev == 0) {
+            kernel_panic("RamObject: live_child_count underflow");
+        }
+    }
 
     std::size_t remaining_bytes() const {
         return (tail_offset_ > front_offset_) ? (tail_offset_ - front_offset_) : 0;
@@ -160,31 +184,31 @@ public:
         void* arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
         __builtin_memset(hdr_virt, 0, sizeof(CNode));
         __builtin_memset(arr_virt, 0, slots_bytes);
-        return make_ref_at<CNode>(hdr_virt, size_bits, reinterpret_cast<CapSlot*>(arr_virt));
+        return attach_child_object(make_ref_at<CNode>(hdr_virt, size_bits, reinterpret_cast<CapSlot*>(arr_virt)));
     }
 
     [[nodiscard]] RefPtr<Endpoint> retype_endpoint() {
         void* mem = alloc_front(sizeof(Endpoint), alignof(Endpoint), true);
         if (!mem) return {};
-        return make_ref_at<Endpoint>(mem);
+        return attach_child_object(make_ref_at<Endpoint>(mem));
     }
 
     [[nodiscard]] RefPtr<Notification> retype_notification() {
         void* mem = alloc_front(sizeof(Notification), alignof(Notification), true);
         if (!mem) return {};
-        return make_ref_at<Notification>(mem);
+        return attach_child_object(make_ref_at<Notification>(mem));
     }
 
     [[nodiscard]] RefPtr<SchedNode> retype_sched_node() {
         void* mem = alloc_front(sizeof(SchedNode), alignof(SchedNode), true);
         if (!mem) return {};
-        return make_ref_at<SchedNode>(mem);
+        return attach_child_object(make_ref_at<SchedNode>(mem));
     }
 
     [[nodiscard]] RefPtr<Thread> retype_tcb() {
         void* mem = alloc_front(sizeof(Thread), alignof(Thread), true);
         if (!mem) return {};
-        return make_ref_at<Thread>(mem, Kernel::instance().getScheduler().allocateThreadId());
+        return attach_child_object(make_ref_at<Thread>(mem, Kernel::instance().getScheduler().allocateThreadId()));
     }
 
     [[nodiscard]] RefPtr<RamObject> slice(std::size_t req_pages) {
@@ -204,7 +228,7 @@ public:
         void* hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
         __builtin_memset(hdr_virt, 0, sizeof(RamObject));
         RefPtr<RamObject> child = make_ref_at<RamObject>(hdr_virt, child_phys, actual_pages, &children_root_);
-        return child;
+        return attach_child_object(std::move(child));
     }
 
     void reset() {
@@ -217,7 +241,7 @@ public:
         tail_offset_  = total_bytes_;
     }
 };
-static_assert(sizeof(RamObject) == 80, "RamObject must be exactly 80 bytes");
+static_assert(sizeof(RamObject) == 96, "RamObject must be exactly 96 bytes");
 static_assert(alignof(RamObject) >= 8, "RamObject must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(RamObject), "RamObject must be non-polymorphic");
 

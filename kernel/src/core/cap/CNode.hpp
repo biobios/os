@@ -14,7 +14,7 @@ class CNode : public ObjectHeader {
 private:
     CapSlot*     slots_{nullptr}; // 8 bytes: 64B アラインで確保されたスロット配列先頭
     std::uint8_t size_bits_{0};   // 1 byte: Radix k (スロット数 = 1 << size_bits_)
-    [[maybe_unused]] std::uint8_t pad_[7]{0}; // 7 bytes (計32バイト)
+    [[maybe_unused]] std::uint8_t pad_[7]{0}; // 7 bytes (計40バイト)
 
 public:
     CNode(std::uint8_t size_bits, CapSlot* slots_buf)
@@ -56,7 +56,7 @@ public:
         }
     }
 };
-static_assert(sizeof(CNode) == 32, "CNode header must be exactly 32 bytes");
+static_assert(sizeof(CNode) == 40, "CNode header must be exactly 40 bytes");
 static_assert(alignof(CNode) >= 8, "CNode must be at least 8-byte aligned");
 static_assert(!__is_polymorphic(CNode), "CNode must be non-polymorphic");
 

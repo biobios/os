@@ -1,6 +1,9 @@
 #pragma once
 
 #include <oz/CapabilityTypes.hpp>
+#include "utils/LockAnnotations.hpp"
+#include "utils/Spinlock.hpp"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -9,6 +12,8 @@
 
 namespace oz {
 
+class CapSlot;
+class RamObject;
 struct CdtHeader;
 struct CdtRoot;
 struct CdtLink;
@@ -50,59 +55,149 @@ enum class KernelObjectKind : std::uint8_t {
     IOPageTableObject = 7,
 };
 
+constexpr bool is_bound_cap_type(CapType t) noexcept {
+    switch (t) {
+        case CapType::BoundThreadVSpace:
+        case CapType::BoundThreadFaultEp:
+        case CapType::BoundThreadOwnSched:
+        case CapType::BoundSchedCallee:
+        case CapType::BoundSchedCaller:
+        case CapType::BoundSchedTcb:
+        case CapType::BoundIommuGroupIoas:
+        case CapType::BoundDeviceIrq:
+        case CapType::BoundIrqSched:
+        case CapType::BoundSendWaiter:
+        case CapType::BoundRecvWaiter:
+        case CapType::BoundNotifWaiter:
+            return true;
+        case CapType::Null:
+        case CapType::Ram:
+        case CapType::IOPort:
+        case CapType::IRQHandler:
+        case CapType::Frame:
+        case CapType::PageTable:
+        case CapType::RecvEndpoint:
+        case CapType::SendEndpoint:
+        case CapType::RecvNotification:
+        case CapType::SchedNode:
+        case CapType::TCB:
+        case CapType::VSpace:
+        case CapType::CNode:
+        case CapType::Placeholder:
+        case CapType::IOPageTable:
+        case CapType::DeviceControl:
+        case CapType::IommuGroup:
+        case CapType::Device:
+        case CapType::SendNotification:
+        case CapType::PtTableShadow:
+        case CapType::RamRoot:
+        case CapType::IoPtShadow:
+        case CapType::PtFrameShadow:
+        case CapType::CdtRoot:
+            return false;
+    }
+    return false;
+}
+
 struct ObjectHeader {
-    ObjectHeader*    next_dead_{nullptr}; // 8B: 破棄キュー次ノード（タグなし純粋ポインタ）
-    std::uint32_t    ref_count_{1};       // 4B: 参照カウント
-    KernelObjectKind kind_{};             // 1B: 生存中・破棄中とも有効なオブジェクト種別
-    [[maybe_unused]] std::uint8_t pad_[3]{0}; // 3B: 明示パディング
+    ObjectHeader*                 next_dead_{nullptr}; // 8B: 破棄キュー次ノード（タグなし純粋ポインタ）
+    RamObject*                    owner_ram_{nullptr}; // 8B: 親 RamObject（Reset 回収待機用）
+    std::atomic<std::uint32_t>    ref_count_{1};       // 4B: アトミック参照カウント
+    KernelObjectKind              kind_{};             // 1B: 生存中・破棄中とも有効なオブジェクト種別
+    [[maybe_unused]] std::uint8_t pad_[3]{0};          // 3B: 明示パディング
 
     explicit ObjectHeader(KernelObjectKind k) : kind_(k) {}
 
     KernelObjectKind kind() const { return kind_; }
+    RamObject* owner_ram() const noexcept { return owner_ram_; }
+    void set_owner_ram(RamObject* owner) noexcept { owner_ram_ = owner; }
+
     void add_ref() {
-        if (ref_count_ == 0xFFFFFFFFu) kernel_panic("ObjectHeader: ref_count overflow");
-        ++ref_count_;
+        std::uint32_t prev = ref_count_.fetch_add(1, std::impl::memory_order::relaxed);
+        if (prev == 0 || prev == 0xFFFFFFFFu) {
+            kernel_panic("ObjectHeader: ref_count invalid in add_ref");
+        }
     }
     bool release_ref() {
-        if (ref_count_ == 0) kernel_panic("ObjectHeader: ref_count underflow");
-        return --ref_count_ == 0;
+        std::uint32_t prev = ref_count_.fetch_sub(1, std::impl::memory_order::acq_rel);
+        if (prev == 0) {
+            kernel_panic("ObjectHeader: ref_count underflow");
+        }
+        return prev == 1;
     }
     void release() {
         if (release_ref()) {
             release_dead_object(this);
         }
     }
-    std::uint32_t get_ref_count() const { return ref_count_; }
+    std::uint32_t get_ref_count() const {
+        return ref_count_.load(std::impl::memory_order::relaxed);
+    }
 };
-static_assert(sizeof(ObjectHeader) == 16, "ObjectHeader must be 16 bytes");
+static_assert(sizeof(ObjectHeader) == 24, "ObjectHeader must be 24 bytes");
 
 struct alignas(8) CdtHeader {
-    std::uint64_t flags_{0};
-    //   [7:0]   CapType (PtTableShadow / RamRoot / IoPtShadow / PtFrameShadow / CdtRoot を含む)
-    //   [15:8]  reserved (未使用)
-    //   [31:16] aux (シャドウノードの pt_entry_index 0..511 等)
-    //   [63:32] CapRights (CapSlot / CapSlotOf のみ使用)
+private:
+    CapType       type_{CapType::Null}; // offset 0 (1B)
+    ByteSpinlock  lock_{};              // offset 1 (1B): R1 CapSlot lock / R6 CdtRoot lock
+    std::uint16_t aux_{0};              // offset 2 (2B): shadow pt_entry_index 等
+    std::uint32_t rights_{0};           // offset 4 (4B): CapRights raw value
 
-    std::uint64_t flags() const { return flags_; }
-    void set_flags(std::uint64_t f) { flags_ = f; }
+    friend struct CdtRoot;
+    friend struct CdtLink;
+    friend class CapSlot;
 
-    CapType type() const { return static_cast<CapType>(flags_ & 0xFFULL); }
-    void set_type(CapType t) {
-        flags_ = (flags_ & ~0xFFULL) | static_cast<std::uint8_t>(t);
+    ByteSpinlock& raw_lock() noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
+    const ByteSpinlock& raw_lock() const noexcept OZ_RETURN_CAPABILITY(lock_) { return lock_; }
+
+    void copy_metadata_from(const CdtHeader& other) noexcept {
+        type_   = other.type_;
+        aux_    = other.aux_;
+        rights_ = other.rights_;
     }
 
-    std::uint16_t aux() const {
-        return static_cast<std::uint16_t>((flags_ >> 16) & 0xFFFFULL);
-    }
-    std::size_t pt_shadow_index() const {
-        return static_cast<std::size_t>(aux());
+    void clear_metadata() noexcept {
+        type_   = CapType::Null;
+        aux_    = 0;
+        rights_ = 0;
     }
 
-    CapRights rights() const {
-        return CapRights::from_raw(static_cast<std::uint32_t>((flags_ >> 32) & 0xFFFFFFFFULL));
+    void set_metadata(CapType t, std::uint16_t aux_val, std::uint32_t rights_raw) noexcept {
+        type_   = t;
+        aux_    = aux_val;
+        rights_ = rights_raw;
     }
-    void set_rights(CapRights r) {
-        flags_ = (flags_ & 0x00000000FFFFFFFFULL) | (static_cast<std::uint64_t>(r.raw()) << 32);
+
+public:
+    constexpr CdtHeader() noexcept = default;
+    explicit constexpr CdtHeader(CapType t,
+                                 std::uint16_t aux_val = 0,
+                                 std::uint32_t rights_raw = 0) noexcept
+        : type_(t), aux_(aux_val), rights_(rights_raw) {}
+    CdtHeader(const CdtHeader&) = delete;
+    CdtHeader& operator=(const CdtHeader&) = delete;
+    CdtHeader(CdtHeader&&) = delete;
+    CdtHeader& operator=(CdtHeader&&) = delete;
+    ~CdtHeader() = default;
+
+    CapType type() const noexcept { return type_; }
+    void set_type(CapType t) noexcept { type_ = t; }
+
+    std::uint16_t aux() const noexcept { return aux_; }
+    void set_aux(std::uint16_t a) noexcept { aux_ = a; }
+    std::size_t pt_shadow_index() const noexcept {
+        return static_cast<std::size_t>(aux_);
+    }
+
+    CapRights rights() const noexcept {
+        return CapRights::from_raw(rights_);
+    }
+    void set_rights(CapRights r) noexcept {
+        rights_ = r.raw();
+    }
+
+    bool is_metadata_zero() const noexcept {
+        return type_ == CapType::Null && aux_ == 0 && rights_ == 0;
     }
 
     bool is_null_node() const { return type() == CapType::Null; }
@@ -163,11 +258,12 @@ struct alignas(8) CdtHeader {
         return false;
     }
 };
-static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 && __is_standard_layout(CdtHeader));
+static_assert(sizeof(CdtHeader) == 8 && alignof(CdtHeader) == 8 &&
+              __is_standard_layout(CdtHeader) && __is_trivially_destructible(CdtHeader));
 
 struct alignas(8) CdtRoot {
-    CdtHeader header_{static_cast<std::uint64_t>(CapType::CdtRoot)}; // offset 0 (8B)
-    CdtLink*  child_{nullptr};                                       // offset 8 (8B)
+    CdtHeader header_{CapType::CdtRoot}; // offset 0 (8B)
+    CdtLink*  child_{nullptr};           // offset 8 (8B)
 
     constexpr CdtRoot() = default;
     CdtRoot(const CdtRoot&) = delete;
@@ -179,11 +275,18 @@ struct alignas(8) CdtRoot {
     CdtHeader* cdt_header() { return &header_; }
     const CdtHeader* cdt_header() const { return &header_; }
 
+    ByteSpinlock& cdt_lock() noexcept OZ_RETURN_CAPABILITY(header_.lock_) {
+        if (!header_.is_cdt_root()) {
+            kernel_panic("CdtRoot::cdt_lock: header is not CdtRoot");
+        }
+        return header_.raw_lock();
+    }
+
     CdtLink* first_child() const { return child_; }
     void set_first_child(CdtLink* c) { child_ = c; }
 
-    [[nodiscard]] CdtNode create_child_node(std::uint64_t flags);
     [[nodiscard]] CdtNode create_child_node(CapType node_type, std::uint16_t aux_val = 0);
+    [[nodiscard]] CdtNode create_child_node(CapType node_type, CapRights rights, std::uint16_t aux_val = 0);
 
     template <typename T>
         requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
@@ -219,9 +322,6 @@ struct alignas(8) CdtLink {
         }
     }
 
-    std::uint64_t flags() const { return header_.flags(); }
-    void set_flags(std::uint64_t f) { header_.set_flags(f); }
-
     CdtHeader* parent() const { return parent_; }
     void set_parent(CdtHeader* p) { parent_ = p; }
     CdtLink* next_sibling() const { return next_sibling_; }
@@ -233,6 +333,7 @@ struct alignas(8) CdtLink {
     std::size_t pt_shadow_index() const { return header_.pt_shadow_index(); }
     CapRights rights() const { return header_.rights(); }
     void set_rights(CapRights r) { header_.set_rights(r); }
+    bool is_metadata_zero() const noexcept { return header_.is_metadata_zero(); }
 
     bool is_null_node() const { return header_.is_null_node(); }
     bool is_cdt_root() const { return header_.is_cdt_root(); }
@@ -246,13 +347,14 @@ struct alignas(8) CdtLink {
 private:
     friend struct CdtRoot;
     friend struct CdtNode;
+    friend class CapSlot;
     template <typename T>
         requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
     friend struct CdtLeaf;
     friend struct detail::CdtAccess;
 
     void clear_fields() noexcept {
-        header_.flags_ = 0;
+        header_.clear_metadata();
         parent_ = nullptr;
         next_sibling_ = nullptr;
     }
@@ -260,8 +362,11 @@ private:
     void init_internal_link(CapType node_type, std::uint16_t aux_val = 0) noexcept {
         parent_ = nullptr;
         next_sibling_ = nullptr;
-        header_.flags_ = static_cast<std::uint64_t>(node_type)
-                       | (static_cast<std::uint64_t>(aux_val) << 16);
+        header_.set_metadata(node_type, aux_val, 0);
+    }
+
+    void set_metadata(CapType node_type, CapRights rights, std::uint16_t aux_val = 0) noexcept {
+        header_.set_metadata(node_type, aux_val, rights.raw());
     }
 
     void move_link_from(CdtLink& other) noexcept;
@@ -368,19 +473,18 @@ struct alignas(8) CdtNode {
     CdtLink* first_child() const { return child_; }
     void set_first_child(CdtLink* c) { child_ = c; }
 
-    std::uint64_t flags() const { return link_.flags(); }
-    void set_flags(std::uint64_t f) { link_.set_flags(f); }
     CapType type() const { return link_.type(); }
+    bool is_metadata_zero() const noexcept { return link_.is_metadata_zero(); }
 
     bool is_ram_root() const { return link_.is_ram_root(); }
     bool is_internal_cdt_node() const { return link_.is_internal_cdt_node(); }
     bool is_null_node() const { return link_.is_null_node(); }
 
-    [[nodiscard]] static CdtNode create_rootless(std::uint64_t flags);
     [[nodiscard]] static CdtNode create_rootless(CapType node_type, std::uint16_t aux_val = 0);
+    [[nodiscard]] static CdtNode create_rootless(CapType node_type, CapRights rights, std::uint16_t aux_val = 0);
 
-    [[nodiscard]] CdtNode create_child_node(std::uint64_t flags);
     [[nodiscard]] CdtNode create_child_node(CapType node_type, std::uint16_t aux_val = 0);
+    [[nodiscard]] CdtNode create_child_node(CapType node_type, CapRights rights, std::uint16_t aux_val = 0);
 
     template <typename T>
         requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))
@@ -509,8 +613,8 @@ struct CdtParentPtr {
 
     explicit constexpr operator bool() const { return header != nullptr; }
 
-    [[nodiscard]] CdtNode create_child_node(std::uint64_t flags) const;
     [[nodiscard]] CdtNode create_child_node(CapType node_type, std::uint16_t aux_val = 0) const;
+    [[nodiscard]] CdtNode create_child_node(CapType node_type, CapRights rights, std::uint16_t aux_val = 0) const;
 
     template <typename T>
         requires (sizeof(T) <= 8 && alignof(T) <= 8 && __is_standard_layout(T))

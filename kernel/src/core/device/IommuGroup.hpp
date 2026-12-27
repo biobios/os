@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include "core/cap/Capability.hpp"
@@ -35,8 +36,8 @@ struct IommuGroupEntry {
     std::uint64_t   last_fault_addr{0};
     std::uint64_t   last_fault_info{0};
 
-    std::uint32_t   group_id{0};
-    std::uint32_t   ref_count{0};
+    std::uint32_t              group_id{0};
+    std::atomic<std::uint32_t> ref_count{0};
     std::uint16_t   segment{0};
     BdfKey          alias_bdfs[MAX_GROUP_BDFS]{};   // PCIe-to-PCI bridge alias BDFs (seg, sec_bus, 0, 0)
 

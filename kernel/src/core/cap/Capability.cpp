@@ -18,6 +18,7 @@ namespace oz {
 
 void destroy_dead_object(ObjectHeader* obj) {
     if (!obj) return;
+    RamObject* owner_ram = obj->owner_ram();
     switch (obj->kind()) {
         case KernelObjectKind::RamObject:
             std::destroy_at(static_cast<RamObject*>(obj));
@@ -43,6 +44,9 @@ void destroy_dead_object(ObjectHeader* obj) {
         case KernelObjectKind::TCB:
             std::destroy_at(static_cast<Thread*>(obj));
             break;
+    }
+    if (owner_ram) {
+        owner_ram->on_child_destroyed();
     }
 }
 
@@ -181,50 +185,6 @@ void move_slot_data(CapType type, std::byte* dst, std::byte* src) noexcept {
         case CapType::CdtRoot:
             kernel_panic("move_slot_data: internal CDT node reached CapSlot move");
     }
-}
-
-bool is_bound_cap_type(CapType t) {
-    switch (t) {
-        case CapType::BoundThreadVSpace:
-        case CapType::BoundThreadFaultEp:
-        case CapType::BoundThreadOwnSched:
-        case CapType::BoundSchedCallee:
-        case CapType::BoundSchedCaller:
-        case CapType::BoundSchedTcb:
-        case CapType::BoundIommuGroupIoas:
-        case CapType::BoundDeviceIrq:
-        case CapType::BoundIrqSched:
-        case CapType::BoundSendWaiter:
-        case CapType::BoundRecvWaiter:
-        case CapType::BoundNotifWaiter:
-            return true;
-        case CapType::Null:
-        case CapType::Ram:
-        case CapType::IOPort:
-        case CapType::IRQHandler:
-        case CapType::Frame:
-        case CapType::PageTable:
-        case CapType::RecvEndpoint:
-        case CapType::SendEndpoint:
-        case CapType::RecvNotification:
-        case CapType::SchedNode:
-        case CapType::TCB:
-        case CapType::VSpace:
-        case CapType::CNode:
-        case CapType::Placeholder:
-        case CapType::IOPageTable:
-        case CapType::DeviceControl:
-        case CapType::IommuGroup:
-        case CapType::Device:
-        case CapType::SendNotification:
-        case CapType::PtTableShadow:
-        case CapType::RamRoot:
-        case CapType::IoPtShadow:
-        case CapType::PtFrameShadow:
-        case CapType::CdtRoot:
-            return false;
-    }
-    return false;
 }
 
 std::optional<CapSlot> make_optional_slot(CapSlot&& slot) {

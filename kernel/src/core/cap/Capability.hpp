@@ -16,11 +16,6 @@
 
 namespace oz {
 
-constexpr std::uint64_t make_cap_header_flags(CapType t, CapRights r) noexcept {
-    return static_cast<std::uint64_t>(static_cast<std::uint8_t>(t))
-         | (static_cast<std::uint64_t>(r.raw()) << 32);
-}
-
 // 汎用 Capability スロット（64B, CdtNode コンポジション）
 class alignas(64) CapSlot {
 private:
@@ -36,6 +31,14 @@ public:
     ~CapSlot() { reset(); }
 
     const CdtNode& cdt() const { return cdt_; }
+
+    // Rank 1 スロット単位ロック（内部バインド CSlot・内部 CDT ノードでは使用禁止）
+    ByteSpinlock& slot_lock() noexcept OZ_RETURN_CAPABILITY(cdt_.link_.header_.lock_) {
+        if (cdt_.is_internal_cdt_node() || is_bound_cap_type(type())) {
+            kernel_panic("CapSlot::slot_lock: forbidden on internal or bound slot");
+        }
+        return cdt_.link_.header_.raw_lock();
+    }
 
     // CDT 変更操作の安全なラッパー（非 const CdtNode& は外部非公開）
     void revoke_children() { cdt_.revoke_children(); }
@@ -58,8 +61,9 @@ public:
         }
         CapSlot slot{};
         std::construct_at(reinterpret_cast<DataType*>(slot.data_), std::forward<Args>(args)...);
-        const std::uint64_t hdr_flags = make_cap_header_flags(explicit_type, rights);
-        slot.cdt_ = parent ? parent.create_child_node(hdr_flags) : CdtNode::create_rootless(hdr_flags);
+        slot.cdt_ = parent
+            ? parent.create_child_node(explicit_type, rights)
+            : CdtNode::create_rootless(explicit_type, rights);
         return slot;
     }
 
@@ -109,7 +113,7 @@ public:
     bool is_null() const { return type() == CapType::Null; }
     bool is_valid() const { return !is_null(); }
     bool is_clean_null() const {
-        return is_null() && cdt_.flags() == 0 &&
+        return is_null() && cdt_.is_metadata_zero() &&
                cdt_.parent() == nullptr && cdt_.first_child() == nullptr && cdt_.next_sibling() == nullptr;
     }
 

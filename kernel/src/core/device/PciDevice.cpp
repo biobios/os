@@ -140,18 +140,18 @@ void configure_pcie_acs_and_ats(PciDeviceEntry& e, bool panic_on_violation) {
 }
 
 void PciDeviceEntry::add_ref() {
-    if (ref_count == 0xFFFFFFFFu) {
+    std::uint32_t prev = ref_count.fetch_add(1, std::impl::memory_order::relaxed);
+    if (prev == 0xFFFFFFFFu) {
         kernel_panic("PciDeviceEntry: ref_count overflow");
     }
-    ++ref_count;
     if (group) group->add_ref();
 }
 
 void PciDeviceEntry::release() {
-    if (ref_count == 0) {
+    std::uint32_t prev = ref_count.fetch_sub(1, std::impl::memory_order::acq_rel);
+    if (prev == 0) {
         kernel_panic("PciDeviceEntry: ref_count underflow");
     }
-    --ref_count;
     if (group) group->release();
 }
 

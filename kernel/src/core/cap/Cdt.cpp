@@ -1,17 +1,16 @@
 #include "core/cap/Cdt.hpp"
+#include "core/sched/CpuLocal.hpp"
+#include "utils/Lockdep.hpp"
 
 namespace oz {
 
 // SMP classification (runtime-mutable, single-core BSP in Issue 0125):
-// - g_dead_head / g_dead_tail / g_in_drain: move to CpuLocal per-CPU drain state (Issue 0138).
 // - g_revoke_root: move to per-CPU + pre-order revoke (Issue 0139).
-static CdtRoot       g_revoke_root{};
-static ObjectHeader* g_dead_head = nullptr;
-static ObjectHeader* g_dead_tail = nullptr;
-static bool          g_in_drain  = false;
+// - dead_head / dead_tail / in_drain: migrated to CpuLocal::drain (Issue 0138).
+static CdtRoot g_revoke_root{};
 
 bool is_in_destruction_drain() {
-    return g_in_drain;
+    return get_cpu_local().drain.in_drain;
 }
 
 namespace {
@@ -30,8 +29,7 @@ inline void set_first_child_of(CdtHeader* parent, CdtLink* child) {
     }
 }
 
-void validate_node_factory_flags(std::uint64_t flags) {
-    CapType t = static_cast<CapType>(flags & 0xFFULL);
+void validate_node_factory_type(CapType t) {
     if (t == CapType::Null || t == CapType::CdtRoot ||
         t == CapType::PtTableShadow || t == CapType::PtFrameShadow || t == CapType::IoPtShadow) {
         kernel_panic("CdtNode: invalid CapType for node factory");
@@ -40,21 +38,23 @@ void validate_node_factory_flags(std::uint64_t flags) {
 
 void enqueue_dead_object(ObjectHeader* obj) {
     if (!obj) return;
+    PerCpuDrainState& drain = get_cpu_local().drain;
     obj->next_dead_ = nullptr;
-    if (g_dead_tail) {
-        g_dead_tail->next_dead_ = obj;
+    if (drain.dead_tail) {
+        drain.dead_tail->next_dead_ = obj;
     } else {
-        g_dead_head = obj;
+        drain.dead_head = obj;
     }
-    g_dead_tail = obj;
+    drain.dead_tail = obj;
 }
 
 ObjectHeader* pop_dead_object() {
-    ObjectHeader* obj = g_dead_head;
+    PerCpuDrainState& drain = get_cpu_local().drain;
+    ObjectHeader* obj = drain.dead_head;
     if (!obj) return nullptr;
-    g_dead_head = obj->next_dead_;
-    if (!g_dead_head) {
-        g_dead_tail = nullptr;
+    drain.dead_head = obj->next_dead_;
+    if (!drain.dead_head) {
+        drain.dead_tail = nullptr;
     }
     obj->next_dead_ = nullptr;
     return obj;
@@ -115,7 +115,8 @@ void release_cdt_node_nonrecursive(CdtLink* node) {
 }
 
 void drain_destruction_loop() {
-    while (g_revoke_root.first_child() != nullptr || g_dead_head != nullptr) {
+    PerCpuDrainState& drain = get_cpu_local().drain;
+    while (g_revoke_root.first_child() != nullptr || drain.dead_head != nullptr) {
         // 優先順位 A: g_revoke_root 配下の葉ノードを 1 つ取り出して解放
         if (CdtLink* curr = g_revoke_root.first_child()) {
             while (!curr->is_shadow_node()) {
@@ -140,10 +141,12 @@ void drain_destruction_loop() {
 }
 
 void drain_destruction() {
-    if (g_in_drain) return;
-    g_in_drain = true;
+    PerCpuDrainState& drain = get_cpu_local().drain;
+    if (drain.in_drain) return;
+    ASSERT_NO_LOCKS_HELD();
+    drain.in_drain = true;
     drain_destruction_loop();
-    g_in_drain = false;
+    drain.in_drain = false;
 }
 
 void unlink_and_reparent_cdt_node(CdtLink* target) {
@@ -230,15 +233,17 @@ void cdt_remove_and_reparent(CdtLink* target) {
 
     unlink_and_reparent_cdt_node(target);
 
-    if (g_in_drain) {
+    PerCpuDrainState& drain = get_cpu_local().drain;
+    if (drain.in_drain) {
         release_cdt_node_nonrecursive(target);
         return;
     }
 
-    g_in_drain = true;
+    ASSERT_NO_LOCKS_HELD();
+    drain.in_drain = true;
     release_cdt_node_nonrecursive(target);
     drain_destruction_loop();
-    g_in_drain = false;
+    drain.in_drain = false;
 }
 
 void cdt_revoke_children(CdtHeader* root) {
@@ -256,7 +261,7 @@ void cdt_revoke_children(CdtHeader* root) {
     g_revoke_root.set_first_child(first);
     set_first_child_of(root, nullptr);
 
-    if (!g_in_drain) {
+    if (!get_cpu_local().drain.in_drain) {
         drain_destruction();
     }
 }
@@ -266,7 +271,7 @@ void cdt_revoke_children(CdtHeader* root) {
 void release_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     enqueue_dead_object(obj);
-    if (!g_in_drain) {
+    if (!get_cpu_local().drain.in_drain) {
         drain_destruction();
     }
 }
@@ -292,7 +297,7 @@ void CdtLink::move_link_from(CdtLink& other) noexcept {
             prev->set_next_sibling(this);
         }
     }
-    header_ = other.header_;
+    header_.copy_metadata_from(other.header_);
     parent_ = other.parent_;
     next_sibling_ = other.next_sibling_;
     other.clear_fields();
@@ -324,46 +329,43 @@ void CdtNode::move_node_from(CdtNode& other) noexcept {
     }
 }
 
-CdtNode CdtNode::create_rootless(std::uint64_t flags) {
-    validate_node_factory_flags(flags);
-    CdtNode node{};
-    node.set_flags(flags);
-    return node;
-}
-
 CdtNode CdtNode::create_rootless(CapType node_type, std::uint16_t aux_val) {
-    return create_rootless(static_cast<std::uint64_t>(node_type)
-                           | (static_cast<std::uint64_t>(aux_val) << 16));
+    return create_rootless(node_type, CapRights::NONE, aux_val);
 }
 
-CdtNode CdtRoot::create_child_node(std::uint64_t flags) {
-    validate_node_factory_flags(flags);
+CdtNode CdtNode::create_rootless(CapType node_type, CapRights rights, std::uint16_t aux_val) {
+    validate_node_factory_type(node_type);
     CdtNode node{};
-    node.set_flags(flags);
-    detail::cdt_insert_child(cdt_header(), node.cdt_link());
+    node.link_.set_metadata(node_type, rights, aux_val);
     return node;
 }
 
 CdtNode CdtRoot::create_child_node(CapType node_type, std::uint16_t aux_val) {
-    return create_child_node(static_cast<std::uint64_t>(node_type)
-                             | (static_cast<std::uint64_t>(aux_val) << 16));
+    return create_child_node(node_type, CapRights::NONE, aux_val);
+}
+
+CdtNode CdtRoot::create_child_node(CapType node_type, CapRights rights, std::uint16_t aux_val) {
+    validate_node_factory_type(node_type);
+    CdtNode node{};
+    node.link_.set_metadata(node_type, rights, aux_val);
+    detail::cdt_insert_child(cdt_header(), node.cdt_link());
+    return node;
 }
 
 void CdtRoot::revoke_children() {
     detail::cdt_revoke_children(cdt_header());
 }
 
-CdtNode CdtNode::create_child_node(std::uint64_t flags) {
-    validate_node_factory_flags(flags);
-    CdtNode node{};
-    node.set_flags(flags);
-    detail::cdt_insert_child(cdt_header(), node.cdt_link());
-    return node;
+CdtNode CdtNode::create_child_node(CapType node_type, std::uint16_t aux_val) {
+    return create_child_node(node_type, CapRights::NONE, aux_val);
 }
 
-CdtNode CdtNode::create_child_node(CapType node_type, std::uint16_t aux_val) {
-    return create_child_node(static_cast<std::uint64_t>(node_type)
-                             | (static_cast<std::uint64_t>(aux_val) << 16));
+CdtNode CdtNode::create_child_node(CapType node_type, CapRights rights, std::uint16_t aux_val) {
+    validate_node_factory_type(node_type);
+    CdtNode node{};
+    node.link_.set_metadata(node_type, rights, aux_val);
+    detail::cdt_insert_child(cdt_header(), node.cdt_link());
+    return node;
 }
 
 void CdtNode::reset() {
@@ -375,19 +377,18 @@ void CdtNode::revoke_children() {
     detail::cdt_revoke_children(cdt_header());
 }
 
-CdtNode CdtParentPtr::create_child_node(std::uint64_t flags) const {
+CdtNode CdtParentPtr::create_child_node(CapType node_type, std::uint16_t aux_val) const {
+    return create_child_node(node_type, CapRights::NONE, aux_val);
+}
+
+CdtNode CdtParentPtr::create_child_node(CapType node_type, CapRights rights, std::uint16_t aux_val) const {
     if (!header) {
         kernel_panic("CdtParentPtr::create_child_node: null parent");
     }
     if (header->is_cdt_root()) {
-        return reinterpret_cast<CdtRoot*>(header)->create_child_node(flags);
+        return reinterpret_cast<CdtRoot*>(header)->create_child_node(node_type, rights, aux_val);
     }
-    return reinterpret_cast<CdtNode*>(header)->create_child_node(flags);
-}
-
-CdtNode CdtParentPtr::create_child_node(CapType node_type, std::uint16_t aux_val) const {
-    return create_child_node(static_cast<std::uint64_t>(node_type)
-                             | (static_cast<std::uint64_t>(aux_val) << 16));
+    return reinterpret_cast<CdtNode*>(header)->create_child_node(node_type, rights, aux_val);
 }
 
 } // namespace oz
