@@ -454,6 +454,39 @@ oz_add_test_initrd(vmmtest
     LIBS oz_loader oz_ipc oz_memman_protocol oz_vmm_protocol
 )
 
+# 12. inittest (Tier-1 init two-phase cold-boot & boot.cfg profile tests)
+oz_add_proc_executable(init_test_svc
+    SOURCES tests/inittest/mock_svc.cpp
+    LIBS oz_loader oz_ipc oz_init_protocol oz_sched_protocol oz_memman_protocol oz_hwman_protocol oz_vmm_protocol
+)
+oz_add_proc_executable(init_test_verifier
+    SOURCES tests/inittest/verifier.cpp src/init/boot_cfg.cpp
+    LIBS oz_loader oz_ipc oz_init_protocol oz_sched_protocol oz_memman_protocol oz_hwman_protocol oz_vmm_protocol
+)
+
+function(oz_add_inittest_initrd TARGET CFG_FILE)
+    set(PACK_DIR "${CMAKE_CURRENT_BINARY_DIR}/pack_${TARGET}")
+    add_custom_target(${TARGET}
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${PACK_DIR}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${PACK_DIR}
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:init> ${PACK_DIR}/init
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sched> ${PACK_DIR}/sched
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:memman> ${PACK_DIR}/memman
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hwman> ${PACK_DIR}/hwman
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vmm> ${PACK_DIR}/vmm
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:init_test_svc> ${PACK_DIR}/init_test_svc
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:init_test_verifier> ${PACK_DIR}/init_test_verifier
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/tests/inittest/${CFG_FILE}" ${PACK_DIR}/boot.cfg
+        COMMAND tar -cvf ${CMAKE_BINARY_DIR}/${TARGET}.tar -C ${PACK_DIR} init boot.cfg sched memman hwman vmm init_test_svc init_test_verifier
+        DEPENDS init sched memman hwman vmm init_test_svc init_test_verifier "${CMAKE_CURRENT_SOURCE_DIR}/tests/inittest/${CFG_FILE}"
+        COMMENT "Building init integration test initrd (${TARGET})"
+        VERBATIM
+    )
+endfunction()
+
+oz_add_inittest_initrd(initrd_inittest_headless boot_headless.cfg)
+oz_add_inittest_initrd(initrd_inittest_desktop  boot_desktop.cfg)
+
 # =============================================================================
 # Full Distribution InitRD Image
 # =============================================================================
