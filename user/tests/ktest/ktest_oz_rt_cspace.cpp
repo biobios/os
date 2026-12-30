@@ -683,6 +683,7 @@ void run_oz_rt_cspace_tests() {
     test_small_size_and_clamping(arena.base);
     test_sub_cspace_guard_and_revoke(arena.base);
     test_smp_concurrency(arena.base);
+    oz::ktest::restore_ktest_root_cspace();
 }
 
 REGISTER_TEST_SUITE("oz_rt_cspace", run_oz_rt_cspace_tests);

@@ -7,11 +7,21 @@
 #include "vspace_manager.hpp"
 #include "ipc.hpp"
 #include "../../src/common/ipc/io.hpp"
+#include <oz/boot_env/boot_env.hpp>
 #include <oz/Result.hpp>
 #include <new>
 #include "../common/test_harness.hpp"
 
 namespace oz::ktest {
+
+inline void restore_ktest_root_cspace() noexcept {
+    (void)oz::rt::RootCSpace::init(oz::boot_env::ROOT_CNODE_SIZE_BITS);
+    oz::boot_env::reserve_active_slots();
+    // Reserve hardcoded slots used by ktest_cap.cpp and the entire legacy allocator range.
+    oz::rt::RootCSpace::reserve_range(50, 2);
+    oz::rt::RootCSpace::reserve_range(oz::CSpaceSlotAllocator::DYNAMIC_START,
+                                      oz::CSpaceSlotAllocator::MAX_SLOTS - oz::CSpaceSlotAllocator::DYNAMIC_START);
+}
 
 [[maybe_unused]] static void print_hex(std::uint64_t val) {
     char buf[17];

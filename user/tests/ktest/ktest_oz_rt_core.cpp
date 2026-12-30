@@ -789,16 +789,6 @@ void test_smp_stress(std::uint32_t arena_base) {
     const bool arena_clean = arena_all_free(arena_base, ARENA_SLOTS);
     TEST_REPORT("OZ_RT_CORE", "SMP NotifMutex heavy contention stress", notif_smp_ok && arena_clean);
 
-    // 5c. Parallel malloc / free / calloc / realloc / aligned_alloc stress
-    HeapStressCtx hctx{};
-    hctx.iters = (cnt >= 2) ? 250 : 120;
-    const bool heap_smp_ok =
-        cores_ok &&
-        run_parallel(ap_cores, cnt, hctx, heap_stress_worker, [](HeapStressCtx* c) {
-            heap_stress_loop(c, 0);
-        });
-    TEST_REPORT("OZ_RT_CORE", "SMP parallel malloc/free/calloc/realloc/aligned_alloc stress", heap_smp_ok);
-
     // 5d. Parallel __cxa_guard_* & Once stress
     GuardStressCtx gctx{};
     bool guard_smp_ok =
@@ -813,6 +803,42 @@ void test_smp_stress(std::uint32_t arena_base) {
     TEST_REPORT("OZ_RT_CORE", "SMP parallel __cxa_guard_* static init & Once stress", guard_smp_ok);
 }
 
+void test_smp_heap_stress() {
+    std::uint32_t cnt = 0;
+    std::uint32_t bsp_id = 0;
+    if (!query_online_cpus(cnt, bsp_id)) {
+        TEST_REPORT("OZ_RT_CORE", "SMP heap stress CPU count query", false);
+        return;
+    }
+    if (cnt > MAX_TEST_CPUS) {
+        cnt = MAX_TEST_CPUS;
+    }
+
+    CpuCoreHandle ap_cores[MAX_TEST_CPUS]{};
+    bool cores_ok = true;
+    auto cc = CpuControlHandle::root();
+    for (std::uint32_t c = 1; c < cnt; ++c) {
+        auto cr = cc.create_core(c);
+        if (!cr.is_ok()) {
+            cores_ok = false;
+            break;
+        }
+        ap_cores[c] = std::move(cr.value());
+    }
+
+    // 5c. Parallel malloc / free / calloc / realloc / aligned_alloc stress.
+    // Run on the restored ktest RootCSpace so any new PT slots allocated by heap_acquire_pages
+    // come from slots 1..199 rather than a temporary LegacyArenaGuard window.
+    HeapStressCtx hctx{};
+    hctx.iters = (cnt >= 2) ? 250 : 120;
+    const bool heap_smp_ok =
+        cores_ok &&
+        run_parallel(ap_cores, cnt, hctx, heap_stress_worker, [](HeapStressCtx* c) {
+            heap_stress_loop(c, 0);
+        });
+    TEST_REPORT("OZ_RT_CORE", "SMP parallel malloc/free/calloc/realloc/aligned_alloc stress", heap_smp_ok);
+}
+
 } // namespace
 
 void run_oz_rt_core_tests() {
@@ -821,12 +847,17 @@ void run_oz_rt_core_tests() {
     test_heap_unit();
     test_cxa_guard_abi();
 
-    LegacyArenaGuard arena(ARENA_SLOTS);
-    TEST_ASSERT("OZ_RT_CORE", "Allocate isolated 64-slot arena from legacy allocator", arena.is_valid());
-    init_isolated_root_cspace(arena.base, arena.count);
+    {
+        LegacyArenaGuard arena(ARENA_SLOTS);
+        TEST_ASSERT("OZ_RT_CORE", "Allocate isolated 64-slot arena from legacy allocator", arena.is_valid());
+        init_isolated_root_cspace(arena.base, arena.count);
 
-    test_sync_primitives_single(arena.base);
-    test_smp_stress(arena.base);
+        test_sync_primitives_single(arena.base);
+        test_smp_stress(arena.base);
+    }
+
+    oz::ktest::restore_ktest_root_cspace();
+    test_smp_heap_stress();
 }
 
 REGISTER_TEST_SUITE("oz_rt_core", run_oz_rt_core_tests);
