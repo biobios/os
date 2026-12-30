@@ -212,8 +212,21 @@ oz_add_user_executable(head SOURCES src/head/main.cpp)
 # memman_legacy process (Test-only legacy Memory Manager for ptest)
 oz_add_user_executable(memman_legacy SOURCES src/memman_legacy/main.cpp)
 
-# memman process (Memory Manager)
-oz_add_user_executable(memman SOURCES src/memman/main.cpp)
+# Tier-1 memman control protocol (header-only, depends strictly on oz_ipc)
+add_library(oz_memman_protocol INTERFACE)
+target_include_directories(oz_memman_protocol INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/memman/include
+)
+target_link_libraries(oz_memman_protocol INTERFACE oz_ipc)
+
+# memman process (Tier-1 RamObject chunk pool & domain quota manager)
+oz_add_proc_executable(memman
+    SOURCES
+        src/memman/main.cpp
+        src/memman/pool.cpp
+        src/memman/domains.cpp
+    LIBS oz_memman_protocol
+)
 
 # drivman process (Device Manager)
 oz_add_user_executable(drivman SOURCES src/drivman/main.cpp)
