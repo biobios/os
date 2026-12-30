@@ -79,11 +79,20 @@ public:
     Thread* next{nullptr};              // Optional linked list pointer
     Thread* next_waiter{nullptr};       // For Notification wait queue / Endpoint wait queue
 
-    bool is_blocked() const {
-        return state == ThreadState::BlockedOnNotif ||
-               state == ThreadState::BlockedOnRecv ||
-               state == ThreadState::BlockedOnCall ||
-               state == ThreadState::BlockedOnFault;
+    static constexpr bool is_blocked_state(ThreadState s) noexcept {
+        return s == ThreadState::BlockedOnNotif ||
+               s == ThreadState::BlockedOnRecv ||
+               s == ThreadState::BlockedOnCall ||
+               s == ThreadState::BlockedOnFault;
+    }
+
+    ThreadState load_state_acquire() const noexcept {
+        return static_cast<ThreadState>(
+            __atomic_load_n(reinterpret_cast<const std::uint8_t*>(&state), __ATOMIC_ACQUIRE));
+    }
+
+    bool is_blocked() const noexcept {
+        return is_blocked_state(load_state_acquire());
     }
 
     bool is_ipc_blocked() const {
@@ -179,8 +188,8 @@ public:
         return call_leaf != nullptr ? static_cast<const Thread*>(call_leaf) : this;
     }
 
-    inline bool is_dispatchable() const {
-        return state == ThreadState::Runnable;
+    inline bool is_dispatchable() const noexcept {
+        return load_state_acquire() == ThreadState::Runnable;
     }
 
     inline void init_user_context(std::uint64_t rip, std::uint64_t user_rsp) {

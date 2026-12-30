@@ -233,7 +233,9 @@ Thread* Scheduler::unwindDomain(
             cur_caller = dom->pop_leaf(cur_caller.get());
             continue;
         }
-        if (c && c->is_dispatchable() && c->get_active_sched() == cur_caller.get()) {
+        const ThreadState c_state = c ? c->load_state_acquire() : ThreadState::Runnable;
+        const SchedNode* c_active = c ? c->get_active_sched() : nullptr;
+        if (c && c_state == ThreadState::Runnable && c_active == cur_caller.get()) {
             if (is_current) {
                 rearmLapicTimerFromCartesianRoot();
                 return c;
@@ -242,7 +244,7 @@ Thread* Scheduler::unwindDomain(
         }
 
         // Unwind past invalid parent SchedNode
-        if (c && !c->is_blocked() && c->get_active_sched() == cur_caller.get()) {
+        if (c && !Thread::is_blocked_state(c_state) && c_active == cur_caller.get()) {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
         }
 
@@ -415,7 +417,9 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
         }
 
         Thread* rb_t = rb->get_effective_thread();
-        if (rb_t && rb_t->is_dispatchable() && rb_t->get_active_sched() == rb) {
+        const ThreadState rb_state = rb_t ? rb_t->load_state_acquire() : ThreadState::Runnable;
+        const SchedNode* rb_active = rb_t ? rb_t->get_active_sched() : nullptr;
+        if (rb_t && rb_state == ThreadState::Runnable && rb_active == rb) {
             rearmLapicTimerFromCartesianRoot();
             return {rb_t};
         }
@@ -424,7 +428,7 @@ DispatchDecision Scheduler::resolveCurrentDispatch(
         UnwindReason reason = UnwindReason::Orphaned;
         if (!rb_t) {
             reason = UnwindReason::Orphaned;
-        } else if (rb_t->is_blocked() || rb_t->get_active_sched() != rb) {
+        } else if (Thread::is_blocked_state(rb_state) || rb_active != rb) {
             reason = UnwindReason::Blocked;
         } else {
             kernel_panic("Scheduler: non-dispatchable thread is not blocked");
