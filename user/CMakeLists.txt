@@ -400,6 +400,14 @@ oz_add_test_initrd(mtest
     LIBS oz_loader oz_ipc oz_memman_protocol
 )
 
+# 10. htest (Tier-1 HwMan Tests — pure Tier-0 oz_boot_env)
+oz_add_test_initrd(htest
+    BOOT_ENV
+    SOURCES tests/htest/main.cpp
+    EXTRA_BINS hwman
+    LIBS oz_loader oz_ipc oz_hwman_protocol
+)
+
 # =============================================================================
 # Full Distribution InitRD Image
 # =============================================================================
