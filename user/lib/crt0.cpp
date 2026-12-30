@@ -4,11 +4,6 @@
 #include "startup_info.hpp"
 
 extern "C" {
-    void* __dso_handle = nullptr;
-    int __cxa_atexit(void (*)(void*), void*, void*) { return 0; }
-    int __cxa_guard_acquire(long long* g) { return !*(char*)g; }
-    void __cxa_guard_release(long long* g) { *(char*)g = 1; }
-    void __cxa_guard_abort(long long*) {}
     void sys_exit(int status);
 
     // Provide a weak default implementation of oz_main so that processes

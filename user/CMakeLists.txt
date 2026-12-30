@@ -41,11 +41,12 @@ target_include_directories(oz_kproto PUBLIC
 )
 target_link_libraries(oz_kproto PUBLIC oz_sys)
 
-# Layer 3: Process runtime core (RootCSpace, OwnedCPtr, SubCSpace, sync, ...)
+# Layer 3: Process runtime core (RootCSpace, OwnedCPtr, SubCSpace, sync, cxx_rt, ...)
 add_library(oz_rt STATIC
     lib/rt/src/root_cspace.cpp
     lib/rt/src/root_cspace_default_config.cpp
     lib/rt/src/sync.cpp
+    lib/rt/src/cxx_rt.cpp
 )
 target_include_directories(oz_rt PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/rt/include

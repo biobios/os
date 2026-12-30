@@ -274,32 +274,3 @@ void operator delete[](void* ptr, std::align_val_t) noexcept { free(ptr); }
 void operator delete(void* ptr, std::size_t size, std::align_val_t) noexcept { (void)size; free(ptr); }
 void operator delete[](void* ptr, std::size_t size, std::align_val_t) noexcept { (void)size; free(ptr); }
 
-extern "C" void __cxa_pure_virtual() {
-    while (true);
-}
-
-extern "C" void* memset(void* dest, int val, std::size_t count) {
-    std::uint8_t* d = static_cast<std::uint8_t*>(dest);
-    while (count--) *d++ = val;
-    return dest;
-}
-
-extern "C" void* memcpy(void* dest, const void* src, std::size_t count) {
-    char* d = static_cast<char*>(dest);
-    const char* s = static_cast<const char*>(src);
-    while (count--) *d++ = *s++;
-    return dest;
-}
-
-extern "C" int memcmp(const void* lhs, const void* rhs, std::size_t count) {
-    const unsigned char* p1 = static_cast<const unsigned char*>(lhs);
-    const unsigned char* p2 = static_cast<const unsigned char*>(rhs);
-    while (count--) {
-        if (*p1 != *p2) {
-            return (*p1 < *p2) ? -1 : 1;
-        }
-        ++p1;
-        ++p2;
-    }
-    return 0;
-}
