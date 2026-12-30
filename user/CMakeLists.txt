@@ -35,6 +35,7 @@ add_library(oz_syscall STATIC
     lib/sys/sys_device.cpp
     lib/malloc.cpp
     lib/cspace_allocator.cpp
+    lib/smp_worker.cpp
     lib/crt0.cpp
 )
 
