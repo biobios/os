@@ -24,6 +24,14 @@ if(DEFINED ozlib_SOURCE_DIR)
     include_directories(${ozlib_SOURCE_DIR}/include)
 endif()
 
+# Layer 1: Minimal zero-dependency syscall ABI (CPtr + Call/Recv/Reply/ReplyRecv)
+add_library(oz_sys STATIC
+    lib/sys/src/ipc.cpp
+)
+target_include_directories(oz_sys PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/sys/include
+)
+
 # Legacy syscall & slot allocator compatibility library
 add_library(oz_legacy_sys STATIC
     lib/legacy/syscall.cpp
