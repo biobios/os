@@ -142,7 +142,7 @@ set(USER_COMMON_LD "${CMAKE_CURRENT_SOURCE_DIR}/common.ld")
 function(oz_add_boot_executable TARGET)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
     add_executable(${TARGET} ${ARG_SOURCES} "${USER_COMMON_LD}")
-    target_link_libraries(${TARGET} PRIVATE "-Wl,--start-group" oz_boot_env oz_rt "-Wl,--end-group" ${ARG_LIBS})
+    target_link_libraries(${TARGET} PRIVATE "-Wl,--start-group" oz_boot_env oz_rt ${ARG_LIBS} "-Wl,--end-group")
     target_link_options(${TARGET} PRIVATE "-T${USER_COMMON_LD}" "-nostdlib" "-static")
 endfunction()
 
@@ -299,11 +299,12 @@ if(NOT "${KTEST_FILTER}" STREQUAL "")
     )
 endif()
 
-# 2. stest (Scheduler & Radix-64 Notification Tests)
+# 2. stest (Scheduler & Radix-128 Notification Tests — pure Tier-0 oz_boot_env)
 oz_add_test_initrd(stest
+    BOOT_ENV
     SOURCES tests/stest/main.cpp
     EXTRA_BINS sched
-    LIBS oz_legacy_loader
+    LIBS oz_loader oz_ipc oz_sched_protocol
 )
 
 # 3. vtest (VFS & Storage Tests)

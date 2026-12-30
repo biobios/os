@@ -140,6 +140,7 @@ endfunction()
 
 add_os_test_target(ktest       initrd_ktest)
 add_os_test_target(stest       initrd_stest)
+add_os_test_target(stest-smp   initrd_stest -smp 4)
 add_os_test_target(vtest       initrd_vtest)
 add_os_test_target(guitest     initrd_guitest)
 add_os_test_target(xhcitest    initrd_xhcitest -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0)
