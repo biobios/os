@@ -20,24 +20,31 @@ add_compile_options(
     $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
 )
 
-include_directories(lib)
 if(DEFINED ozlib_SOURCE_DIR)
     include_directories(${ozlib_SOURCE_DIR}/include)
 endif()
 
-# Syscall & Slot Allocator library
-add_library(oz_syscall STATIC
-    lib/syscall.cpp
-    lib/sys/sys_cap.cpp
-    lib/sys/sys_mem.cpp
-    lib/sys/sys_ipc.cpp
-    lib/sys/sys_sched.cpp
-    lib/sys/sys_device.cpp
-    lib/malloc.cpp
+# Legacy syscall & slot allocator compatibility library
+add_library(oz_legacy_sys STATIC
+    lib/legacy/syscall.cpp
+    lib/legacy/sys_cap.cpp
+    lib/legacy/sys_mem.cpp
+    lib/legacy/sys_ipc.cpp
+    lib/legacy/sys_sched.cpp
+    lib/legacy/sys_device.cpp
     lib/cspace_allocator.cpp
+)
+target_include_directories(oz_legacy_sys PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib
+)
+
+# Legacy combined runtime/syscall compatibility library
+add_library(oz_syscall STATIC
+    lib/malloc.cpp
     lib/smp_worker.cpp
     lib/crt0.cpp
 )
+target_link_libraries(oz_syscall PUBLIC oz_legacy_sys)
 
 # Common font asset library
 add_library(oz_font STATIC
@@ -50,7 +57,7 @@ set(USER_COMMON_LD "${CMAKE_CURRENT_SOURCE_DIR}/common.ld")
 function(oz_add_user_executable TARGET)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
     add_executable(${TARGET} ${ARG_SOURCES} "${USER_COMMON_LD}")
-    target_link_libraries(${TARGET} PRIVATE oz_syscall ${ARG_LIBS})
+    target_link_libraries(${TARGET} PRIVATE oz_syscall oz_legacy_sys oz_syscall ${ARG_LIBS})
     target_link_options(${TARGET} PRIVATE "-T${USER_COMMON_LD}" "-nostdlib" "-static")
 endfunction()
 
