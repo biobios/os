@@ -110,6 +110,13 @@ target_include_directories(oz_legacy_loader INTERFACE
 )
 target_link_libraries(oz_legacy_loader INTERFACE oz_legacy_sys)
 
+# Legacy header-only IPC & ring buffer helpers isolated from common lib/
+add_library(oz_legacy_ipc INTERFACE)
+target_include_directories(oz_legacy_ipc INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/legacy_ipc/include
+)
+target_link_libraries(oz_legacy_ipc INTERFACE oz_legacy_sys)
+
 # Legacy combined runtime/syscall compatibility library
 add_library(oz_syscall STATIC
     lib/legacy/legacy_heap_backend.cpp
@@ -159,18 +166,19 @@ oz_add_user_executable(console SOURCES src/console/main.cpp)
 # vfs process
 oz_add_user_executable(vfs
     SOURCES src/vfs/main.cpp src/vfs/VFS.cpp src/vfs/FAT32.cpp src/vfs/BufferCache.cpp
-    LIBS ozstd
+    LIBS ozstd oz_legacy_ipc
 )
 
 # ahci process
 oz_add_user_executable(ahci
     SOURCES src/ahci/main.cpp src/ahci/AHCI.cpp
-    LIBS ozstd
+    LIBS ozstd oz_legacy_ipc
 )
 
 # xhci process (USB host controller + keyboard driver)
 oz_add_user_executable(xhci
     SOURCES src/xhci/main.cpp src/xhci/xHCIDriver.cpp src/xhci/HIDKeyboard.cpp
+    LIBS oz_legacy_ipc
 )
 
 # display process (Display server / GUI compositor)
@@ -206,7 +214,7 @@ oz_add_user_executable(procman SOURCES src/procman/main.cpp LIBS oz_legacy_loade
 # wm process (Tiling Window Manager)
 oz_add_user_executable(wm
     SOURCES src/wm/main.cpp
-    LIBS oz_font
+    LIBS oz_font oz_legacy_ipc
 )
 
 # sched process (User-space Scheduler Daemon)
@@ -262,7 +270,7 @@ oz_add_test_initrd(ktest
         tests/ktest/ktest_oz_rt_cspace.cpp
         tests/ktest/ktest_oz_rt_core.cpp
         tests/ktest/ktest_oz_boot_env.cpp
-    LIBS oz_legacy_sys
+    LIBS oz_legacy_sys oz_legacy_ipc
 )
 if(NOT "${KTEST_FILTER}" STREQUAL "")
     set_source_files_properties(tests/ktest/main.cpp PROPERTIES

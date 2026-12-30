@@ -1,4 +1,5 @@
 #include "ktest_helpers.hpp"
+#include "ipc.hpp"
 #include <oz/BootInfo.hpp>
 #include <oz/ELF.hpp>
 

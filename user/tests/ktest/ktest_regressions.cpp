@@ -1,4 +1,5 @@
 #include "ktest_helpers.hpp"
+#include "ipc.hpp"
 
 namespace oz::ktest {
 namespace {

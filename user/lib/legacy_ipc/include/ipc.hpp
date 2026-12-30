@@ -15,7 +15,7 @@
 #include <atomic>
 #include <utility>
 
-namespace oz::ipc {
+namespace oz::legacy_ipc {
 
 // 低レベル IPC 実行ヘルパー (9レジスタ統合プリミティブ)
 using IpcRegisterState = oz::IpcRegs;
@@ -680,4 +680,8 @@ public:
     }
 };
 
+} // namespace oz::legacy_ipc
+
+namespace oz::ipc {
+using namespace oz::legacy_ipc;
 } // namespace oz::ipc
