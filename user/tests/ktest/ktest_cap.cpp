@@ -454,6 +454,76 @@ static void run_capability_semantics_tests() {
         TEST_REPORT("KTEST", "Derive: RAM rights attenuation (RETYPE works, RESET denied)", ok);
     }
 
+    // (c2) RamOp::Retype grants SlotRights::REVOKE on fresh objects while preserving CommRights
+    //      attenuation and keeping RamOp::Slice non-escalating.
+    {
+        std::uint32_t ram_parent = oz::sys_ram_slice(oz::CAP_RAM, 8);
+        std::uint32_t ram_restricted = oz::g_slot_allocator.allocate_one();
+        clear_slot(ram_restricted);
+        auto restricted_rights = oz::CapRights::for_ram(
+            oz::SlotRights::DUPLICATE,
+            oz::CommRights::GRANT,
+            oz::ObjectRights::Ram::RETYPE | oz::ObjectRights::Ram::SLICE);
+        int derive_res = (ram_parent != oz::INVALID_CAP_ID)
+            ? oz::sys_cap_derive(ram_parent, ram_parent, ram_restricted,
+                                 static_cast<std::uint32_t>(restricted_rights.raw()))
+            : -1;
+
+        std::uint32_t sliced_child = (derive_res == 0) ? oz::sys_ram_slice(ram_restricted, 1) : oz::INVALID_CAP_ID;
+        CapInfo sliced_info{};
+        bool slice_no_escalation = false;
+        if (sliced_child != oz::INVALID_CAP_ID && oz::sys_cap_identify(sliced_child, &sliced_info) == 0) {
+            auto sr = oz::CapRights::from_raw(sliced_info.rights);
+            slice_no_escalation = !sr.has(oz::SlotRights::REVOKE) &&
+                                  !sr.has_object(oz::ObjectRights::Ram::RESET) &&
+                                  sr.has(oz::SlotRights::DUPLICATE) &&
+                                  sr.has(oz::CommRights::GRANT) &&
+                                  !sr.has(oz::CommRights::GRANT_REPLY);
+        }
+
+        std::uint32_t recv_ep = (derive_res == 0)
+            ? oz::sys_ram_retype(ram_restricted, oz::CapType::RecvEndpoint, 0)
+            : oz::INVALID_CAP_ID;
+        CapInfo recv_info{};
+        std::uint32_t send_ep = oz::g_slot_allocator.allocate_one();
+        clear_slot(send_ep);
+        bool recv_ok = false;
+        if (recv_ep != oz::INVALID_CAP_ID && oz::sys_cap_identify(recv_ep, &recv_info) == 0) {
+            auto rr = oz::CapRights::from_raw(recv_info.rights);
+            auto send_rights = oz::CapRights::for_endpoint(
+                oz::SlotRights::DUPLICATE | oz::SlotRights::REVOKE, oz::CommRights::GRANT);
+            recv_ok = rr.has(oz::SlotRights::REVOKE) &&
+                      rr.has(oz::SlotRights::DUPLICATE) &&
+                      rr.has(oz::CommRights::GRANT) &&
+                      !rr.has(oz::CommRights::GRANT_REPLY) &&
+                      (oz::sys_recv_endpoint_create_sender(recv_ep, send_ep, send_rights, 0x42) == 0);
+        }
+
+        std::uint32_t sched_node = (derive_res == 0)
+            ? oz::sys_ram_retype(ram_restricted, oz::CapType::SchedNode, 0)
+            : oz::INVALID_CAP_ID;
+        CapInfo sched_info{};
+        bool sched_ok = false;
+        if (sched_node != oz::INVALID_CAP_ID && oz::sys_cap_identify(sched_node, &sched_info) == 0) {
+            auto snr = oz::CapRights::from_raw(sched_info.rights);
+            sched_ok = snr.has(oz::SlotRights::REVOKE) &&
+                       snr.has(oz::SlotRights::DUPLICATE) &&
+                       snr.has(oz::CommRights::GRANT) &&
+                       !snr.has(oz::CommRights::GRANT_REPLY);
+        }
+
+        oz::sys_cap_delete(send_ep);
+        if (recv_ep != oz::INVALID_CAP_ID) oz::sys_cap_delete(recv_ep);
+        if (sched_node != oz::INVALID_CAP_ID) oz::sys_cap_delete(sched_node);
+        if (sliced_child != oz::INVALID_CAP_ID) oz::sys_cap_delete(sliced_child);
+        oz::sys_cap_delete(ram_restricted);
+        if (ram_parent != oz::INVALID_CAP_ID) oz::sys_cap_delete(ram_parent);
+
+        TEST_REPORT("KTEST",
+                    "Retype: Fresh objects gain SlotRights::REVOKE while preserving CommRights and Slice non-escalation",
+                    derive_res == 0 && slice_no_escalation && recv_ok && sched_ok);
+    }
+
     // (d) Badge rejection on non-badge object (Frame)
     {
         std::uint32_t f = oz::sys_frame_alloc(oz::CAP_RAM, 1);

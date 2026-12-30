@@ -139,7 +139,11 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
             std::uint64_t arg = args.payload[1];
 
             CapRights parent_r = ram_cap.rights();
-            CapRights child_rights = CapRights::from_parts(parent_r.slot, parent_r.comm, CapRights::ALL.object);
+            // Newly retyped objects are fresh objects owned by the caller (not the parent Ram slot's
+            // lifecycle), so grant SlotRights::REVOKE on the created object while preserving parent
+            // SlotRights::DUPLICATE / CommRights attenuation.
+            CapRights child_rights =
+                CapRights::from_parts(parent_r.slot | SlotRights::REVOKE, parent_r.comm, CapRights::ALL.object);
 
             switch (type) {
                 case CapType::Frame: {
