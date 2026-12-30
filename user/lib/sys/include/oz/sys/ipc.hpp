@@ -38,6 +38,7 @@ struct Incoming {
 [[nodiscard]] Result<Incoming> reply_recv(CPtr ep,
                                           const Message& reply_msg,
                                           CPtr recv_slot = CPTR_NULL,
-                                          bool nonblock = false) noexcept;
+                                          bool nonblock = false,
+                                          bool* out_reply_completed = nullptr) noexcept;
 
 } // namespace oz::sys

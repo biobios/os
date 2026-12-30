@@ -54,6 +54,13 @@ target_include_directories(oz_rt PUBLIC
 )
 target_link_libraries(oz_rt PUBLIC oz_kproto)
 
+# Minimal protocol-agnostic IPC helpers (depends strictly on oz_sys + oz_rt)
+add_library(oz_ipc INTERFACE)
+target_include_directories(oz_ipc INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/ipc/include
+)
+target_link_libraries(oz_ipc INTERFACE oz_sys oz_rt)
+
 # Startup environments (Layer 3b)
 add_library(oz_boot_env STATIC
     lib/boot_env/src/boot_env.cpp

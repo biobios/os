@@ -132,7 +132,8 @@ Result<void> reply(const Message& msg) noexcept {
 Result<Incoming> reply_recv(CPtr ep,
                             const Message& reply_msg,
                             CPtr recv_slot,
-                            bool nonblock) noexcept {
+                            bool nonblock,
+                            bool* out_reply_completed) noexcept {
     RawIpcRegs regs{
         .rax = pack_ipc_ctrl(Syscall::ReplyRecv, nonblock, reply_msg.cap_mode),
         .rdi = ep.raw,
@@ -149,9 +150,15 @@ Result<Incoming> reply_recv(CPtr ep,
 
     const auto raw_rax = static_cast<std::int64_t>(regs.rax);
     if (raw_rax < 0) {
+        if (out_reply_completed != nullptr) {
+            *out_reply_completed = is_reply_completed_error(raw_rax);
+        }
         return to_oz_error(raw_rax);
     }
 
+    if (out_reply_completed != nullptr) {
+        *out_reply_completed = true;
+    }
     return Incoming{
         .badge   = regs.rdi,
         .data    = {regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9, regs.r12},
