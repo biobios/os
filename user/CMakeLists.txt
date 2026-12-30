@@ -54,6 +54,39 @@ target_include_directories(oz_rt PUBLIC
 )
 target_link_libraries(oz_rt PUBLIC oz_kproto)
 
+# Startup environments (Layer 3b)
+add_library(oz_boot_env STATIC
+    lib/boot_env/src/boot_env.cpp
+    lib/boot_env/src/heap.cpp
+    lib/boot_env/src/crt0.cpp
+)
+target_include_directories(oz_boot_env PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/boot_env/include
+)
+target_link_libraries(oz_boot_env PUBLIC oz_rt)
+
+add_library(oz_proc_env_headers INTERFACE)
+target_include_directories(oz_proc_env_headers INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/proc_env/include
+)
+target_link_libraries(oz_proc_env_headers INTERFACE oz_rt)
+
+add_library(oz_proc_env STATIC
+    lib/proc_env/src/proc_env.cpp
+    lib/proc_env/src/heap.cpp
+    lib/proc_env/src/crt0.cpp
+)
+target_link_libraries(oz_proc_env PUBLIC oz_proc_env_headers oz_rt)
+
+# Loader library (TAR / ELF / Manifest v2 / process spawning)
+add_library(oz_loader STATIC
+    lib/loader/src/loader.cpp
+)
+target_include_directories(oz_loader PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/loader/include
+)
+target_link_libraries(oz_loader PUBLIC oz_proc_env_headers oz_rt)
+
 # Legacy syscall & slot allocator compatibility library
 add_library(oz_legacy_sys STATIC
     lib/legacy/syscall.cpp
@@ -63,16 +96,23 @@ add_library(oz_legacy_sys STATIC
     lib/legacy/sys_sched.cpp
     lib/legacy/sys_device.cpp
     lib/cspace_allocator.cpp
+    lib/smp_worker.cpp
 )
 target_include_directories(oz_legacy_sys PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/lib
 )
 target_link_libraries(oz_legacy_sys PUBLIC oz_rt)
 
+# Legacy header-only loader isolated from common lib/
+add_library(oz_legacy_loader INTERFACE)
+target_include_directories(oz_legacy_loader INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/legacy_loader/include
+)
+target_link_libraries(oz_legacy_loader INTERFACE oz_legacy_sys)
+
 # Legacy combined runtime/syscall compatibility library
 add_library(oz_syscall STATIC
     lib/legacy/legacy_heap_backend.cpp
-    lib/smp_worker.cpp
     lib/crt0.cpp
 )
 target_link_libraries(oz_syscall PUBLIC oz_rt oz_legacy_sys)
@@ -82,8 +122,22 @@ add_library(oz_font STATIC
     ${CMAKE_SOURCE_DIR}/common/src/Font.cpp
 )
 
-# Common user-space linker script and target helper
+# Common user-space linker script and target helpers
 set(USER_COMMON_LD "${CMAKE_CURRENT_SOURCE_DIR}/common.ld")
+
+function(oz_add_boot_executable TARGET)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
+    add_executable(${TARGET} ${ARG_SOURCES} "${USER_COMMON_LD}")
+    target_link_libraries(${TARGET} PRIVATE "-Wl,--start-group" oz_boot_env oz_rt "-Wl,--end-group" ${ARG_LIBS})
+    target_link_options(${TARGET} PRIVATE "-T${USER_COMMON_LD}" "-nostdlib" "-static")
+endfunction()
+
+function(oz_add_proc_executable TARGET)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
+    add_executable(${TARGET} ${ARG_SOURCES} "${USER_COMMON_LD}")
+    target_link_libraries(${TARGET} PRIVATE "-Wl,--start-group" oz_proc_env oz_rt "-Wl,--end-group" ${ARG_LIBS})
+    target_link_options(${TARGET} PRIVATE "-T${USER_COMMON_LD}" "-nostdlib" "-static")
+endfunction()
 
 function(oz_add_user_executable TARGET)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
@@ -97,7 +151,7 @@ endfunction()
 # =============================================================================
 
 # init process
-oz_add_user_executable(init SOURCES src/init/main.cpp)
+oz_add_user_executable(init SOURCES src/init/main.cpp LIBS oz_legacy_loader)
 
 # console process
 oz_add_user_executable(console SOURCES src/console/main.cpp)
@@ -147,7 +201,7 @@ oz_add_user_executable(memman SOURCES src/memman/main.cpp)
 oz_add_user_executable(drivman SOURCES src/drivman/main.cpp)
 
 # procman process (Process Manager)
-oz_add_user_executable(procman SOURCES src/procman/main.cpp)
+oz_add_user_executable(procman SOURCES src/procman/main.cpp LIBS oz_legacy_loader)
 
 # wm process (Tiling Window Manager)
 oz_add_user_executable(wm
@@ -163,8 +217,12 @@ oz_add_user_executable(sched SOURCES src/sched/main.cpp)
 # =============================================================================
 
 function(oz_add_test_initrd NAME)
-    cmake_parse_arguments(ARG "" "" "SOURCES;EXTRA_BINS" ${ARGN})
-    oz_add_user_executable(${NAME} SOURCES ${ARG_SOURCES})
+    cmake_parse_arguments(ARG "BOOT_ENV" "" "SOURCES;EXTRA_BINS;LIBS" ${ARGN})
+    if(ARG_BOOT_ENV)
+        oz_add_boot_executable(${NAME} SOURCES ${ARG_SOURCES} LIBS ${ARG_LIBS})
+    else()
+        oz_add_user_executable(${NAME} SOURCES ${ARG_SOURCES} LIBS ${ARG_LIBS})
+    endif()
     set(PACK_DIR "${CMAKE_CURRENT_BINARY_DIR}/pack_${NAME}")
     set(COPY_CMDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${NAME}> ${PACK_DIR}/init)
     set(TAR_FILES init)
@@ -185,8 +243,9 @@ function(oz_add_test_initrd NAME)
     )
 endfunction()
 
-# 1. ktest (Kernel Core Tests)
+# 1. ktest (Kernel Core Tests — runs on oz_boot_env)
 oz_add_test_initrd(ktest
+    BOOT_ENV
     SOURCES
         tests/ktest/main.cpp
         tests/ktest/ktest_cap.cpp
@@ -202,6 +261,8 @@ oz_add_test_initrd(ktest
         tests/ktest/ktest_oz_sys_kproto.cpp
         tests/ktest/ktest_oz_rt_cspace.cpp
         tests/ktest/ktest_oz_rt_core.cpp
+        tests/ktest/ktest_oz_boot_env.cpp
+    LIBS oz_legacy_sys
 )
 if(NOT "${KTEST_FILTER}" STREQUAL "")
     set_source_files_properties(tests/ktest/main.cpp PROPERTIES
@@ -213,36 +274,52 @@ endif()
 oz_add_test_initrd(stest
     SOURCES tests/stest/main.cpp
     EXTRA_BINS sched
+    LIBS oz_legacy_loader
 )
 
 # 3. vtest (VFS & Storage Tests)
 oz_add_test_initrd(vtest
     SOURCES tests/vtest/main.cpp
     EXTRA_BINS ahci vfs
+    LIBS oz_legacy_loader
 )
 
 # 4. guitest (Display & WM GUI Tests)
 oz_add_test_initrd(guitest
     SOURCES tests/guitest/main.cpp
     EXTRA_BINS display wm
+    LIBS oz_legacy_loader
 )
 
 # 5. xhcitest (xHCI Driver & Keyboard Tests)
 oz_add_test_initrd(xhcitest
     SOURCES tests/xhcitest/main.cpp
     EXTRA_BINS xhci
+    LIBS oz_legacy_loader
 )
 
 # 6. sandboxtest (Manifest & Sandboxing Tests)
 oz_add_test_initrd(sandboxtest
     SOURCES tests/sandboxtest/main.cpp
     EXTRA_BINS manifest_test cat
+    LIBS oz_legacy_loader
 )
 
 # 7. ptest (Process & Memory Manager Tests)
 oz_add_test_initrd(ptest
     SOURCES tests/ptest/main.cpp
     EXTRA_BINS memman procman
+    LIBS oz_legacy_loader
+)
+
+# 8. envtest (Pure Tier-0 oz_boot_env + oz_loader + oz_proc_env verification)
+oz_add_proc_executable(proc_env_tiny_test SOURCES tests/envtest/proc_env_tiny_test.cpp)
+oz_add_proc_executable(proc_env_ram_test SOURCES tests/envtest/proc_env_ram_test.cpp)
+oz_add_test_initrd(envtest
+    BOOT_ENV
+    SOURCES tests/envtest/main.cpp
+    EXTRA_BINS proc_env_tiny_test proc_env_ram_test
+    LIBS oz_loader
 )
 
 # =============================================================================
