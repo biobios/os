@@ -209,6 +209,9 @@ oz_add_user_executable(cat SOURCES src/cat/main.cpp)
 # head process (Sandboxed CLI head)
 oz_add_user_executable(head SOURCES src/head/main.cpp)
 
+# memman_legacy process (Test-only legacy Memory Manager for ptest)
+oz_add_user_executable(memman_legacy SOURCES src/memman_legacy/main.cpp)
+
 # memman process (Memory Manager)
 oz_add_user_executable(memman SOURCES src/memman/main.cpp)
 
@@ -256,9 +259,18 @@ function(oz_add_test_initrd NAME)
     set(TAR_FILES init)
     set(DEPS ${NAME})
     foreach(BIN ${ARG_EXTRA_BINS})
-        list(APPEND COPY_CMDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${BIN}> ${PACK_DIR}/${BIN})
-        list(APPEND TAR_FILES ${BIN})
-        list(APPEND DEPS ${BIN})
+        string(FIND "${BIN}" ":" _colon_idx)
+        if(_colon_idx GREATER_EQUAL 0)
+            string(SUBSTRING "${BIN}" 0 ${_colon_idx} BIN_TARGET)
+            math(EXPR _name_start "${_colon_idx} + 1")
+            string(SUBSTRING "${BIN}" ${_name_start} -1 BIN_TAR_NAME)
+        else()
+            set(BIN_TARGET "${BIN}")
+            set(BIN_TAR_NAME "${BIN}")
+        endif()
+        list(APPEND COPY_CMDS COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${BIN_TARGET}> ${PACK_DIR}/${BIN_TAR_NAME})
+        list(APPEND TAR_FILES ${BIN_TAR_NAME})
+        list(APPEND DEPS ${BIN_TARGET})
     endforeach()
     add_custom_target(initrd_${NAME}
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${PACK_DIR}
@@ -338,7 +350,7 @@ oz_add_test_initrd(sandboxtest
 # 7. ptest (Process & Memory Manager Tests)
 oz_add_test_initrd(ptest
     SOURCES tests/ptest/main.cpp
-    EXTRA_BINS memman procman
+    EXTRA_BINS memman_legacy:memman procman
     LIBS oz_legacy_loader
 )
 
