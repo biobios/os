@@ -2,6 +2,7 @@
 #include <oz/CapabilityTypes.hpp>
 #include <oz/SchedTypes.hpp>
 #include <oz/boot_env/boot_env.hpp>
+#include <oz/ipc/ipc.hpp>
 #include <oz/kproto/kproto.hpp>
 #include <oz/loader/loader.hpp>
 #include <oz/rt/rt.hpp>
@@ -204,6 +205,54 @@ extern "C" int oz_boot_main(const oz::BootInfo* boot_info) {
     const bool boot_heap_ok = (boot_buf != nullptr && static_cast<std::uint8_t*>(boot_buf)[4095] == 0xA5U);
     free(boot_buf);
     report("oz_boot_env kproto heap malloc/free", boot_heap_ok);
+
+    // 1b. Pure Tier-0 oz_ipc verification (no oz_legacy_* linked).
+    {
+        struct Demo48 {
+            std::uint64_t w[6]{};
+        };
+        struct Demo40 {
+            std::uint64_t w[5]{};
+        };
+        const Demo48 d48{{1, 2, 3, 4, 5, 6}};
+        const oz::sys::Message m48 = oz::ipc::pack(d48);
+        const auto u48 = oz::ipc::try_unpack<Demo48>(m48);
+        const Demo40 d40{{10, 20, 30, 40, 50}};
+        const oz::sys::Message m40 =
+            oz::ipc::pack_with_cap(d40, oz::sys::CPTR_ROOT, oz::IpcSendCapMode::COPY);
+        const bool codec_ok = u48.is_ok() && u48.value().w[5] == 6 &&
+                              oz::ipc::try_unpack<Demo40>(m40).is_ok() &&
+                              oz::ipc::try_unpack<Demo48>(m40).error() == oz::OzError::BufferTooSmall;
+
+        auto count_used_low = []() -> std::size_t {
+            std::size_t count = 0;
+            for (std::uint32_t s = 1; s < 64; ++s) {
+                if (oz::rt::RootCSpace::is_used(s)) {
+                    ++count;
+                }
+            }
+            return count;
+        };
+
+        const std::size_t used_before = count_used_low();
+        bool recv_ok = false;
+        {
+            auto ep_res = oz::rt::RootCSpace::alloc();
+            if (ep_res.is_ok()) {
+                oz::rt::OwnedCPtr ep = std::move(ep_res.value());
+                if (oz::kproto::ram::retype(oz::boot_env::ram_cap(), oz::CapType::RecvEndpoint, 0, ep.cptr())
+                        .is_ok()) {
+                    auto nb = oz::ipc::recv(ep.cptr(), /*accept_cap=*/true, /*nonblock=*/true);
+                    recv_ok = (!nb.is_ok() && nb.error() == oz::OzError::WouldBlock);
+                }
+            }
+        }
+        const oz::OzError null_loop = oz::ipc::ServerLoop(oz::sys::CPTR_NULL, true).run(
+            [](oz::ipc::IncomingMessage&) { return oz::ipc::ReplyMessage::empty(); });
+        const bool no_leak = (count_used_low() == used_before);
+        report("oz_ipc pure Tier-0 (codec, nonblock recv WouldBlock, null ServerLoop, no slot leak)",
+               codec_ok && recv_ok && null_loop == oz::OzError::InvalidCptr && no_leak);
+    }
 
     if (!boot_info || boot_info->initrd_size == 0) {
         exit_qemu();

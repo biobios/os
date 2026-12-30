@@ -277,7 +277,8 @@ oz_add_test_initrd(ktest
         tests/ktest/ktest_oz_rt_cspace.cpp
         tests/ktest/ktest_oz_rt_core.cpp
         tests/ktest/ktest_oz_boot_env.cpp
-    LIBS oz_legacy_sys oz_legacy_ipc
+        tests/ktest/ktest_oz_ipc.cpp
+    LIBS oz_legacy_sys oz_legacy_ipc oz_ipc
 )
 if(NOT "${KTEST_FILTER}" STREQUAL "")
     set_source_files_properties(tests/ktest/main.cpp PROPERTIES
@@ -334,7 +335,7 @@ oz_add_test_initrd(envtest
     BOOT_ENV
     SOURCES tests/envtest/main.cpp
     EXTRA_BINS proc_env_tiny_test proc_env_ram_test
-    LIBS oz_loader
+    LIBS oz_loader oz_ipc
 )
 
 # =============================================================================
