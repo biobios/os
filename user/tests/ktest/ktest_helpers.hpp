@@ -5,7 +5,6 @@
 #include "ioas_manager.hpp"
 #include "sub_cspace.hpp"
 #include "vspace_manager.hpp"
-#include "heap_provider.hpp"
 #include "ipc.hpp"
 #include "../../src/common/ipc/io.hpp"
 #include <oz/Result.hpp>

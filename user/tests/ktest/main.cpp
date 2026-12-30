@@ -2,7 +2,6 @@
 
 extern "C" void _start() {
     oz::g_slot_allocator.reset();
-    oz::init_default_heap_provider(nullptr);
     oz::sys_debug_print("\n\r========================================================\n\r");
     oz::sys_debug_print(" [OZ_OS] Standalone Kernel Test Runner (ktest)\n\r");
     oz::sys_debug_print("========================================================\n\r");

@@ -41,12 +41,13 @@ target_include_directories(oz_kproto PUBLIC
 )
 target_link_libraries(oz_kproto PUBLIC oz_sys)
 
-# Layer 3: Process runtime core (RootCSpace, OwnedCPtr, SubCSpace, sync, cxx_rt, ...)
+# Layer 3: Process runtime core (RootCSpace, OwnedCPtr, SubCSpace, sync, cxx_rt, heap)
 add_library(oz_rt STATIC
     lib/rt/src/root_cspace.cpp
     lib/rt/src/root_cspace_default_config.cpp
     lib/rt/src/sync.cpp
     lib/rt/src/cxx_rt.cpp
+    lib/rt/src/malloc.cpp
 )
 target_include_directories(oz_rt PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/rt/include
@@ -70,11 +71,11 @@ target_link_libraries(oz_legacy_sys PUBLIC oz_rt)
 
 # Legacy combined runtime/syscall compatibility library
 add_library(oz_syscall STATIC
-    lib/malloc.cpp
+    lib/legacy/legacy_heap_backend.cpp
     lib/smp_worker.cpp
     lib/crt0.cpp
 )
-target_link_libraries(oz_syscall PUBLIC oz_legacy_sys)
+target_link_libraries(oz_syscall PUBLIC oz_rt oz_legacy_sys)
 
 # Common font asset library
 add_library(oz_font STATIC
@@ -87,7 +88,7 @@ set(USER_COMMON_LD "${CMAKE_CURRENT_SOURCE_DIR}/common.ld")
 function(oz_add_user_executable TARGET)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
     add_executable(${TARGET} ${ARG_SOURCES} "${USER_COMMON_LD}")
-    target_link_libraries(${TARGET} PRIVATE oz_syscall oz_legacy_sys oz_syscall ${ARG_LIBS})
+    target_link_libraries(${TARGET} PRIVATE "-Wl,--start-group" oz_syscall oz_legacy_sys oz_rt "-Wl,--end-group" ${ARG_LIBS})
     target_link_options(${TARGET} PRIVATE "-T${USER_COMMON_LD}" "-nostdlib" "-static")
 endfunction()
 
@@ -201,7 +202,6 @@ oz_add_test_initrd(ktest
         tests/ktest/ktest_oz_sys_kproto.cpp
         tests/ktest/ktest_oz_rt_cspace.cpp
 )
-target_link_libraries(ktest PRIVATE oz_kproto oz_rt)
 if(NOT "${KTEST_FILTER}" STREQUAL "")
     set_source_files_properties(tests/ktest/main.cpp PROPERTIES
         COMPILE_DEFINITIONS "KTEST_FILTER=\"${KTEST_FILTER}\""

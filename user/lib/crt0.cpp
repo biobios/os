@@ -1,6 +1,6 @@
 #include "syscall.hpp"
 #include "cspace_allocator.hpp"
-#include "heap_provider.hpp"
+#include "legacy/legacy_heap_backend.hpp"
 #include "startup_info.hpp"
 
 extern "C" {
@@ -21,7 +21,7 @@ extern "C" void _start_main(const oz::ProcessStartupInfo* info) {
         }
     }
     oz::LocalNamespace::init(info);
-    oz::init_default_heap_provider(info);
+    oz::init_legacy_heap_backend(info);
     oz_main(info);
     sys_exit(0);
 }
