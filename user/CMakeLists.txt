@@ -224,8 +224,21 @@ oz_add_user_executable(wm
     LIBS oz_font oz_legacy_ipc
 )
 
-# sched process (User-space Scheduler Daemon)
-oz_add_user_executable(sched SOURCES src/sched/main.cpp)
+# Tier-1 sched control protocol (header-only, depends strictly on oz_ipc)
+add_library(oz_sched_protocol INTERFACE)
+target_include_directories(oz_sched_protocol INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/sched/include
+)
+target_link_libraries(oz_sched_protocol INTERFACE oz_ipc)
+
+# sched process (Tier-1 Role-Group Per-CPU SMP Scheduler)
+oz_add_proc_executable(sched
+    SOURCES
+        src/sched/main.cpp
+        src/sched/dispatcher.cpp
+        src/sched/control.cpp
+    LIBS oz_sched_protocol
+)
 
 # =============================================================================
 # Standalone Subsystem Test Runners
