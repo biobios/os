@@ -271,6 +271,23 @@ oz_add_proc_executable(sched
     LIBS oz_sched_protocol
 )
 
+# Tier-2 vmm control protocol (header-only, depends strictly on oz_ipc)
+add_library(oz_vmm_protocol INTERFACE)
+target_include_directories(oz_vmm_protocol INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/vmm/include
+)
+target_link_libraries(oz_vmm_protocol INTERFACE oz_ipc)
+
+# vmm process (Tier-2 4KB frame pool, single-owner VMO, VSpace/BIND_VSPACE, InitRd VMO)
+oz_add_proc_executable(vmm
+    SOURCES
+        src/vmm/main.cpp
+        src/vmm/chunk_pool.cpp
+        src/vmm/vspace.cpp
+        src/vmm/vmm.cpp
+    LIBS oz_vmm_protocol oz_memman_protocol
+)
+
 # =============================================================================
 # Standalone Subsystem Test Runners
 # =============================================================================
@@ -416,14 +433,14 @@ add_custom_target(initrd ALL
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${BUILD_ASSETS_DIR}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${BUILD_ASSETS_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${BUILD_ASSETS_DIR}"
-    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched
+    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched vmm
     COMMAND ${CMAKE_COMMAND} -E copy
         $<TARGET_FILE:shell>
         $<TARGET_FILE:manifest_test>
         $<TARGET_FILE:cat>
         $<TARGET_FILE:head>
         "${BUILD_ASSETS_DIR}/"
-    DEPENDS init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched
+    DEPENDS init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched vmm
     COMMENT "Staging distribution assets and initrd.tar in ${BUILD_ASSETS_DIR}"
     VERBATIM
 )
