@@ -13,6 +13,8 @@
 #include "memory/Address.hpp"
 #include <oz/ErrorCodes.hpp>
 #include <bit>
+#include <cstddef>
+#include <memory>
 #include <new>
 
 void dprint(const char*);
@@ -22,7 +24,7 @@ namespace oz {
 namespace {
 
 alignas(64) CpuLocal       g_cpu_local_storage[oz::x86_64::MAX_CPUS]{};
-SchedNode                  g_virtual_base_scheds[oz::x86_64::MAX_CPUS]{};
+alignas(SchedNode) std::byte g_virtual_base_sched_storage[oz::x86_64::MAX_CPUS][sizeof(SchedNode)]{};
 CpuLocal*                  g_cpu_locals[oz::x86_64::MAX_CPUS]{};
 std::atomic<std::uint64_t> g_online_cpu_mask{0};
 std::uint32_t              g_detected_cpu_count{1};
@@ -595,8 +597,48 @@ void on_lock_release(std::uintptr_t addr) noexcept {
 }
 
 void assert_no_locks_held() noexcept {
-    LockdepViolation v = get_cpu_local().lockdep.check_no_locks_held();
+    CpuLocal& cpu = get_cpu_local();
+    LockdepViolation v = cpu.lockdep.check_no_locks_held();
     if (v != LockdepViolation::None) {
+        auto write_u32 = [](std::uint32_t val) {
+            char buf[12];
+            int idx = 11;
+            buf[idx] = '\0';
+            if (val == 0) {
+                buf[--idx] = '0';
+            } else {
+                while (val > 0 && idx > 0) {
+                    buf[--idx] = static_cast<char>('0' + (val % 10U));
+                    val /= 10U;
+                }
+            }
+            oz::hardware::Serial::writeStringUnlocked(&buf[idx]);
+        };
+        auto write_hex = [](std::uintptr_t val) {
+            static constexpr char kHex[] = "0123456789ABCDEF";
+            char buf[19];
+            buf[0] = '0';
+            buf[1] = 'x';
+            for (int i = 0; i < 16; ++i) {
+                buf[2 + i] = kHex[(val >> ((15 - i) * 4)) & 0xFU];
+            }
+            buf[18] = '\0';
+            oz::hardware::Serial::writeStringUnlocked(buf);
+        };
+        oz::hardware::Serial::writeStringUnlocked("[LOCKDEP] cpu=");
+        write_u32(cpu.cpu_id);
+        oz::hardware::Serial::writeStringUnlocked(" depth=");
+        write_u32(cpu.lockdep.lock_depth);
+        oz::hardware::Serial::writeStringUnlocked(" caller=");
+        write_hex(reinterpret_cast<std::uintptr_t>(__builtin_return_address(0)));
+        for (std::uint8_t i = 0; i < cpu.lockdep.lock_depth; ++i) {
+            oz::hardware::Serial::writeStringUnlocked(" [");
+            write_u32(i);
+            oz::hardware::Serial::writeStringUnlocked("]=");
+            const char* name = cpu.lockdep.lock_stack[i].name;
+            oz::hardware::Serial::writeStringUnlocked(name ? name : "<null>");
+        }
+        oz::hardware::Serial::writeStringUnlocked("\n\r");
         kernel_panic(violation_message(v));
     }
 }
@@ -661,7 +703,8 @@ void init_cpu_local_struct(CpuLocal& cpu, std::uint32_t cpu_id) {
     new (&cpu.exec_lock) Spinlock<LockClass::ExecLock>("cpu_exec_lock");
     cpu.sched.reset(cpu_id);
     cpu.drain.reset();
-    SchedNode* v_base = &g_virtual_base_scheds[cpu_id];
+    SchedNode* v_base = std::construct_at(
+        reinterpret_cast<SchedNode*>(g_virtual_base_sched_storage[cpu_id]));
     v_base->reset_to_wait_start(/*clear_remaining=*/false);
     v_base->is_infinite = true;
     v_base->is_virtual_root = true;

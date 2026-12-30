@@ -72,6 +72,38 @@ bool fail_step(const char* suite, int step) noexcept {
     return false;
 }
 
+void delete_shared_slot_locked(CapSlot* slot) noexcept {
+    if (!slot) return;
+    DetachedCapSlot detached{};
+    {
+        SpinlockGuard g_slot(slot->slot_lock(), "smp_del_slot");
+        if (!slot->is_null()) {
+            SpinlockGuard g_cdt(cdt_lock_for_slot(*slot), "smp_del_cdt");
+            slot->detach_into(detached);
+        }
+    }
+    detached.reset();
+}
+
+void revoke_shared_slot_locked(CapSlot* slot) noexcept {
+    if (!slot) return;
+    RevokeBatch batch{};
+    while (true) {
+        {
+            SpinlockGuard g_slot(slot->slot_lock(), "smp_rev_slot");
+            if (slot->is_null()) {
+                break;
+            }
+            SpinlockGuard g_cdt(cdt_lock_for_slot(*slot), "smp_rev_cdt");
+            if (detail::cdt_collect_preorder_revoke_batch_locked(
+                    const_cast<CdtHeader*>(slot->cdt().cdt_header()), batch) == 0) {
+                break;
+            }
+        }
+        detail::cdt_release_revoke_batch_and_drain(batch);
+    }
+}
+
 // Safely probes a user virtual address from Ring 0 using #PF recovery hook in TrapDispatch.cpp.
 // Checks CR4.SMAP (bit 21) before executing stac/clac so TCG CPUs without SMAP never #UD.
 bool probe_user_va_read(std::uintptr_t va, std::uint64_t& out_val) noexcept {
@@ -292,10 +324,10 @@ void cnode_stress_worker(std::uint32_t cpu_id, void* raw_ctx) noexcept {
             }
         }
         if ((i & 3U) == 0) {
-            s_own_a->revoke_children();
+            revoke_shared_slot_locked(s_own_a);
         }
-        s_own_b->reset();
-        s_own_a->reset();
+        delete_shared_slot_locked(s_own_b);
+        delete_shared_slot_locked(s_own_a);
 
         // Part B: heavily contended shared slots [1..12]
         const std::size_t shared_idx = 1 + ((i + cpu_id * 3U) % 12U);
@@ -323,9 +355,9 @@ void cnode_stress_worker(std::uint32_t cpu_id, void* raw_ctx) noexcept {
                 }
             }
         } else if (op == 2) {
-            s_shared->revoke_children();
+            revoke_shared_slot_locked(s_shared);
         } else {
-            s_shared->reset();
+            delete_shared_slot_locked(s_shared);
         }
     }
 
@@ -773,7 +805,7 @@ void tlb_mutual_unmap_worker(std::uint32_t cpu_id, void* raw_ctx) noexcept {
         (void)ctx->l1_a->map_frame(idx, ctx->frame_slot, 0, MapFrameFlags::WRITABLE);
         (void)ctx->l1_a->unmap_entry(idx);
         if (cpu_id == 0 && (i % 8U) == 0) {
-            ctx->frame_slot->revoke_children();
+            revoke_shared_slot_locked(ctx->frame_slot);
         }
     }
 
@@ -935,9 +967,9 @@ void ram_reset_6a_worker(std::uint32_t cpu_id, void* raw_ctx) noexcept {
                     }
                 }
             }
-            src->revoke_children();
-            dst->reset();
-            src->reset();
+            revoke_shared_slot_locked(src);
+            delete_shared_slot_locked(dst);
+            delete_shared_slot_locked(src);
         }
     } else {
         for (std::uint32_t i = 0; i < 4; ++i) {
@@ -978,7 +1010,7 @@ void ram_reset_6b_worker(std::uint32_t cpu_id, void* raw_ctx) noexcept {
     } else if (cpu_id == 1) {
         (void)ctx->l1->unmap_entry(0);
     } else if (cpu_id == 2) {
-        ctx->cn->getSlot(0)->reset();
+        delete_shared_slot_locked(ctx->cn->getSlot(0));
     } else {
         for (std::uint32_t i = 0; i < 64; ++i) {
             poll_remote_ipis();
@@ -1040,7 +1072,7 @@ void ram_reset_6c_worker(std::uint32_t cpu_id, void* raw_ctx) noexcept {
                 }
                 pin->reset();
             }
-            ctx->cn->getSlot(i)->reset();
+            delete_shared_slot_locked(ctx->cn->getSlot(i));
         }
     }
 

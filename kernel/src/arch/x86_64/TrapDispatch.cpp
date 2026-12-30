@@ -269,6 +269,13 @@ extern "C" [[noreturn]] void handleTrap(oz::TrapFrame* tf) {
         on_kernel_entry_from_user();
     } else {
         get_cpu_local().in_user_or_idle.store(0, std::impl::memory_order::relaxed);
+        bool is_test_pf_probe = false;
+#ifdef OZ_DEBUG
+        is_test_pf_probe = (vec == 14 && get_cpu_local().test_pf_resume_rip != 0);
+#endif
+        if (vec < 32 && !is_test_pf_probe) {
+            dumpTrapAndHalt(exceptionName(vec), tf);
+        }
         ASSERT_NO_LOCKS_HELD();
     }
 

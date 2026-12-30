@@ -41,15 +41,21 @@ private:
     std::size_t                front_offset_ OZ_GUARDED_BY(state_lock_){0};  //  8B: 先頭側使用済みバイト数
     std::size_t                tail_offset_  OZ_GUARDED_BY(state_lock_){0};  //  8B: 末尾側境界（初期値 = total_bytes_）
 
-    template <typename U>
-        requires std::is_base_of_v<ObjectHeader, U>
-    RefPtr<U> attach_child_object(RefPtr<U> obj) noexcept {
-        if (!obj) return {};
-        this->add_ref();
-        std::uint32_t prev = live_child_count_.fetch_add(1, std::impl::memory_order::relaxed);
+    void reserve_child_slot_locked() noexcept OZ_REQUIRES(state_lock_) {
+        std::uint32_t prev = live_child_count_.fetch_add(1, std::impl::memory_order::acq_rel);
         if (prev == 0xFFFFFFFFu) {
             kernel_panic("RamObject: live_child_count overflow");
         }
+    }
+
+    template <typename U>
+        requires std::is_base_of_v<ObjectHeader, U>
+    RefPtr<U> attach_child_object(RefPtr<U> obj) noexcept {
+        if (!obj) {
+            release_reserved_child_slot();
+            return {};
+        }
+        this->add_ref();
         obj->set_owner_ram(this);
         obj->init_ram_member_link();
         {
@@ -57,6 +63,25 @@ private:
             detail::cdt_insert_child(children_root_.cdt_header(), obj->ram_member_link());
         }
         return obj;
+    }
+
+    [[nodiscard]] void* alloc_front_for_child(std::size_t bytes, std::size_t align) {
+        if (bytes == 0 || align == 0 || (align & (align - 1)) != 0 || align > 4096) return nullptr;
+        void* virt = nullptr;
+        {
+            SpinlockGuard g(state_lock_);
+            if (reset_flags_ != 0) return nullptr;
+            std::size_t aligned = 0;
+            if (!align_up_checked(front_offset_, align, aligned)) return nullptr;
+            if (aligned < front_offset_ || aligned > tail_offset_ || bytes > tail_offset_ - aligned) {
+                return nullptr;
+            }
+            front_offset_ = aligned + bytes;
+            reserve_child_slot_locked();
+            virt = phys_to_virt(phys_base_.addr().add(aligned));
+        }
+        __builtin_memset(virt, 0, bytes);
+        return virt;
     }
 
     static constexpr bool align_up_checked(std::size_t val, std::size_t align, std::size_t& out) {
@@ -87,6 +112,7 @@ private:
 
             front_offset_ = new_front;
             tail_offset_ -= body_bytes;
+            reserve_child_slot_locked();
 
             body_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
             hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
@@ -122,8 +148,13 @@ public:
     RamObject& operator=(RamObject&&) = delete;
     ~RamObject() = default;
 
-    Spinlock<LockClass::Ram>& state_lock() const noexcept { return state_lock_; }
+    Spinlock<LockClass::Ram>& state_lock() const noexcept OZ_RETURN_CAPABILITY(state_lock_) {
+        return state_lock_;
+    }
     std::uint8_t slice_depth() const noexcept { return slice_depth_; }
+    bool is_resetting_locked() const noexcept OZ_REQUIRES(state_lock_) {
+        return reset_flags_ != 0;
+    }
     bool is_resetting() const noexcept {
         SpinlockGuard g(state_lock_);
         return reset_flags_ != 0;
@@ -151,6 +182,9 @@ public:
         if (prev == 0) {
             kernel_panic("RamObject: live_child_count underflow");
         }
+    }
+    void release_reserved_child_slot() noexcept {
+        on_child_destroyed();
     }
 
     std::size_t remaining_bytes() const {
@@ -203,6 +237,27 @@ public:
         return virt;
     }
 
+    [[nodiscard]] void* alloc_back_pages_reserved(std::size_t pages, PhysFrame& out_phys, bool zero_mem = true) {
+        if (pages == 0) return nullptr;
+        void* virt = nullptr;
+        std::size_t req_bytes = 0;
+        {
+            SpinlockGuard g(state_lock_);
+            if (reset_flags_ != 0) return nullptr;
+            std::size_t rem_pages = (tail_offset_ > front_offset_) ? ((tail_offset_ - front_offset_) / 4096ULL) : 0;
+            if (pages > rem_pages) return nullptr;
+            req_bytes = pages * PAGE_SIZE;
+            tail_offset_ -= req_bytes;
+            reserve_child_slot_locked();
+            out_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
+            virt = phys_to_virt(out_phys);
+        }
+        if (zero_mem) {
+            __builtin_memset(virt, 0, req_bytes);
+        }
+        return virt;
+    }
+
     [[nodiscard]] RefPtr<PageTableObject> retype_pagetable(std::uint8_t level) {
         return retype_pt_object<PageTableObject>(level, 4);
     }
@@ -230,6 +285,7 @@ public:
             if (arr_off > tail_offset_ || slots_bytes > tail_offset_ - arr_off) return {};
 
             front_offset_ = arr_off + slots_bytes;
+            reserve_child_slot_locked();
 
             hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
             arr_virt = phys_to_virt(phys_base_.addr().add(arr_off));
@@ -240,25 +296,25 @@ public:
     }
 
     [[nodiscard]] RefPtr<Endpoint> retype_endpoint() {
-        void* mem = alloc_front(sizeof(Endpoint), alignof(Endpoint), true);
+        void* mem = alloc_front_for_child(sizeof(Endpoint), alignof(Endpoint));
         if (!mem) return {};
         return attach_child_object(make_ref_at<Endpoint>(mem));
     }
 
     [[nodiscard]] RefPtr<Notification> retype_notification() {
-        void* mem = alloc_front(sizeof(Notification), alignof(Notification), true);
+        void* mem = alloc_front_for_child(sizeof(Notification), alignof(Notification));
         if (!mem) return {};
         return attach_child_object(make_ref_at<Notification>(mem));
     }
 
     [[nodiscard]] RefPtr<SchedNode> retype_sched_node() {
-        void* mem = alloc_front(sizeof(SchedNode), alignof(SchedNode), true);
+        void* mem = alloc_front_for_child(sizeof(SchedNode), alignof(SchedNode));
         if (!mem) return {};
         return attach_child_object(make_ref_at<SchedNode>(mem));
     }
 
     [[nodiscard]] RefPtr<Thread> retype_tcb() {
-        void* mem = alloc_front(sizeof(Thread), alignof(Thread), true);
+        void* mem = alloc_front_for_child(sizeof(Thread), alignof(Thread));
         if (!mem) return {};
         return attach_child_object(make_ref_at<Thread>(mem, Kernel::instance().getScheduler().allocateThreadId()));
     }
@@ -282,6 +338,7 @@ public:
 
             front_offset_ = new_front;
             tail_offset_ -= actual_pages * 4096ULL;
+            reserve_child_slot_locked();
 
             child_phys = phys_base_.next(tail_offset_ / PAGE_SIZE);
             hdr_virt = phys_to_virt(phys_base_.addr().add(hdr_off));
@@ -311,10 +368,19 @@ public:
         if (!try_begin_reset()) {
             return SYS_ERR_BUSY;
         }
-        children_root_.revoke_children();
-        ASSERT_NO_LOCKS_HELD();
-        while (live_child_count_.load(std::impl::memory_order::acquire) != 0 ||
-               inflight_frame_shootdown_count() != 0) {
+        while (true) {
+            children_root_.revoke_children();
+            ASSERT_NO_LOCKS_HELD();
+            bool children_empty = false;
+            {
+                SpinlockGuard g_cdt(children_root_.cdt_lock(), "ram_reset_check_empty");
+                children_empty = (children_root_.first_child() == nullptr);
+            }
+            if (children_empty &&
+                live_child_count_.load(std::impl::memory_order::acquire) == 0 &&
+                inflight_frame_shootdown_count() == 0) {
+                break;
+            }
             poll_remote_ipis();
             __asm__ volatile("pause");
         }

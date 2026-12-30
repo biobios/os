@@ -205,13 +205,8 @@ void revoke_ram_object_children_locked(ObjectHeader* ram_obj) {
     child_ram->children_root_ptr()->revoke_children();
 }
 
-void ram_member_link_release(CdtLink* link) {
-    if (!link || !link->is_ram_member()) return;
-    ObjectHeader* obj = ObjectHeader::from_ram_member_link(link);
-    detail::cdt_clear_link_fields(link);
-    if (!obj || !obj->try_add_ref()) {
-        return;
-    }
+void ram_member_object_release_pinned(ObjectHeader* obj) {
+    if (!obj) return;
     if (obj->kind() == KernelObjectKind::RamObject) {
         static_cast<RamObject*>(obj)->mark_resetting_on_parent_revoke();
     }
@@ -220,13 +215,23 @@ void ram_member_link_release(CdtLink* link) {
     detail::cdt_enqueue_pending_revoke_object(obj);
 }
 
+void ram_member_link_release(CdtLink* link) {
+    if (!link || !link->is_ram_member()) return;
+    ObjectHeader* obj = ObjectHeader::from_ram_member_link(link);
+    detail::cdt_clear_link_fields(link);
+    if (!obj || !obj->try_add_ref()) {
+        return;
+    }
+    ram_member_object_release_pinned(obj);
+}
+
 void destroy_dead_object(ObjectHeader* obj) {
     if (!obj) return;
     RamObject* owner_ram = obj->owner_ram();
     if (owner_ram) {
         CdtLink* mlink = obj->ram_member_link();
+        SpinlockGuard g_children(owner_ram->children_root_ptr()->cdt_lock(), "ram_children_cdt");
         if (mlink->is_linked() || !mlink->is_null_node()) {
-            SpinlockGuard g_children(owner_ram->children_root_ptr()->cdt_lock(), "ram_children_cdt");
             detail::cdt_unlink_only(mlink);
             detail::cdt_clear_link_fields(mlink);
         }

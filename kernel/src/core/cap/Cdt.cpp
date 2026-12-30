@@ -156,6 +156,14 @@ std::size_t collect_preorder_revoke_batch(CdtRoot& revoke_root, RevokeBatch& bat
 
         curr->clear_prev();
         curr->set_next_sibling(nullptr);
+        if (curr->is_ram_member()) {
+            ObjectHeader* obj = ObjectHeader::from_ram_member_link(curr);
+            detail::cdt_clear_link_fields(curr);
+            if (obj && obj->try_add_ref()) {
+                batch.push_ram_member(obj);
+            }
+            continue;
+        }
         batch.push(curr);
     }
     return batch.count;
@@ -163,7 +171,12 @@ std::size_t collect_preorder_revoke_batch(CdtRoot& revoke_root, RevokeBatch& bat
 
 void release_revoke_batch(RevokeBatch& batch) {
     for (std::size_t i = 0; i < batch.count; ++i) {
-        CdtLink* node = batch.entries[i].node;
+        const RevokeBatchEntry& entry = batch.entries[i];
+        if (entry.observed_type == CapType::RamMember && entry.pinned_obj != nullptr) {
+            ram_member_object_release_pinned(entry.pinned_obj);
+            continue;
+        }
+        CdtLink* node = entry.node;
         // Mutual bound slots (e.g. BoundSchedCallee/Caller, BoundOwnSched/SchedTcb)
         // may already have reset a sibling entry inline while releasing an earlier entry.
         if (node != nullptr && !node->is_null_node()) {
@@ -390,6 +403,14 @@ std::size_t cdt_collect_preorder_revoke_batch_locked(CdtHeader* parent, RevokeBa
 
         curr->clear_prev();
         curr->set_next_sibling(nullptr);
+        if (curr->is_ram_member()) {
+            ObjectHeader* obj = ObjectHeader::from_ram_member_link(curr);
+            detail::cdt_clear_link_fields(curr);
+            if (obj && obj->try_add_ref()) {
+                batch.push_ram_member(obj);
+            }
+            continue;
+        }
         batch.push(curr);
     }
     return batch.count;

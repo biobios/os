@@ -42,6 +42,7 @@ void pt_frame_shadow_release(CdtLink* link);
 void io_pt_shadow_release(CdtLink* link);
 void io_pt_frame_shadow_release(CdtLink* link);
 void ram_member_link_release(CdtLink* link);
+void ram_member_object_release_pinned(ObjectHeader* obj);
 void revoke_ram_object_children_locked(ObjectHeader* ram_obj);
 void release_cap_slot_node(CdtNode* node);
 void release_dead_object(ObjectHeader* obj);
@@ -760,8 +761,9 @@ struct CdtParentPtr {
 inline constexpr std::size_t REVOKE_BATCH_CAPACITY = 32;
 
 struct RevokeBatchEntry {
-    CdtLink* node{nullptr};
-    CapType  observed_type{CapType::Null};
+    CdtLink*      node{nullptr};
+    ObjectHeader* pinned_obj{nullptr};
+    CapType       observed_type{CapType::Null};
 };
 
 struct RevokeBatch {
@@ -773,7 +775,12 @@ struct RevokeBatch {
     void clear() noexcept { count = 0; }
     void push(CdtLink* node) noexcept {
         if (count < REVOKE_BATCH_CAPACITY && node != nullptr) {
-            entries[count++] = {node, node->type()};
+            entries[count++] = {node, nullptr, node->type()};
+        }
+    }
+    void push_ram_member(ObjectHeader* obj) noexcept {
+        if (count < REVOKE_BATCH_CAPACITY && obj != nullptr) {
+            entries[count++] = {nullptr, obj, CapType::RamMember};
         }
     }
 };

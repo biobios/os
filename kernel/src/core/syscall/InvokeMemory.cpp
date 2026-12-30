@@ -4,6 +4,7 @@
 #include "core/mem/RamObject.hpp"
 #include "hardware/IOMMU.hpp"
 #include "memory/Address.hpp"
+#include "utils/ScopeExit.hpp"
 
 namespace oz {
 
@@ -145,11 +146,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                     std::uint64_t pages = (arg == 0) ? 1 : arg;
                     if (pages > 0xFFFFFFFFULL) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     PhysFrame phys{};
-                    if (!ram->alloc_back_pages(pages, phys, true)) {
-                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!ram->alloc_back_pages_reserved(pages, phys, true)) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
                     }
+                    auto release_slot = make_scope_exit([ram] { ram->release_reserved_child_slot(); });
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(ram->children_cdt_lock(), "ram_retype_frame_cdt");
                     *out.slot = CapSlot::create<FrameData>(
                         ram->children_root_ptr(), child_rights,
@@ -165,11 +172,18 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                     std::uint64_t level = (type == CapType::VSpace && arg == 0) ? 4 : arg;
                     if (level < 1 || level > 4) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<PageTableObject> pt = ram->retype_pagetable(static_cast<std::uint8_t>(level));
-                    if (!pt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!pt) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     const CapType pt_type = (level == 4) ? CapType::VSpace : CapType::PageTable;
                     CdtRoot* pt_root = pt->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(pt_root->cdt_lock(), "ram_retype_pt_cdt");
                     *out.slot = CapSlot::create<PageTableData>(
                         pt_root, pt_type, child_rights, std::move(pt));
@@ -181,10 +195,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                         return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     }
                     RefPtr<IOPageTableObject> iopt = ram->retype_io_pagetable(static_cast<std::uint8_t>(level));
-                    if (!iopt) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!iopt) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     CdtRoot* iopt_root = iopt->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(iopt_root->cdt_lock(), "ram_retype_iopt_cdt");
                     *out.slot = CapSlot::create<IOPageTableData>(
                         iopt_root, child_rights, std::move(iopt));
@@ -193,10 +214,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::CNode: {
                     if (arg == 0 || arg > MAX_CNODE_SIZE_BITS) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<CNode> cnode = ram->retype_cnode(static_cast<std::uint8_t>(arg));
-                    if (!cnode) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!cnode) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     CdtRoot* cn_root = cnode->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(cn_root->cdt_lock(), "ram_retype_cn_cdt");
                     *out.slot = CapSlot::create<CNodeData>(
                         cn_root, child_rights, std::move(cnode));
@@ -205,10 +233,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::RecvEndpoint: {
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<Endpoint> ep = ram->retype_endpoint();
-                    if (!ep) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!ep) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     CdtRoot* ep_root = ep->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(ep_root->cdt_lock(), "ram_retype_ep_cdt");
                     *out.slot = CapSlot::create<RecvEndpointData>(
                         ep_root, child_rights, std::move(ep));
@@ -217,10 +252,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::RecvNotification: {
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<Notification> notif = ram->retype_notification();
-                    if (!notif) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!notif) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     CdtRoot* notif_root = notif->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(notif_root->cdt_lock(), "ram_retype_notif_cdt");
                     *out.slot = CapSlot::create<RecvNotificationData>(
                         notif_root, child_rights, std::move(notif));
@@ -229,10 +271,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::SchedNode: {
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<SchedNode> sched_node = ram->retype_sched_node();
-                    if (!sched_node) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!sched_node) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     CdtRoot* sn_root = sched_node->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(sn_root->cdt_lock(), "ram_retype_sn_cdt");
                     *out.slot = CapSlot::create<SchedNodeData>(
                         sn_root, child_rights, std::move(sched_node));
@@ -241,10 +290,17 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
                 case CapType::TCB: {
                     if (arg != 0) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_INVALID));
                     RefPtr<Thread> tcb = ram->retype_tcb();
-                    if (!tcb) return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                    if (!tcb) {
+                        return InvocationOutcome::payloadOnly(
+                            IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
+                    }
                     CdtRoot* tcb_root = tcb->cdt_root_ptr();
                     SpinlockGuard g_out(out.slot->slot_lock(), "ram_retype_out");
                     if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+                    SpinlockGuard g_ram(ram->state_lock());
+                    if (ram->is_resetting_locked()) {
+                        return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+                    }
                     SpinlockGuard g_cdt(tcb_root->cdt_lock(), "ram_retype_tcb_cdt");
                     *out.slot = CapSlot::create<TcbData>(
                         tcb_root, child_rights, std::move(tcb));
@@ -298,11 +354,16 @@ InvocationOutcome dispatch_ram_invocation(Thread* ctx, PinnedReceiver& receiver,
             std::uint64_t page_count = args.payload[0];
             RefPtr<RamObject> child = ram->slice(page_count);
             if (!child) {
-                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_NO_MEMORY));
+                return InvocationOutcome::payloadOnly(
+                    IpcPayload(ram->is_resetting() ? SYS_ERR_BUSY : SYS_ERR_NO_MEMORY));
             }
             CdtRoot* child_root = child->cdt_root_ptr();
             SpinlockGuard g_out(out.slot->slot_lock(), "ram_slice_out");
             if (!out.slot->is_null()) return InvocationOutcome::tier1Error(SYS_ERR_SLOT_OCCUPIED);
+            SpinlockGuard g_ram(ram->state_lock());
+            if (ram->is_resetting_locked()) {
+                return InvocationOutcome::payloadOnly(IpcPayload(SYS_ERR_BUSY));
+            }
             SpinlockGuard g_cdt(child_root->cdt_lock(), "ram_slice_cdt");
             *out.slot = CapSlot::create<RamData>(
                 child_root, ram_cap.rights(), std::move(child));
