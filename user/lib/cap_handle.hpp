@@ -6,4 +6,5 @@
 #include "handle/ipc_handle.hpp"
 #include "handle/sched_handle.hpp"
 #include "handle/device_handle.hpp"
+#include "handle/cpu_handle.hpp"
 #include "sub_cspace.hpp"

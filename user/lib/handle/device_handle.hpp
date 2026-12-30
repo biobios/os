@@ -79,15 +79,44 @@ static_assert(sizeof(IOPortHandle) == sizeof(CapHandle), "Derived handle must no
 // DeviceControlHandle / IommuGroupHandle / DeviceHandle
 // ============================================================================
 
+struct LegacyIrqInfo {
+    std::uint32_t ioapic_count{0};
+    std::uint32_t max_gsi_exclusive{0};
+};
+
 class DeviceControlHandle : public CapHandleMixin<DeviceControlHandle> {
 public:
     using CapHandleMixin<DeviceControlHandle>::CapHandleMixin;
+
+    static DeviceControlHandle root() noexcept {
+        return DeviceControlHandle(encode_cptr(CAP_DEVICE_CONTROL, 12), false);
+    }
 
     std::int64_t create_group(std::uint32_t group_id, std::uint64_t dest_cptr) const {
         return detail::invoke_derive_out(cptr_,
                                          static_cast<std::uint64_t>(DeviceControlOp::CreateGroup),
                                          dest_cptr,
                                          group_id);
+    }
+
+    std::int64_t get_legacy_irq_info(LegacyIrqInfo* out_info) const {
+        auto res = detail::invoke_call(cptr_, static_cast<std::uint64_t>(DeviceControlOp::GetLegacyIrqInfo));
+        std::int64_t st = detail::unpack_status(res);
+        if (st != 0) return st;
+        if (out_info) {
+            out_info->ioapic_count      = static_cast<std::uint32_t>(res.rdx);
+            out_info->max_gsi_exclusive = static_cast<std::uint32_t>(res.r10);
+        }
+        return 0;
+    }
+
+    std::int64_t configure_legacy_irq(std::uint32_t gsi, std::uint64_t flags,
+                                      std::uint64_t irq_handler_cptr = CPTR_NULL) const {
+        return detail::invoke_bind_cap(cptr_,
+                                       static_cast<std::uint64_t>(DeviceControlOp::ConfigureLegacyIrq),
+                                       irq_handler_cptr,
+                                       static_cast<std::uint64_t>(gsi),
+                                       flags);
     }
 };
 static_assert(sizeof(DeviceControlHandle) == sizeof(CapHandle));
