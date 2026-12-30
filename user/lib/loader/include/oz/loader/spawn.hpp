@@ -19,6 +19,7 @@ struct InitialCap {
 struct SpawnConfig {
     sys::CPtr ram{sys::CPTR_NULL};
     sys::CPtr self_vspace{sys::CPTR_NULL};
+    sys::CPtr existing_vspace{sys::CPTR_NULL};
     std::uint64_t staging_vaddr{0x550000000000ULL};
     std::uint64_t premapped_heap_size{0};
     std::uint64_t premapped_heap_vaddr{0x008000000000ULL};

@@ -540,8 +540,15 @@ Result<SpawnedProcess> spawn_process(const SpawnConfig& cfg,
     if (auto r = kproto::ram::retype(cfg.ram, CapType::CNode, child_bits, result.cspace.cptr()); !r.is_ok()) {
         return r.error();
     }
-    if (auto r = kproto::ram::retype(cfg.ram, CapType::VSpace, 4, result.vspace.cptr()); !r.is_ok()) {
-        return r.error();
+    if (cfg.existing_vspace.is_valid()) {
+        if (auto r = kproto::cnode::copy(sys::CPTR_ROOT, result.vspace.cptr(), cfg.existing_vspace, CapRights::ALL);
+            !r.is_ok()) {
+            return r.error();
+        }
+    } else {
+        if (auto r = kproto::ram::retype(cfg.ram, CapType::VSpace, 4, result.vspace.cptr()); !r.is_ok()) {
+            return r.error();
+        }
     }
     if (auto r = kproto::ram::retype(cfg.ram, CapType::TCB, 0, result.tcb.cptr()); !r.is_ok()) {
         return r.error();
