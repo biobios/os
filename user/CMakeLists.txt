@@ -160,6 +160,7 @@ oz_add_test_initrd(ktest
         tests/ktest/ktest_iommu_device.cpp
         tests/ktest/ktest_notif.cpp
         tests/ktest/ktest_regressions.cpp
+        tests/ktest/ktest_smp.cpp
 )
 if(NOT "${KTEST_FILTER}" STREQUAL "")
     set_source_files_properties(tests/ktest/main.cpp PROPERTIES

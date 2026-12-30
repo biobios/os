@@ -146,6 +146,7 @@ add_os_test_target(xhcitest    initrd_xhcitest -device qemu-xhci,id=xhci -device
 add_os_test_target(sandboxtest initrd_sandboxtest)
 add_os_test_target(ptest       initrd_ptest)
 add_os_test_target(kernel-test-smp initrd_ktest -smp 4)
+add_os_test_target(ktest-smp       initrd_ktest -smp 4)
 
 if(QEMU_EXECUTABLE)
     get_property(_oz_test_run_targets GLOBAL PROPERTY OZ_TEST_RUN_TARGETS)
