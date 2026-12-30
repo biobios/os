@@ -201,6 +201,7 @@ oz_add_test_initrd(ktest
         tests/ktest/ktest_smp.cpp
         tests/ktest/ktest_oz_sys_kproto.cpp
         tests/ktest/ktest_oz_rt_cspace.cpp
+        tests/ktest/ktest_oz_rt_core.cpp
 )
 if(NOT "${KTEST_FILTER}" STREQUAL "")
     set_source_files_properties(tests/ktest/main.cpp PROPERTIES
