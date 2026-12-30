@@ -28,6 +28,40 @@ inline void clear_slot(std::uint32_t slot) {
     oz::sys_cap_delete(slot);
 }
 
+inline std::uint32_t g_ktest_bsp_core_slot = oz::INVALID_CAP_ID;
+
+inline std::uint32_t ktest_get_bsp_core_slot() {
+    if (g_ktest_bsp_core_slot == oz::INVALID_CAP_ID) {
+        std::uint32_t core_slot = oz::g_slot_allocator.allocate_one();
+        if (core_slot == oz::CSpaceSlotAllocator::INVALID_SLOT) {
+            return oz::INVALID_CAP_ID;
+        }
+        if (oz::CpuControlHandle::root().create_core(0, oz::encode_cptr(core_slot, 12)) != 0) {
+            oz::g_slot_allocator.free(core_slot);
+            return oz::INVALID_CAP_ID;
+        }
+        g_ktest_bsp_core_slot = core_slot;
+    }
+    return g_ktest_bsp_core_slot;
+}
+
+inline std::uint32_t ktest_get_bsp_irq(std::uint8_t vector) {
+    std::uint32_t core_slot = ktest_get_bsp_core_slot();
+    if (core_slot == oz::INVALID_CAP_ID) {
+        return oz::INVALID_CAP_ID;
+    }
+    std::uint32_t irq_slot = oz::g_slot_allocator.allocate_one();
+    if (irq_slot == oz::CSpaceSlotAllocator::INVALID_SLOT) {
+        return oz::INVALID_CAP_ID;
+    }
+    if (oz::CpuCoreHandle::borrow_root_slot(core_slot)
+            .create_irq_handler(vector, oz::encode_cptr(irq_slot, 12)) != 0) {
+        oz::g_slot_allocator.free(irq_slot);
+        return oz::INVALID_CAP_ID;
+    }
+    return irq_slot;
+}
+
 // Helper wrappers for tests that exercise non-Notification features using a RecvNotification slot as a doorbell.
 // Temporary SendNotification caps are deleted immediately; CDT reparents any internal binding CSlot under recv_notif.
 inline int ktest_notif_signal(std::uint32_t recv_notif, std::uint64_t lo, std::uint64_t hi = 0) {

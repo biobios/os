@@ -15,13 +15,6 @@ int sys_irq_trigger(std::uint32_t irq_handler_cap) {
     return static_cast<int>(IRQHandler::borrow(detail::root_slot_cptr(irq_handler_cap)).trigger());
 }
 
-int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot) {
-    std::uint64_t dest_cptr = detail::make_target_cptr(target_cspace, target_slot, 12);
-    std::uint64_t src_cptr = compose_cptr(detail::root_slot_cptr(irq_cnode_cap), vector, 8);
-    if (dest_cptr == CPTR_NULL || src_cptr == CPTR_NULL) return SYS_ERR_INVALID;
-    return static_cast<int>(sys_invoke(CPTR_ROOT, static_cast<std::uint64_t>(CNodeOp::Copy), dest_cptr, src_cptr, CapRights::ALL.raw()));
-}
-
 int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi) {
     return static_cast<int>(IRQHandler::borrow(detail::root_slot_cptr(irq_handler_cap))
                                 .set_notification(detail::optional_slot_cptr(notif_cap), mask_lo, mask_hi));

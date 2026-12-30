@@ -539,7 +539,6 @@ static int handle_spawn_driver(const char* raw_path, std::uint32_t dev_id, std::
         oz::sys_notification_create_sender_in(
             g_notif_wm_kbd, proc.cspace_cap, 5,
             oz::CapRights::for_send_notification(oz::SlotRights::NONE, oz::CommRights::GRANT).raw());
-        oz::sys_cspace_cap_insert(proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     }
 
     std::uint32_t app_untyped = oz::INVALID_CAP_ID;

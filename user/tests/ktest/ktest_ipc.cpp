@@ -1142,7 +1142,7 @@ static void run_state_machine_and_replyrecv_tests() {
 
     // 9. Notification-only IRQ wakes waiting thread via Notification::Wait + Doorbell
     {
-        std::uint32_t irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x46);
+        std::uint32_t irq_cap = ktest_get_bsp_irq(0x46);
         std::uint32_t ev_notif = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_irq_notif(irq_cap, ev_notif, 0x4600ULL);
         oz::sys_irq_configure_budget(irq_cap, 50000, 0);
@@ -3521,7 +3521,7 @@ static void run_ipc_cap_transfer_semantics_tests() {
     // 5. IRQHandler transfer preservation & user/lib/ipc.hpp with_cap high-level helpers
     {
         // (5a) IRQHandler transferred via Call(Copy) & Reply(Copy) retains refcount
-        std::uint32_t irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x46);
+        std::uint32_t irq_cap = ktest_get_bsp_irq(0x46);
         std::uint32_t ep_c = 0, ep_s = 0;
         oz::sys_endpoint_create(oz::CAP_RAM, &ep_c, &ep_s);
         std::uint32_t srv_recv = oz::g_slot_allocator.allocate_one();

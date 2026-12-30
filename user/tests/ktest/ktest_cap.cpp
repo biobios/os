@@ -742,7 +742,7 @@ static void run_capability_lifecycle_new_spec_tests() {
             }
 
             // Copy IRQHandler for vector 0x48 inside child CSpace (Copy + Delete relocation)
-            std::uint32_t irq_h = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x48);
+            std::uint32_t irq_h = ktest_get_bsp_irq(0x48);
             bool irq_created = (irq_h != oz::INVALID_CAP_ID);
             if (irq_created) {
                 oz::sys_cspace_cap_insert(cs, 11, irq_h, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
@@ -752,8 +752,8 @@ static void run_capability_lifecycle_new_spec_tests() {
             // Tear down entire child CSpace: must reverse-unbind and free without panic or leak
             int cs_del = oz::sys_cap_delete(cs);
 
-            // Verify CAP_IRQ_CNODE still holds vector 0x48 and can copy/configure again cleanly
-            std::uint32_t irq_h2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x48);
+            // Verify BSP CpuCore still provides vector 0x48 and can create/configure again cleanly
+            std::uint32_t irq_h2 = ktest_get_bsp_irq(0x48);
             bool irq_recreated = (irq_h2 != oz::INVALID_CAP_ID);
             if (irq_recreated) {
                 oz::sys_cap_delete(irq_h2);
@@ -768,7 +768,7 @@ static void run_capability_lifecycle_new_spec_tests() {
 
     // 4b. IRQHandler Delete does not pop active IRQ domain; Revoke of bound SchedNode cap pops cleanly (Issue 0135)
     {
-        std::uint32_t irq_h1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x49);
+        std::uint32_t irq_h1 = ktest_get_bsp_irq(0x49);
         std::uint32_t irq_h2 = oz::g_slot_allocator.allocate_one();
         std::uint32_t tmp_slot = oz::g_slot_allocator.allocate_one();
         std::uint32_t test_n = oz::sys_notification_create(oz::CAP_RAM);
@@ -806,7 +806,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         int bind_sched_alive = oz::sys_irq_bind_sched_node(irq_h2, h_sched_irq);
         int ack_alive = oz::sys_irq_ack(irq_h2);
 
-        // Keep CAP_IRQ_CNODE[0x49] intact; copy irq_h2 to tmp_slot and delete irq_h2
+        // Copy irq_h2 to tmp_slot and delete irq_h2
         int moved = oz::sys_cap_copy(tmp_slot, irq_h2, oz::CapRights::ALL.raw());
         int del2 = oz::sys_cap_delete(irq_h2);
 
@@ -832,7 +832,7 @@ static void run_capability_lifecycle_new_spec_tests() {
         bool resumed_ok = (g_4b_del_res == 0 && g_4b_after_del);
 
         // Explicitly unbind and mask vector 0x49 so subsequent suites see clean state
-        std::uint32_t irq_cleanup = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x49);
+        std::uint32_t irq_cleanup = ktest_get_bsp_irq(0x49);
         if (irq_cleanup != oz::INVALID_CAP_ID) {
             oz::sys_irq_set_notification(irq_cleanup, 0, 0, 0);
             oz::sys_irq_set_budget_notif(irq_cleanup, 0, 0, 0);
@@ -1981,7 +1981,7 @@ static void run_cdt_binding_cslot_tests() {
 
     // (8) IRQOp::SetNotification: Call(COPY_REVOKE), Revoke, Delete reparent
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 240);
+        std::uint32_t irq = ktest_get_bsp_irq(240);
         std::uint32_t n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t ns = oz::sys_notification_create_sender(n);
 

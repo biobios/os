@@ -1,4 +1,5 @@
 #include "syscall.hpp"
+#include "handle/cpu_handle.hpp"
 #include "loader.hpp"
 #include "../common/test_harness.hpp"
 #include "../../src/common/ipc/Protocol.hpp"
@@ -72,7 +73,14 @@ extern "C" void _start() {
             std::uint32_t key_send = 0, key_recv = 0;
             oz::sys_endpoint_create(oz::CAP_RAM, &key_send, &key_recv);
 
-            std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
+            auto bsp_core = oz::CpuControlHandle::root().create_core(0);
+            std::uint32_t irq_handler = oz::INVALID_CAP_ID;
+            if (bsp_core.is_ok()) {
+                auto irq_res = bsp_core.value().create_irq_handler(0x40);
+                if (irq_res.is_ok()) {
+                    irq_handler = oz::CapHandle::own(irq_res.value().release()).root_slot();
+                }
+            }
             std::uint32_t kbd_ring_frame = oz::sys_frame_alloc(oz::CAP_RAM, 1);
             std::uint32_t notif_wm_kbd = oz::sys_notification_create(oz::CAP_RAM);
 
@@ -86,7 +94,6 @@ extern "C" void _start() {
             std::uint32_t xhci_ram = oz::sys_ram_slice(oz::CAP_RAM, 1024);
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, oz::CAP_RAM, xhci_ram, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cap_delete(xhci_ram);
-            oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 241, xhci_mmio, static_cast<std::uint32_t>(oz::CapRights::ALL));
             oz::sys_cap_delete(xhci_mmio);
             oz::sys_cspace_cap_insert(xhci_proc.cspace_cap, 246, xhci_grp, static_cast<std::uint32_t>(oz::CapRights::ALL));

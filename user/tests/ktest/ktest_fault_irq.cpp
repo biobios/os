@@ -143,7 +143,7 @@ void run_irq_virtual_sched_tests() {
 
     // 1. Rights separation (including BIND_SCHED_NODE, ACK, SetBudgetNotif) & Ack requires registration
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4A);
+        std::uint32_t irq = ktest_get_bsp_irq(0x4A);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t sn = oz::sys_sched_node_create(oz::CAP_RAM);
         std::uint32_t irq_ack_only = oz::sys_cap_mint(
@@ -185,7 +185,7 @@ void run_irq_virtual_sched_tests() {
 
     // 2. Fast Path Notification + V_IRQ -> S roundtrip, explicit Ack, and Deferred Doorbell suppression
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4B);
+        std::uint32_t irq = ktest_get_bsp_irq(0x4B);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t s_doorbell = oz::sys_notification_create(oz::CAP_RAM);
         g_vi_irq_cap = irq;
@@ -236,7 +236,7 @@ void run_irq_virtual_sched_tests() {
     // 3. Two-stage time limit: per_irq_limit_us demotion (V_IRQ > 0) vs cumulative exhaustion (expired == V_IRQ)
     {
         // 3a: per_irq_limit_us (2000us) < cumulative budget (50000us)
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4C);
+        std::uint32_t irq = ktest_get_bsp_irq(0x4C);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t b_notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t s_notif = oz::sys_notification_create(oz::CAP_RAM);
@@ -282,7 +282,7 @@ void run_irq_virtual_sched_tests() {
 
         // 3b: cumulative exhaustion (per_irq_limit_us == 0 and per_irq_limit_us >= budget)
         auto run_exhaust_case = [](std::uint8_t vec, std::uint64_t budget, std::uint64_t per_limit) -> bool {
-            std::uint32_t iq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, vec);
+            std::uint32_t iq = ktest_get_bsp_irq(vec);
             std::uint32_t en = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t bn = oz::sys_notification_create(oz::CAP_RAM);
             std::uint32_t sn = oz::sys_notification_create(oz::CAP_RAM);
@@ -341,7 +341,7 @@ void run_irq_virtual_sched_tests() {
     // 4. Base Domain sharing, multi-IRQHandler duplicate registration & Ack->Wait gap re-interrupt
     {
         // 4a: Base Domain sharing
-        std::uint32_t irq_sh = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x36);
+        std::uint32_t irq_sh = ktest_get_bsp_irq(0x36);
         std::uint32_t en_sh = oz::sys_notification_create(oz::CAP_RAM);
         g_vi_irq_cap = irq_sh;
         g_vi_irq_notif = en_sh;
@@ -365,8 +365,8 @@ void run_irq_virtual_sched_tests() {
         oz::sys_cap_delete(irq_sh);
 
         // 4b: Duplicate registration of same S on two IRQHandlers
-        std::uint32_t irq_a = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x37);
-        std::uint32_t irq_b = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x38);
+        std::uint32_t irq_a = ktest_get_bsp_irq(0x37);
+        std::uint32_t irq_b = ktest_get_bsp_irq(0x38);
         std::uint32_t en_dup = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t s_dup = oz::sys_sched_node_create(oz::CAP_RAM);
         ktest_bind_irq_notif(irq_a, en_dup, 0x1ULL);
@@ -388,7 +388,7 @@ void run_irq_virtual_sched_tests() {
         oz::sys_cap_delete(irq_a);
 
         // 4c: Ack -> Wait gap re-interrupt (No Lost Wakeup)
-        std::uint32_t irq_gap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x39);
+        std::uint32_t irq_gap = ktest_get_bsp_irq(0x39);
         std::uint32_t en_gap = oz::sys_notification_create(oz::CAP_RAM);
         g_vi_irq_cap = irq_gap;
         g_vi_irq_notif = en_gap;
@@ -416,7 +416,7 @@ void run_irq_virtual_sched_tests() {
     // 5. Frozen subchain dispatch (V_IRQ -> S -> T), S revocation & Deferred Doorbell for S2 != S
     {
         // 5a: Frozen subchain V_IRQ -> S -> T via spliceFrozenSubchain, T blocks -> resumes S inside IRQ domain
-        std::uint32_t irq_sub = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3A);
+        std::uint32_t irq_sub = ktest_get_bsp_irq(0x3A);
         std::uint32_t en_sub = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t t_blk_n = oz::sys_notification_create(oz::CAP_RAM);
         g_vi_irq_notif = en_sub;
@@ -457,8 +457,8 @@ void run_irq_virtual_sched_tests() {
         oz::sys_cap_delete(irq_sub);
 
         // 5b: Revoke S while V_IRQ -> S is paused under nested IRQ2
-        std::uint32_t irq_outer = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3B);
-        std::uint32_t irq_inner = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3C);
+        std::uint32_t irq_outer = ktest_get_bsp_irq(0x3B);
+        std::uint32_t irq_inner = ktest_get_bsp_irq(0x3C);
         std::uint32_t en_out = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t en_in = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t s_out = oz::sys_sched_node_create(oz::CAP_RAM);
@@ -512,7 +512,7 @@ void run_irq_virtual_sched_tests() {
         oz::sys_cap_delete(irq_inner);
 
         // 5c: Deferred Doorbell still fires when woken waiter belongs to S2 != S
-        std::uint32_t irq_dd = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x3D);
+        std::uint32_t irq_dd = ktest_get_bsp_irq(0x3D);
         std::uint32_t en_dd = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t s2_db = oz::sys_notification_create(oz::CAP_RAM);
         g_vi_irq_cap = irq_dd;
@@ -551,7 +551,7 @@ void run_irq_virtual_sched_tests() {
 
     // 6. Minted Notification Cap with IRQOp::SetBudgetNotif emits exact mint badge
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4F);
+        std::uint32_t irq = ktest_get_bsp_irq(0x4F);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         static constexpr std::uint64_t MINT_BADGE = (1ULL << 5);
@@ -1340,7 +1340,7 @@ static void run_fault_handling_redesign_tests() {
         bool irq_recover_ok = false, irq_restart_ok = false;
         // (a) Direct IRQ handler #PF demotion, ResumeFault -> Ack -> second IRQ delivery
         {
-            std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x60);
+            std::uint32_t irq = ktest_get_bsp_irq(0x60);
             std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
             g_fhr_irq_cap = irq;
             g_fhr_irq_notif = ev_n;
@@ -1391,7 +1391,7 @@ static void run_fault_handling_redesign_tests() {
         }
         // (b) Direct IRQ handler #UD TCB delete & ConfigureBudget/Ack restart
         {
-            std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x61);
+            std::uint32_t irq = ktest_get_bsp_irq(0x61);
             std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
             g_fhr_irq_cap = irq;
             g_fhr_irq_notif = ev_n;
@@ -1730,7 +1730,7 @@ static void run_irq_sched_domain_unification_tests() {
 
     // 1. IRQ Fast Path Call/Reply budget accounting (no budget evasion across Fast Path)
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x70);
+        std::uint32_t irq = ktest_get_bsp_irq(0x70);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t exhaust_n = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq;
@@ -1784,7 +1784,7 @@ static void run_irq_sched_domain_unification_tests() {
 
     // 5. IRQ TCBOp::BindSchedNode & V_IRQ -> H -> S1 TCBOp::CancelIPC(H)
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x76);
+        std::uint32_t irq = ktest_get_bsp_irq(0x76);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq;
         g_idu_irq_notif = ev_n;
@@ -1838,8 +1838,8 @@ static void run_irq_sched_domain_unification_tests() {
     // 6. Nested IRQ & paused-domain Thread / SchedNode / outer-IRQ-H1 destruction
     {
         // 6a. Nested IRQ: H1 triggers irq2 -> H2 completes -> returns to H1 -> returns to ktest
-        std::uint32_t irq1 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
-        std::uint32_t irq2 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x78);
+        std::uint32_t irq1 = ktest_get_bsp_irq(0x77);
+        std::uint32_t irq2 = ktest_get_bsp_irq(0x78);
         std::uint32_t en1 = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t en2 = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq1;
@@ -1880,7 +1880,7 @@ static void run_irq_sched_domain_unification_tests() {
         oz::sys_cap_delete(irq1);
 
         // 6b. Paused-domain Thread & SchedNode destruction by IRQ handler
-        std::uint32_t irq_d = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x79);
+        std::uint32_t irq_d = ktest_get_bsp_irq(0x79);
         std::uint32_t en_d = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq_d;
         g_idu_irq_notif = en_d;
@@ -1925,8 +1925,8 @@ static void run_irq_sched_domain_unification_tests() {
         oz::sys_cap_delete(irq_d);
 
         // 6c. Nested IRQ2 deletes paused outer IRQ1 handler H1's TCB
-        std::uint32_t irq_o = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x77);
-        std::uint32_t irq_i = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7A);
+        std::uint32_t irq_o = ktest_get_bsp_irq(0x77);
+        std::uint32_t irq_i = ktest_get_bsp_irq(0x7A);
         std::uint32_t en_o = oz::sys_notification_create(oz::CAP_RAM);
         std::uint32_t en_i = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq_o;
@@ -1972,7 +1972,7 @@ static void run_irq_sched_domain_unification_tests() {
 
     // 7. High-frequency IRQ No Time Theft
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x7B);
+        std::uint32_t irq = ktest_get_bsp_irq(0x7B);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         g_idu_irq_cap = irq;
         g_idu_irq_notif = ev_n;

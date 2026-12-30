@@ -510,13 +510,13 @@ static void run_sched_scheduling_tests() {
     oz::sys_cap_delete(ep_p);
     oz::sys_cap_delete(g_pf_frame_cap);
 
-    // 6. Test IRQHandler & Boot CAP_IRQ_CNODE / Notification Lifecycle (Issue 0120)
-    std::uint32_t dummy_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x45);
+    // 6. Test IRQHandler & CpuControl/CpuCore / Notification Lifecycle (Issue 0120/0144)
+    std::uint32_t dummy_irq = ktest_get_bsp_irq(0x45);
     std::uint32_t dummy_notif = oz::sys_notification_create(oz::CAP_RAM);
     int dummy_unreg_ack = oz::sys_irq_ack(dummy_irq);
     int dummy_set_n = ktest_bind_irq_notif(dummy_irq, dummy_notif, 0x45ULL);
     int dummy_cfg_ok = oz::sys_irq_configure_budget(dummy_irq, 50000, 0);
-    TEST_REPORT("KTEST", "Acquire IRQHandler from CAP_IRQ_CNODE, Ack guard & configure Notification",
+    TEST_REPORT("KTEST", "Acquire IRQHandler from CpuCore, Ack guard & configure Notification",
                 dummy_irq != oz::INVALID_CAP_ID && dummy_notif != oz::INVALID_CAP_ID &&
                 dummy_unreg_ack == oz::SYS_ERR_INVALID && dummy_set_n == 0 && dummy_cfg_ok == 0);
 
@@ -2134,7 +2134,7 @@ static void run_sse_fpu_isolation_tests() {
         oz::sys_cap_delete(g_fpu_ep_srv);
 
         // (c) IRQ preemption
-        g_fpu_irq_cap = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x4F);
+        g_fpu_irq_cap = ktest_get_bsp_irq(0x4F);
         g_fpu_irq_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_fpu_irq_handled = false;
         std::uint32_t t_irq = ktest_make_worker(fpu_irq_handler_worker, 0x700933000000ULL);
@@ -4215,7 +4215,7 @@ void run_tcb_sched_node_dynamic_rebind_tests() {
     // [6/6] Paused-domain IRQ dynamic rebind/unbind & self-rebind safety
     {
         auto run_irq_case = [&](std::uint8_t vec, int mode) -> bool {
-            std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, vec);
+            std::uint32_t irq = ktest_get_bsp_irq(vec);
             std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
             g_i112_irq = irq;
             g_i112_irq_notif = ev_n;

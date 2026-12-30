@@ -7,6 +7,7 @@
 // Cap slot assignments for init:
 //   0: CAP_SELF_VSPACE
 //   1: write to console / COM1 (sys_write / sys_debug_print)
+//   237: CAP_CPU_CONTROL
 //   240: CAP_RAM
 //   241: CAP_DEVICE_CONTROL
 //   242: CAP_ROOT_IOPORT_HIGH
@@ -16,7 +17,6 @@
 //   246: CAP_FRAMEBUFFER
 //   247: CAP_ROOT_IOPORT
 //   248: CAP_ROOT_SCHED_NODE
-//   249: CAP_IRQ_CNODE
 
 static constexpr std::uint64_t BOOTINFO_VADDR = 0x600000000000ULL;
 static constexpr std::uint64_t INITRD_VADDR   = 0x500000000000ULL;
@@ -146,7 +146,7 @@ extern "C" void _start() {
     oz::sys_cap_delete(oz::CAP_DEVICE_CONTROL);
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_BOOTINFO, oz::CAP_BOOTINFO, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_FRAMEBUFFER, oz::CAP_FRAMEBUFFER, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
+    oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, oz::CAP_CPU_CONTROL, oz::CAP_CPU_CONTROL, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] DrivMan configured.\n\r");
 
     // =========================================================================
@@ -198,7 +198,6 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 11, drivman_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 12, sched_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(procman_proc.cspace_cap, 13, shell_client_pt_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
-    oz::sys_cspace_cap_insert(procman_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 4, procman_req_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(drivman_proc.cspace_cap, 6, vfs_req_send, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] ProcMan configured.\n\r");
@@ -244,7 +243,6 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, tcb_pm_slot, procman_proc.tcb_cap, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_RAM, sched_ram, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(sched_ram);
-    oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_IRQ_CNODE, oz::CAP_IRQ_CNODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_cspace_cap_insert(sched_proc.cspace_cap, oz::CAP_ROOT_SCHED_NODE, oz::CAP_ROOT_SCHED_NODE, static_cast<std::uint32_t>(oz::CapRights::ALL));
     oz::sys_debug_print("[Init] Sched configured with pre-wired Core 5 TCBs.\n\r");
 
@@ -252,7 +250,7 @@ extern "C" void _start() {
     oz::sys_cspace_cap_insert(mem_proc.cspace_cap, oz::CAP_RAM, oz::CAP_RAM, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
     oz::sys_cap_delete(oz::CAP_RAM);
     // Delegate all remaining physical memory blocks (slots 200..) to MemMan
-    for (std::uint32_t i = 0; i < boot_info->ram_cap_count && (200 + i) < 238; ++i) {
+    for (std::uint32_t i = 0; i < boot_info->ram_cap_count && (200 + i) < oz::CAP_CPU_CONTROL; ++i) {
         oz::sys_cspace_cap_insert(mem_proc.cspace_cap, 200 + i, 200 + i, static_cast<std::uint32_t>(oz::CapRights::ALL.raw()));
         oz::sys_cap_delete(200 + i);
     }

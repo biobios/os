@@ -185,7 +185,6 @@ std::int64_t sys_sched_node_switch(std::uint32_t caller_sched_cap, std::uint32_t
 }
 int sys_irq_configure_budget(std::uint32_t irq_handler_cap, std::uint64_t budget_us, std::uint64_t per_irq_limit_us = 0);
 int sys_irq_trigger(std::uint32_t irq_handler_cap);
-int sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector, std::uint32_t target_cspace, std::uint32_t target_slot);
 int sys_irq_set_notification(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 int sys_irq_set_budget_notif(std::uint32_t irq_handler_cap, std::uint32_t notif_cap, std::uint64_t mask_lo, std::uint64_t mask_hi = 0);
 int sys_irq_bind_sched_node(std::uint32_t irq_handler_cap, std::uint32_t sched_cap);
@@ -370,18 +369,6 @@ inline int sys_cap_derive(std::uint32_t cap, std::uint32_t dest_slot, std::uint3
 
 inline std::uint32_t sys_pagetable_create(std::uint32_t ram_cap, std::uint32_t level) {
     return sys_pagetable_alloc(ram_cap, level);
-}
-
-inline std::uint32_t sys_irq_get(std::uint32_t irq_cnode_cap, std::uint8_t vector) {
-    std::uint32_t slot = g_slot_allocator.allocate_one();
-    if (slot == INVALID_CAP_ID) return INVALID_CAP_ID;
-
-    int res = sys_irq_get(irq_cnode_cap, vector, CAP_SELF_CSPACE, slot);
-    if (res != 0) {
-        g_slot_allocator.free(slot);
-        return INVALID_CAP_ID;
-    }
-    return slot;
 }
 
 inline std::uint32_t sys_ioport_create(std::uint32_t parent_ioport_cap, std::uint32_t ram_cap, std::uint16_t base_port, std::uint32_t port_count) {

@@ -568,7 +568,7 @@ enum class WellKnownSlot : CapID {
     FrameBuffer    = 246,
     RootIOPort     = 247, // I/O ポート [0x0000..0x0CF7] (0x0CF8..0x0CFF を除外)
     RootSchedNode  = 248,
-    IrqCNode       = 249, // 一時互換エイリアス (CPU 0 の IRQ 群; Issue 0144 で削除予定)
+    // Slot 249 は予約・未使用 (旧 IrqCNode; Issue 0144 で削除)
 };
 
 inline constexpr CapID CAP_SELF_VSPACE      = static_cast<CapID>(WellKnownSlot::SelfVSpace);
@@ -585,7 +585,6 @@ inline constexpr CapID CAP_SELF_CSPACE  = CAP_SELF_CNODE;
 inline constexpr CapID CAP_FRAMEBUFFER  = static_cast<CapID>(WellKnownSlot::FrameBuffer);
 inline constexpr CapID CAP_ROOT_IOPORT  = static_cast<CapID>(WellKnownSlot::RootIOPort);
 inline constexpr CapID CAP_ROOT_SCHED_NODE = static_cast<CapID>(WellKnownSlot::RootSchedNode);
-inline constexpr CapID CAP_IRQ_CNODE    = static_cast<CapID>(WellKnownSlot::IrqCNode);
 inline constexpr CapID CAP_NULL         = 0;
 inline constexpr std::uint64_t EXIT_NOTIF_EXITED_BIT = (1ULL << 32);
 

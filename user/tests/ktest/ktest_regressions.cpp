@@ -612,7 +612,7 @@ static void run_code_review_regression_tests() {
 
         // 3c-1. Critical-11: Unhandled #UD inside IRQ handler unwinds V_IRQ -> S cleanly,
         // keeps IRQ masked while BlockedOnFault, and allows ConfigureBudget(0) restart after TCB delete
-        std::uint32_t irq_ud = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x50);
+        std::uint32_t irq_ud = ktest_get_bsp_irq(0x50);
         std::uint32_t ud_en = oz::sys_notification_create(oz::CAP_RAM);
         g_cr_reg_irq_cap = irq_ud;
         g_cr_reg_irq_notif = ud_en;
@@ -642,7 +642,7 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(irq_ud);
 
         // 3c-2. Critical-10: IRQ #PF with non-waiting Pager demotes cleanly without Cartesian corruption
-        std::uint32_t irq_pf = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x51);
+        std::uint32_t irq_pf = ktest_get_bsp_irq(0x51);
         std::uint32_t pf_en = oz::sys_notification_create(oz::CAP_RAM);
         g_cr_reg_irq_cap = irq_pf;
         g_cr_reg_irq_notif = pf_en;
@@ -670,7 +670,7 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(irq_pf);
 
         // 3c-3. High-8: Deleting last IRQHandler Cap while V_IRQ -> S is active cleans up cleanly
-        std::uint32_t irq_sd = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x52);
+        std::uint32_t irq_sd = ktest_get_bsp_irq(0x52);
         std::uint32_t sd_en = oz::sys_notification_create(oz::CAP_RAM);
         g_cr_reg_irq_cap = irq_sd;
         g_cr_reg_irq_notif = sd_en;
@@ -685,7 +685,7 @@ static void run_code_review_regression_tests() {
         oz::sys_irq_trigger(irq_sd);
         ktest_switch(oz::CAP_ROOT_SCHED_NODE, b_sd, 50000);
         oz::sys_cap_delete(h_sd);
-        std::uint32_t irq_sd_cleanup = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x52);
+        std::uint32_t irq_sd_cleanup = ktest_get_bsp_irq(0x52);
         if (irq_sd_cleanup != oz::INVALID_CAP_ID) {
             oz::sys_irq_set_notification(irq_sd_cleanup, 0, 0, 0);
             oz::sys_irq_bind_sched_node(irq_sd_cleanup, 0);
@@ -830,11 +830,15 @@ static void run_code_review_regression_tests() {
         oz::sys_cap_delete(sep_c);
         oz::sys_cap_delete(sep_s);
 
-        std::uint32_t irq_a = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x53);
-        std::uint32_t irq_b = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x53);
+        std::uint32_t irq_a = ktest_get_bsp_irq(0x53);
+        std::uint32_t irq_b = ktest_get_bsp_irq(0x53);
         std::uint32_t irq_d = oz::g_slot_allocator.allocate_one();
         clear_slot(irq_d);
-        int l3_drv = oz::sys_cap_derive(irq_a, irq_b, irq_d, oz::CapRights::ALL.raw(), 0);
+        int l3_drv = oz::sys_cap_derive(
+            irq_a, irq_b, irq_d,
+            oz::CapRights::for_irq_handler(
+                oz::SlotRights::ALL, oz::CommRights::ALL, oz::ObjectRights::IRQHandler::ALL).raw(),
+            0);
         oz::sys_cap_delete(irq_d);
         oz::sys_cap_delete(irq_b);
         oz::sys_cap_delete(irq_a);
@@ -847,7 +851,7 @@ static void run_code_review_regression_tests() {
         oz::sys_endpoint_create(oz::CAP_RAM, &h5_c, &h5_s);
         std::uint32_t t_h5 = ktest_make_worker(sm_pf_crash_worker, 0x70094D000000ULL);
         int h5_recv_reject = oz::sys_tcb_set_fault_endpoint(t_h5, h5_s);
-        std::uint32_t irq_h5 = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x54);
+        std::uint32_t irq_h5 = ktest_get_bsp_irq(0x54);
         int h5_irq_reject = oz::sys_tcb_set_fault_endpoint(t_h5, irq_h5);
         oz::sys_cap_delete(irq_h5);
 
@@ -1173,7 +1177,7 @@ void run_hardening_regression_tests() {
 
     // 2. IRQHandler ObjectRights separation (CONFIGURE_BUDGET vs TRIGGER vs BIND_MSI)
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x80);
+        std::uint32_t irq = ktest_get_bsp_irq(0x80);
         std::uint32_t irq_cfg = oz::sys_cap_mint(
             irq, oz::CapRights::for_irq_handler(oz::SlotRights::ALL, oz::CommRights::NONE, oz::ObjectRights::IRQHandler::CONFIGURE_BUDGET).raw());
         std::uint32_t irq_trg = oz::sys_cap_mint(
@@ -1271,7 +1275,7 @@ void run_hardening_regression_tests() {
 
     // 4. IRQ handler death while budget > 0 leaves IRQ cleanly reusable via Ack
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x81);
+        std::uint32_t irq = ktest_get_bsp_irq(0x81);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         g_hard_irq_cap = irq;
         g_hard_irq_notif = ev_n;
@@ -1309,7 +1313,7 @@ void run_hardening_regression_tests() {
 
     // 5. Accumulated Notification bit before initial Wait returns immediately (no pending flag needed)
     {
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x82);
+        std::uint32_t irq = ktest_get_bsp_irq(0x82);
         std::uint32_t ev_n = oz::sys_notification_create(oz::CAP_RAM);
         g_hard_pend_notif = ev_n;
         g_hard_pend_step = 0;
@@ -1851,8 +1855,8 @@ void run_hardening_suite2_regression_tests() {
 
     // [4/6] Paused IRQ domain unwind: dead handler cleanly unlinks & blocked handler stays masked
     {
-        g_h2_irq_lo = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x85);
-        g_h2_irq_hi = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x86);
+        g_h2_irq_lo = ktest_get_bsp_irq(0x85);
+        g_h2_irq_hi = ktest_get_bsp_irq(0x86);
         g_h2_irq_lo_notif = oz::sys_notification_create(oz::CAP_RAM);
         g_h2_irq_hi_notif = oz::sys_notification_create(oz::CAP_RAM);
         ktest_bind_irq_notif(g_h2_irq_lo, g_h2_irq_lo_notif, 1ULL);
@@ -1950,7 +1954,7 @@ void run_hardening_suite2_regression_tests() {
         oz::sys_endpoint_create(ram, &ep_c, &ep_s);
         std::uint32_t btn = oz::sys_sched_node_create(ram);
         std::uint32_t tcb = oz::sys_tcb_create(ram);
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x87);
+        std::uint32_t irq = ktest_get_bsp_irq(0x87);
 
         int e_zero  = oz::sys_endpoint_bind_notification(ep_s, nts, 0);
         int e_ok    = oz::sys_endpoint_bind_notification(ep_s, nts, 0x11);
@@ -2054,7 +2058,7 @@ void run_hardening_suite2_regression_tests() {
                                   bm_busy == oz::SYS_ERR_BUSY && p1_done == 0);
                     }
                     if (msi_found < 2) {
-                        std::uint32_t test_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, static_cast<std::uint8_t>(0x90 + msi_found));
+                        std::uint32_t test_irq = ktest_get_bsp_irq(static_cast<std::uint8_t>(0x90 + msi_found));
                         if (oz::sys_device_configure_msi(dev, 0, test_irq) == 0) {
                             oz::sys_device_configure_msi(dev, 0, 0);
                             msi_devs[msi_found] = dev;
@@ -2075,7 +2079,7 @@ void run_hardening_suite2_regression_tests() {
 
         bool excl_ok = true;
         if (msi_found >= 2) {
-            std::uint32_t shared_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x92);
+            std::uint32_t shared_irq = ktest_get_bsp_irq(0x92);
             int b0 = oz::sys_device_configure_msi(msi_devs[0], 0, shared_irq);
             int b1 = oz::sys_device_configure_msi(msi_devs[1], 0, shared_irq);
             oz::sys_device_configure_msi(msi_devs[0], 0, 0);
@@ -2083,7 +2087,7 @@ void run_hardening_suite2_regression_tests() {
             excl_ok = (b0 == 0 && b1 == oz::SYS_ERR_BUSY);
         } else if (msi_found == 1) {
             // Even with 1 MSI device, test invalid vector rejection or reconfig
-            std::uint32_t shared_irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x92);
+            std::uint32_t shared_irq = ktest_get_bsp_irq(0x92);
             int b0 = oz::sys_device_configure_msi(msi_devs[0], 0, shared_irq);
             int b_re = oz::sys_device_configure_msi(msi_devs[0], 0, shared_irq);
             oz::sys_device_configure_msi(msi_devs[0], 0, 0);

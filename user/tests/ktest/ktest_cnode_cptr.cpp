@@ -306,7 +306,7 @@ void run_invocation_pipeline_tests() {
 
     // 7. IRQHandler Invocation (ConfigureBudget, SetNotification, SetBudgetNotif, BindSchedNode, Ack)
     {
-        std::uint32_t irq_slot = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x35);
+        std::uint32_t irq_slot = ktest_get_bsp_irq(0x35);
         bool irq_create_ok = (irq_slot != oz::INVALID_CAP_ID);
 
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);

@@ -409,7 +409,7 @@ void setup_boot_memory_caps(CNode* init_root_cnode,
     }
 }
 
-void setup_hardware_device_caps(CNode* init_root_cnode, RamObject& boot_ram) {
+void setup_hardware_device_caps(CNode* init_root_cnode) {
     // DeviceControl root capability (Slot 241)
     *init_root_cnode->getSlot(CAP_DEVICE_CONTROL) = CapSlot::create<DeviceControlData>(
         DeviceManager::instance().device_cdt_root_ptr(), CapRights::ALL);
@@ -423,24 +423,6 @@ void setup_hardware_device_caps(CNode* init_root_cnode, RamObject& boot_ram) {
     *init_root_cnode->getSlot(CAP_ROOT_IOPORT) = CapSlot::create<IOPortData>(ioport_cdt_root_ptr(), ioport_rights, 0x0000u, 0x0CF8u);
     *init_root_cnode->getSlot(CAP_ROOT_IOPORT_HIGH) = CapSlot::create<IOPortData>(ioport_cdt_root_ptr(), ioport_rights, 0x0D00u, 0xF300u);
     dprint("[Kernel] Root IOPort capabilities created (Slots 247 & 242, excluding 0xCF8..0xCFF).\n\r");
-
-    // Root IRQ sub-CNode capability (Slot 249: temporary compatibility alias for CPU 0 IRQs)
-    RefPtr<CNode> irq_cnode = boot_ram.retype_cnode(8);
-    if (!irq_cnode) {
-        kernel_panic("Kernel: failed to allocate root IRQ CNode");
-    }
-    CNode* irq_cnode_ptr = irq_cnode.get();
-    for (std::size_t v = oz::irq::USER_IRQ_VECTOR_MIN; v <= oz::irq::USER_IRQ_VECTOR_MAX; ++v) {
-        IRQHandler* h = oz::irq::getPerCpuHandler(0, static_cast<std::uint8_t>(v));
-        if (!h) {
-            kernel_panic("Kernel: missing per-CPU IRQHandler for BSP");
-        }
-        *irq_cnode_ptr->getSlot(v) = CapSlot::create<IRQHandlerData>(
-            cpu_irq_cdt_root_ptr(), CapRights::ALL, static_cast<std::uint64_t>(v), h);
-    }
-    CdtRoot* irq_cn_root = irq_cnode->cdt_root_ptr();
-    *init_root_cnode->getSlot(CAP_IRQ_CNODE) = CapSlot::create<CNodeData>(irq_cn_root, CapRights::ALL, std::move(irq_cnode));
-    dprint("[Kernel] Root IRQ sub-CNode capability created (Slot 249, CPU 0 alias).\n\r");
 }
 
 void setup_execution_control_caps(Thread* init_thread,
@@ -591,7 +573,7 @@ void setup_root_server_caps(Thread* init_thread,
     CNode* init_root_cnode = root_cap->cnode.get();
 
     setup_boot_memory_caps(init_root_cnode, boot_ram, initrd_file, fm, platform_info);
-    setup_hardware_device_caps(init_root_cnode, boot_ram);
+    setup_hardware_device_caps(init_root_cnode);
     setup_execution_control_caps(init_thread, init_root_cnode, boot_ram, scheduler);
 }
 

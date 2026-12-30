@@ -297,7 +297,7 @@ void run_iommu_and_device_capability_tests() {
         std::uint32_t io_ram = oz::sys_ram_slice(oz::CAP_RAM, 32);
         std::uint32_t iopt = oz::sys_io_pagetable_alloc(io_ram, 0);
         std::uint32_t notif = oz::sys_notification_create(oz::CAP_RAM);
-        std::uint32_t irq = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x55);
+        std::uint32_t irq = ktest_get_bsp_irq(0x55);
 
         std::uint32_t grp = oz::g_slot_allocator.allocate_one();
         std::uint32_t dev = oz::g_slot_allocator.allocate_one();

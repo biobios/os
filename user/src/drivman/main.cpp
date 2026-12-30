@@ -1,4 +1,5 @@
 #include "syscall.hpp"
+#include "handle/cpu_handle.hpp"
 #include "../common/ipc/Protocol.hpp"
 #include "../common/ipc/StartupInfo.hpp"
 #include <oz/BootInfo.hpp>
@@ -21,6 +22,31 @@ static constexpr std::uint32_t CAP_DRIVMAN_SEND  = 3;
 static constexpr std::uint32_t CAP_PROCMAN_SEND  = 4;
 static constexpr std::uint32_t CAP_VFS_SEND      = 6;
 static constexpr std::uint32_t TEMP_XFER_SLOT    = 50;
+static std::uint32_t g_bsp_core_slot = oz::INVALID_CAP_ID;
+
+static std::uint32_t acquire_bsp_irq_handler(std::uint8_t vector) {
+    if (g_bsp_core_slot == oz::INVALID_CAP_ID) {
+        std::uint32_t core_slot = oz::g_slot_allocator.allocate_one();
+        if (core_slot == oz::CSpaceSlotAllocator::INVALID_SLOT) {
+            return oz::INVALID_CAP_ID;
+        }
+        if (oz::CpuControlHandle::root().create_core(0, oz::encode_cptr(core_slot, 12)) != 0) {
+            oz::g_slot_allocator.free(core_slot);
+            return oz::INVALID_CAP_ID;
+        }
+        g_bsp_core_slot = core_slot;
+    }
+    std::uint32_t irq_slot = oz::g_slot_allocator.allocate_one();
+    if (irq_slot == oz::CSpaceSlotAllocator::INVALID_SLOT) {
+        return oz::INVALID_CAP_ID;
+    }
+    if (oz::CpuCoreHandle::borrow_root_slot(g_bsp_core_slot)
+            .create_irq_handler(vector, oz::encode_cptr(irq_slot, 12)) != 0) {
+        oz::g_slot_allocator.free(irq_slot);
+        return oz::INVALID_CAP_ID;
+    }
+    return irq_slot;
+}
 
 static constexpr std::uint64_t BOOTINFO_VADDR    = 0x600000000000ULL;
 static const volatile oz::BootInfo* g_boot_info   = nullptr;
@@ -558,7 +584,7 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
                 if (req.has_cap && req.transferred_cap != oz::INVALID_CAP_ID) {
                     oz::sys_cap_delete(req.transferred_cap);
                 }
-                std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
+                std::uint32_t irq_handler = acquire_bsp_irq_handler(0x40);
                 if (irq_handler != oz::INVALID_CAP_ID) {
                     dev->irq_handler_cap = oz::INVALID_CAP_ID;
                     oz::sys_cap_delete(TEMP_XFER_SLOT);
@@ -621,7 +647,7 @@ static void process_ipc_message(oz::IPCMessage& req, oz::IPCMessage& resp, const
             if (req.has_cap && req.transferred_cap != oz::INVALID_CAP_ID) {
                 oz::sys_cap_delete(req.transferred_cap);
             }
-            std::uint32_t irq_handler = oz::sys_irq_get(oz::CAP_IRQ_CNODE, 0x40);
+            std::uint32_t irq_handler = acquire_bsp_irq_handler(0x40);
             if (irq_handler != oz::INVALID_CAP_ID) {
                 if (xhci_dev) xhci_dev->irq_handler_cap = oz::INVALID_CAP_ID;
                 oz::sys_cap_delete(TEMP_XFER_SLOT);
