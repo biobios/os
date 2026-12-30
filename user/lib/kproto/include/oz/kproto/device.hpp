@@ -12,9 +12,24 @@ struct GroupCountInfo {
 };
 
 struct GroupDeviceInfo {
+    std::uint64_t flags{0};
     std::uint32_t segment_bdf{0};
     std::uint32_t vendor_device_id{0};
     std::uint32_t class_code{0};
+    std::uint32_t reserved{0};
+
+    [[nodiscard]] constexpr bool flr_capable() const noexcept {
+        return (flags & DeviceInfoFlags::FLR_CAPABLE) != 0;
+    }
+    [[nodiscard]] constexpr bool is_pcie() const noexcept {
+        return (flags & DeviceInfoFlags::IS_PCIE) != 0;
+    }
+    [[nodiscard]] constexpr bool has_msi() const noexcept {
+        return (flags & DeviceInfoFlags::HAS_MSI) != 0;
+    }
+    [[nodiscard]] constexpr bool has_msix() const noexcept {
+        return (flags & DeviceInfoFlags::HAS_MSIX) != 0;
+    }
 };
 
 struct LegacyIrqInfo {
@@ -68,9 +83,11 @@ struct IommuFaultInfo {
     }
     const auto& r = res.value();
     return GroupDeviceInfo{
+        .flags            = r.data[4],
         .segment_bdf      = static_cast<std::uint32_t>(r.data[1]),
         .vendor_device_id = static_cast<std::uint32_t>(r.data[2]),
         .class_code       = static_cast<std::uint32_t>(r.data[3]),
+        .reserved         = 0,
     };
 }
 

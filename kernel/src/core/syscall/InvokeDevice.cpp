@@ -48,8 +48,21 @@ InvocationOutcome dispatch_device_control_invocation(Thread* ctx, PinnedReceiver
                     std::uint64_t cls = (static_cast<std::uint64_t>(dev->base_class) << 16)
                                       | (static_cast<std::uint64_t>(dev->sub_class) << 8)
                                       | static_cast<std::uint64_t>(dev->prog_if);
+                    std::uint64_t dev_flags = 0;
+                    if (dev->is_pcie && dev->has_flr && dev->pcie_cap_offset != 0) {
+                        dev_flags |= DeviceInfoFlags::FLR_CAPABLE;
+                    }
+                    if (dev->is_pcie) {
+                        dev_flags |= DeviceInfoFlags::IS_PCIE;
+                    }
+                    if (dev->msi.present) {
+                        dev_flags |= DeviceInfoFlags::HAS_MSI;
+                    }
+                    if (dev->msix.present) {
+                        dev_flags |= DeviceInfoFlags::HAS_MSIX;
+                    }
                     return InvocationOutcome::payloadOnly(IpcPayload(
-                        0, static_cast<std::uint64_t>(dev->segment_bdf()), vid_did, cls));
+                        0, static_cast<std::uint64_t>(dev->segment_bdf()), vid_did, cls, dev_flags));
                 }
 
                 case DeviceControlOp::CreateGroup: {

@@ -515,19 +515,49 @@ void test_cpu_irq_device_ioport_kproto() {
     notif_r.release_and_free();
     bool reset_ok = kproto::ram::reset(sub_ram.cptr()).is_ok();
 
-    // DeviceControl queries
+    // DeviceControl queries & DeviceInfoFlags consistency with DeviceOp::Reset(phase=1)
     const sys::CPtr dev_ctrl = root_cptr(CAP_DEVICE_CONTROL);
     auto grp_cnt = kproto::device::control_get_group_count(dev_ctrl);
     auto leg_info = kproto::device::control_get_legacy_irq_info(dev_ctrl);
     bool dev_ok = grp_cnt.is_ok() && leg_info.is_ok() && leg_info.value().max_gsi_exclusive > 0;
-    if (dev_ok && grp_cnt.value().group_count > 0) {
-        auto d_cnt = kproto::device::control_get_group_device_count(dev_ctrl, 0);
-        dev_ok = d_cnt.is_ok();
-        if (dev_ok && d_cnt.value() > 0) {
-            auto d_info = kproto::device::control_get_group_device_info(dev_ctrl, 0, 0);
-            dev_ok = d_info.is_ok();
+    bool flr_flags_ok = true;
+    std::uint32_t checked_devices = 0;
+    if (dev_ok) {
+        for (std::uint32_t g = 0; g < grp_cnt.value().group_count && dev_ok; ++g) {
+            auto d_cnt = kproto::device::control_get_group_device_count(dev_ctrl, g);
+            if (!d_cnt.is_ok()) {
+                dev_ok = false;
+                break;
+            }
+            for (std::uint32_t i = 0; i < d_cnt.value(); ++i) {
+                auto d_info = kproto::device::control_get_group_device_info(dev_ctrl, g, i);
+                if (!d_info.is_ok()) {
+                    dev_ok = false;
+                    break;
+                }
+                ScopedRootSlot grp_slot, dev_slot;
+                if (!grp_slot.is_valid() || !dev_slot.is_valid() ||
+                    !kproto::device::control_create_group(dev_ctrl, g, grp_slot.cptr()).is_ok() ||
+                    !kproto::device::group_create_device(
+                         grp_slot.cptr(), d_info.value().segment_bdf, dev_slot.cptr())
+                         .is_ok()) {
+                    flr_flags_ok = false;
+                } else {
+                    auto rst = kproto::device::reset(dev_slot.cptr(), 1);
+                    const OzError expected =
+                        d_info.value().flr_capable() ? OzError::InvalidArgument
+                                                     : OzError::NotSupported;
+                    if (rst.is_ok() || rst.error() != expected) {
+                        flr_flags_ok = false;
+                    }
+                    ++checked_devices;
+                }
+                dev_slot.release_and_free();
+                grp_slot.release_and_free();
+            }
         }
     }
+    dev_ok = dev_ok && flr_flags_ok && checked_devices > 0;
 
     // IOPort subrange create + read
     auto io_create = kproto::ioport::create(root_cptr(CAP_ROOT_IOPORT), 0x80, 1, port_slot.cptr());

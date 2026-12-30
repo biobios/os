@@ -277,7 +277,7 @@ enum class DeviceControlOp : std::uint32_t {
     GetGroupCount       = 1,
     // GetGroupDeviceCount: CapMode=NONE, rdx=group_id -> out: (rsi=0, rdx=dev_count)
     GetGroupDeviceCount = 2,
-    // GetGroupDeviceInfo:  CapMode=NONE, rdx=group_id, r10=index -> out: (rsi=0, rdx=segment_bdf, r10=vendor_device_id, r8=class_code)
+    // GetGroupDeviceInfo:  CapMode=NONE, rdx=group_id, r10=index -> out: (rsi=0, rdx=segment_bdf, r10=vendor_device_id, r8=class_code, r9=device_flags)
     GetGroupDeviceInfo  = 3,
     // CreateGroup:         CapMode=NONE, rdx=group_id, r13=dest_cptr -> out: rax|=IPC_FLAG_ATTACH_CAP, (rsi=0)
     CreateGroup         = 4,
@@ -289,6 +289,13 @@ enum class DeviceControlOp : std::uint32_t {
     //                      -> out: (rsi=0) | req: CONFIGURE_LEGACY_IRQ, in: IRQHandler::BIND_HW_IRQ & DUPLICATE
     ConfigureLegacyIrq  = 7,
 };
+
+namespace DeviceInfoFlags {
+inline constexpr std::uint64_t FLR_CAPABLE = 1ULL << 0; // is_pcie && has_flr && pcie_cap_offset != 0
+inline constexpr std::uint64_t IS_PCIE     = 1ULL << 1;
+inline constexpr std::uint64_t HAS_MSI     = 1ULL << 2;
+inline constexpr std::uint64_t HAS_MSIX    = 1ULL << 3;
+} // namespace DeviceInfoFlags
 
 namespace LegacyIrqFlags {
 inline constexpr std::uint64_t LEVEL            = 1ULL << 0; // 1=Level, 0=Edge
