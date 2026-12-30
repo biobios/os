@@ -425,6 +425,14 @@ oz_add_test_initrd(htest
     LIBS oz_loader oz_ipc oz_hwman_protocol
 )
 
+# 11. vmmtest (Tier-2 VMM Core Tests — pure Tier-0 oz_boot_env)
+oz_add_test_initrd(vmmtest
+    BOOT_ENV
+    SOURCES tests/vmmtest/main.cpp
+    EXTRA_BINS memman vmm
+    LIBS oz_loader oz_ipc oz_memman_protocol oz_vmm_protocol
+)
+
 # =============================================================================
 # Full Distribution InitRD Image
 # =============================================================================
