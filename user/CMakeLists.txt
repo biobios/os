@@ -164,8 +164,29 @@ endfunction()
 # User-space Daemons and Commands
 # =============================================================================
 
-# init process
-oz_add_user_executable(init SOURCES src/init/main.cpp LIBS oz_legacy_loader)
+# Tier-1 init bootstrap protocol (header-only, depends strictly on oz_ipc)
+add_library(oz_init_protocol INTERFACE)
+target_include_directories(oz_init_protocol INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/init/include
+)
+target_link_libraries(oz_init_protocol INTERFACE oz_ipc)
+
+# init process (Tier-1 two-phase single-binary genesis & boot.cfg cold boot)
+oz_add_boot_executable(init
+    SOURCES
+        src/init/main.cpp
+        src/init/boot_cfg.cpp
+        src/init/phase1.cpp
+        src/init/phase2.cpp
+    LIBS
+        oz_loader
+        oz_ipc
+        oz_init_protocol
+        oz_sched_protocol
+        oz_memman_protocol
+        oz_hwman_protocol
+        oz_vmm_protocol
+)
 
 # console process
 oz_add_user_executable(console SOURCES src/console/main.cpp)
@@ -441,14 +462,15 @@ add_custom_target(initrd ALL
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${BUILD_ASSETS_DIR}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${BUILD_ASSETS_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${BUILD_ASSETS_DIR}"
-    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched vmm
+    COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/src/init/boot.cfg" "${CMAKE_CURRENT_BINARY_DIR}/boot.cfg"
+    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init boot.cfg console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched vmm
     COMMAND ${CMAKE_COMMAND} -E copy
         $<TARGET_FILE:shell>
         $<TARGET_FILE:manifest_test>
         $<TARGET_FILE:cat>
         $<TARGET_FILE:head>
         "${BUILD_ASSETS_DIR}/"
-    DEPENDS init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched vmm
+    DEPENDS init "${CMAKE_CURRENT_SOURCE_DIR}/src/init/boot.cfg" console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched vmm
     COMMENT "Staging distribution assets and initrd.tar in ${BUILD_ASSETS_DIR}"
     VERBATIM
 )
