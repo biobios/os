@@ -377,6 +377,14 @@ oz_add_test_initrd(envtest
     LIBS oz_loader oz_ipc
 )
 
+# 9. mtest (Tier-1 MemMan Tests — pure Tier-0 oz_boot_env)
+oz_add_test_initrd(mtest
+    BOOT_ENV
+    SOURCES tests/mtest/main.cpp
+    EXTRA_BINS memman
+    LIBS oz_loader oz_ipc oz_memman_protocol
+)
+
 # =============================================================================
 # Full Distribution InitRD Image
 # =============================================================================
