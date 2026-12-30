@@ -231,6 +231,21 @@ oz_add_proc_executable(memman
 # drivman process (Device Manager)
 oz_add_user_executable(drivman SOURCES src/drivman/main.cpp)
 
+# Tier-1 hwman control protocol (header-only, depends strictly on oz_ipc)
+add_library(oz_hwman_protocol INTERFACE)
+target_include_directories(oz_hwman_protocol INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/hwman/include
+)
+target_link_libraries(oz_hwman_protocol INTERFACE oz_ipc)
+
+# hwman process (Tier-1 physical hardware arbitration, per-CPU IRQ, 2-stage FLR)
+oz_add_proc_executable(hwman
+    SOURCES
+        src/hwman/main.cpp
+        src/hwman/registry.cpp
+    LIBS oz_hwman_protocol
+)
+
 # procman process (Process Manager)
 oz_add_user_executable(procman SOURCES src/procman/main.cpp LIBS oz_legacy_loader)
 
@@ -393,14 +408,14 @@ add_custom_target(initrd ALL
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${BUILD_ASSETS_DIR}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${BUILD_ASSETS_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${BUILD_ASSETS_DIR}"
-    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init console vfs ahci xhci display shell manifest_test cat head memman drivman procman wm sched
+    COMMAND tar -cvf "${BUILD_ASSETS_DIR}/initrd.tar" -C "${CMAKE_CURRENT_BINARY_DIR}" init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched
     COMMAND ${CMAKE_COMMAND} -E copy
         $<TARGET_FILE:shell>
         $<TARGET_FILE:manifest_test>
         $<TARGET_FILE:cat>
         $<TARGET_FILE:head>
         "${BUILD_ASSETS_DIR}/"
-    DEPENDS init console vfs ahci xhci display shell manifest_test cat head memman drivman procman wm sched
+    DEPENDS init console vfs ahci xhci display shell manifest_test cat head memman drivman hwman procman wm sched
     COMMENT "Staging distribution assets and initrd.tar in ${BUILD_ASSETS_DIR}"
     VERBATIM
 )
