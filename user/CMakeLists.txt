@@ -32,6 +32,15 @@ target_include_directories(oz_sys PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/sys/include
 )
 
+# Layer 2: Kernel protocol free functions (1:1 with common/include/oz ABI)
+add_library(oz_kproto STATIC
+    lib/kproto/src/kproto.cpp
+)
+target_include_directories(oz_kproto PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib/kproto/include
+)
+target_link_libraries(oz_kproto PUBLIC oz_sys)
+
 # Legacy syscall & slot allocator compatibility library
 add_library(oz_legacy_sys STATIC
     lib/legacy/syscall.cpp
